@@ -137,6 +137,7 @@ go_test(
         "github_read_attempts_test.go",
         "github_snippets_test.go",
         "github_token_seal_test.go",
+        "give_way_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
         "graph_index_runner_test.go",

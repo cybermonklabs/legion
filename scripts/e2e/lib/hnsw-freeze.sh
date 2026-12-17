@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared build route for cf-scenarios and cf-seed. Run only in a builds Job.
+# Shared build route for cf-scenarios, cf-freeze-all and cf-seed. Run only in a builds Job.
 set -euo pipefail
 
 mode=$1
@@ -133,8 +133,8 @@ build() {
 }
 
 # Seed mode stamps its server builds as the image build does (packages/envoy/docker/Dockerfile),
-# so every process of one binary names one build to the Legion facts consumer. Scenario mode's
-# builds, the seven wrong builds among them, stay unstamped.
+# so every process of one binary names one build to the Legion facts consumer. Scenario and
+# freeze-all modes' builds, their wrong builds among them, stay unstamped.
 if [ "$mode" = seed ]; then
   build dispatch-head "$root" ./cmd/dispatch -ldflags "-X main.buildCommit=$head"
 else
@@ -142,49 +142,69 @@ else
 fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
+# overlays writes every wrong build's source overlay, for both scenario modes.
+overlays() {
+  run_stage mutant-overlays "$output/mutants.log" \
+    "$output/bin/freeze-test" --mode mutants --root "$root" --output "$output/mutants"
+  checkpoint "$output/mutants/identities.json" mutants/identities.json
+}
+
+# control <driver mode> <wrong build> <case> <predicate> builds one wrong server and runs its case on
+# a separate database; it must fail on its named behavioral predicate. A build, migration, boot or
+# prerequisite failure is never a kill. An expected exit 1 must not hide a failed checkpoint, so the
+# proof command gets no RT_STORE here and this helper checkpoints its closed JSON evidence itself.
+control() {
+  local driver=$1 mutant=$2 scenario=$3 predicate=$4 stored=0 evidence store_rc
+  local verdict="$output/controls/$mutant/$scenario/verdict.json"
+  build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json"
+  run_stage "control-$mutant" "$output/controls-$mutant.log" \
+    env -u RT_STORE "$output/bin/freeze-test" --mode "$driver" --case "$scenario" --binary "$output/bin/$mutant" \
+    --root "$root" --output "$output/controls/$mutant" || :
+  for evidence in "$output/controls/$mutant/server.json" "$output/controls/$mutant/$scenario/"*.json; do
+    if [ -f "$evidence" ]; then
+      store_rc=0
+      checkpoint "$evidence" "${evidence#"$output/"}" || store_rc=$?
+      if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
+    fi
+  done
+  [ "$stage_exit" -eq 1 ] || { echo "$mutant did not fail behaviorally (exit $stage_exit)" >&2; return 1; }
+  jq -e --arg predicate "$predicate" '.pass == false and .predicate == $predicate' "$verdict" > /dev/null
+  [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
+  return "$stored"
+}
+
 case "$mode" in
   scenarios)
     run_stage scenarios-head "$output/head.log" \
       "$output/bin/freeze-test" --mode scenarios --binary "$output/bin/dispatch-head" \
       --root "$root" --output "$output/head"
-    run_stage mutant-overlays "$output/mutants.log" \
-      "$output/bin/freeze-test" --mode mutants --root "$root" --output "$output/mutants"
-    checkpoint "$output/mutants/identities.json" mutants/identities.json
-    # Every negative arm runs its case on a separate database and must fail on its named
-    # behavioral predicate. A build, migration, boot or prerequisite failure is never a kill.
-    # An expected exit 1 must not hide a failed checkpoint, so the proof command gets no
-    # RT_STORE here and this helper checkpoints its closed JSON evidence itself.
-    control() {
-      local mutant=$1 scenario=$2 predicate=$3 stored=0 evidence store_rc
-      local verdict="$output/controls/$mutant/$scenario/verdict.json"
-      build "$mutant" "$root" ./cmd/dispatch -overlay "$output/mutants/$mutant/overlay.json"
-      run_stage "control-$mutant" "$output/controls-$mutant.log" \
-        env -u RT_STORE "$output/bin/freeze-test" --mode scenarios --case "$scenario" --binary "$output/bin/$mutant" \
-        --root "$root" --output "$output/controls/$mutant" || :
-      for evidence in "$output/controls/$mutant/server.json" "$output/controls/$mutant/$scenario/"*.json; do
-        if [ -f "$evidence" ]; then
-          store_rc=0
-          checkpoint "$evidence" "${evidence#"$output/"}" || store_rc=$?
-          if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
-        fi
-      done
-      [ "$stage_exit" -eq 1 ] || { echo "$mutant did not fail behaviorally (exit $stage_exit)" >&2; return 1; }
-      jq -e --arg predicate "$predicate" '.pass == false and .predicate == $predicate' "$verdict" > /dev/null
-      [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
-      return "$stored"
-    }
-    control index-cleanup-on a index_scans
-    control no-freeze a frozen_to_cutoff
-    control no-lock-timeout d lock_timeout
-    control cached-catalog b stale_inventory
-    control known-tables-only b rediscovery
-    control server-limit a threshold
-    control omitted-cutoff e cutoff
+    overlays
+    control scenarios index-cleanup-on a index_scans
+    control scenarios no-freeze a frozen_to_cutoff
+    control scenarios no-lock-timeout d lock_timeout
+    control scenarios cached-catalog b stale_inventory
+    control scenarios known-tables-only b rediscovery
+    control scenarios server-limit a threshold
+    control scenarios omitted-cutoff e cutoff
     jq -e '.relfrozenxid_reaches_aged_xid == false' "$output/head/e/e.json" > /dev/null
     for scenario in a b c d e f g; do
       jq -e '.pass == true' "$output/head/$scenario/verdict.json" > /dev/null
     done
     printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":7}\n' > "$output/verdict.json"
+    ;;
+  freeze-all)
+    run_stage freeze-all-head "$output/head.log" \
+      "$output/bin/freeze-test" --mode freeze-all --binary "$output/bin/dispatch-head" \
+      --root "$root" --output "$output/head"
+    overlays
+    control freeze-all hnsw-only a pg_type_frozen
+    control freeze-all main-age-only b toast_age
+    control freeze-all shared-catalogs a shared_catalog
+    control freeze-all oldest-before c oldest_after_vacuum
+    for scenario in a b c; do
+      jq -e '.pass == true' "$output/head/$scenario/verdict.json" > /dev/null
+    done
+    printf '{"check":"cf-freeze-all","pass":true,"cases":3,"wrong_builds_rejected":4}\n' > "$output/verdict.json"
     ;;
   seed)
     # A baseline is a real recorded tree, never a switch that disables the feature in head.
@@ -206,7 +226,7 @@ case "$mode" in
     jq -e '.pass == true' "$output/seed/seed/verdict.json" > /dev/null
     printf '{"check":"cf-seed","pass":true,"scale":1,"main_control":true,"high_threshold_control":true}\n' > "$output/verdict.json"
     ;;
-  *) echo 'mode must be scenarios or seed' >&2; exit 2 ;;
+  *) echo 'mode must be scenarios, freeze-all or seed' >&2; exit 2 ;;
 esac
 checkpoint "$output/verdict.json" verdict.json
 run_end

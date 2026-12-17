@@ -99,9 +99,13 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
 
+## [hnsw-freeze-all.sh](docs/hnsw-freeze-all.md)
+
 ## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
 
 ## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
+
+## [database-gauge.sh](docs/database-gauge.md)
 
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 

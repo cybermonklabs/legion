@@ -2867,7 +2867,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				<-ctx.Done()
 				return nil, nil, context.Canceled
 			}
-			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+			w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true, nil, "")
 			// stop ends the watch's context before it lets the cutting dial return, so the dial ends
 			// on the stop and not on its own bound, and a test that fails early still ends the watch.
 			var release sync.Once
@@ -2990,7 +2990,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			budget   = 1 * time.Second
 		)
 		deadline := start.Add(budget)
-		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
+		w := startWatch(ctx, fake, interval, dial, 1, deadline, true, nil, "")
 		defer w.stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		// The watch arms the cut after arming its first tick timer. A move between
@@ -3105,7 +3105,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	deadline := start.Add(time.Second)
-	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true, nil, "")
 	running.Store(w)
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", deadline)
@@ -3152,7 +3152,7 @@ func TestAWatchDialsNothingOnceStopped(t *testing.T) {
 				<-ctx.Done()
 				return nil, nil, ctx.Err()
 			}
-			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
+			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false, nil, "")
 			defer w.stop()
 			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
 			fake.Advance(interval)

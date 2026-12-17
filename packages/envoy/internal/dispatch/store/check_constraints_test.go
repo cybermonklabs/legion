@@ -261,7 +261,6 @@ var checkKinds = map[string]checkClass{
 	"handoffs.handoffs_check_states_serial_check":                                       numericInvariant,
 	"handoffs.handoffs_version_check":                                                   numericInvariant,
 	"index_upkeep_state.index_upkeep_state_singleton_check":                             singleton,
-	"index_upkeep_tables.index_upkeep_tables_build_mode_check":                          onlySQL("indexupkeep writes the build mode literals parallel and serial in its SQL; no Go list holds them"),
 	"issue_components.issue_components_check":                                           rowInvariant,
 	"issue_components.issue_components_mode_check":                                      onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
 	"issue_links.issue_links_check":                                                     rowInvariant,

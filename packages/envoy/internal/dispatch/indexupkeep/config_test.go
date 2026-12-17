@@ -34,30 +34,44 @@ func TestParseMemoryReadsPostgresUnits(t *testing.T) {
 	}
 }
 
-// TestBuildMemoryAboveFortyFourGiBIsRefused: configuration takes a build memory up to 44 GiB and
-// refuses one byte more, naming what the probe measured on the production tier: 47 GiB allocated
-// at 2 and 4 workers and 47.25 GiB refused.
-func TestBuildMemoryAboveFortyFourGiBIsRefused(t *testing.T) {
+// TestBuildMemoryAboveFortyFourGiBIsRefusedWhileBuildsHaveWorkers: with 2 or 4 build workers,
+// configuration takes a build memory up to 44 GiB and refuses one byte more, naming what the probe
+// measured on the production tier: 47 GiB allocated at 2 and 4 workers and 47.25 GiB refused. With
+// no workers a build takes no shared-memory segment, so 44 GiB and one byte, and PostgreSQL's own
+// largest maintenance_work_mem, are taken, and one kB more than that is refused. A memory that is
+// not positive is refused at any worker count.
+func TestBuildMemoryAboveFortyFourGiBIsRefusedWhileBuildsHaveWorkers(t *testing.T) {
 	t.Parallel()
 	if BuildMemoryCeiling != 47244640256 {
 		t.Fatalf("BuildMemoryCeiling = %d, want 44 GiB, 47244640256", BuildMemoryCeiling)
 	}
-	if err := ValidateBuildMemory(47244640256); err != nil {
-		t.Errorf("ValidateBuildMemory(44 GiB) = %v, want nil", err)
-	}
-	if err := ValidateBuildMemory(1 << 30); err != nil {
-		t.Errorf("ValidateBuildMemory(1 GiB) = %v, want nil", err)
-	}
-	err := ValidateBuildMemory(47244640257)
-	if err == nil {
-		t.Fatal("ValidateBuildMemory(44 GiB + 1 byte) = nil, want a refusal")
-	}
-	for _, phrase := range []string{"47 GiB", "47.25 GiB", "44 GiB"} {
-		if !strings.Contains(err.Error(), phrase) {
-			t.Errorf("the refusal %q does not name %s", err, phrase)
+	for _, workers := range []int{2, 4} {
+		for _, bytes := range []int64{47244640256, 1 << 30} {
+			if err := ValidateBuildMemory(bytes, workers); err != nil {
+				t.Errorf("ValidateBuildMemory(%d, %d workers) = %v, want nil", bytes, workers, err)
+			}
+		}
+		err := ValidateBuildMemory(47244640257, workers)
+		if err == nil {
+			t.Fatalf("ValidateBuildMemory(44 GiB + 1 byte, %d workers) = nil, want a refusal", workers)
+		}
+		for _, phrase := range []string{"47 GiB", "47.25 GiB", "44 GiB"} {
+			if !strings.Contains(err.Error(), phrase) {
+				t.Errorf("the refusal %q does not name %s", err, phrase)
+			}
 		}
 	}
-	if err := ValidateBuildMemory(0); err == nil {
-		t.Error("ValidateBuildMemory(0) = nil, want a refusal")
+	for _, bytes := range []int64{47244640257, 2147483647 << 10} {
+		if err := ValidateBuildMemory(bytes, 0); err != nil {
+			t.Errorf("ValidateBuildMemory(%d, no workers) = %v, want nil: a build with no workers takes no shared-memory segment", bytes, err)
+		}
+	}
+	if err := ValidateBuildMemory(2147483648<<10, 0); err == nil || !strings.Contains(err.Error(), "2147483647kB") {
+		t.Errorf("ValidateBuildMemory(2147483648kB, no workers) = %v, want a refusal naming PostgreSQL's largest, 2147483647kB", err)
+	}
+	for _, workers := range []int{0, 2} {
+		if err := ValidateBuildMemory(0, workers); err == nil {
+			t.Errorf("ValidateBuildMemory(0, %d workers) = nil, want a refusal", workers)
+		}
 	}
 }

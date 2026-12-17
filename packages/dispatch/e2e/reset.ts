@@ -419,7 +419,7 @@ const keptCoverageCounts =
 const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptIndexUpkeep =
-  "the server's index upkeep record (migration 20261217050530_index_upkeep), keyed by catalog relations and maintenance runs, which no scenario writes: emptied, a maintenance statement still running would be taken for none and a leftover it owes would be dropped by nobody (internal/dispatch/indexupkeep)";
+  "the server's index upkeep record (migration 20261217050530_index_upkeep), keyed by catalog relations, which no scenario writes: emptied, a maintenance statement still running would be taken for none (internal/dispatch/indexupkeep)";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -445,9 +445,6 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   index_upkeep: keptIndexUpkeep,
   index_upkeep_tables: keptIndexUpkeep,
-  index_upkeep_runs: keptIndexUpkeep,
-  index_upkeep_cutoffs: keptIndexUpkeep,
-  index_upkeep_freeze_vacuums: keptIndexUpkeep,
   index_upkeep_state:
     "the index upkeep's one state row (migration 20261217050530_index_upkeep), its gauge's health and the operator's pause, which its migration inserts: without it the upkeep reads no pause (internal/dispatch/indexupkeep)",
   embeddings_rate_limit:

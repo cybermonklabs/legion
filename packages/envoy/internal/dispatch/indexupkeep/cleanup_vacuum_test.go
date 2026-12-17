@@ -2,7 +2,6 @@ package indexupkeep
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -155,23 +154,25 @@ func (h *harness) waitingCall(ctx context.Context, name string) (uint32, <-chan 
 	return pid, done
 }
 
-// runs counts h's rows of index_upkeep_runs.
-func (h *harness) runs() int {
-	h.t.Helper()
-	var n int
-	if err := h.db.Pool.QueryRow(h.ctx, `select count(*) from index_upkeep_runs`).Scan(&n); err != nil {
-		h.t.Fatal(err)
-	}
-	return n
+// logged counts the lines h's Upkeep wrote with message.
+func (h *harness) logged(message string) int {
+	return strings.Count(h.logs.Lines(`msg="`+message+`"`), "\n")
 }
 
-// lastRun reads the outcome and error of the newest row of index_upkeep_runs ("" for null).
-func (h *harness) lastRun() (outcome, errText string) {
+// line is the last line h's Upkeep wrote with message, "" where it wrote none.
+func (h *harness) line(message string) string {
+	lines := strings.Split(strings.TrimSuffix(h.logs.Lines(`msg="`+message+`"`), "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+// field is key's value on line, failing the test where line has no such field.
+func (h *harness) field(line, key string) string {
 	h.t.Helper()
-	if err := h.db.Pool.QueryRow(h.ctx, `select coalesce(outcome, ''), coalesce(error, '') from index_upkeep_runs order by id desc limit 1`).Scan(&outcome, &errText); err != nil {
-		h.t.Fatal(err)
+	value, ok := horizontest.Field(line, key)
+	if !ok {
+		h.t.Fatalf("the line has no %s:\n%s\nthe log:\n%s", key, line, h.logs.String())
 	}
-	return outcome, errText
+	return value
 }
 
 // keyHolders counts the backends that hold the maintenance key in h's database. An advisory key
@@ -235,8 +236,8 @@ func requireOutcome(t *testing.T, what string, result CleanupResult, want Cleanu
 }
 
 // TestCleanupVacuumIsBusyWhileTheKeyIsHeld: while another session holds UPKP the call answers Busy
-// at once, sends no VACUUM, so the table's vacuum_count stands and no report comes back, and writes
-// no run. With the key free but this Upkeep's one maintenance slot taken it answers Busy too and
+// at once, sends no VACUUM, so the table's vacuum_count stands and no report comes back, and logs
+// no start. With the key free but this Upkeep's one maintenance slot taken it answers Busy too and
 // dials nothing: its connection configuration points at an address that refuses every dial, and the
 // answer is Busy, not the failed dial the control gets once the slot is free. With both free, the
 // call completes.
@@ -251,9 +252,9 @@ func TestCleanupVacuumIsBusyWhileTheKeyIsHeld(t *testing.T) {
 	before := h.vacuumCount("busy_t")
 	result := h.call("busy_t")
 	requireOutcome(t, "a call while another session holds UPKP", result, Busy)
-	if len(result.Reports) != 0 || h.runs() != 0 || h.vacuumCount("busy_t") != before {
-		t.Fatalf("the busy call left %d report(s), %d run(s) and vacuum_count %d (it was %d), want none, none and the same",
-			len(result.Reports), h.runs(), h.vacuumCount("busy_t"), before)
+	if len(result.Reports) != 0 || h.logged(LineStarted) != 0 || h.vacuumCount("busy_t") != before {
+		t.Fatalf("the busy call left %d report(s), %d start(s) and vacuum_count %d (it was %d), want none, none and the same",
+			len(result.Reports), h.logged(LineStarted), h.vacuumCount("busy_t"), before)
 	}
 	if _, err := holder.Exec(h.ctx, `select pg_advisory_unlock($1, 0)`, KeyNamespace); err != nil {
 		t.Fatal(err)
@@ -282,9 +283,9 @@ func TestCleanupVacuumIsBusyWhileTheKeyIsHeld(t *testing.T) {
 
 // TestCleanupVacuumIsBusyWhileACycleCleanupIsOwed: a named table whose current cycle has rebuilt
 // every valid HNSW index it has and whose cleanup has not started owes that cleanup at once, so a
-// call on any table answers Busy and sends nothing. A cycle that has rebuilt one of its two graphs
-// owes none yet, and neither does a table the setting does not name; once the owed cleanup has
-// started, and once it has ended, a call completes.
+// call on any table answers Busy, sends nothing and logs no start. A cycle that has rebuilt one of
+// its two graphs owes none yet, and neither does a table the setting does not name; once the owed
+// cleanup has started, and once it has ended, a call completes.
 func TestCleanupVacuumIsBusyWhileACycleCleanupIsOwed(t *testing.T) {
 	t.Parallel()
 	tables, err := namedtables.Parse("public.owed_*")
@@ -304,11 +305,11 @@ func TestCleanupVacuumIsBusyWhileACycleCleanupIsOwed(t *testing.T) {
 	requireOutcome(t, "a call while a named cycle has rebuilt one of two graphs and an unnamed one both", h.call("owed_other"), Completed)
 
 	h.exec(`update index_upkeep_tables set rebuilt = '{public.owed_graph_a, public.owed_graph_b}' where table_name = 'public.owed_graph'`)
-	runs := h.runs()
+	starts := h.logged(LineStarted)
 	result := h.call("owed_other")
 	requireOutcome(t, "a call while a cycle's cleanup is owed", result, Busy)
-	if len(result.Reports) != 0 || h.runs() != runs {
-		t.Fatalf("the busy call left %d report(s) and %d run(s) (there were %d), want none and the same", len(result.Reports), h.runs(), runs)
+	if len(result.Reports) != 0 || h.logged(LineStarted) != starts {
+		t.Fatalf("the busy call left %d report(s) and %d start(s) (there were %d), want none and the same", len(result.Reports), h.logged(LineStarted), starts)
 	}
 	h.exec(`update index_upkeep_tables set cleanup_started_at = now() where table_name = 'public.owed_graph'`)
 	requireOutcome(t, "a call once the owed cleanup has started", h.call("owed_other"), Completed)
@@ -352,53 +353,57 @@ func TestCleanupVacuumAddsNoConnection(t *testing.T) {
 	requireOutcome(t, "the first call once the lock is free", first.result, Completed)
 }
 
-// TestCleanupVacuumIsRefusedNamingTheGuard: the pause, a relation past the freeze threshold, a
-// failing gauge, no gauge at all and a load at the bar each answer Refused, Guard naming the guard
-// and its reading, write no run and log the refusal with the guard; free disk below any rebuild's
-// need refuses no cleanup vacuum.
-func TestCleanupVacuumIsRefusedNamingTheGuard(t *testing.T) {
+// TestCleanupVacuumIsRefusedByThePauseAlone: a paused call answers Refused, Guard naming the pause
+// and its reading, logs no start and logs the refusal with the guard and the call. The pause is the
+// call's one guard, so with it lifted a call completes whatever the gauge, the disk, the freeze or
+// the load: with a gauge whose read fails, with no gauge at all, with one byte of disk free, while a
+// relation is past a freeze threshold of 1, while 14.4 of 16 cores are busy, past the bar of 0.6,
+// and while the gauge's newest sample is 10 minutes old, past the load guard's 6.
+func TestCleanupVacuumIsRefusedByThePauseAlone(t *testing.T) {
 	t.Parallel()
-	refused := func(h *harness, what string, guard Guard, name string, extra string) {
-		t.Helper()
-		result := h.call(name)
-		requireOutcome(t, what, result, Refused)
-		if !strings.HasPrefix(result.Guard, string(guard)+":") || !strings.Contains(result.Guard, extra) {
-			t.Errorf("%s: Guard = %q, want it to start %q and hold %q", what, result.Guard, string(guard)+":", extra)
-		}
-		if h.runs() != 0 {
-			t.Errorf("%s wrote %d run(s), want none", what, h.runs())
-		}
-		if lines := h.logs.Lines(`msg="` + LineRefused + `"`); !strings.Contains(lines, "guard="+string(guard)) {
-			t.Errorf("%s logged no refusal by %s:\n%s", what, guard, h.logs.String())
-		}
-	}
-
 	h := newHarness(t, Config{})
 	h.table("guard_t")
 	h.exec(`update index_upkeep_state set paused = true`)
-	refused(h, "a paused call", GuardPause, "guard_t", "paused=true")
+	result := h.call("guard_t")
+	requireOutcome(t, "a paused call", result, Refused)
+	if result.Guard != "pause: paused=true" {
+		t.Errorf("a paused call's Guard = %q, want %q", result.Guard, "pause: paused=true")
+	}
+	if h.logged(LineStarted) != 0 {
+		t.Errorf("a paused call logged %d start(s), want none", h.logged(LineStarted))
+	}
+	refusal := h.line(LineRefused)
+	if h.field(refusal, "guard") != string(GuardPause) || h.field(refusal, "call") != "true" || h.field(refusal, "table") != "public.guard_t" {
+		t.Errorf("a paused call logged the refusal %q, want guard=pause, call=true and table=public.guard_t", refusal)
+	}
 	h.exec(`update index_upkeep_state set paused = false`)
-	h.writeGauge(`{"quota_bytes":107374182400,"used_bytes":1,"current_cores":16,"samples":[{"age":"1m","utilization":0.1,"reserved_cores":16}],"error":"timeSeries.list answered 403"}`)
-	refused(h, "a call with a failing gauge", GuardGauge, "guard_t", "timeSeries.list answered 403")
-	h.writeGauge(`{"quota_bytes":107374182400,"used_bytes":1,"current_cores":16,"samples":[{"age":"1m","utilization":0.5625,"reserved_cores":16}]}`)
-	refused(h, "a call past the bar (9 busy and 1 more against 0.6 x 16)", GuardLoad, "guard_t", "busy_cores=9 ")
-	h.writeGauge(`{"quota_bytes":107374182400,"used_bytes":107374182399,"current_cores":16,"samples":[{"age":"1m","utilization":0.1,"reserved_cores":16}]}`)
-	requireOutcome(t, "a call with one byte free", h.call("guard_t"), Completed)
-
-	freezing := newHarness(t, Config{FreezeThreshold: 1})
-	freezing.table("guard_t")
-	refused(freezing, "a call while a relation is past the freeze threshold", GuardFreezing, "guard_t", "freeze_threshold=1")
+	for what, gauge := range map[string]string{
+		"a gauge whose read fails": `{"quota_bytes":107374182400,"used_bytes":1,"current_cores":16,"samples":[{"age":"1m","utilization":0.1,"reserved_cores":16}],"error":"timeSeries.list answered 403"}`,
+		"one byte of disk free":    `{"quota_bytes":107374182400,"used_bytes":107374182399,"current_cores":16,"samples":[{"age":"1m","utilization":0.1,"reserved_cores":16}]}`,
+		"14.4 of 16 cores busy":    `{"quota_bytes":107374182400,"used_bytes":10737418240,"current_cores":16,"samples":[{"age":"1m","utilization":0.9,"reserved_cores":16}]}`,
+		"a sample 10 minutes old":  `{"quota_bytes":107374182400,"used_bytes":10737418240,"current_cores":16,"samples":[{"age":"10m","utilization":0.1,"reserved_cores":16}]}`,
+	} {
+		h.writeGauge(gauge)
+		requireOutcome(t, "a call with "+what, h.call("guard_t"), Completed)
+	}
 
 	ungauged := newHarness(t, Config{})
 	ungauged.upkeep = ungauged.build(nil, Config{})
 	ungauged.table("guard_t")
-	refused(ungauged, "a call with no gauge", GuardGauge, "guard_t", "")
+	requireOutcome(t, "a call with no gauge", ungauged.call("guard_t"), Completed)
+
+	freezing := newHarness(t, Config{FreezeThreshold: 1})
+	freezing.table("guard_t")
+	requireOutcome(t, "a call while a relation is past a freeze threshold of 1", freezing.call("guard_t"), Completed)
 }
 
 // TestCleanupVacuumCompletesWithItsReportsAndNextXID: a completed call answers every NoticeResponse
 // message of its VACUUM in the order the server sent them, the heap's summary after the vacuum's
 // opening line; NextXID was read after the VACUUM on its own session, so it lies between reads made
-// just before and just after the call; and the call logs its start and its end with its run's id.
+// just before and just after the call. The call's record is its two lines: its start names the
+// table, the statement, call=true, the pause it was judged by and its backend; its end, at INFO,
+// names the table, call=true, verbose=true, the outcome, the heap's index scans, the heap report's
+// removable cutoff widened to a full transaction ID against NextXID, its duration and its readings.
 func TestCleanupVacuumCompletesWithItsReportsAndNextXID(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -426,82 +431,27 @@ func TestCleanupVacuumCompletesWithItsReportsAndNextXID(t *testing.T) {
 	if result.Took <= 0 {
 		t.Errorf("Took = %v, want a positive duration", result.Took)
 	}
-	var id int64
-	if err := h.db.Pool.QueryRow(h.ctx, `select id from index_upkeep_runs`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	call := strconv.FormatInt(id, 10)
-	for _, line := range []string{LineStarted, LineCleanup} {
-		logged := h.logs.Lines(`msg="` + line + `"`)
-		got, _ := horizontest.Field(logged, "call")
-		if got != call || !strings.Contains(logged, "table=public.done_t") {
-			t.Errorf("the %q line names call %q, want %s and the table:\n%s", line, got, call, h.logs.String())
+	started, cleanup := h.line(LineStarted), h.line(LineCleanup)
+	for key, want := range map[string]string{"table": "public.done_t", "statement": "cleanup_vacuum", "call": "true", "paused": "false"} {
+		if got := h.field(started, key); got != want {
+			t.Errorf("the start's %s is %q, want %q:\n%s", key, got, want, started)
 		}
 	}
-	for _, row := range []struct{ line, field string }{{LineStarted, "statement=cleanup_vacuum"}, {LineCleanup, "verbose=true outcome=completed"}} {
-		if logged := h.logs.Lines(`msg="` + row.line + `"`); !strings.Contains(logged, row.field) {
-			t.Errorf("the %q line holds no %s:\n%s", row.line, row.field, h.logs.String())
+	if backend, err := strconv.ParseUint(h.field(started, "backend"), 10, 32); err != nil || backend == 0 {
+		t.Errorf("the start's backend is %q, want a pid:\n%s", h.field(started, "backend"), started)
+	}
+	low, _, err := vacuumreport.RemovableCutoff(heap)
+	if err != nil {
+		t.Fatalf("the heap report has no cutoff: %v", err)
+	}
+	for key, want := range map[string]string{"level": "INFO", "table": "public.done_t", "call": "true", "verbose": "true", "outcome": "completed",
+		"removable_cutoff": strconv.FormatUint(vacuumreport.FullXID(low, result.NextXID), 10)} {
+		if got := h.field(cleanup, key); got != want {
+			t.Errorf("the end's %s is %q, want %q:\n%s", key, got, want, cleanup)
 		}
 	}
-}
-
-// TestCleanupVacuumWritesItsStartAndEnd: a call's row holds its table, its start, the instance's
-// start, its backend and that backend's start, the readings that admitted it, its end, its outcome
-// and how long it took; a call that failed holds its error.
-func TestCleanupVacuumWritesItsStartAndEnd(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, Config{CleanupVacuumBound: time.Second})
-	h.table("record_t")
-	requireOutcome(t, "a call with every guard clear", h.call("record_t"), Completed)
-	var table, outcome string
-	var started, ended, backendStart time.Time
-	var instanceSame, backendSet, readingsHold, tookPositive, errNull bool
-	if err := h.db.Pool.QueryRow(h.ctx, `select table_name, started_at, instance_start = pg_postmaster_start_time(), backend > 0,
-		backend_start, readings ? 'busy_cores' and readings ? 'current_cores' and readings ? 'oldest_relation',
-		ended_at, outcome, took > interval '0', error is null from index_upkeep_runs`).Scan(
-		&table, &started, &instanceSame, &backendSet, &backendStart, &readingsHold, &ended, &outcome, &tookPositive, &errNull); err != nil {
-		t.Fatalf("read the run: %v", err)
-	}
-	if table != "public.record_t" || !instanceSame || !backendSet || backendStart.IsZero() || !readingsHold ||
-		ended.Before(started) || outcome != "completed" || !tookPositive || !errNull {
-		t.Errorf("the run reads table %q, instance start matches %t, backend set %t, backend start %v, readings hold the guards' fields %t, "+
-			"started %v, ended %v, outcome %q, took positive %t, no error %t", table, instanceSame, backendSet, backendStart, readingsHold,
-			started, ended, outcome, tookPositive, errNull)
-	}
-	release := h.slow("record_t")
-	defer release()
-	requireOutcome(t, "a call past its 1 s bound", h.call("record_t"), Failed)
-	if outcome, errText := h.lastRun(); outcome != "failure" || !strings.Contains(errText, "statement timeout") {
-		t.Errorf("the failed run reads outcome %q and error %q, want failure and the statement timeout", outcome, errText)
-	}
-}
-
-// TestCleanupVacuumRecordsTheRemovableCutoff: a completed call records its table's removable cutoff,
-// the heap report's, widened to a full transaction ID against NextXID, its end and its run; a second
-// call replaces the row.
-func TestCleanupVacuumRecordsTheRemovableCutoff(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, Config{})
-	h.table("cutoff_t")
-	for attempt := 1; attempt <= 2; attempt++ {
-		result := h.call("cutoff_t")
-		requireOutcome(t, fmt.Sprintf("call %d", attempt), result, Completed)
-		low, _, err := vacuumreport.RemovableCutoff(h.heapReport(result, "cutoff_t"))
-		if err != nil {
-			t.Fatalf("call %d: the heap report has no cutoff: %v", attempt, err)
-		}
-		var rows int
-		var cutoff string
-		var sameEnd, sameRun bool
-		if err := h.db.Pool.QueryRow(h.ctx, `select count(*) over (), c.removable_cutoff::text, c.ended_at = r.ended_at, c.run = r.id
-			from index_upkeep_cutoffs c, (select id, ended_at from index_upkeep_runs order by id desc limit 1) r
-			where c.table_name = 'public.cutoff_t'`).Scan(&rows, &cutoff, &sameEnd, &sameRun); err != nil {
-			t.Fatalf("call %d: read the cutoff: %v", attempt, err)
-		}
-		if want := strconv.FormatUint(vacuumreport.FullXID(low, result.NextXID), 10); rows != 1 || cutoff != want || !sameEnd || !sameRun {
-			t.Errorf("call %d: the table's cutoff rows %d, cutoff %s, same end %t, same run %t, want one row, %s, true and true",
-				attempt, rows, cutoff, sameEnd, sameRun, want)
-		}
+	for _, key := range []string{"index_scans", "duration", "readings"} {
+		h.field(cleanup, key)
 	}
 }
 
@@ -594,25 +544,27 @@ func TestCleanupVacuumSetsItsSessionBounds(t *testing.T) {
 }
 
 // TestCleanupVacuumPastItsBoundAnswersFailed: a call whose VACUUM waits behind the table's lock past
-// its statement bound, 1 s here, inside its 30 s lock wait, answers Failed, its run's outcome is
-// failure and its error names the statement timeout; the control, the same table once the holder
-// has gone, completes.
+// its statement bound, 1 s here, inside its 30 s lock wait, answers Failed and logs its end at WARN
+// with the outcome failure, SQLSTATE 57014 and an error naming the statement timeout; the control,
+// the same table once the holder has gone, completes.
 func TestCleanupVacuumPastItsBoundAnswersFailed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{CleanupVacuumBound: time.Second})
 	h.table("bound_t")
 	release := h.slow("bound_t")
 	requireOutcome(t, "a call held past its bound", h.call("bound_t"), Failed)
-	if outcome, errText := h.lastRun(); outcome != "failure" || !strings.Contains(errText, "statement timeout") {
-		t.Errorf("the run reads outcome %q and error %q, want failure and the statement timeout", outcome, errText)
+	ended := h.line(LineCleanup)
+	if h.field(ended, "level") != "WARN" || h.field(ended, "outcome") != "failure" || h.field(ended, "sqlstate") != "57014" ||
+		!strings.Contains(h.field(ended, "error"), "statement timeout") {
+		t.Errorf("the call's end reads %q, want level WARN, outcome failure, sqlstate 57014 and the statement timeout", ended)
 	}
 	release()
 	requireOutcome(t, "control: the call once the holder has gone", h.call("bound_t"), Completed)
 }
 
 // TestACleanupVacuumCancelledMidCallAnswersGaveWay: an operator's pg_cancel_backend of a call's
-// backend, and the end of the call's context, each answer GaveWay and record the run cancelled; a
-// pg_terminate_backend answers Failed and records it terminated.
+// backend, and the end of the call's context, each answer GaveWay and log the call's end cancelled;
+// a pg_terminate_backend answers Failed and logs it terminated.
 func TestACleanupVacuumCancelledMidCallAnswersGaveWay(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -643,8 +595,8 @@ func TestACleanupVacuumCancelledMidCallAnswersGaveWay(t *testing.T) {
 			if answer.err != nil || answer.result.Outcome != row.want {
 				t.Fatalf("the call answered %+v, %v, want %s", answer.result, answer.err, row.want)
 			}
-			if outcome, _ := h.lastRun(); outcome != row.outcome {
-				t.Errorf("the run's outcome is %q, want %q", outcome, row.outcome)
+			if outcome := h.field(h.line(LineCleanup), "outcome"); outcome != row.outcome {
+				t.Errorf("the call's end logs the outcome %q, want %q", outcome, row.outcome)
 			}
 		})
 	}
@@ -652,7 +604,7 @@ func TestACleanupVacuumCancelledMidCallAnswersGaveWay(t *testing.T) {
 
 // TestCleanupVacuumRefusesATableOutsideItsPopulation: a name that is not <schema>.<table>, a shared
 // catalog, a partitioned parent and a table that is not there are refused with an error before any
-// attempt, writing no run.
+// attempt, logging no start.
 func TestCleanupVacuumRefusesATableOutsideItsPopulation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -663,7 +615,7 @@ func TestCleanupVacuumRefusesATableOutsideItsPopulation(t *testing.T) {
 			t.Errorf("CleanupVacuum(%q) = %+v, %v, want an error naming the table", table, result, err)
 		}
 	}
-	if h.runs() != 0 {
-		t.Errorf("the refusals wrote %d run(s), want none", h.runs())
+	if h.logged(LineStarted) != 0 {
+		t.Errorf("the refusals logged %d start(s), want none", h.logged(LineStarted))
 	}
 }

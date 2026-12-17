@@ -137,8 +137,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if len(missing) != 0 {
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
-	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking := s.IndexBuildLocking()
 	for _, part := range partitions {
 		name := part + "_hnsw"
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)

@@ -38,6 +38,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/config:all_files",
         "//packages/envoy/internal/dispatch/dashboard:all_files",
         "//packages/envoy/internal/dispatch/dbgauge:all_files",
+        "//packages/envoy/internal/dispatch/dbgauge/dbgaugetest:all_files",
         "//packages/envoy/internal/dispatch/decisionread:all_files",
         "//packages/envoy/internal/dispatch/delivery:all_files",
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",

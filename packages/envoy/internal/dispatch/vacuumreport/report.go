@@ -11,8 +11,10 @@ import (
 
 var (
 	// summaryPattern finds where each relation's summary starts: PostgreSQL 18 sends one
-	// NoticeResponse a relation, the heap's and then its TOAST table's, each starting so.
-	summaryPattern = regexp.MustCompile(`(?m)^finished vacuuming "([^"]*)": index scans: [0-9]+`)
+	// NoticeResponse a relation, the heap's and then its TOAST table's, each starting so. The name
+	// is matched to the last `": index scans` of its line, since PostgreSQL prints a quoted
+	// identifier's own double quotes inside the name unescaped.
+	summaryPattern = regexp.MustCompile(`(?m)^finished vacuuming "(.*)": index scans: [0-9]+`)
 	cutoffPattern  = regexp.MustCompile(`(?m)^removable cutoff: ([0-9]+), which was ([0-9]+) XIDs old`)
 )
 

@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first freeze pass names the whole catalog class, not just the tables it vacuums. Its
-// inventory line follows the pass's table attempts, so that line also lets the test check that a
-// below-threshold table got no run line without racing an unfinished pass.
+// The first freeze pass names the whole catalog class of HNSW tables, not just the tables it
+// vacuums. Its inventory line follows the pass's table attempts, so that line also lets the test
+// check that a below-threshold table got no run line without racing an unfinished pass. The pass
+// vacuums every relation past the threshold (R5), the table without an HNSW index too, and the
+// inventory still leaves that table out.
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	// Not parallel: the fixture advances the server-wide xid counter, and its young table must
 	// stay below the threshold through the first pass.
@@ -130,7 +132,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		t.Fatalf("read the non-HNSW table's age: %v", err)
 	}
 	if plainAge <= threshold {
-		t.Fatalf("non-HNSW fixture age=%d, want above threshold %d so only its index class excludes it", plainAge, threshold)
+		t.Fatalf("non-HNSW fixture age=%d, want above threshold %d so only its index class keeps it out of the inventory", plainAge, threshold)
 	}
 	t.Logf("catalog inventory before startup: %+v; threshold=%d; non-HNSW %s age=%d", want, threshold, plain, plainAge)
 
@@ -209,7 +211,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	// log so an hourly second pass cannot race the assertions, even on a stalled test runner.
 	process.Terminate(t)
 	process.WaitExit(t, "the startup inventory was read and SIGTERM was sent")
-	inventoryLines, aboveRuns := 0, 0
+	inventoryLines, aboveRuns, plainRuns := 0, 0, 0
 	for _, line := range process.logLines() {
 		fields := logAttributes(line)
 		switch fields["msg"] {
@@ -222,7 +224,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 			case below:
 				t.Errorf("below-threshold HNSW table %s got a vacuum run line; it belongs only in the startup inventory: %s", below, line)
 			case plain:
-				t.Errorf("non-HNSW table %s got a vacuum run line: %s", plain, line)
+				plainRuns++
 			}
 		}
 	}
@@ -231,5 +233,8 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	}
 	if aboveRuns == 0 {
 		t.Errorf("above-threshold HNSW table %s got no vacuum run line; the startup inventory is not a run line:\n%s", above, process.Output.String())
+	}
+	if plainRuns == 0 {
+		t.Errorf("non-HNSW table %s, past the threshold, got no vacuum run line; the freeze covers every table it may vacuum:\n%s", plain, process.Output.String())
 	}
 }

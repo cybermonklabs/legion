@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -9,17 +10,27 @@ import (
 const indexUpkeepVersion = 20261217050530
 
 // indexUpkeepTables are the tables indexUpkeepVersion creates.
-var indexUpkeepTables = []string{
-	"index_upkeep", "index_upkeep_tables", "index_upkeep_runs",
-	"index_upkeep_cutoffs", "index_upkeep_freeze_vacuums", "index_upkeep_state",
+var indexUpkeepTables = []string{"index_upkeep", "index_upkeep_tables", "index_upkeep_state"}
+
+// indexUpkeepColumns are the columns of each table indexUpkeepVersion creates, in order.
+var indexUpkeepColumns = map[string][]string{
+	"index_upkeep": {"index_name", "table_name", "index_oid", "size_bytes", "population", "tup_upd", "tup_del", "due_now",
+		"baseline_at", "rebuild_started_at", "rebuild_instance_start", "rebuild_backend", "rebuild_backend_start",
+		"rebuild_workers", "rebuild_readings"},
+	"index_upkeep_tables": {"table_name", "option_owned", "first_seen_option_off", "cycle_due_at", "held", "rebuilt",
+		"last_rebuild_at", "cleanup_started_at", "cleanup_instance_start", "cleanup_backend", "cleanup_backend_start",
+		"cleanup_readings", "cleanup_vacuum_count", "cleanup_phase", "cleanup_index_scans", "cleanup_sampled_at"},
+	"index_upkeep_state": {"singleton", "gauge", "gauge_first_pass_at", "gauge_good_at", "gauge_error", "paused"},
 }
 
-// TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow: none of the six tables is there before
-// the migration; after it each is, the state row is the one row of index_upkeep_state, unpaused and
-// with no gauge, and a second state row is refused; a table's build mode takes parallel or serial
-// alone; and the runs' index of undecided ends is there. Its down migration, run as an operator
-// runs it, leaves none of the six and no record of the version, and the next migrate applies it
-// again.
+// TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow: none of the three tables is there
+// before the migration; after it each is, with exactly its columns, so no record of a leftover owed,
+// a build mode, an overrun or the freeze's vacuums is kept; the CleanupVacuum calls' runs, their
+// cutoffs and the freeze's count of its vacuums have no table, since the cleanup line is a call's
+// record and a dead cleanup is found from the table's vacuum_count alone. The state row is the one
+// row of index_upkeep_state, unpaused and with no gauge, and a second state row is refused. Its down
+// migration, run as an operator runs it, leaves none of the three and no record of the version, and
+// the next migrate applies it again.
 func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,9 +43,29 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, indexUpkeepVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", indexUpkeepVersion, err)
 	}
-	for _, table := range append(indexUpkeepTables, "index_upkeep_runs_undecided") {
+	for _, table := range indexUpkeepTables {
 		if !tableExists(t, store, table) {
 			t.Errorf("%s is not there after the migration", table)
+		}
+	}
+	var created []string
+	if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+		from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relname like 'index\_upkeep%'`).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"index_upkeep", "index_upkeep_pkey", "index_upkeep_state", "index_upkeep_state_pkey",
+		"index_upkeep_tables", "index_upkeep_tables_pkey"}; !slices.Equal(created, want) {
+		t.Errorf("the migration created the relations %q, want %q: the three tables and their keys alone", created, want)
+	}
+	for table, want := range indexUpkeepColumns {
+		var columns []string
+		if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(attname::text order by attnum), '{}') from pg_catalog.pg_attribute
+			where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped`, table).Scan(&columns); err != nil {
+			t.Fatalf("read the columns of %s: %v", table, err)
+		}
+		if !slices.Equal(columns, want) {
+			t.Errorf("%s has the columns %q, want %q", table, columns, want)
 		}
 	}
 	var rows int
@@ -51,15 +82,6 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	}
 	if _, err := store.Pool.Exec(ctx, `insert into index_upkeep_state default values`); !isSQLState(err, "23505") {
 		t.Errorf("a second default state row: %v, want SQLSTATE 23505 from the singleton key", err)
-	}
-	for mode, code := range map[string]string{"parallel": "", "serial": "", "other": "23514"} {
-		_, err := store.Pool.Exec(ctx, `insert into index_upkeep_tables (table_name, first_seen_option_off, build_mode) values ($1, false, $2)`, "public.t_"+mode, mode)
-		if code == "" && err != nil {
-			t.Errorf("build mode %s: %v, want it taken", mode, err)
-		}
-		if code != "" && !isSQLState(err, code) {
-			t.Errorf("build mode %s: %v, want SQLSTATE %s from the build mode check", mode, err, code)
-		}
 	}
 
 	down, err := migrationFiles.ReadFile("migrations/20261217050530_index_upkeep.down.sql")
@@ -86,36 +108,5 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 	}
 	if !tableExists(t, store, "index_upkeep_state") {
 		t.Error("index_upkeep_state is not there after the migration applied again")
-	}
-}
-
-// TestARunRecordsWhatHeldIt: a CleanupVacuum call's row keeps what ended it from outside, a JSON
-// hold such as the near-limit cancel's, and gives it back as written; a row with no hold reads null.
-func TestARunRecordsWhatHeldIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, indexUpkeepVersion)
-	const hold = `{"at": "2026-12-17T05:00:00Z", "to": "freezing public.t age 175000001", "reason": "freezing"}`
-	var held, unheld int64
-	for _, row := range []struct {
-		id   *int64
-		hold any
-	}{{&held, hold}, {&unheld, nil}} {
-		if err := store.Pool.QueryRow(ctx, `insert into index_upkeep_runs (table_name, started_at, instance_start, backend, backend_start, readings, held)
-			values ('public.t', now(), pg_postmaster_start_time(), pg_backend_pid(), now(), '{}', $1::jsonb) returning id`, row.hold).Scan(row.id); err != nil {
-			t.Fatalf("record a run: %v", err)
-		}
-	}
-	var reason, to string
-	var same bool
-	if err := store.Pool.QueryRow(ctx, `select held->>'reason', held->>'to', held = $2::jsonb from index_upkeep_runs where id = $1`, held, hold).Scan(&reason, &to, &same); err != nil {
-		t.Fatalf("read the run's hold: %v", err)
-	}
-	if reason != "freezing" || to != "freezing public.t age 175000001" || !same {
-		t.Errorf("the run's hold reads reason %q, to %q, equal to what was written %t, want freezing, its target and true", reason, to, same)
-	}
-	var none bool
-	if err := store.Pool.QueryRow(ctx, `select held is null from index_upkeep_runs where id = $1`, unheld).Scan(&none); err != nil || !none {
-		t.Errorf("a run with no hold reads held null = %t, %v, want true", none, err)
 	}
 }

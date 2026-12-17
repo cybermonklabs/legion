@@ -12,16 +12,15 @@ import (
 type Outcome string
 
 const (
-	OutcomeCompleted           Outcome = "completed"
-	OutcomeCompletedFound      Outcome = "completed_found"
-	OutcomeCancelled           Outcome = "cancelled"
-	OutcomeTerminated          Outcome = "terminated"
-	OutcomeRestart             Outcome = "restart"
-	OutcomeFailure             Outcome = "failure"
-	OutcomeUnfinished          Outcome = "unfinished"
-	OutcomeUnknown             Outcome = "unknown"
-	OutcomeSharedMemoryRefused Outcome = "shared_memory_refused"
-	OutcomeRunning             Outcome = "running"
+	OutcomeCompleted      Outcome = "completed"
+	OutcomeCompletedFound Outcome = "completed_found"
+	OutcomeCancelled      Outcome = "cancelled"
+	OutcomeTerminated     Outcome = "terminated"
+	OutcomeRestart        Outcome = "restart"
+	OutcomeFailure        Outcome = "failure"
+	OutcomeUnfinished     Outcome = "unfinished"
+	OutcomeUnknown        Outcome = "unknown"
+	OutcomeRunning        Outcome = "running"
 )
 
 // Evidence is what the server can read of a statement's end: the process that sent it reads its
@@ -31,10 +30,9 @@ type Evidence struct {
 	KeyHeld              bool  // a backend holds UPKP now
 	Responded            bool  // this process read the statement's response
 	Err                  error // the response's error, or a lost connection
-	Parallel             bool  // the rebuild ran with workers > 0
 	InstanceStartChanged bool
 	OIDChanged           bool // rebuild: the index's OID differs from its record
-	OwnVacuumCounted     bool // cycle cleanup: vacuum_count's advance since the start exceeds the advance of index_upkeep_freeze_vacuums.vacuums
+	VacuumCountRose      bool // cycle cleanup: the table's vacuum_count is above its value at the cleanup's start
 	StatementTimeout     bool // the response is SQLSTATE 57014 for statement_timeout
 }
 
@@ -43,10 +41,10 @@ type Evidence struct {
 // running statement; a response's success is completed; a statement timeout, which only a
 // CleanupVacuum call sets, is a failure; another SQLSTATE 57014, a give-way, the near-limit cancel,
 // an operator's cancel or the end of the caller's context, is cancelled; class 57P or a lost
-// connection is a restart where the instance's start changed and a termination otherwise; 53100
-// from a rebuild with workers is shared_memory_refused, the cycle then building serially; any other
-// error is a failure. With no response, a changed instance start is a restart; a rebuild whose
-// index's OID changed is completed_found; a cycle's cleanup whose own vacuum counted is
+// connection is a restart where the instance's start changed and a termination otherwise; any
+// other error, 53100 from a build's refused shared-memory segment included, is a failure, which the
+// next pass tries again. With no response, a changed instance start is a restart; a rebuild whose
+// index's OID changed is completed_found; a cycle's cleanup whose table's vacuum_count rose is
 // completed_found; otherwise a rebuild is unfinished and a cleanup unknown. A cleanup_vacuum call
 // takes the cleanup's rows but the found completion, since it does not outlive its call.
 func Classify(e Evidence) Outcome {
@@ -66,8 +64,6 @@ func Classify(e Evidence) Outcome {
 				return OutcomeCancelled
 			case strings.HasPrefix(pgErr.Code, "57P"):
 				return restartOr(e, OutcomeTerminated)
-			case pgErr.Code == "53100" && e.Statement == StatementRebuild && e.Parallel:
-				return OutcomeSharedMemoryRefused
 			}
 			return OutcomeFailure
 		case errors.Is(e.Err, context.Canceled) || errors.Is(e.Err, context.DeadlineExceeded):
@@ -80,7 +76,7 @@ func Classify(e Evidence) Outcome {
 		return OutcomeRestart
 	case e.Statement == StatementRebuild && e.OIDChanged:
 		return OutcomeCompletedFound
-	case e.Statement == StatementCleanup && e.OwnVacuumCounted:
+	case e.Statement == StatementCleanup && e.VacuumCountRose:
 		return OutcomeCompletedFound
 	case e.Statement == StatementRebuild:
 		return OutcomeUnfinished
