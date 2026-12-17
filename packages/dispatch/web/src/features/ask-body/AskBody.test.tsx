@@ -20,9 +20,10 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
+import { ASK_FORM_WORDS } from "./ask-body-words";
 import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
@@ -152,6 +153,36 @@ test("Other keeps its role, and carries no option mark and no description", asyn
     expect(root.querySelectorAll("[data-ask-option]")).toHaveLength(2);
   } finally {
     view.unmount();
+  }
+});
+
+// Other is the body's own word, not a text anyone wrote, so its label is drawn from a reading of
+// its words rather than parsed: the only parse an open decision's card makes on the page's
+// thread, and on a page that has parsed nothing yet the one that builds the parser and runs the
+// Markdown reader's code for the first time.
+test("Other's label is drawn from its words, with nothing parsed", async () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the row needs the shared engine loaded");
+  const parsed: string[] = [];
+  const counted = engine as { parse: typeof engine.parse };
+  const enginesParse = counted.parse;
+  counted.parse = (...args) => {
+    parsed.push(args[0]);
+    return enginesParse.apply(engine, args);
+  };
+  try {
+    const view = draw(<Body ask={openAsk()} />);
+    try {
+      const other = await within(bodyOf(view.container)).findByRole("radio", {
+        name: ASK_FORM_WORDS.other,
+      });
+      expect(other.closest("label")?.textContent).toBe(ASK_FORM_WORDS.other);
+      expect(parsed).not.toContain(ASK_FORM_WORDS.other);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    counted.parse = enginesParse;
   }
 });
 
