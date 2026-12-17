@@ -331,10 +331,11 @@ async function expectSingleControlRow(
     ).toHaveCount(1);
     plain.ran("the header line holds a search box");
   }
-  const top = headed
-    ? await line.evaluate((node) => node.getBoundingClientRect().bottom)
-    : await topOf(surface.head);
-  const strays = await straysBetween(surface.root, top, await topOf(surface.firstRow));
+  const [top, bottom] = await Promise.all([
+    headed ? line.evaluate((node) => node.getBoundingClientRect().bottom) : topOf(surface.head),
+    topOf(surface.firstRow),
+  ]);
+  const strays = await straysBetween(surface.root, top, bottom);
   expect(
     strays,
     `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row${headed ? " and the header line" : ""}`

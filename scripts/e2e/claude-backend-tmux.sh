@@ -346,7 +346,7 @@ start_postgres() {
     (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
     docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
       --env-file "$work/postgres.env" \
-      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c pg_textsearch.compress_segments=off >/dev/null
+      -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
     port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
     until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
@@ -553,9 +553,9 @@ read_role_apps() {
 
 # write_role_apps writes $work/github-apps.yaml, the github_apps block of the route read_role_apps
 # chose (lib/github-apps.sh, write_github_apps): on the key route the two Apps, the review App's key
-# resolved here into $work/app-key, which cleanup removes; on the proxy route both roles as the
-# implement App, each with a token command whose placeholder is narrowed to $repo, and
-# one_app_for_both_roles, which also has check_github_apps prove the App inside a proxy run.
+# resolved here into $work/app-key, which cleanup removes; on the proxy route the implement App
+# alone, with a token command whose placeholder is narrowed to $repo, and one_app_for_both_roles,
+# which gives the review role that App and has check_github_apps prove it inside a proxy run.
 write_role_apps() {
   case $github_route in
     key) write_github_apps --key-dir "$work/app-key" implement review ;;
@@ -1305,12 +1305,16 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch)
+(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch &&
+  go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 dispatch_identity_start
 start_listener
 start_dispatch
@@ -1528,7 +1532,7 @@ pass
 # file (smoke_spec, lib/workflow.sh), and is no review round: the round stays 0.
 begin claude-implementer-second-step
 wait_for_worker "$issue" tester
-pr_number=$(timeout 60 gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
+pr_number=$(timeout 60 gh pr list -R "$repo" --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
   fail "could not list the open pull requests on $repo branch legion/$issue"
 [ -n "$pr_number" ] || fail "$repo has no pull request open on legion/$issue for the tester to fail"
 smoke_file=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/files" --jq '.[].filename') ||

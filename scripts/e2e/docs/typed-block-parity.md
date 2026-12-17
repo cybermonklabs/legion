@@ -75,7 +75,7 @@ removed when the run passes or an evidence directory is named, kept (without the
 The server is stopped on any exit.
 
 **Negative control.**
-Built from the pull request's base commit, `8d2eb38266121b187acf5710b430b5fb2e18a838`, and run against this checkout's strict reader, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
+Built from the commit this change starts from, and run against this checkout's strict reader, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
 The base server refuses each of those rows as a malformed directive (`typed block directives use :::name{...}; ...`), except the `R1:` row in a quote, which it stores.
 This checkout's strict reader reads the 128 `R1:` rows within the nesting bound whose opening opens a typed block, refuses the four `R1:` rows inside 32 typed blocks at that bound, refuses the three `R1:` rows whose opening continues a paragraph four columns in (two at depth 0 and the one in a quote) as an opening that continues a paragraph, and refuses the `Mixed:` row with the footnote definition's reason.
 The two control rows of an opening that continues a paragraph four columns in, at depth 0 and in a quote, agree: the base server and this checkout's strict reader both refuse them as an opening that continues a paragraph, naming the same line and quoting the same opening.

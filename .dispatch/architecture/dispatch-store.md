@@ -2,5 +2,5 @@
 title: Postgres store and migrations
 parent: dispatch-platform
 depends_on: {clock: build, contracts: build, dispatch-auth: build, dispatch-broadcast: runtime, dispatch-duty: build, dispatch-github: build, dispatch-model: runtime, dispatch-platform: build, pgmigrate: build}
-paths: [packages/envoy/internal/dispatch/store, packages/envoy/internal/dispatch/store/migrations, packages/envoy/internal/dispatch/asof]
+paths: [packages/envoy/internal/dispatch/store, packages/envoy/internal/dispatch/store/migrations, packages/envoy/internal/dispatch/asof, packages/envoy/poolguard]
 ---

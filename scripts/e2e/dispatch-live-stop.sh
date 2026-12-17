@@ -161,7 +161,7 @@ if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
     cd -- "$root" &&
       build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.1
+      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.4
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi
@@ -257,8 +257,9 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
-    go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
-) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch or the listener did not build; see build-go.log'
+    go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
+    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
 # Claude runs are opt-in, leaving every existing Oh My Pi check and its model unchanged.
 claude_manifest=null
@@ -358,6 +359,9 @@ start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 'NATS to be ready' grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://127.0.0.1:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
 [[ $nats_url =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || fail 'NATS did not report its loopback port'
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\"" >"$evidence/logs/create-database.log" 2>&1 ||
   fail 'could not create the rig database; see create-database.log'
 database_created=1

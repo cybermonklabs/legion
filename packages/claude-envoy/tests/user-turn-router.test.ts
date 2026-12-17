@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, jest, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -26,7 +26,6 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
@@ -65,11 +64,21 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
+import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
-const admissionHome = temporaryDirectory("admission-")
+/** The base of the admission rows' mod sockets, made where a socket under it stays inside the
+ *  product's bound (`modSocketScratch`): under a long TMPDIR a bare temporary directory leaves
+ *  the session no socket path at all. */
+let admissionHome: string | undefined
+beforeAll(async () => {
+  admissionHome = await modSocketScratch("admission-")
+})
+afterAll(async () => {
+  if (admissionHome !== undefined) await rm(admissionHome, { recursive: true, force: true })
+})
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a

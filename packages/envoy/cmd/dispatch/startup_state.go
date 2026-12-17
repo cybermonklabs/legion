@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -57,9 +56,6 @@ type startupState struct {
 	agentPublisher api.AgentPublisher
 
 	database           *store.Store
-	renamePairs        []store.RepoRename
-	renamesErr         error
-	renames            refs.Renames
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
@@ -99,12 +95,14 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead githubreads.Recorder
-	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
-	reconcile        *delivery.Reconcile
+	recordGitHubRead    githubreads.Recorder
+	gitHubReadCopy      *githubreads.Copy
+	sweeper             *redeliver.Sweeper
+	ciReconcileInterval time.Duration
+	ciInstance          *registeredInstance
+	reconciler          *cireconcile.Reconciler
+	windowRecords       *windowCIRecords
+	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -140,8 +138,10 @@ type startupLeases struct {
 	maintenanceSweep        duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
+	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	checkStates             duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
@@ -151,7 +151,8 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	excerpts, editNotices, events                     <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
+	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

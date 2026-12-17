@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1179,6 +1180,183 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}
 }
 
+// askAt opens the rig's question at path as the writer session, with extra's fields beside its
+// question, options and actor, and answers its id.
+func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
+	rig.t.Helper()
+	body := map[string]any{
+		"question": rewriteQuestion,
+		"options": []map[string]string{
+			{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+		},
+		"actor": map[string]any{"kind": "session", "id": askWriter},
+	}
+	for key, value := range extra {
+		body[key] = value
+	}
+	response := agentRequest(rig.t, rig.handler, http.MethodPost, path, body, "agent-token")
+	if response.Code != http.StatusCreated {
+		rig.t.Fatalf("the writer's ask at %s: %d %s", path, response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		ID string `json:"id"`
+	}](rig.t, response).ID
+}
+
+// deletedAskSubject is an ask whose document a test marks deleted: what it is, the document, and
+// the ask.
+type deletedAskSubject struct{ name, document, ask string }
+
+// asksOfDeletableDocuments are two asks of documents a mark can name: the decision block of
+// rollout.md, an issue's document, and a question of brief.md, a document of the rig's project.
+func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
+	rig.t.Helper()
+	block := rig.uploadBlock(rewriteDocument("Wait."))
+	rollout, _ := rig.blockDocument(block)
+	brief := uploadDocument(rig.t, rig.handler, "/api/v1/projects/RWD", "brief.md", "# Brief\n\nThe store holds the held texts.\n").Artifact
+	return []deletedAskSubject{
+		{"the decision block of an issue's document", rollout, block},
+		{"a question of a project's document", brief.ID, rig.askAt("/api/v1/artifacts/"+brief.ID+"/asks", nil)},
+	}
+}
+
+// A Rewrite refused for a document a database holds marked deleted is recorded, as every request
+// for an ask that exists is: the Rewrite of the decision block of a marked issue document, and of a
+// question of a marked project document, each answers 410 ARTIFACT_DELETED naming who deleted the
+// document and when, starts no run, and writes one rewrite_requested row.
+func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		markDeleted(t, rig.database, subject.document, 1)
+		requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+		before := countRows(t, rig.database, requested)
+		requireDeletedAnswer(t, "a Rewrite of "+subject.name+", deleted",
+			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+subject.ask+"/rewrites", nil, "alice"))
+		if after := countRows(t, rig.database, requested); after != before+1 {
+			t.Errorf("the refused Rewrite of %s moved the rewrite_requested rows from %d to %d, want one more", subject.name, before, after)
+		}
+		if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, subject.ask); runs != 0 {
+			t.Errorf("the refused Rewrite of %s started %d runs, want none", subject.name, runs)
+		}
+	}
+}
+
+// A Rewrite of an issue ask anchored to a document a database holds marked deleted is refused at
+// both API versions. It names who deleted the document and when, records the request, and starts
+// no run or model call. The control: once the mark is gone (unmarkDeleted), the same Rewrite runs.
+func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRig(t, []string{"steer"})
+			notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+			ask := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+				"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+			})
+			markDeleted(t, rig.database, notes.ID, 1)
+			requested := `select count(*) from writing_check_events where outcome = 'rewrite_requested'`
+			before, calls := countRows(t, rig.database, requested), len(rig.stand.Requests())
+			path := "/api/" + version + "/asks/" + ask + "/rewrites"
+			requireDeletedAnswer(t, "a Rewrite of an ask anchored to a deleted document at "+version,
+				dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice"))
+			if after := countRows(t, rig.database, requested); after != before+1 {
+				t.Errorf("the refused Rewrite moved the rewrite_requested rows from %d to %d, want one more", before, after)
+			}
+			if runs := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, ask); runs != 0 {
+				t.Errorf("the refused Rewrite started %d runs, want none", runs)
+			}
+			if after := len(rig.stand.Requests()); after != calls {
+				t.Errorf("the refused Rewrite made %d model calls, want none", after-calls)
+			}
+			unmarkDeleted(t, rig.database, notes.ID)
+			accepted := dispatchRequest(t, rig.handler, http.MethodPost, path, nil, "alice")
+			if accepted.Code != http.StatusAccepted {
+				t.Fatalf("the Rewrite after restore: %d %s, want 202", accepted.Code, accepted.Body.String())
+			}
+			rig.waitRewrite(ask, model.RewriteRewritten)
+		})
+	}
+}
+
+// A Rewrite whose document a database comes to hold marked deleted while its model call runs fails
+// with the 410 as its reason (askRewriteRefusal), so the person reads why it was not written rather
+// than Dispatch's own failure: the decision block of an issue's document, a question of a project's
+// document, and an issue ask anchored to a document. Each run fails with the words GET
+// /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.
+func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 2 * time.Second},
+	})
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	subjects := append(rig.asksOfDeletableDocuments(),
+		deletedAskSubject{"an issue ask anchored to a document", notes.ID, anchored})
+	for _, subject := range subjects {
+		calls := len(rig.rewriteRequests())
+		original := rig.question(subject.ask)
+		rig.rewrite(subject.ask)
+		pollUntil(t, 10*time.Second, "the model call of the Rewrite of "+subject.name, func() bool { return len(rig.rewriteRequests()) > calls })
+		markDeleted(t, rig.database, subject.document, 1)
+		read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+subject.document, nil, "alice")
+		requireDeletedAnswer(t, "the read of the document of "+subject.name, read)
+		words := decodeBody[refusalAnswer](t, read).Error
+		if reason := rig.waitRewrite(subject.ask, model.RewriteFailed); reason != words {
+			t.Errorf("the Rewrite of %s, whose document was deleted during its run, failed with %q, want the delete's %q", subject.name, reason, words)
+		}
+		if question := rig.question(subject.ask); question != original {
+			t.Errorf("%s asks %q after its failed Rewrite, want %q", subject.name, question, original)
+		}
+	}
+}
+
+// A Define of words in a document a database holds marked deleted is refused 410 ARTIFACT_DELETED,
+// naming who deleted the document and when, at /api/v1 and /api/v2, before any model call and with
+// no definition stored (defineSubject): the document named by its id, and an ask whose record reads
+// the document - the decision block it holds, a question of the issue anchored to its words, and a
+// question of a project document, its owner. Each mark is one a build of the marked delete left
+// (markDeleted); the control: each is defined once the mark is gone (unmarkDeleted).
+func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"steer"})
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
+	})
+	// Each row is a Define's body, beside what it defines words of and the document it reads.
+	type defineRow struct {
+		name, document string
+		body           map[string]any
+	}
+	rows := []defineRow{
+		{"the document named by its id", notes.ID, map[string]any{"document": notes.ID, "words": []string{"store"}}},
+		{"a question anchored to the document's words", notes.ID, map[string]any{"ask_id": anchored, "words": []string{"store"}}},
+	}
+	for _, subject := range rig.asksOfDeletableDocuments() {
+		rows = append(rows, defineRow{subject.name, subject.document, map[string]any{"ask_id": subject.ask, "words": []string{"store"}}})
+	}
+	for _, row := range rows {
+		markDeleted(t, rig.database, row.document, 1)
+		calls, definitions := len(rig.stand.Requests()), countRows(t, rig.database, `select count(*) from definitions`)
+		for _, version := range []string{"v1", "v2"} {
+			requireDeletedAnswer(t, "a Define at /api/"+version+" of "+row.name+", deleted",
+				dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/definitions", row.body, "alice"))
+		}
+		if after := len(rig.stand.Requests()); after != calls {
+			t.Errorf("the refused Defines of %s made %d model calls, want none", row.name, after-calls)
+		}
+		if after := countRows(t, rig.database, `select count(*) from definitions`); after != definitions {
+			t.Errorf("the refused Defines of %s moved the definitions from %d to %d", row.name, definitions, after)
+		}
+		unmarkDeleted(t, rig.database, row.document)
+		rig.define("alice", row.body)
+	}
+}
+
 // A Rewrite decides on the ask as it stands under the ask's owner's lock: an answer that commits
 // while the request waits for that lock refuses it 409 ASK_NOT_OPEN, and it starts no run. The test
 // holds the issue's owner lock as an answer's write does and commits the answer while the request
@@ -1481,75 +1659,155 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 // definition. The test loses the answer as a process that stops after its commit does: a trigger
 // refuses the statement that keeps the answer under the key, so the key holds its recovery point
 // and no answer, and the key's lease is then dated past its end. A repeat of a Define whose answer
-// the key kept is answered that answer.
+// the key kept is answered that answer. A model reply whose item is blank is saved and replayed the
+// same way, as the failed definition of the words selected: no definition, a failure, and the one
+// malformed call, after one model request whatever the model would answer again.
 func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	t.Parallel()
+	const served = "reviewer-2026-11-01"
 	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		t.Run(path, func(t *testing.T) {
-			t.Parallel()
-			rig := newRewriteRig(t, nil)
-			askID := rig.ask(rewriteQuestion + " The store holds it.")
-			ctx := context.Background()
-			send := func(key string) *httptest.ResponseRecorder {
-				t.Helper()
-				return keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
-			}
+		for _, variant := range []struct {
+			name, reply string
+			definitions []reviewer.Definition
+			fault       string
+		}{
+			{
+				name:  "a definition",
+				reply: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":["dispatch://RWD-1/spec"]}]}`,
+				definitions: []reviewer.Definition{
+					{Words: "store", Meaning: "The table where a held text waits until it posts.", Links: []string{"dispatch://RWD-1/spec"}},
+				},
+			},
+			{
+				name:        "a blank reply",
+				reply:       `{"definitions":[{"words":"","meaning":"","links":[]}]}`,
+				definitions: []reviewer.Definition{},
+				fault:       string(agentloop.FaultMalformed),
+			},
+		} {
+			t.Run(variant.name+" at "+path, func(t *testing.T) {
+				t.Parallel()
+				rig := newRewriteRigWith(t, nil, rewriteRigOptions{
+					rules:  []modeltest.Rule{{Contains: defineMarker, Reply: modeltest.Reply{Text: variant.reply}}},
+					served: served,
+				})
+				askID := rig.ask(rewriteQuestion + " The store holds it.")
+				ctx := context.Background()
+				send := func(key string) *httptest.ResponseRecorder {
+					t.Helper()
+					return keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
+				}
+				counted := func(step string, want int64) {
+					t.Helper()
+					calls := int64(rig.defineCalls())
+					definitions := countRows(t, rig.database, `select count(*) from definitions`)
+					uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+					if calls != want || definitions != want || uses != want {
+						t.Fatalf("after %s: %d model requests, %d definitions and %d Define uses, want %d of each",
+							step, calls, definitions, uses, want)
+					}
+				}
+				saved := func(step string, response *httptest.ResponseRecorder) definitionRead {
+					t.Helper()
+					t.Logf("%s answered %d %s", step, response.Code, response.Body.String())
+					defined := decodeBody[definitionRead](t, response)
+					if !reflect.DeepEqual(defined.Definitions, variant.definitions) || (defined.Failure == "") != (variant.fault == "") ||
+						!slices.Equal(defined.Words, []string{"store"}) || defined.Person != "alice" || defined.AskID == nil || *defined.AskID != askID {
+						t.Fatalf("%s answered %+v, want alice's definition of [store] on the ask %s with definitions %+v and a failure only for a fault %q",
+							step, defined, askID, variant.definitions, variant.fault)
+					}
+					if len(defined.Calls) != 1 || defined.Calls[0].Purpose != reviewer.PurposeDefine || defined.Calls[0].Deployment != "reviewer" ||
+						defined.Calls[0].Served != served || defined.Calls[0].Attempts != 0 || defined.Calls[0].Fault != variant.fault {
+						t.Fatalf("%s kept the calls %+v, want one define call of one try to reviewer, served by %s, ending on %q",
+							step, defined.Calls, served, variant.fault)
+					}
+					read := dispatchRequest(t, rig.handler, http.MethodGet, path+"/"+defined.ID, nil, "alice")
+					t.Logf("the read of %s answered %d %s", step, read.Code, read.Body.String())
+					if read.Code != http.StatusOK {
+						t.Fatalf("alice's read of %s: %d %s", step, read.Code, read.Body.String())
+					}
+					if got := decodeBody[definitionRead](t, read); !reflect.DeepEqual(got, defined) {
+						t.Fatalf("alice's read of %s = %+v, want the answer %+v", step, got, defined)
+					}
+					var words []string
+					var definitions, calls []byte
+					var failure string
+					if err := rig.database.Pool.QueryRow(ctx, `
+						select words, definitions, coalesce(failure, ''), calls from definitions where id = $1::uuid`,
+						defined.ID).Scan(&words, &definitions, &failure, &calls); err != nil {
+						t.Fatalf("read the row of %s: %v", step, err)
+					}
+					t.Logf("the row of %s holds words %q, definitions %s, failure %q and calls %s", step, words, definitions, failure, calls)
+					var storedDefinitions []reviewer.Definition
+					var storedCalls []reviewerCall
+					if err := json.Unmarshal(definitions, &storedDefinitions); err != nil {
+						t.Fatalf("decode the definitions of %s: %v", step, err)
+					}
+					if err := json.Unmarshal(calls, &storedCalls); err != nil {
+						t.Fatalf("decode the calls of %s: %v", step, err)
+					}
+					if !slices.Equal(words, defined.Words) || !reflect.DeepEqual(storedDefinitions, defined.Definitions) ||
+						failure != defined.Failure || !reflect.DeepEqual(storedCalls, defined.Calls) {
+						t.Fatalf("the row of %s holds words %q, definitions %+v, failure %q and calls %+v; want what it answered, %+v",
+							step, words, storedDefinitions, failure, storedCalls, defined)
+					}
+					return defined
+				}
 
-			kept := send("define-kept")
-			if kept.Code != http.StatusCreated || replayed(kept) {
-				t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
-			}
-			if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
-				t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
-					again.Code, again.Body.String(), replayed(again), kept.Body.String())
-			}
+				kept := send("define-kept")
+				if kept.Code != http.StatusCreated || replayed(kept) {
+					t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
+				}
+				saved("alice's keyed Define", kept)
+				counted("alice's keyed Define", 1)
+				if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
+					t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
+						again.Code, again.Body.String(), replayed(again), kept.Body.String())
+				}
+				counted("the repeat of the answered Define", 1)
 
-			if _, err := rig.database.Pool.Exec(ctx, `
-				create function lose_define_answer() returns trigger language plpgsql as $$
-				begin raise exception 'the test loses the answer'; end $$;
-				create trigger lose_define_answer before update on request_keys
-					for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
-					execute function lose_define_answer()`); err != nil {
-				t.Fatalf("refuse to keep the answer: %v", err)
-			}
-			first := send("define-lost")
-			if first.Code != http.StatusCreated {
-				t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
-			}
-			lost := decodeBody[definitionRead](t, first)
-			if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
-				t.Fatal(err)
-			}
-			var status *int
-			var point string
-			if err := rig.database.Pool.QueryRow(ctx, `
-				select status, coalesce(recovery->>'definition_id', '') from request_keys
-				where login = 'alice' and idempotency_key = 'define-lost'`).Scan(&status, &point); err != nil || status != nil || point != lost.ID {
-				t.Fatalf("the lost answer's key holds status %v and recovery point %q (%v), want no answer and the point %s",
-					status, point, err, lost.ID)
-			}
-			if _, err := rig.database.Pool.Exec(ctx, `
-				update request_keys set leased_at = now() - make_interval(secs => $1)
-				where login = 'alice' and idempotency_key = 'define-lost'`, (rig.served.keyLease() + time.Second).Seconds()); err != nil {
-				t.Fatalf("date the lost answer's lease past its end: %v", err)
-			}
+				if _, err := rig.database.Pool.Exec(ctx, `
+					create function lose_define_answer() returns trigger language plpgsql as $$
+					begin raise exception 'the test loses the answer'; end $$;
+					create trigger lose_define_answer before update on request_keys
+						for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
+						execute function lose_define_answer()`); err != nil {
+					t.Fatalf("refuse to keep the answer: %v", err)
+				}
+				first := send("define-lost")
+				if first.Code != http.StatusCreated {
+					t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
+				}
+				lost := saved("the Define whose answer is lost", first)
+				counted("the Define whose answer is lost", 2)
+				if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
+					t.Fatal(err)
+				}
+				var status *int
+				var point string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select status, coalesce(recovery->>'definition_id', '') from request_keys
+					where login = 'alice' and idempotency_key = 'define-lost'`).Scan(&status, &point); err != nil || status != nil || point != lost.ID {
+					t.Fatalf("the lost answer's key holds status %v and recovery point %q (%v), want no answer and the point %s",
+						status, point, err, lost.ID)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, `
+					update request_keys set leased_at = now() - make_interval(secs => $1)
+					where login = 'alice' and idempotency_key = 'define-lost'`, (rig.served.keyLease() + time.Second).Seconds()); err != nil {
+					t.Fatalf("date the lost answer's lease past its end: %v", err)
+				}
 
-			repeat := send("define-lost")
-			if repeat.Code != http.StatusCreated || !replayed(repeat) {
-				t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
-					repeat.Code, repeat.Body.String(), replayed(repeat))
-			}
-			if got := decodeBody[definitionRead](t, repeat); got.ID != lost.ID || got.Person != "alice" ||
-				got.AskID == nil || *got.AskID != askID || len(got.Definitions) != 1 {
-				t.Fatalf("the repeat answered %+v, want alice's definition %s of the ask %s", got, lost.ID, askID)
-			}
-			definitions := countRows(t, rig.database, `select count(*) from definitions`)
-			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
-			if calls := rig.defineCalls(); calls != 2 || definitions != 2 || uses != 2 {
-				t.Fatalf("two keyed Defines and their repeats made %d model calls, %d definitions and %d uses, want 2 of each",
-					calls, definitions, uses)
-			}
-		})
+				repeat := send("define-lost")
+				if repeat.Code != http.StatusCreated || !replayed(repeat) {
+					t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
+						repeat.Code, repeat.Body.String(), replayed(repeat))
+				}
+				if got := decodeBody[definitionRead](t, repeat); !reflect.DeepEqual(got, lost) {
+					t.Fatalf("the repeat answered %+v, want alice's definition %+v", got, lost)
+				}
+				counted("the repeat of the Define whose answer was lost", 2)
+			})
+		}
 	}
 }
 

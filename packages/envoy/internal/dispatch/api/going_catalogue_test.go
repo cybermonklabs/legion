@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -33,12 +34,16 @@ import (
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
-	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
+	// Settings' Disconnect GitHub, which ends the signed-in person's own GitHub account link and
+	// revokes the access token it holds. goingToolRoutes gives it no row on purpose: only that
+	// person ends their own link, and the loop that proposes operations on Dispatch's graph must
+	// never propose that. Keep it here; never give it a row.
+	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
@@ -202,8 +207,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 		t.Fatalf("the catalogue holds %d actions, want the %d tool specs that write", len(actions), len(goingToolRoutes))
 	}
 
-	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
-	for _, spec := range contracts.DispatchTools {
+	specs := make(map[string]toolspec.DispatchTool, len(toolspec.DispatchTools))
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = spec
 	}
 	mutating := mutatingRoutes(routes, apiV1)
@@ -286,7 +291,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
 	t.Parallel()
 	specs := map[string]bool{}
-	for _, spec := range contracts.DispatchTools {
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = true
 	}
 	description := goingCatalogueDescription()
@@ -670,7 +675,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 				continue
 			}
 			want := ""
-			for _, tool := range contracts.DispatchTools {
+			for _, tool := range toolspec.DispatchTools {
 				if tool.Name == action.Action {
 					want = tool.Description
 				}
@@ -729,6 +734,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
 // row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
@@ -743,6 +750,13 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		declared[name] = true
 		if row.Successor.Method != "" {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		}
+	}
+	for _, row := range served.routeRows() {
+		if row.Versions == bothVersions {
+			name := row.Method + " /api/v1" + row.Pattern
+			declared[name] = true
+			successors[name] = row.Method + " /api/v2" + row.Pattern
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)
