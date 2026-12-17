@@ -244,6 +244,7 @@ var RowSecurityTableDrops = map[string]string{
 	"merge_bot_staging_prefixes":    "rm3",
 	"merge_window_queues":           "rm3",
 	"pull_request_deploys":          "rm3",
+	"pull_request_texts":            "rm1",
 	"route_roster_session_projects": "rm2",
 	"session_projects":              "rm2",
 	"session_reached_projects":      "rm2",

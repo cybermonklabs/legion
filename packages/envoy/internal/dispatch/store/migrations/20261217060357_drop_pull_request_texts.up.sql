@@ -52,8 +52,7 @@ drop function public.pull_request_texts_keys();
 -- squawk-ignore ban-drop-function
 drop function public.attribution_reading();
 
--- squawk-ignore ban-drop-function
-drop function public.attribution_keys(text, text, text, text, text[]);
+lock table public.delivery_pull_requests in share row exclusive mode;
 
 -- squawk-ignore ban-drop-function
 drop function public.dispatch_rule_pull_request_texts(text, integer);
