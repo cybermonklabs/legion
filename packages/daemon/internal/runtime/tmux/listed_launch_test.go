@@ -16,7 +16,8 @@ import (
 // Code runs, gives the bridge an environment and a command line in which the bridge's own check
 // (claudebridge.Config.UncoveredSetting) finds none: the pane environment beneath the pane's -e
 // pairs, those pairs, the PATH the pane's command exports, and Claude Code's command line after
-// claude-bridge's "--", word for word as the pane's shell reads it.
+// claude-bridge's "--", word for word as the pane's shell reads it. That command line passes no
+// --managed-settings either, read here apart from the bridge's check.
 func TestNoClaudeCodePaneSetsASettingTheBridgesCoverageCheckLists(t *testing.T) {
 	t.Parallel()
 	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
@@ -33,7 +34,11 @@ func TestNoClaudeCodePaneSetsASettingTheBridgesCoverageCheckLists(t *testing.T) 
 				env = append(env, name+"="+f.paneEnv[name])
 			}
 			env = append(append(env, pairs...), "PATH="+f.paneLaunchPath())
-			cfg, err := claudebridge.Configure(claudeCommandOf(t, f.paneCommand(t)), env)
+			claude := claudeCommandOf(t, f.paneCommand(t))
+			if managed := slices.IndexFunc(claude, func(arg string) bool { return strings.HasPrefix(arg, "--managed-settings") }); managed >= 0 {
+				t.Errorf("the %s's Claude Code pane passes %s, which loads managed settings the bridge does not read", role, claude[managed])
+			}
+			cfg, err := claudebridge.Configure(claude, env)
 			if err != nil {
 				t.Fatal(err)
 			}

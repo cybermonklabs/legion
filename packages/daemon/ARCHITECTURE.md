@@ -188,6 +188,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Claude Code keeps that file's content as it read it at its start, so a tool that rewrites the file while Claude Code runs changes nothing.
   Flag settings win over the global config and user, project and local settings, also when a settings file changes while Claude Code runs, so none of them can send a model call past the capture; managed settings win over flag settings, and stay a way past it.
   The journal opens and the capture starts before Claude Code starts; where either fails, or where a provider switch, `ANTHROPIC_UNIX_SOCKET`, a gateway login, a `--setting-sources` argument, or an `ANTHROPIC_BASE_URL` in managed settings could send a model call past the capture, no hand-over names a capture and no restart replays, since the capture cannot witness a call it does not see.
+  Claude Code's own `--managed-settings` argument loads managed settings the bridge does not read, so a launch that passes it, whatever it holds, starts the capture with recovery closed, as a listed setting does, and logs it; no Legion launch passes it.
 
 - A frame that Claude Code took and a Stop targeted, whose rows a crash lost before any model answer, output or failed write of its turn was recorded, is repaired at the next start, before Claude Code starts.
   The bridge writes the frame's row and the interrupt row a Stop leaves into the restored transcript, each labelled as Legion's, so the resumed session holds the turn as stopped.

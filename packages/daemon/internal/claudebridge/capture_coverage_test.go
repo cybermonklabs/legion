@@ -100,8 +100,8 @@ func callSitesBar(version string, calls int) string {
 // Claude Code's other traffic goes to; the Bash tool starts only once the response that carried
 // its tool_use is in the journal; and neither the journal, the store behind it nor the bridge's log
 // holds the launch's credential or the system prompt every request body carries. A listed setting
-// records itself in the capture's start, and a provider switch starts no capture, so recovery stays
-// closed for each.
+// records itself in the capture's start, --managed-settings on the command line whatever it holds,
+// and a provider switch starts no capture, so recovery stays closed for each.
 //
 // A tool's own model call goes through the capture by the ANTHROPIC_BASE_URL it inherits, its
 // answer recorded after the Send's hand-over as a model answer, which keeps that hand-over from a
@@ -821,6 +821,23 @@ func coverageCases() []coverageCase {
 				})
 			},
 			closed: "CLAUDE_CODE_ENTRYPOINT=remote",
+		},
+		{
+			// What the flag holds is a managed setting that touches no model call: the flag alone keeps
+			// recovery closed, since the bridge reads no setting it loads.
+			name: "a launch that passes --managed-settings",
+			prepare: func(*coverageRun) (args, env []string) {
+				return []string{"--managed-settings", `{"disableAllHooks":true}`}, nil
+			},
+			drive:   func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{"main turn": active},
+			closed:  "Claude Code's command line passes --managed-settings",
+			verify: func(run *coverageRun, version string, records []JournalRecord, start *JournalRecord) {
+				checkProbe(run, version, start.CaptureID, records)
+				if logged := run.log.String(); !strings.Contains(logged, "no restart replays a hand-over to this Claude Code: Claude Code's command line passes --managed-settings") {
+					run.t.Errorf("the bridge's log does not say that no restart replays into a launch that passes --managed-settings:\n%s", logged)
+				}
+			},
 		},
 		{
 			name: "a provider switch",

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,7 +16,8 @@ import (
 // which the bridge's own check (claudebridge.Config.UncoveredSetting) finds none: the role
 // container's environment with the start command's after it, as the launcher passes both on
 // (workerOf), and Claude Code's command line after claude-bridge's "--", as the plugin selector
-// execs it.
+// execs it. That command line passes no --managed-settings either, read here apart from the
+// bridge's check.
 func TestNoClaudeCodePodLaunchSetsASettingTheBridgesCoverageCheckLists(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -43,7 +45,11 @@ func TestNoClaudeCodePodLaunchSetsASettingTheBridgesCoverageCheckLists(t *testin
 			for _, v := range workerOf(t, r, spec).Env {
 				env = append(env, v.Name+"="+v.Value)
 			}
-			cfg, err := claudebridge.Configure(argv[at+1:], env)
+			claude := argv[at+1:]
+			if managed := slices.IndexFunc(claude, func(arg string) bool { return strings.HasPrefix(arg, "--managed-settings") }); managed >= 0 {
+				t.Errorf("the %s's Claude Code launch passes %s, which loads managed settings the bridge does not read", name, claude[managed])
+			}
+			cfg, err := claudebridge.Configure(claude, env)
 			if err != nil {
 				t.Fatal(err)
 			}

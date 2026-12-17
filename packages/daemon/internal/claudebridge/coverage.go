@@ -182,7 +182,9 @@ func uncoveredVersion(version string) string {
 // coverage runs did not drive, or "": a listed CLAUDE_CODE_ENTRYPOINT (attendedEntrypoints), which
 // arms idle compaction, or CLAUDE_CODE_ENABLE_CFC or --chrome, which can wire the Claude in Chrome
 // server, whether in the environment, on the command line or in the env of a settings source Claude
-// Code applies (settingsSources). The capture still starts and sees whatever comes through it.
+// Code applies (settingsSources); or --managed-settings on the command line, whatever it holds:
+// Claude Code 2.1.310 and 2.1.311 load managed settings from it, and the bridge reads none of them.
+// The capture still starts and sees whatever comes through it.
 // It is exported because recovery opens only on the condition that no Legion launch sets a listed
 // setting, which each runtime's tests hold the launches it builds to.
 func (cfg Config) UncoveredSetting() string {
@@ -191,6 +193,11 @@ func (cfg Config) UncoveredSetting() string {
 	}
 	if slices.Contains(cfg.Argv[1:], "--chrome") {
 		return "Claude Code's command line passes --chrome, with which it can wire the Claude in Chrome server"
+	}
+	if slices.ContainsFunc(cfg.Argv[1:], func(arg string) bool {
+		return arg == "--managed-settings" || strings.HasPrefix(arg, "--managed-settings=")
+	}) {
+		return "Claude Code's command line passes --managed-settings, which loads managed settings the bridge does not read"
 	}
 	return cfg.eachSettingsSource(settingsListed)
 }

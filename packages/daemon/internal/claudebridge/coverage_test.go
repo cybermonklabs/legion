@@ -117,8 +117,9 @@ func TestClaudeCodesVersionIsTheFirstWordItPrintsForVersion(t *testing.T) {
 
 // A listed setting is one that can make Claude Code send a model call the coverage runs did not
 // drive: an attended CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_ENABLE_CFC set to anything but off, or
-// --chrome, in the environment, on the command line or in a settings source's env. sdk-cli, a
-// Legion launch's own entrypoint, and an explicit off are not.
+// --chrome, in the environment, on the command line or in a settings source's env, or
+// --managed-settings on the command line in either form, whatever it holds. sdk-cli, a Legion
+// launch's own entrypoint, and an explicit off are not, nor is an argument that only begins so.
 func TestAListedSettingIsNamedWhereverItIsSet(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -138,6 +139,9 @@ func TestAListedSettingIsNamedWhereverItIsSet(t *testing.T) {
 		{name: "CLAUDE_CODE_ENABLE_CFC=false", env: []string{"CLAUDE_CODE_ENABLE_CFC=false"}},
 		{name: "CLAUDE_CODE_ENABLE_CFC= Off ", env: []string{"CLAUDE_CODE_ENABLE_CFC= Off "}},
 		{name: "--chrome", argv: []string{"--chrome"}, names: "--chrome"},
+		{name: "--managed-settings", argv: []string{"--managed-settings", `{"disableAllHooks":true}`}, names: "passes --managed-settings"},
+		{name: "--managed-settings=", argv: []string{"--managed-settings=/etc/elsewhere.json"}, names: "passes --managed-settings"},
+		{name: "--managed-settings-like", argv: []string{"--managed-settingsx"}},
 		{name: "an entrypoint in settings", settings: `{"env":{"CLAUDE_CODE_ENTRYPOINT":"remote_desktop"}}`, names: "settings.json sets CLAUDE_CODE_ENTRYPOINT=remote_desktop"},
 		{name: "CLAUDE_CODE_ENABLE_CFC in settings, any case", settings: `{"env":{"claude_code_enable_cfc":true}}`, names: "settings.json sets CLAUDE_CODE_ENABLE_CFC"},
 		{name: "CLAUDE_CODE_ENABLE_CFC off in settings", settings: `{"env":{"CLAUDE_CODE_ENABLE_CFC":false}}`},

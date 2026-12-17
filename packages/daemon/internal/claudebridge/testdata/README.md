@@ -36,7 +36,8 @@ The cases:
 - automatic compaction at `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`;
 - reactive compaction after a "prompt is too long" refusal;
 - the non-streaming fallback, after a stream that goes silent after `message_start`, which Claude Code waits 300 seconds for;
-- a listed setting (`CLAUDE_CODE_ENTRYPOINT=remote`), which the capture's start must name, so recovery stays closed;
+- a listed setting (`CLAUDE_CODE_ENTRYPOINT=remote`), which the capture's start must name, so recovery stays closed; the listed settings are a listed `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_ENABLE_CFC`, `--chrome`, and `--managed-settings` in either form, whatever it holds, since the bridge reads no managed setting it loads;
+- a launch that passes `--managed-settings` with a setting that touches no model call, which the capture's start must name, so recovery stays closed, the bridge logging it, while every call still goes through the capture;
 - a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts;
 - the global config (`.claude.json`), user settings, project settings, local settings, and the launch's own `--settings` file, each naming the provider's URL as `ANTHROPIC_BASE_URL` while the bridge's environment and each source before it in Claude Code's order name the decoy, so the capture must chain in front of the provider and the `--settings` the bridge passes must win over each of them;
 - user settings naming the provider over a global config that names the decoy;
