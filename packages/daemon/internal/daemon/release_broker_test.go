@@ -64,13 +64,13 @@ const (
 )
 
 // newBrokerRig is ciphertest.NewRig with options, failing rather than skipping on GitHub Actions
-// when BROKER_TEST_DATABASE_URL is unset: the test jobs of .github/workflows/ci.yaml, whose legs
-// run internal/daemon's targets, set it to their Postgres service, and a silent skip would let
-// these tests stop running unnoticed.
+// when BROKER_TEST_DATABASE_URL is unset: this package's Bazel targets start their own Postgres
+// service (services = ["postgres"]), which sets it, and a silent skip would let these tests stop
+// running unnoticed.
 func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the test jobs of .github/workflows/ci.yaml set it to their Postgres service")
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel targets start their own Postgres service, which sets it")
 	}
 	return ciphertest.NewRig(t, options...)
 }
