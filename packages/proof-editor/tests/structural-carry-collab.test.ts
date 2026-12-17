@@ -2296,8 +2296,9 @@ interface BobsDelete {
  * inline node, was written by y-prosemirror's text diff away from the caret: the diff takes the
  * common prefix and suffix of the text before and after, so among equal letters it can insert or
  * delete other items than those at the caret, then sets marks by place. Then a kept place holds
- * another item after the edit than before it. An edit of an inline node splits or merges texts,
- * which writes their tails again, and is no such edit.
+ * another item after the edit than before it, or a place of the inserted letters holds an item
+ * that was there before. An edit of an inline node splits or merges texts, which writes their
+ * tails again, and is no such edit.
  */
 function diffMoved(
   before: readonly Token[],
@@ -2309,7 +2310,12 @@ function diffMoved(
   if (before.slice(at, at + span).some(({ letter }) => letter === undefined)) return false;
   const kept = (from: number, to: number, shift: number) =>
     before.slice(from, to).some(({ id }, k) => after[from + k + shift]?.id !== id);
-  return kept(0, at, 0) || kept(at + span, before.length, inserted - span);
+  const was = new Set(before.map(({ id }) => id));
+  return (
+    kept(0, at, 0) ||
+    kept(at + span, before.length, inserted - span) ||
+    after.slice(at, at + inserted).some(({ id }) => was.has(id))
+  );
 }
 
 /** What Bob's edits wrote, by source, read from his document. */
@@ -2318,6 +2324,8 @@ interface BobsEdits {
   readonly deleted: ReadonlyMap<string, BobsDelete>;
   /** The characters that a hard break he inserted wrote again. */
   readonly rewritten: ReadonlySet<string>;
+  /** The characters that an edit inserting or deleting a hard break wrote again. */
+  readonly breakWritten: ReadonlySet<string>;
   /** Deleted characters whose visible neighbour before he then deleted, and undid that delete. */
   readonly restoredBefore: ReadonlySet<string>;
   /**
@@ -2343,6 +2351,7 @@ function writeBobsEdits(
 ): BobsEdits {
   const deleted = new Map<string, BobsDelete>();
   const rewritten = new Set<string>();
+  const breakWritten = new Set<string>();
   const restoredBefore = new Set<string>();
   const breaks: { readonly id: string; readonly lo: number; readonly hi: number }[] = [];
   const original = [...sources].find(([, source]) => source === "break")?.[0];
@@ -2412,10 +2421,14 @@ function writeBobsEdits(
       rewrites.set(gone[paired], token);
       paired--;
     }
+    const touchesBreak =
+      edit.kind === "break" ||
+      before.slice(edit.at, edit.at + edit.length).some(({ letter }) => letter === undefined);
     for (const [old, token] of rewrites) {
       const source = sources.get(old.id) ?? old.id;
       sources.set(token.id, source);
       if (edit.kind === "break") rewritten.add(source);
+      if (touchesBreak) breakWritten.add(source);
     }
     const lost = new Set(gone.filter((token) => !rewrites.has(token)));
     if (edit.kind === "break" && lost.size > 0) throw new Error("Bob's break deleted a letter");
@@ -2474,7 +2487,7 @@ function writeBobsEdits(
       if (between) betweenBreaks.add(source);
     }
   }
-  return { betweenBreaks, deleted, restoredBefore, rewritten };
+  return { betweenBreaks, breakWritten, deleted, restoredBefore, rewritten };
 }
 
 describe("generated: Bob deletes letters and inserts or deletes hard breaks beside a stale Tab", () => {
@@ -2652,6 +2665,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "b"
     | "c"
     | "equal neighbour"
+    | "written again"
     | "repeated letters"
     | "fourth"
     | "fifth"
@@ -2674,6 +2688,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly worse: readonly string[];
     /** The runs of equal letters whose looks the diff family put in another order. */
     readonly familyRuns: number;
+    /** The letters whose borrowed look the family excused. */
+    readonly familyLetters: number;
     readonly atMain: readonly string[];
   }[] = [];
   afterAll(() => {
@@ -2706,8 +2722,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const failures = grouped(({ failures: each }) => each.map(kindOf));
     const comebacks = grouped(({ comebacks: each }) => each);
     const verdicts = grouped(({ verdict }) => (verdict === "pass" ? [] : [verdict]));
-    const family = results.flatMap(({ familyRuns, seed }) =>
-      familyRuns > 0 ? [`${seed}:${familyRuns}`] : []
+    const family = results.flatMap(({ familyLetters, familyRuns, seed, verdict }) =>
+      verdict.startsWith("(f)") ? [`${seed}:${familyRuns} runs/${familyLetters} letters`] : []
     );
     const shapes = grouped(({ failures: each, verdict }) =>
       verdict === "pass" ? [] : each.map((failure) => `${verdict}: ${kindOf(failure)}`)
@@ -2779,6 +2795,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly twoWriters: boolean;
     /** The looks of the letters typed by an edit y-prosemirror's diff wrote away from its caret. */
     readonly movedLooks: ReadonlySet<string>;
+    /** How many letters of each character an edit the diff wrote away from its caret typed. */
+    readonly movedByLetter: ReadonlyMap<string, number>;
     /** Whether `read` is the document the trace gives, as `failures` judges each surface. */
     readonly fitsRead: (read: readonly Token[]) => boolean;
     readonly cases: Cases;
@@ -3095,6 +3113,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         b: 0,
         c: 0,
         "equal neighbour": 0,
+        "written again": 0,
         "repeated letters": 0,
         fourth: 0,
         fifth: 0,
@@ -3147,6 +3166,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }
         return false;
       };
+      // v34's family of a letter written again, for Bob and Alice alone: a letter Bob deleted
+      // after an edit of his that inserted or deleted a hard break wrote it again may come back
+      // where, in Alice's view, she typed a letter beside it, or right after the run of letters
+      // that edits of a break wrote again around it.
+      const writtenAgain = (source: string): boolean => {
+        if (carolSees !== undefined || edits.some(({ kind }) => kind === "undo")) return false;
+        if (!bobs.breakWritten.has(source)) return false;
+        const at = aliceModel.indexOf(source);
+        const alices = (k: number) => aliceModel[k]?.startsWith("a") === true;
+        if (at < 0) return false;
+        if (alices(at - 1) || alices(at + 1)) return true;
+        let end = at;
+        while (bobs.breakWritten.has(aliceModel[end + 1] ?? "")) end++;
+        return alices(end + 1);
+      };
       // The stated case that lets Alice's copy of a letter Bob or Carol deleted stay.
       const caseOf = (source: string, index: number): keyof Cases | undefined => {
         const item = bobItems.get(source);
@@ -3163,7 +3197,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
                 ? "seventh"
                 : equalNeighbour(source)
                   ? "equal neighbour"
-                  : undefined;
+                  : writtenAgain(source)
+                    ? "written again"
+                    : undefined;
         // v33's sixth case: Carol typed the letter again where she deleted it, unseen by Alice,
         // so the copy stands for the letter she typed.
         const carolsCase = !carolGone.has(source)
@@ -3512,6 +3548,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         size: length + steps.length,
         twoWriters: carolSees === undefined && !edits.some(({ kind }) => kind === "undo"),
         movedLooks: new Set([...movedLetters].map((source) => looks.get(source) ?? "")),
+        movedByLetter: tally([...movedLetters].map(letterOf)),
         fitsRead: (read) => fits(read) !== undefined,
       };
       expectConverged(room);
@@ -3717,6 +3754,130 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return changed;
   }
 
+  /** The letter of a look, or an inline node's look as it is: a look with its marks stripped. */
+  const bareLook = (look: string) => (look.startsWith("<") ? look : look[0]);
+
+  /** Each item's count among `items`. */
+  const countsOf = (items: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
+    return counts;
+  };
+
+  /** The pairs of indexes of a longest common subsequence of `left` and `right`. */
+  const commonPairs = (left: readonly string[], right: readonly string[]): [number, number][] => {
+    const table = Array.from({ length: left.length + 1 }, () =>
+      new Array<number>(right.length + 1).fill(0)
+    );
+    for (let i = left.length - 1; i >= 0; i--) {
+      for (let j = right.length - 1; j >= 0; j--) {
+        table[i][j] =
+          left[i] === right[j]
+            ? table[i + 1][j + 1] + 1
+            : Math.max(table[i + 1][j], table[i][j + 1]);
+      }
+    }
+    const pairs: [number, number][] = [];
+    for (let i = 0, j = 0; i < left.length && j < right.length; ) {
+      if (left[i] === right[j]) pairs.push([i++, j++]);
+      else if (table[i + 1][j] >= table[i][j + 1]) i++;
+      else j++;
+    }
+    return pairs;
+  };
+
+  /**
+   * Whether the head's text, its marks and authorship stripped, is no worse than main's on
+   * `surface`: no letter short of both the trace and main, none over both, and the letters both
+   * keep in main's order.
+   */
+  function textNoWorse(head: Played, main: Played, surface: string): boolean {
+    const read = (head.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
+    const base = (main.reads.get(surface) ?? []).map(({ look }) => bareLook(look));
+    const sum = (bounds: ReadonlyMap<string, number>) => {
+      const sums = new Map<string, number>();
+      for (const [look, count] of bounds)
+        sums.set(bareLook(look), (sums.get(bareLook(look)) ?? 0) + count);
+      return sums;
+    };
+    const [least, most] = [sum(head.least), sum(head.most)];
+    const ours = countsOf(read);
+    const theirs = countsOf(base);
+    let shared = 0;
+    for (const letter of new Set([...ours.keys(), ...theirs.keys()])) {
+      const reads = ours.get(letter) ?? 0;
+      const atMain = theirs.get(letter) ?? 0;
+      shared += Math.min(reads, atMain);
+      if (reads < (least.get(letter) ?? 0) && reads < atMain) return false;
+      if (reads > (most.get(letter) ?? 0) && reads > atMain) return false;
+    }
+    return commonPairs(read, base).length >= shared;
+  }
+
+  /**
+   * How many letters of a look read too often on `surface` a third writer's or Bob's Undo's seed
+   * may hold, as v34's family of a borrowed look states: in a run of equal adjacent letters, a
+   * letter main loses by text, typed by an edit y-prosemirror's diff wrote away from its caret,
+   * reading the look of an equal letter beside it in the run. In each run, the look's excess over
+   * main's between the same neighbours is held to the letters of the run that main is missing by
+   * text, and to the letters such edits typed, each counted once. Undefined where `excess`, each
+   * look's count over both the trace and main, is more than that.
+   */
+  function borrowedLooks(
+    head: Played,
+    main: Played,
+    surface: string,
+    excess: ReadonlyMap<string, number>
+  ): number | undefined {
+    const read = head.reads.get(surface) ?? [];
+    const base = main.reads.get(surface) ?? [];
+    const toMain = new Map(
+      commonPairs(
+        read.map(({ look }) => bareLook(look)),
+        base.map(({ look }) => bareLook(look))
+      )
+    );
+    const mapped = (from: number, step: number, edge: number) => {
+      for (let k = from; k >= 0 && k < read.length; k += step) {
+        const at = toMain.get(k);
+        if (at !== undefined) return at;
+      }
+      return edge;
+    };
+    const pool = new Map(head.movedByLetter);
+    let excused = 0;
+    for (const [look, over] of excess) {
+      const letter = bareLook(look);
+      let left = over;
+      for (let at = 0; at < read.length && left > 0; ) {
+        let end = at + 1;
+        while (read[at].letter !== undefined && read[end]?.letter === read[at].letter) end++;
+        const run = read.slice(at, end);
+        const beside = run.some(({ look: each }, k) => each === look && run[k + 1]?.look === look);
+        if (read[at].letter === letter && beside) {
+          const lo = mapped(at - 1, -1, -1);
+          const hi = mapped(end, 1, base.length);
+          const between = base.slice(lo + 1, hi);
+          const mainLetters = between.filter(({ letter: each }) => each === letter).length;
+          const mainLook = between.filter(({ look: each }) => each === look).length;
+          const runLook = run.filter(({ look: each }) => each === look).length;
+          const usable = Math.min(
+            Math.max(0, runLook - mainLook),
+            Math.max(0, run.length - mainLetters),
+            pool.get(letter) ?? 0,
+            left
+          );
+          pool.set(letter, (pool.get(letter) ?? 0) - usable);
+          left -= usable;
+          excused += usable;
+        }
+        at = end;
+      }
+      if (left > 0) return undefined;
+    }
+    return excused;
+  }
+
   for (let run = 1; run <= SEEDS; run++) {
     test(`seed ${run}`, async () => {
       const head = await play(run, "the carry");
@@ -3724,6 +3885,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       let worse: string[] = [];
       let atMain: string[] = [];
       let familyRuns = 0;
+      let familyLetters = 0;
       if (head.failures.length > 0) {
         const bare = await play(run, "no structural edit");
         const main = await play(run, "main");
@@ -3750,27 +3912,60 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         // order within runs, so only an order can be excused, where some order of the looks
         // within each such run of the head reads as the seed's bar does: the trace, or main's
         // order for a third writer or Bob's Undo.
-        const excused =
-          head.movedLooks.size > 0 &&
-          blocking.length > 0 &&
-          blocking.every((miss) => miss.split(" ")[1] === "order")
-            ? excusedRuns(head, main, new Set(blocking.map((miss) => miss.split(" ")[0])))
-            : undefined;
-        if (excused !== undefined) {
-          worse = [];
-          familyRuns = excused;
+        const kinds = (kind: string) => blocking.filter((miss) => miss.split(" ")[1] === kind);
+        const [orders, overs] = [kinds("order"), kinds("more")];
+        const runs =
+          orders.length === 0
+            ? 0
+            : excusedRuns(head, main, new Set(orders.map((miss) => miss.split(" ")[0])));
+        // A third writer's or Bob's Undo's seed: each surface's excess of a look, where its text
+        // is no worse than main's.
+        let letters: number | undefined = overs.length === 0 ? 0 : undefined;
+        if (overs.length > 0 && !head.twoWriters) {
+          letters = 0;
+          for (const surface of new Set(overs.map((miss) => miss.split(" ")[0]))) {
+            const counts = lookCounts(head.reads.get(surface) ?? []);
+            const atMain = lookCounts(main.reads.get(surface) ?? []);
+            const excess = new Map(
+              overs
+                .filter((miss) => miss.split(" ")[0] === surface)
+                .map((miss) => {
+                  const look = miss.split(" ").slice(2).join(" ");
+                  const bound = Math.max(head.most.get(look) ?? 0, atMain.get(look) ?? 0);
+                  return [look, (counts.get(look) ?? 0) - bound] as const;
+                })
+            );
+            const borrowed = textNoWorse(head, main, surface)
+              ? borrowedLooks(head, main, surface, excess)
+              : undefined;
+            if (borrowed === undefined) {
+              letters = undefined;
+              break;
+            }
+            letters += borrowed;
+          }
         }
-        verdict =
-          excused !== undefined
-            ? `(f) looks moved among equal letters, ${writers}`
-            : worse.some((each) => each.startsWith("(1)"))
-              ? `(b) worse than main, ${writers}`
-              : beyond.length === 0
-                ? `(a) as with no structural edit, ${writers}`
-                : `(c) as at main, ${writers}`;
+        const excused =
+          blocking.length > 0 &&
+          orders.length + overs.length === blocking.length &&
+          runs !== undefined &&
+          letters !== undefined;
+        if (excused) {
+          worse = [];
+          familyRuns = runs;
+          familyLetters = letters ?? 0;
+        }
+        verdict = excused
+          ? `(f) looks moved among equal letters, ${writers}`
+          : worse.some((each) => each.startsWith("(1)"))
+            ? `(b) worse than main, ${writers}`
+            : beyond.length === 0
+              ? `(a) as with no structural edit, ${writers}`
+              : `(c) as at main, ${writers}`;
       }
       results.push({
         atMain,
+        familyLetters,
         familyRuns,
         cases: head.cases,
         comebacks: head.comebacks,
@@ -3790,6 +3985,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ...worse.map((each) => `blocks: ${each}`),
         ...atMain.map((each) => `as at main: ${each}`),
         ...(familyRuns > 0 ? [`the diff family excused ${familyRuns} runs`] : []),
+        ...(familyLetters > 0 ? [`the borrowed looks excused ${familyLetters} letters`] : []),
       ];
       expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
     });
