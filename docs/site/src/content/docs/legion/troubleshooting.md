@@ -1448,7 +1448,6 @@ token `legion-<project>-<issue, lowercased>-<role>`.
   phase start for a child's own. Each relaunches the session it kept, or a new one once
   supervise's `forgetSession` has dropped that.
 
-claim of a lingering tree or of an issue parked out of the workflow; re-admission or the issue's
 Something else still starts every other claim: a worker whose phase is not its own is started
 again when its phase comes, a parked tree's claims wait for its re-admission, and an issue whose
 start waits for a free slot has that start queued already. A root in `awaiting_person` is

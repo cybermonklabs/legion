@@ -243,11 +243,6 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 
 // letOutHeldLaunch takes the launch the pause's gate holds into the wake pacing once the pause it
 // was held for has ended (decision 7): it joins the queue its claim's class names (WakeQueue), or
-//
-// A launch of the stale-plugin lane goes out with the refresh credit it kept through the hold, so
-// the wake this puts in the pacing is one the refresh gate admitted, and a launch this runs now
-// gives the credit back as its decision ends unless it leaves itself still owed (laneLaunchOwed,
-// endRefreshLane).
 // takes back the position a stop kept for the claim's launch (placeFor), and its TimerWake is
 // bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
 // waitOnMachine). A launch the pacer lets out at once runs now; one that waits runs at its turn

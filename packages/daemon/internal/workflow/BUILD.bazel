@@ -472,7 +472,6 @@ go_test(
         "steps_walk_test.go",
         "stop_before_first_step_test.go",
         "stop_for_wait_test.go",
-        "stop_task_test.go",
         "stopped_task_backlog_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",

@@ -728,8 +728,6 @@ func heldParentReaders() []heldParentReader {
 				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(s), stopRefusal(s)), err
 			})
 		}},
-			})
-		}},
 		{"record/store.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {

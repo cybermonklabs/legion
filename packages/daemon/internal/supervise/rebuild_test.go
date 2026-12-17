@@ -336,7 +336,6 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 const built = "built"
 
 var rebuildFields = map[string]string{
-	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"mu":                    "kept: the lock the decision holds",
 	"idle":                  "kept: the waiters of that lock",
 	"decidingMu":            "kept: the lock of the decision's event",
@@ -841,19 +840,38 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 // a start parked at the issue pod's gate leaves the gate, and a refresh credit, the wake wait the
 // daemon was told of and the paced wake's place in the pacing all go back, so the refusal leaks
 // none of them.
-// a start parked at the issue pod's gate leaves the gate, and the paced wake's place in the pacing
-// goes back, so the refusal leaks none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Run("a refresh credit, a told wake wait and a paced wake", func(t *testing.T) {
 		h, gate := gatedHarness(t, wakeRate)
-	t.Run("a paced wake", func(t *testing.T) {
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
+		var mu sync.Mutex
+		queued, letOut := 0, 0
 		h.deps.Store = s
+		h.deps.WakeQueued = func(token claim.Token, _ string, _ claim.Role) {
+			mu.Lock()
+			defer mu.Unlock()
+			if token == h.token {
+				queued++
+			}
+		}
+		h.deps.WakeLetOut = func(token claim.Token, _ string, _ claim.Role, _ time.Time) {
+			mu.Lock()
+			defer mu.Unlock()
+			if token == h.token {
+				letOut++
+			}
+		}
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
 		h.mustRefreshPass(gate, "sweep")
 		waiting := h.wantWaitingWake(WakePluginRefresh)
+		mu.Lock()
+		told, endedBefore := queued, letOut
+		mu.Unlock()
+		if told != 1 {
+			t.Fatalf("the daemon was told the wake waits %d times, want once", told)
+		}
 
 		s.refuseCalls("PutClaim")
 		err := h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true, HTTPStatus: 429})
@@ -862,6 +880,12 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		}
 
 		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
+		mu.Lock()
+		ended := letOut - endedBefore
+		mu.Unlock()
+		if ended != 1 {
+			t.Fatalf("the daemon was told the wake's wait ended %d times, want once", ended)
+		}
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
@@ -878,11 +902,11 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.deps.Store = s
 		first := h.podRole(claim.RoleImplementer, StateSuspended)
 		second := h.podRole(claim.RoleTester, StateSuspended)
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: AskedByOperator})
-		h.parks(second, RequestResume{Claim: second.token, By: AskedByOperator}, 0)
+		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
+		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
 
 		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.Token == second.token })
-		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByDaemon}); !errors.Is(err, s.err) {
+		if err := h.postTo(second.m, RequestSuspend{Claim: second.token, By: SuspendedByOperator}); !errors.Is(err, s.err) {
 			t.Fatalf("the suspension of the parked start returned %v, want the store's refusal", err)
 		}
 

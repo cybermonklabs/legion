@@ -291,9 +291,6 @@ func (m *Machine) rereadWait() error {
 // rebuild (Machine.restoredDoubt): an acknowledgement adds a prompt whose result is awaited, and a
 // refusal takes the confirmation back.
 //
-// The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
-// of and the record of a logged join stay in their fields: unlock gives them back against the claim
-// the decision leaves, as it does at the end of every decision (endPodPark, endRefreshLane,
 // The start parked at the issue pod's gate and the record of a logged join stay in their fields:
 // unlock gives them back against the claim the decision leaves, as it does at the end of every
 // decision (endPodPark, endLoggedWake).

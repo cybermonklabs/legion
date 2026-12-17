@@ -101,8 +101,6 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// A configuration that can hold a pause: runtime: kubernetes with the idle release on and a
-	// wake pacing of 8 a minute (pause.Unavailable).
 	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quiet, Now: clock.now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
@@ -261,7 +259,6 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	// nothing of the pause for a file that can hold one; the exit stays 0 either way.
 	// `legion config check` names no pause gap for any file, tmux's among them: a pause holds on
 	// every runtime. The exit stays 0.
 	t.Run("config check names no pause gap", func(t *testing.T) {
@@ -270,7 +267,6 @@ func TestPauseCommands(t *testing.T) {
 		for _, tc := range []struct {
 			name, config string
 		}{
-			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
 			{"runtime: tmux", tmux},
 			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n")},
 			{"a kubernetes file", kubernetesCheckConfig(t, "")},

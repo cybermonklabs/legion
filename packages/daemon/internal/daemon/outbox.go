@@ -4775,7 +4775,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (workflow.QueueCatchUp). Its catch-up names what nobody claims, which this row's task
 		// may name too, so the decisions the task carries are settled first (settleKept) and the
 		// catch-up is composed without them; the settle after the row then finds nothing left to
-		// turn in the daemon's pacing like the launch it replaces: the fact says so (Paced), the
 		// (record.SuperviseRequest.News) is no re-admission of either, and tells the architect its
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
@@ -5421,12 +5420,6 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		r.endPods(ctx, row.Issue)
 	}
 	return nil
-}
-
-		return err
-	}
-		return reader.PodWorkspaceWork(ctx, issue.Key, append(heads, issue.Backlog.SavedHeads...))
-	}
 }
 
 // releaseIssue tears down the pod no claim owns. Where the release deletes its disk, its preceding

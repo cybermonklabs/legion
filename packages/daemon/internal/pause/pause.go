@@ -50,19 +50,6 @@ var ErrReasonRequired = errors.New("a pause needs a reason")
 // as well.
 const HeldRowReleasedMessage = "pause: a held row released"
 
-// The three settings under which a daemon cannot hold a pause (decision 20).
-	// SettingWakePacingOff is the wake pacing turned off (config.Config.WorkerWakesPerMinute).
-	SettingWakePacingOff Setting = "worker_wakes_per_minute: 0"
-// idle_minutes above 0, and the resume lets the held work out through the wake pacing, which
-// worker_wakes_per_minute: 0 turns off (dispatch://INFRA-3759/artifact/decisions-md). `legion
-// config check` names the same setting (decision 21).
-	case cfg.WorkerWakesPerMinute == 0:
-		return SettingWakePacingOff, true
-	why := "the resume lets the held work out through the wake pacing, which this setting turns off"
-	switch e.Setting {
-	case SettingTmux:
-		why = "a pause stops and wakes roles through the idle release, which runs only under runtime: kubernetes"
-	case SettingIdleReleaseOff:
 // Effects is what the daemon does once a pause or a resume has committed: the machines, outbox
 // lanes and admission pass are the daemon's, so it supplies these steps. Each runs after the flag is
 // set or cleared, under

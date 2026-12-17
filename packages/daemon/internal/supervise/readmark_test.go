@@ -471,8 +471,6 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	}
 }
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
-	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 // A re-send can start and never be acknowledged: its read of the issue's mark fails, the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
@@ -522,10 +520,11 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 			gated.release <- struct{}{}
 			h.m.Wait()
 		}},
-		{name: "a relaunch after a death, then the new process's send is lost", resend: func(h *harness) {
+		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
-			h.observe(runtime.Gone)
-			h.relaunched()
+			h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			h.must(RequestResume{Claim: testToken, By: AskedByOperator})
+			h.reach(StateReady)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

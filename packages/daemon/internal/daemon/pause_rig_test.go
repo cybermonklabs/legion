@@ -20,6 +20,7 @@ package daemon
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -188,11 +191,6 @@ func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
 	}
 }
 
-// a turn. The pause answers 200 and stops ten idle roles. The resume answers 200 and starts each
-// of them again at once, unpaced, with the clock still at the boot's moment. A pacing of any rate
-// would let out its burst and hold every other launch until the clock moved.
-	mark := r.mark()
-	r.resumeProject()
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.
 func (r *pauseRuntime) holdPod(issue string) {
 	r.mu.Lock()

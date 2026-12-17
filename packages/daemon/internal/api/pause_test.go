@@ -59,7 +59,6 @@ type pauseHarness struct {
 	statuses *statusRecorder
 }
 
-// on and a wake pacing of 8 a minute, as every production project runs (pause.Unavailable).
 // newPauseHarness is a daemon of project LEGION whose API runs the real pause service over the
 // harness's own store. The service is handed no after-commit steps: the machines and the outbox
 // lanes they drive are the daemon's, and this test is the routes'.
@@ -571,10 +570,6 @@ func TestPauseRoutes(t *testing.T) {
 		}
 	})
 
-	// doors, and one with no workflow, which has no pause service, answers it naming why.
-		offPacing := pauseCapable()
-		offPacing.WorkerWakesPerMinute = 0
-			{"worker_wakes_per_minute: 0", offPacing, pause.SettingWakePacingOff},
 	// A daemon with no workflow has no pause service: both doors answer PAUSE_UNAVAILABLE, saying
 	// why, and record nothing.
 	t.Run("a daemon with no workflow cannot hold a pause", func(t *testing.T) {

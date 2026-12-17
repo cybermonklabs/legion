@@ -48,7 +48,6 @@ GROUPS = [
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
         "TestABootedDaemonPublishesItsBootEventFirst",
-        "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
 
         "TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery",
         "TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDeliveredAfter",
@@ -696,7 +695,6 @@ GROUPS = [
         "TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing",
         "TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain",
         "TestALateCancelHookLeavesANewerHoldStreak",
-        "TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt",
         "TestALaunchTakesTheOtherAppsKnownIdentityWithNoMint",
         "TestALaunchThatFailedAfterItTookARoundsPodTellsTheArchitectOnce",
         "TestALaunchWhoseOtherAppCannotBeMintedCarriesItsOwnAppsRoles",
@@ -850,7 +848,6 @@ GROUPS = [
         "TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord",
         "TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch",
         "TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed",
-        "TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady",
         "TestAWorkerLaunchIsOnItsIssuesRecordedRepository",
         "TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery",
         "TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing",

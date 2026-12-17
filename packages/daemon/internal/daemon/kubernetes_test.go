@@ -695,9 +695,9 @@ func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	}
 	if contracts.ResumeInCWD-1 < contracts.Floor {
 		t.Fatalf("the contract below the task-branch entry %d is below the floor %d, so the unsupported-route stage cannot exercise both rules", contracts.ResumeInCWD, contracts.Floor)
-	if want := api.DaemonAPIWorkingCopyCommand(); contracts.WorkingCopy != want {
-		t.Fatalf("working-copy threshold %d, want the working-copy-command entry %d", contracts.WorkingCopy, want)
-	}
+		if want := api.DaemonAPIWorkingCopyCommand(); contracts.WorkingCopy != want {
+			t.Fatalf("working-copy threshold %d, want the working-copy-command entry %d", contracts.WorkingCopy, want)
+		}
 	}
 }
 

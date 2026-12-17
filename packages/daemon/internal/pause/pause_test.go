@@ -147,8 +147,6 @@ func rigOn(t *testing.T, st *store.Store, clock *testClock) *rig {
 	return r
 }
 
-// capable is a configuration that can hold a pause: runtime: kubernetes with the idle release on
-// and a wake pacing of 8 a minute, as every production project runs.
 // seedClaims is project legion as a pause finds it, as the store's own test seeds it
 // (store's seedPauseClaims): an idle implementer of LEGION-208 and a working tester of LEGION-209,
 // which the pause stops; an architect the daemon suspended, a failed reviewer and a
@@ -640,19 +638,6 @@ func TestAPauseWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
-// A daemon under runtime: tmux, with the idle release off or with the wake pacing off refuses a
-// pause with an *UnavailableError naming the setting as legion.yaml spells it, and writes nothing.
-// Such a daemon still ends a pause another daemon of the project made.
-	pacingOff := capable()
-	pacingOff.WorkerWakesPerMinute = 0
-		{"the wake pacing off", pacingOff, SettingWakePacingOff, "worker_wakes_per_minute: 0"},
-	if setting, unavailable := Unavailable(capable()); unavailable {
-		t.Fatalf("Unavailable of a capable daemon = %q, want none", setting)
-	capableDaemon := rigOn(t, st, clock, capable())
-	pause, err := capableDaemon.svc.Pause(ctx, operator, "the model provider is down")
-		t.Fatalf("a capable daemon's pause: %v", err)
-	if len(refusing) != 3 {
-		t.Fatalf("refusing daemons = %d, want 3", len(refusing))
 // Load at boot and Refresh at each sweep set the flag from the store, so a pause made or ended by
 // another daemon on the same database (a daemon of an earlier release during an upgrade, which
 // takes no project hold; the test's two services take none either) reaches this daemon's flag;

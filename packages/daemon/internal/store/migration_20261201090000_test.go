@@ -186,22 +186,11 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			if err != nil {
 				return err
 			}
-			switch seed.hold.Reason {
-			case record.HoldTaskStopped:
-				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
-					return err
-				}
-			default:
-				// The issue's hold holds its task for the same reason, as the move into the hold
-				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
-				if err := records.HoldTask(ctx, tx, id, seed.hold.Reason); err != nil {
-					return err
-				}
 			hold := seed.hold
 			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
 				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
-			issue := record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key,
-				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+				issue := record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key,
+					Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 				return err
 			}
 			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given, true); err != nil {
