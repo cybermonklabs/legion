@@ -314,7 +314,10 @@ func (h Harness) deadlockRun(ctx context.Context, p Process, t table, kind strin
 	if err != nil {
 		return record, false, err
 	}
-	if err = h.grow(ctx, t.name, 3, ` where id % 3 = 0`); err != nil {
+	// Four rounds over half of g_t's 20,000 rows add 40,000 elements to the whole-table graph just
+	// rebuilt, three times its population, so the cycle is due again whatever an earlier run left;
+	// three rounds over a third of the rows left it below twice its size.
+	if err = h.grow(ctx, t.name, 4, ` where id % 2 = 0`); err != nil {
 		return record, false, err
 	}
 	release, err := h.holdSnapshot(ctx)
