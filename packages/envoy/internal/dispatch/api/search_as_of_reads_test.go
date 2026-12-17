@@ -1258,15 +1258,17 @@ func explainCountsBuffers(options string) bool {
 // heap scan's, a sequential scan's) as one I/O of up to io_combine_limit blocks. EXPLAIN counts a
 // block when the backend pins it already in shared buffers (PinBufferForBlock), when it starts its
 // read, or when it waits out another backend's read of it (AsyncReadBuffers). Where another backend
-// is reading a block of the run, AsyncReadBuffers stops this backend's I/O at that block, and the
-// blocks after it, pinned and not yet counted, pass to the next StartReadBuffers, which takes each
-// that the other read has made valid as a hit and counts it nowhere (StartReadBuffersImpl; bufmgr.c
-// lines 1286 to 1341 and 1924 in 18.6). So a run counts fewer blocks than it reads when its blocks
-// are not in shared buffers and another session reads them beside it: the searches of a case of
-// TestASearchAtACutKeepsMainsWindowsAndAnswers run beside each other on one database, and CI's
-// server keeps PostgreSQL's default 128 MB of shared buffers for every database its test binaries
-// open at once. With one block a read no I/O is cut short, and each block a run reads is counted
-// once, whatever other sessions read.
+// is reading a block of the run, AsyncReadBuffers stops this backend's I/O at that block, and that
+// block and the blocks after it, pinned and not yet counted, pass to the next StartReadBuffers,
+// which takes each that the other read has made valid as a hit and counts it nowhere
+// (StartReadBuffersImpl; PostgreSQL REL_18_6 bufmgr.c lines 1290 to 1362, and 1929-1930). So a
+// run counts fewer blocks than it reads when its blocks are not in shared buffers and another
+// session reads them beside it: the searches of a
+// case of TestASearchAtACutKeepsMainsWindowsAndAnswers run beside each other on one database, and
+// the test's server, the Bazel PostgreSQL 18.7 server (bazel/postgres/pg_server.sh, whose read path
+// is 18.6's), keeps PostgreSQL's default 128 MB of shared buffers for the databases its test binary
+// opens. With one block a read no I/O is cut short, and each block a run reads is counted once,
+// whatever other sessions read.
 const explainOneBlockReads = "set local io_combine_limit = 1"
 
 // explainFence is the statements the message of explainSearchSamples sends around counted runs
