@@ -54,7 +54,11 @@ import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-c
 import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
 import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
-import { callingThread, waitForResumedSession } from "../src/codex/codex-server"
+import {
+  callingThread,
+  codexDispatchClient,
+  waitForResumedSession,
+} from "../src/codex/codex-server"
 import {
   codexHome,
   codexPluginDataDirectory,
@@ -1879,12 +1883,15 @@ test("a resumed Codex Send its redelivered frame refuses while a recovery pass c
 
 // Two frames of one refused Send: the second comes while the first's refusal is on its way. Each
 // refusal is one action on the attempt's owner, so the second waits, finds the attempt's outcome
-// held, and posts nothing.
+// held, and posts nothing. The gate builds the session's Dispatch client, the one the server
+// builds, only to tell this session from one with no Dispatch, whose Send stays its card: neither
+// frame sends that client a request.
 test("a Codex Send whose second frame comes while the first frame's refusal is on its way is refused once", async () => {
   const file = userTurnStateFile(directory, "frame-refusal-twice")
   const state = userTurnState(file, await readUserTurnState(file))
   const key = `${MESSAGE}#1`
   const replies: { body?: string; error?: string }[] = []
+  const requests: string[] = []
   const posting = Promise.withResolvers<void>()
   const posted = Promise.withResolvers<void>()
   const router = createCodexUserTurnRouter({
@@ -1892,9 +1899,15 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
     sessionId: () => "s1",
     state,
     nativeAdmission: { ready: () => false, held: () => false },
-    dispatch: async () => {
-      throw new Error("a refused Send asks Dispatch nothing")
-    },
+    dispatch: async (ms) =>
+      codexDispatchClient(
+        { enabled: true, url: "http://dispatch.test", credential: bearerCredential("secret") },
+        ms,
+        (async (input: RequestInfo | URL) => {
+          requests.push(String(input))
+          throw new Error("a refused Send asks Dispatch nothing")
+        }) as typeof fetch,
+      ),
     reply: async (_delivery, result) => {
       replies.push(result)
       if (replies.length > 1) return undefined
@@ -1939,6 +1952,7 @@ test("a Codex Send whose second frame comes while the first frame's refusal is o
   await Promise.all([refusing, again])
   expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
   expect(state.receiptConfirmed(key)).toBe(true)
+  expect(requests).toEqual([])
 })
 
 // Between a Send's accept and the end of its queue call the frame owns the attempt's handoff: its
