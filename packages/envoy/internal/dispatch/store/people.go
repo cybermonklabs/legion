@@ -241,12 +241,16 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 
 // membershipColumns is the one read of a people row that Membership and LockForShare answer from:
 // the token as stored, the confirmation's age and the read's time on the database's clock, the
-// subject, the recorded hold and sign-out, the sign-in and the hosted domain.
+// subject, the recorded hold and sign-out, the sign-in, the hosted domain, and whether a row was
+// found.
 const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''),
 	coalesce(held_since > signed_in_at, false), coalesce(held_earlier_sub, ''),
-	coalesce(signed_out_at > signed_in_at, false), signed_in_at, coalesce(hosted_domain, ''), now()`
+	coalesce(signed_out_at > signed_in_at, false), signed_in_at, coalesce(hosted_domain, ''), now(),
+	people.email is not null`
 
 // Membership reads email's membership; found is false for a person who never signed in. The
+// statement answers one row whether or not people holds email, so even a person with no row is
+// answered the database's time of the read (ReadAt), which a hold's answer carries. The
 // confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
 // process's clock takes part and every process judges a confirmation alike. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
@@ -256,13 +260,14 @@ const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''
 // and the person's next sign-in replaces whatever the row holds. The subject is read whatever the
 // refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
-	return s.scanMembership(s.pool.QueryRow(ctx, `select `+membershipColumns+` from people where email = $1`, email), email)
+	return s.scanMembership(s.pool.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
 }
 
 // LockForShare reads email's membership as Membership does, inside tx, and takes the row `for
 // share` until tx ends: a mint or a scope change calls it before it reads the hold, so a sign-in,
 // which takes the row `for update` before it asks its question (signIn), commits its hold either
-// before the read or after tx. No row answers no membership.
+// before the read or after tx. No row answers no membership, with no read time: a lock cannot be
+// taken on the missing side of Membership's outer join.
 func (s *PgPeopleStore) LockForShare(ctx context.Context, tx pgx.Tx, email string) (auth.PersonMembership, error) {
 	membership, _, err := s.scanMembership(tx.QueryRow(ctx, `select `+membershipColumns+` from people where email = $1 for share`, email), email)
 	return membership, err
@@ -271,15 +276,21 @@ func (s *PgPeopleStore) LockForShare(ctx context.Context, tx pgx.Tx, email strin
 func (s *PgPeopleStore) scanMembership(row pgx.Row, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
 	var age *time.Duration
+	var signedInAt *time.Time
+	var found bool
 	var membership auth.PersonMembership
 	err := row.Scan(&sealed, &age, &membership.Subject, &membership.Held, &membership.HeldEarlierSub,
-		&membership.SignedOut, &membership.SignedInAt, &membership.HostedDomain, &membership.ReadAt)
+		&membership.SignedOut, &signedInAt, &membership.HostedDomain, &membership.ReadAt, &found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
+	if !found {
+		return membership, false, nil
+	}
+	membership.SignedInAt = *signedInAt
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
 		return membership, true, nil

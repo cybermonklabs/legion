@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -38,13 +42,15 @@ type Refresher interface {
 // clocks disagree still agree on when a confirmation lapses. A refresh the issuer refuses
 // (oidc.ErrGrantRefused), or one whose ID token no longer names this person under Rule, ends
 // every session the person holds: it advances their session generation and forgets their refresh
-// token, so they sign in again or not at all. Under a domain the refreshed token must also name the
-// Google account the address's row records (Subject): an address Google gave to another account,
-// or a row no domain sign-in recorded, ends the same way. A refresh that fails for any other
-// reason (the issuer is down, slow or answers what does not verify: oidc.ErrIssuerUnavailable)
-// ends nothing: the request that found the confirmation lapsed is refused with
-// ErrSignInUnavailable, since no one is served on a lapsed confirmation, and the session
-// generation and refresh token stay, so the first request after the issuer answers again
+// token, so they sign in again or not at all. Under a rule that holds people (Rule.Holds) the end
+// also records a hold (auth.EndHold), so their personal tokens and broker credentials are refused
+// until they sign in again (Standing). Under a domain the refreshed token must also name the Google
+// account the address's row records (Subject): an address Google gave to another account ends the
+// same way, and a row no domain sign-in recorded ends forgetting its token and holding nobody. A
+// refresh that fails for any other reason (the issuer is down, slow or answers what does not
+// verify: oidc.ErrIssuerUnavailable) ends nothing: the request that found the confirmation lapsed
+// is refused with ErrSignInUnavailable, since no one is served on a lapsed confirmation, and the
+// session generation and refresh token stay, so the first request after the issuer answers again
 // refreshes and is served.
 type Membership struct {
 	People   auth.PeopleStore
@@ -52,14 +58,21 @@ type Membership struct {
 	SignIn   Refresher
 	Rule     SignInRule
 
-	// Clock bounds the refresh, not the confirmation's age. A nil Clock uses clock.Real().
+	// Clock bounds the refresh. A nil Clock uses clock.Real(). The confirmation's age is the
+	// database's, and Standing's wait and pause are this process's wall clock.
 	Clock clock.Timeouts
 
 	// refreshes holds one refresh per person in flight in this process: a page load's many
-	// requests share it. Another server process refreshes on its own, so two processes that find
-	// one confirmation lapsed at once may each refresh it; each records the refresh token its
-	// issuer answered, and the later write stands.
+	// requests and Standing's calls share it. Another server process refreshes on its own, so two
+	// processes that find one confirmation lapsed at once may each refresh it; each records the
+	// refresh token its issuer answered, and the later write stands.
 	refreshes singleflight.Group
+	// started maps an address to the time the refresh of it in flight in this process began, so
+	// Standing does not wait on one that has already run longer than standingWait.
+	started sync.Map
+	// paused maps an address to the time a refresh of it in this process last ended with Google
+	// not reached (ErrSignInUnavailable); for standingPause after it, Standing starts no refresh.
+	paused sync.Map
 }
 
 // Confirm returns nil when email may still use Dispatch, ErrNoIdentity when their sign-in has
@@ -75,18 +88,49 @@ func (m *Membership) Confirm(ctx context.Context, email string) error {
 	if found && m.fresh(membership) {
 		return nil
 	}
-	// The refresh belongs to the person, not to the request that found it due: a browser
-	// hanging up must neither cancel it nor have its cancellation read as the issuer's refusal.
-	_, err, _ = m.refreshes.Do(email, func() (any, error) {
+	return (<-m.flight(ctx, email)).Err
+}
+
+// flight starts, or joins, the one refresh of email in flight in this process, bounded by
+// refreshTimeout on m.Clock. The refresh belongs to the person, not to the caller that found it
+// due: a browser hanging up must neither cancel it nor have its cancellation read as the issuer's
+// refusal, and a caller that stops waiting (Standing) leaves it to run to its bound while the
+// request goes on. So it runs on ctx's values alone, with a connection mark of its own
+// (poolguard.ForConcurrentWorker) and none of a keyed request's commit step
+// (store.WithoutBeforeCommit): what it writes is the person's, no part of the request's write.
+func (m *Membership) flight(ctx context.Context, email string) <-chan singleflight.Result {
+	detached := poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(context.WithoutCancel(ctx)))
+	return m.refreshes.DoChan(email, func() (any, error) {
 		c := m.Clock
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		refreshCtx, cancel := c.WithTimeout(detached, refreshTimeout)
 		defer cancel()
-		return nil, m.refresh(refreshCtx, email)
+		m.started.Store(email, time.Now())
+		defer m.started.Delete(email)
+		err := m.recoveredRefresh(refreshCtx, email)
+		if errors.Is(err, ErrSignInUnavailable) {
+			m.paused.Store(email, time.Now())
+		} else {
+			m.paused.Delete(email)
+		}
+		return nil, err
 	})
-	return err
+}
+
+// recoveredRefresh is refresh with a panic in it read as a refresh that failed as if the issuer
+// could not be reached (ErrSignInUnavailable), so it holds and forgets nobody, and logged at ERROR
+// with the person and the stack. The flight runs on a goroutine of its own, where no HTTP server's
+// recover catches a panic, so one would otherwise end the process.
+func (m *Membership) recoveredRefresh(ctx context.Context, email string) (err error) {
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			slog.Error("dispatch: the refresh of a lapsed membership panicked; the request is refused and the sign-in kept", "email", email, "panic", fmt.Sprint(panicked), "stack", string(debug.Stack()))
+			err = fmt.Errorf("%w: the refresh panicked: %v", ErrSignInUnavailable, panicked)
+		}
+	}()
+	return m.refresh(ctx, email)
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) error {
@@ -107,7 +151,7 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return m.end(ctx, email, membership, auth.EndForget, err.Error())
+		return m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "email", email, "error", err)
@@ -115,14 +159,14 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 	}
 	person, err := m.Rule.Person(session.Claims)
 	if err != nil {
-		return m.end(ctx, email, membership, auth.EndForget, err.Error())
+		return m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	if person != email {
-		return m.end(ctx, email, membership, auth.EndForget, "the refreshed sign-in names "+person)
+		return m.end(ctx, email, membership, m.refusalMode(), "the refreshed sign-in names "+person)
 	}
 	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
 	if err != nil {
-		return m.end(ctx, email, membership, auth.EndForget, err.Error())
+		return m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	return m.Rule.WriteConfirm(ctx, m.People, email, subject, membership.TokenRead, session.RefreshToken, session.Claims.HostedDomain)
 }
@@ -131,6 +175,16 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 // the stored token the refresh read in membership, writing what mode says.
 func (m *Membership) end(ctx context.Context, email string, membership auth.PersonMembership, mode auth.EndMode, reason string) error {
 	return m.Rule.End(ctx, m.People, m.Sessions, email, membership.Subject, membership.TokenRead, mode, reason)
+}
+
+// refusalMode is how a refresh that Google, or the rule, refused ends the sign-in: with a hold
+// under a rule that holds people, and forgetting the token under the sign-in pool's, which holds
+// nobody.
+func (m *Membership) refusalMode() auth.EndMode {
+	if m.Rule.Holds() {
+		return auth.EndHold
+	}
+	return auth.EndForget
 }
 
 // fresh reports whether membership's confirmation stands: it exists and the store measures it
