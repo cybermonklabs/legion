@@ -812,7 +812,8 @@ func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 	}
 	publisher := &recordingPublisher{}
 	announcer := New(serving(database.Pool, publisher, c2))
-	announcer.clock = fakeLoopClock()
+	fake := fakeLoopClock()
+	announcer.clock = fake
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, members) })
 	run.next(t, "the announcer's wait before its boot pass")
 	if rest := run.next(t, "the announcer's wait after its boot pass"); rest.ok || rest.passes != 1 {
@@ -823,7 +824,7 @@ func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 	heartbeats.AwaitArmedAt(t, "the C2 process's heartbeat", start.Add(processes.HeartbeatInterval))
 	run.release(t)
 	heartbeats.Advance(processes.HeartbeatInterval)
-	run.next(t, "the announcer's wait after the pass the rejoin woke")
+	waitingWhere(t, run, fake, "the announcer's wait after the pass the rejoin woke", func(wait loopWait) bool { return wait.passes >= 2 })
 	requireEnvelopes(t, database, publisher, c1, c2)
 }
 
@@ -1077,7 +1078,7 @@ func TestAnUnpublishedAnnouncementIsRetriedOnlyWhileNATSIsDown(t *testing.T) {
 	})
 }
 
-// readAnnouncements' read of whether any announcement is unpublished is served by the partial
+// A whole pass's read of whether any announcement is unpublished (passRead) is served by the partial
 // index of the unpublished rows (server_build_announcements_unpublished), so it costs the same
 // however many announcements the table holds: one a release, and none is ever deleted. With 2,000
 // published announcements analyzed, the plan of its statement names the index.

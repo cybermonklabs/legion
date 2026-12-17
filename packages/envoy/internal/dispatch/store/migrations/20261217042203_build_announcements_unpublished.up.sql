@@ -3,7 +3,7 @@
 -- server_build_announcements_unpublished on server_build_announcements (seq) holds the rows whose
 -- published_at is null: none once every announcement has reached the stream, which is the state of
 -- every pass but the few around a release. An announcer's pass reads whether any row is
--- unpublished (startup's readAnnouncementsQuery), and a publish reads those rows in seq order; no
+-- unpublished (startup's passRead), and a publish reads those rows in seq order; no
 -- row is ever deleted, one is added each release, so without the index each of those reads scans
 -- every announcement the fleet has made.
 --
