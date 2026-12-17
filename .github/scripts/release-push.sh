@@ -222,7 +222,11 @@
 #            another commit, a refused push, and a branch that after the push
 #            holds another commit, are each an ::error::, with nothing pushed
 #            or the branch head named. The commit is pin_commit_for's, one value
-#            for a release, which pin-commit prints.
+#            for a release, which pin-commit prints. Before the push it reads
+#            the PREVIOUS_RELEASE_COMMIT the branch's head pins, and where
+#            $GITHUB_SHA is an ancestor of that commit (a re-run of an older
+#            release's job, after a later release moved the branch) it leaves
+#            the branch where it is, with a ::notice::, and exits 0.
 # pin-commit: print the commit push-pin pushes for the release <tag> names,
 #            written as push-pin writes it (pin_commit_for): its author is
 #            github-actions[bot], both its dates the release commit's, and its
@@ -1707,6 +1711,20 @@ case "$command" in
     leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
     commit=$pin_commit
     deploy_key_env
+    # A re-run of an older release's job, after a later release moved the branch, must not move the
+    # pin back: a branch that pins a commit this release's commit is an ancestor of stays.
+    branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
+      fail_error "reading the head of $pin_branch failed"
+    if [ -n "$branch_head" ]; then
+      git fetch -q --no-tags --no-write-fetch-head "$remote" "$branch_head" ||
+        fail_error "fetching $pin_branch's head $branch_head failed"
+      held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held=
+      if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
+        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null; then
+        echo "::notice::$pin_branch already pins $held, a later commit than this release's $GITHUB_SHA, so it stays at $branch_head"
+        exit 0
+      fi
+    fi
     # One branch for every release, moved to each, so no release leaves a branch nobody merges:
     # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
     # moves the pins").

@@ -1806,6 +1806,19 @@ PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
 check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
 git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
+# The branch pins the release; v9.9.10's commit, after it, is a later release. That later release
+# moves the branch, and a re-run of the earlier release's job then leaves the branch where the
+# later one put it, pushing nothing.
+after=$(git -C "$pp/a" rev-parse "legion-envoy-v9.9.10^{commit}")
+pin_commit legion-envoy-v9.9.10
+after_pin=$out
+deploy_run "$pp/a" GITHUB_SHA="$after" -- push-pin legion-envoy-v9.9.10
+check "a later release: moves the branch, which pins the release before it, to the later release's pin-commit" \
+  "$(is "$rc|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(git -C "$pp/origin.git" rev-parse "$after_pin^")" "0|$after_pin|$after")"
+push_pin legion-envoy-v9.9.9
+check "a re-run of the earlier release after it: exits 0 with a ::notice::, pushes nothing, and leaves the branch at the later release's commit" \
+  "$(is "$rc|$(contains "$out" "^::notice::release-pin already pins $after, ")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "0|true||0|$after_pin")"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 
 echo
 echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"

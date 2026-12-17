@@ -471,7 +471,10 @@ PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses its re
 it reads changes. A release must move that pin, or the test keeps pairing each change with an older
 release. So the Tag release step, after it pushes the tag, runs `release-push.sh push-pin <tag>`:
 it writes the one commit that moves the line to this release's commit, on that commit, force-pushes
-it to the branch release-pin with the same deploy key, and reads the branch back.
+it to the branch release-pin with the same deploy key, and reads the branch back. It first reads
+what the branch pins: where a later release already moved it, so that this release's commit is an
+ancestor of the commit it pins (a re-run of an older release's job), push-pin leaves the branch
+where it is and says so in a notice, since the pin never moves back.
 
 One branch for every release, moved to each: a branch for each tag would leave a branch behind for
 every release nobody merged in time, and the pull requests from them would conflict with each
