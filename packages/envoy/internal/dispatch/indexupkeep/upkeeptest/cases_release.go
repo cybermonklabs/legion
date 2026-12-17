@@ -183,7 +183,11 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	// A rebuild whose server was killed gives way to a migration too: the watch reads the key and
-	// the name, never the process.
+	// the name, never the process. The table grows under the pause, before the snapshot is held, as
+	// in case l: grow's ANALYZE would otherwise wait for a rebuild the snapshot holds.
+	if err = h.SetPaused(ctx, true); err != nil {
+		return err
+	}
 	if err = h.grow(ctx, t.name, 3, ` where id % 2 = 0`); err != nil {
 		return err
 	}
@@ -192,7 +196,12 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { _ = ignoreDone(release()) }()
-	pid, err := h.backendOf(ctx, storeReindex, t.name)
+	if err = h.SetPaused(ctx, false); err != nil {
+		return err
+	}
+	orphanCtx, cancelOrphan := bounded(ctx, 2*time.Minute)
+	defer cancelOrphan()
+	pid, err := h.backendOf(orphanCtx, storeReindex, t.name)
 	if err != nil {
 		return err
 	}

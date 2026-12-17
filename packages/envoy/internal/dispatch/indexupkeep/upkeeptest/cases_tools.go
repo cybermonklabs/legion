@@ -86,6 +86,16 @@ func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid 
 	return index, err
 }
 
+// dropIdle closes every idle connection of the harness's pool, which the pool then destroys and
+// opens again on demand. A restart of PostgreSQL ends them all, and the pool hands out one used less
+// than a second before without checking it.
+func (h Harness) dropIdle(ctx context.Context) {
+	for _, c := range h.DB.Pool.AcquireAllIdle(ctx) {
+		_ = c.Conn().Close(ctx)
+		c.Release()
+	}
+}
+
 // holdKey takes the maintenance key on a connection of its own, as another session holding it
 // would, so no server's pass gets past its key check, and returns the function that gives it back
 // and closes the connection.
