@@ -3229,6 +3229,51 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 	}
 }
 
+// r4NativeNATSSeenLabel names a request the NATS proxy relayed without its key: a KV read's bucket,
+// its kind (direct or leader) and a digest of the key subject it read, marked "=holder" where that
+// is holderID's key, and any other request's subject cut to its first four tokens.
+func r4NativeNATSSeenLabel(seen r4NativeNATSSeen, holderID string) string {
+	var bucket, kind, key string
+	switch {
+	case strings.HasPrefix(seen.Subject, "$JS.API.DIRECT.GET.KV_"):
+		kind = "direct"
+		bucket, key, _ = strings.Cut(strings.TrimPrefix(seen.Subject, "$JS.API.DIRECT.GET.KV_"), ".")
+	case strings.HasPrefix(seen.Subject, "$JS.API.STREAM.MSG.GET.KV_"):
+		kind = "leader"
+		bucket = strings.TrimPrefix(seen.Subject, "$JS.API.STREAM.MSG.GET.KV_")
+	default:
+		parts := strings.SplitN(seen.Subject, ".", 5)
+		return strings.Join(parts[:min(4, len(parts))], ".")
+	}
+	if key == "" {
+		var req struct {
+			LastBySubj string `json:"last_by_subj"`
+		}
+		_ = json.Unmarshal(seen.Body, &req)
+		key = req.LastBySubj
+	}
+	label := bucket + ":" + kind + ":" + sha256HexString(key)[:8]
+	if key == "$KV."+bucket+"."+holderID {
+		label += "=holder"
+	}
+	return label
+}
+
+// r4NativeDiagCutTry logs one try of a moved-role cut: where the cut fell among the requests the
+// proxy relayed (r4NativeNATSCutLanding) and the answer the try got. Not for merge.
+func r4NativeDiagCutTry(t *testing.T, kind, role string, try int, landing r4NativeNATSCutLanding, holderID string, status int, errText string) {
+	t.Helper()
+	label := func(seen []r4NativeNATSSeen) string {
+		out := make([]string, 0, len(seen))
+		for _, s := range seen {
+			out = append(out, r4NativeNATSSeenLabel(s, holderID))
+		}
+		return "[" + strings.Join(out, " ") + "]"
+	}
+	t.Logf("diag-cut-try kind=%s role=%s try=%d fired=%v answered=%s in_flight=%s status=%d error=%.240q",
+		kind, role, try, landing.Fired, label(landing.Answered), label(landing.InFlight), status, errText)
+}
+
 func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeIdentifierForms("TRMVD") {
 		t.Run(form.name, func(t *testing.T) { r4NativeTargetReadMovedRoleSendForm(t, h, form) })
@@ -3307,6 +3352,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				"role":           roleName,
 				"message":        "moved role send",
 			})
+			{
+				_, diagErr := r4NativeJSONErrorField(t, lastAns.body)
+				r4NativeDiagCutTry(t, "native", role, attempt+1, natsProxy.CutLanding(), holderID, lastAns.status, diagErr)
+			}
 			select {
 			case <-fired:
 				lastFired = true
@@ -3385,7 +3434,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			// message, its pending attempt and their events behind, and W, B and H can win the race
 			// on different tries, so a try kept on a used stack starts where the other sides' does not.
 			const roleName = "r4-d06-disp-role"
-			for attempt := range 5 {
+			for attempt := range 14 {
 				_, directNATS := testnats.Start(t)
 				bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
 				bustest.ProvisionURL(t, directNATS, 1)
@@ -3447,6 +3496,13 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 						`SELECT state, error, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&settledState, &mPtr, &claimedNil) == nil &&
 						((mPtr != nil && *mPtr != "") || (settledState == "pending" && claimedNil && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 				})
+				{
+					diagErr := ""
+					if mPtr != nil {
+						diagErr = *mPtr
+					}
+					r4NativeDiagCutTry(t, fmt.Sprintf("dispatch armed=%v state=%s", firedCh != nil, settledState), role, attempt+1, natsProxy.CutLanding(), holderID, 0, diagErr)
+				}
 				if mPtr == nil || *mPtr == "" {
 					eph.stop(t)
 					continue

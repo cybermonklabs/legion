@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,9 +23,11 @@ type identifierNATSProxy struct {
 	target   string
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
+	pending  map[*sync.Map]struct{}
 	closed   bool
 	cut      bool
 	rule     *r4NativeNATSCutRule
+	landing  *r4NativeNATSCutLanding
 	replied  []string
 }
 
@@ -36,8 +39,26 @@ type r4NativeNATSCutRule struct {
 
 type r4NativeNATSRequest struct {
 	subject string
+	body    []byte
 	rule    *r4NativeNATSCutRule
 	matched bool
+}
+
+// r4NativeNATSCutLanding is the proxy's record of where an armed cut fell among the client's
+// requests: each request whose answer it relayed after the arm, in order, the last being the one
+// the cut follows, and each request the client had sent and not yet had answered when the cut
+// closed the connections. A request the client writes after the cut never reaches the proxy, so it
+// is in neither list.
+type r4NativeNATSCutLanding struct {
+	Fired    bool
+	Answered []r4NativeNATSSeen
+	InFlight []r4NativeNATSSeen
+}
+
+// r4NativeNATSSeen is one request the proxy relayed: its subject and its body.
+type r4NativeNATSSeen struct {
+	Subject string
+	Body    []byte
 }
 
 type r4NativeNATSFrame struct {
@@ -56,7 +77,7 @@ func newIdentifierNATSProxy(t testing.TB, target string) *identifierNATSProxy {
 	if err != nil {
 		t.Fatalf("listen for NATS cut proxy: %v", err)
 	}
-	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{})}
+	p := &identifierNATSProxy{listener: ln, target: u.Host, conns: make(map[net.Conn]struct{}), pending: make(map[*sync.Map]struct{})}
 	t.Cleanup(p.Close)
 	go p.serve()
 	return p
@@ -71,7 +92,19 @@ func (p *identifierNATSProxy) ArmCutAfter(match func(subject string, payload []b
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.rule = &r4NativeNATSCutRule{match: match, left: afterCount, fired: make(chan struct{})}
+	p.landing = &r4NativeNATSCutLanding{}
 	return p.rule.fired
+}
+
+// CutLanding is the record of where the last armed cut fell (r4NativeNATSCutLanding), the zero
+// record where no cut was armed.
+func (p *identifierNATSProxy) CutLanding() r4NativeNATSCutLanding {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.landing == nil {
+		return r4NativeNATSCutLanding{}
+	}
+	return r4NativeNATSCutLanding{Fired: p.landing.Fired, Answered: slices.Clone(p.landing.Answered), InFlight: slices.Clone(p.landing.InFlight)}
 }
 
 func (p *identifierNATSProxy) RepliedSubjects() []string {
@@ -132,11 +165,12 @@ func (p *identifierNATSProxy) serve() {
 			_ = upstream.Close()
 			continue
 		}
+		requests := &sync.Map{}
 		p.conns[client], p.conns[upstream] = struct{}{}, struct{}{}
+		p.pending[requests] = struct{}{}
 		p.mu.Unlock()
-		var requests sync.Map
-		go p.relay(client, upstream, true, &requests)
-		go p.relay(upstream, client, false, &requests)
+		go p.relay(client, upstream, true, requests)
+		go p.relay(upstream, client, false, requests)
 	}
 }
 
@@ -196,6 +230,7 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 		p.mu.Lock()
 		delete(p.conns, src)
 		delete(p.conns, dst)
+		delete(p.pending, requests)
 		p.mu.Unlock()
 	}()
 	reader := bufio.NewReader(src)
@@ -206,9 +241,6 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 		}
 		fields := frame.fields
 		if clientToServer && ((fields[0] == "PUB" && len(fields) == 4) || (fields[0] == "HPUB" && len(fields) == 5)) {
-			p.mu.Lock()
-			rule := p.rule
-			p.mu.Unlock()
 			body := frame.payload[:len(frame.payload)-2]
 			if fields[0] == "HPUB" {
 				headerBytes, err := strconv.Atoi(fields[3])
@@ -217,7 +249,12 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 				}
 				body = body[headerBytes:]
 			}
-			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], rule: rule, matched: rule != nil && rule.match(fields[1], body)})
+			// Stored under the lock the cut takes, so a request the proxy read before the cut is
+			// in the landing's InFlight and none read after it is.
+			p.mu.Lock()
+			rule := p.rule
+			requests.Store(fields[2], r4NativeNATSRequest{subject: fields[1], body: body, rule: rule, matched: rule != nil && rule.match(fields[1], body)})
+			p.mu.Unlock()
 		}
 		var cutRule *r4NativeNATSCutRule
 		if !clientToServer && (fields[0] == "MSG" || fields[0] == "HMSG") {
@@ -226,12 +263,23 @@ func (p *identifierNATSProxy) relay(src, dst net.Conn, clientToServer bool, requ
 				p.mu.Lock()
 				p.replied = append(p.replied, req.subject)
 				rule := p.rule
+				if rule != nil && p.landing != nil {
+					p.landing.Answered = append(p.landing.Answered, r4NativeNATSSeen{Subject: req.subject, Body: req.body})
+				}
 				if rule != nil && rule == req.rule && req.matched {
 					rule.left--
 					if rule.left == 0 {
 						p.cut = true
 						p.rule = nil
 						cutRule = rule
+						p.landing.Fired = true
+						for pending := range p.pending {
+							pending.Range(func(_, v any) bool {
+								open := v.(r4NativeNATSRequest)
+								p.landing.InFlight = append(p.landing.InFlight, r4NativeNATSSeen{Subject: open.subject, Body: open.body})
+								return true
+							})
+						}
 					}
 				}
 				p.mu.Unlock()
