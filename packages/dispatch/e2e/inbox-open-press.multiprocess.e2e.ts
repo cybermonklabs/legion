@@ -581,7 +581,7 @@ async function openSession(
     const commentRead = COMMENT_READ.test(path);
     if (
       commentRead ||
-      /^\/api\/v1\/(?:asks\/[^/]+|issues\/[^/]+\/messages\/[^/]+|agents\/[^/]+\/messages)$/.test(
+      /^\/api\/v1\/(?:asks\/[^/]+|issues\/[^/]+\/messages\/[^/]+|agents\/[^/]+\/messages|reference-reads)$/.test(
         path
       )
     ) {

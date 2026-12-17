@@ -1313,11 +1313,25 @@ export function askThreadOf(body: unknown): AskThreadSeen | null {
   };
 }
 
+/** The threads an answer of `address` holds: a thread's own read, alice's conversations, or each
+ *  member of a read of several records (`GET /api/v1/reference-reads`, whose `items` hold each
+ *  read as written, its status and its body), as the page's gathered reads answer an ask before
+ *  a press, so a press that finds its thread already read sends no read of its own. */
 export function threadReadsOf(
   address: string,
   body: unknown
 ): { readonly id: string; readonly read: AskThreadSeen }[] {
   const url = new URL(address);
+  if (url.pathname === "/api/v1/reference-reads") {
+    const items = field(body, "items");
+    return (Array.isArray(items) ? items : []).flatMap((item) => {
+      const read = field(item, "read");
+      const status = field(item, "status");
+      return typeof read === "string" && typeof status === "number" && status >= 200 && status < 300
+        ? threadReadsOf(new URL(read, url.origin).href, field(item, "body"))
+        : [];
+    });
+  }
   const own =
     /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(url.pathname) ??
     /^\/api\/v1\/issues\/[^/]+\/messages\/([^/]+)$/.exec(url.pathname);

@@ -41,6 +41,7 @@ import {
   type SizingUnit,
   type ThreadRowSeen,
   type ThreadView,
+  threadReadsOf,
 } from "../inbox-open-press-record";
 
 const application = "00000000-0000-4000-8000-0000000000a1";
@@ -1927,6 +1928,39 @@ test("a decision's Reply row is held at its mark to its ask's reply: drawn it is
   expect(failed(noReply)).toEqual([
     { gate: "native", kind: "decision-reply", layout: "desktop", sequence: "first" },
   ]);
+});
+
+test("a decision's Reply row pressed after the page's gathered read answered its ask takes its thread from that batch, with no read of its own, and is ready", () => {
+  // A trimmed lab record: the ask read the page's reference-reads batch answered before a press
+  // whose cache it filled, so the press sent no ask read of its own.
+  const batch = {
+    items: [
+      { body: { id: "other" }, read: "/api/v1/reference-targets?ref=x", status: 200 },
+      {
+        body: { replies: [{ ...decisionReply, body: decisionReply.words }] },
+        read: "/api/v1/asks/decision-reply-ask",
+        status: 200,
+      },
+      { body: {}, read: "/api/v1/asks/missing-ask", status: 404 },
+    ],
+  };
+  const reads = threadReadsOf(
+    "http://press.example.test/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fdecision-reply-ask",
+    batch
+  );
+  expect(reads.map(({ id, read }) => [id, read.replies.map((reply) => reply.id)])).toEqual([
+    ["decision-reply-ask", ["decision-reply-1"]],
+  ]);
+  const opens = SEQUENCES.flatMap((sequence) =>
+    steady().map((_, index) =>
+      decisionReplyOpen(sequence, index, drawnThread(1, {}, [decisionReply]))
+    )
+  ).map(({ press, rum }) => ({ press: { ...press, askRead: reads[0]?.read ?? null }, rum }));
+
+  expect(pressOf(judge(opens), "desktop", "decision-reply", "repeated", 2)).toMatchObject({
+    completeness: [],
+    native: "ready",
+  });
 });
 
 const commentTurns = ["root-1", "reply-1", "reply-2"].map((id, index) => ({
