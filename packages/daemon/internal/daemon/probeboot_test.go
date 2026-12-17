@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,9 +35,11 @@ func probeBootConfig(t *testing.T, server string) (config.Config, *atomic.Int32)
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(dispatch.Close)
-	// On dispatch_token_broker, as every daemon that configures dispatch_url is (readBoot): a
-	// probe-boot trades nothing and reads no Dispatch credential, so the broker is never asked.
-	cfg.DispatchURL, cfg.DispatchTokenBroker = dispatch.URL, true
+	cfg.DispatchURL = dispatch.URL
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte("dispatch-test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.NatsURLs = []string{"nats://127.0.0.1:1"}
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	return cfg, &dispatched
@@ -192,7 +195,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	}
 	opts := built[0]
 	k := cfg.Runtime.Kubernetes
-	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
+	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Bearer: "dispatch-test-token"}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
