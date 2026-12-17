@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1542,7 +1541,9 @@ func (p explainedPlan) scansTable(table string) bool {
 // (analyze, format json)`, in a transaction of database's pool that it rolls back, under
 // plan_cache_mode mode and each of settings: force_custom_plan plans it for those arguments,
 // force_generic_plan for no value, as a prepared statement may run from its sixth call on. The
-// prepared statement outlives the transaction, so it is deallocated before the rollback.
+// arguments are written into the EXECUTE as literals, since Postgres binds no parameter of a
+// utility statement such as EXPLAIN. The prepared statement outlives the transaction, so it is
+// deallocated before the rollback.
 func explainPage(t *testing.T, database *store.Store, mode string, statement loopStatement, settings ...string) explainedPlan {
 	t.Helper()
 	ctx := context.Background()
@@ -1557,14 +1558,18 @@ func explainPage(t *testing.T, database *store.Store, mode string, statement loo
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
-	params := make([]string, len(statement.args))
-	for index := range params {
-		params[index] = "$" + strconv.Itoa(index+1)
+	values := make([]string, len(statement.args))
+	for index, arg := range statement.args {
+		if text, ok := arg.(string); ok {
+			values[index] = store.QuoteLiteral(text)
+		} else {
+			values[index] = fmt.Sprint(arg)
+		}
 	}
 	var plan explainedPlan
-	explain := "explain (analyze, format json) execute owe_page(" + strings.Join(params, ", ") + ")"
-	if err := tx.QueryRow(ctx, explain, statement.args...).Scan(&plan.text); err != nil {
-		t.Fatalf("%s under %s with %v: %v", explain, mode, statement.args, err)
+	explain := "explain (analyze, format json) execute owe_page(" + strings.Join(values, ", ") + ")"
+	if err := tx.QueryRow(ctx, explain, pgx.QueryExecModeSimpleProtocol).Scan(&plan.text); err != nil {
+		t.Fatalf("%s under %s: %v", explain, mode, err)
 	}
 	if _, err := tx.Exec(ctx, "deallocate owe_page", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("deallocate the prepared statement: %v", err)
