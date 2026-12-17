@@ -182,7 +182,7 @@ func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
 	if err != nil || !present {
 		return err
 	}
-	return r.database.AttachMeaningVectorPartitions(ctx)
+	return r.database.EnsureMeaningVectorPartitions(ctx)
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress
