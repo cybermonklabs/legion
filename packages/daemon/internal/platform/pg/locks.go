@@ -127,7 +127,7 @@ func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, erro
 	default:
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
 	}
-	if err := checkLockArgs(key, tryMergeRead, params); err != nil {
+	if err := checkLockArgs(key, sql, params); err != nil {
 		return false, err
 	}
 	var took bool
