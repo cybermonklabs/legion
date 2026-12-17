@@ -936,6 +936,9 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 		return
 	}
 	b.journal = o.journal
+	if b.cfg.journalReady != nil {
+		b.cfg.journalReady(o.journal)
+	}
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
 	b.indexJournal(records)
