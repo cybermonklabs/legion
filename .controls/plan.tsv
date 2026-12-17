@@ -1,0 +1,3 @@
+head-w24h	HEAD	pass	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'a far decision.s (question|Reply) row keeps its question'
+ctl-W24-reader-release-removed	.controls/W24-reader-release-removed.patch	fail	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'a far decision.s (question|Reply) row keeps its question'
+ctl-W27-N14-decision-footer-remounted	.controls/W27-N14-decision-footer-remounted.patch	fail	bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 e2e/inbox-document-place.e2e.ts --grep 'a far decision.s (question|Reply) row keeps its question'
