@@ -86,12 +86,18 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 
 // readmitted is the store writes of admission's re-admission of the issue as an orphan root of
 // its own (admit's readmit): the plan carried to the next generation, with its run (carried) or
-// from its start, and the record at that generation where the carried rows put it.
+// from its start, the record of a carried run's start with it (CarryRunRetro), and the record at
+// that generation where the carried rows put it.
 func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
 	next := taskBranchIssue
 	next.Generation++
 	if err := rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried); err != nil {
 		return err
+	}
+	if carried {
+		if err := rig.records.CarryRunRetro(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, next.Tree); err != nil {
+			return err
+		}
 	}
 	return daemontest.WriteIssue(ctx, tx, rig.records, next)
 }

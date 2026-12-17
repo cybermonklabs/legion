@@ -80,7 +80,8 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 
 // newTaskBranchRig stores taskBranchIssue and its plan of tasks as the opening of the issue's gate
-// leaves it (workflow's startReady, through recordtest.PutPlan): each task that needs no other
+// leaves it (workflow's startReady, through recordtest.PutPlan), in a run of the release before,
+// which takes no task attestations (newTaskBranchRigOfRun): each task that needs no other
 // starts at its first step through the store's one write of a start (record.Store.StartTask),
 // which gives it its branch — the first to start takes the issue's own branch, each later one
 // legion/LEGION-208.<id> — and writes its step's wait for the join of its needs where the task
@@ -92,6 +93,23 @@ var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst
 // engine, and the fake GitHub. Any request the fake does not serve fails the test. Every step gets
 // its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
+	t.Helper()
+	return newTaskBranchRigOfRun(t, false, tasks...)
+}
+
+// newAttestingTaskBranchRig is newTaskBranchRig in a run that takes task attestations, as each run
+// this release starts does.
+func newAttestingTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
+	t.Helper()
+	return newTaskBranchRigOfRun(t, true, tasks...)
+}
+
+// newTaskBranchRigOfRun is newTaskBranchRig in a run that takes task attestations where attestations
+// says so. The run's row comes before the plan, as the run's first phase writes it before any task
+// starts (record.Store.MarkRunStarted), and its rules stand from then on: a run this release starts
+// takes the column's default, task attestations, and a run of the release before takes none and
+// walks that release's line.
+func newTaskBranchRigOfRun(t *testing.T, attestations bool, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
@@ -119,6 +137,11 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 		rows[i].StepWait, rows[i].WaitedStart = record.StepWaitJoin, firstStartKept
 	}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// MarkRunStarted's last argument, the run's line, also chooses its rules: the line beside the
+		// merge takes the column's default, and the line of the release before takes none.
+		if err := rig.records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, v.GivenAt, attestations); err != nil {
+			return err
+		}
 		return recordtest.PutPlan(ctx, tx, rig.records, v, rows, steps)
 	}); err != nil {
 		t.Fatalf("store the plan of %s: %v", issue.Key, err)
@@ -128,12 +151,12 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	return rig
 }
 
-// begin starts task id at its first step, as the daemon starts a task whose needs have finished:
-// each need finishes first, done at the step it stands at, as the end of its last step leaves it
-// (the tasks here hold one step each), and the start is the store's one write of a start
-// (record.Store.StartTask), which gives the task its branch and leaves its step waiting for the
-// join of its needs, with what that start kept (firstStartKept). A task that is already running,
-// one the rig started, is left where it stands.
+// begin starts task id at its first step, as the daemon starts a task whose needs have finished in
+// a run that takes no task attestations: each need finishes first, done at the step it stands at,
+// as the end of its last step leaves it in such a run (the tasks here hold one step each), and the
+// start is the store's one write of a start (record.Store.StartTask), which gives the task its
+// branch and leaves its step waiting for the join of its needs, with what that start kept
+// (firstStartKept). A task that is already running, one the rig started, is left where it stands.
 func (rig *taskBranchRig) begin(t *testing.T, id string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -488,8 +511,13 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The record opens the next change's generation before its first step writes the plan and
-		// moves its tasks, and each write of the issue puts it where its rows stand then.
+		// moves its tasks, and each write of the issue puts it where its rows stand then. The
+		// generation's run takes its row before its tasks start, as a run's first phase writes it,
+		// with no task attestations, as generation 1's run (newTaskBranchRig).
 		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
+		}
+		if err := rig.records.MarkRunStarted(ctx, tx, next.Key, next.Generation, next.Tree, v.GivenAt, false); err != nil {
 			return err
 		}
 		if err := recordtest.PutPlan(ctx, tx, rig.records, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
