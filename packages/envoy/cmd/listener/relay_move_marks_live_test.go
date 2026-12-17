@@ -59,9 +59,9 @@ func awaitRelayPull(t *testing.T, listener *listenertest.Listener, after uint64,
 	})
 }
 
-// heldRegistration is the answer of a registration a barrier holds, which the row sends on a
+// barrierRegistration is the answer of a registration a barrier holds, which the row sends on a
 // goroutine of its own (registerBehind).
-type heldRegistration struct {
+type barrierRegistration struct {
 	status int
 	body   string
 	err    error
@@ -69,7 +69,7 @@ type heldRegistration struct {
 
 // registerBehind sends sessionID's registration in consumer mode to listener on a goroutine of its
 // own, since a barrier holds it, and hands its answer over once it comes.
-func registerBehind(t *testing.T, listener *listenertest.Listener, sessionID string) <-chan heldRegistration {
+func registerBehind(t *testing.T, listener *listenertest.Listener, sessionID string) <-chan barrierRegistration {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.Port)+"/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
 	if err != nil {
@@ -77,23 +77,23 @@ func registerBehind(t *testing.T, listener *listenertest.Listener, sessionID str
 	}
 	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
 	request.Header.Set("Content-Type", "application/json")
-	answers := make(chan heldRegistration, 1)
+	answers := make(chan barrierRegistration, 1)
 	go func() {
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			answers <- heldRegistration{err: err}
+			answers <- barrierRegistration{err: err}
 			return
 		}
 		body, err := io.ReadAll(response.Body)
 		_ = response.Body.Close()
-		answers <- heldRegistration{status: response.StatusCode, body: string(body), err: err}
+		answers <- barrierRegistration{status: response.StatusCode, body: string(body), err: err}
 	}()
 	return answers
 }
 
 // requireRegistered waits for the answer registerBehind hands over, and fails the row unless it is
 // the registration's 200.
-func requireRegistered(t *testing.T, sessionID string, answers <-chan heldRegistration) {
+func requireRegistered(t *testing.T, sessionID string, answers <-chan barrierRegistration) {
 	t.Helper()
 	answer := testwait.Receive(t, "the held registration of "+sessionID+" to answer", answers)
 	if answer.err != nil || answer.status != http.StatusOK {

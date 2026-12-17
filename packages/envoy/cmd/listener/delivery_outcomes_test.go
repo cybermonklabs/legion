@@ -900,7 +900,7 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		// above with no consumer shows.
 		rig := startOutcomeRig(t)
 		refused := fmt.Errorf("the restart's call: %w", bus.ErrPublishDenied)
-		if _, pull, outcome := rig.relays.restartFailed(context.Background(), "ses_outcome_refused_grant", refused); pull != nil || outcome != relayEnded {
+		if _, pull, outcome := rig.relays.restartFailed(context.Background(), &relayRun{sessionID: "ses_outcome_refused_grant"}, refused); pull != nil || outcome != relayEnded {
 			t.Fatalf("restartFailed of a refused grant = %v, want relayEnded with no pull", outcome)
 		}
 		if relayEndedBy(relayCancelUnknown) {

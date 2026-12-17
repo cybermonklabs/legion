@@ -219,9 +219,10 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 // delete and AddConsumer, whose read of the consumer before its create (nats.go v1.55.0
 // jsm.go:447-471) can draw no answer from any member. The consumer's leader answers the delete
 // once it has applied the removal, and the meta leader can apply it later; until then the meta
-// leader holds the assignment and its copy still counts the deleted leader as the group's, so it
-// leaves the read unanswered, and the other members hold no assignment to answer for
-// (nats-server v2.15.1 jsConsumerInfoRequest).
+// leader holds the assignment, and it leaves the read unanswered while its copy still names the
+// deleted leader, and answers the 503 of error code 10008, which AwaitReply sends again too, once
+// that copy knows no leader and its JetStream has run 10 s; the other members hold no assignment
+// to answer for (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
 //
 // A retry's not-found answer can mean only an in-flight tombstone, before the removal is
 // committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
@@ -263,6 +264,14 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
+	// The new consumer's first leader answers the create, and a member can still lag behind the
+	// meta log then, holding the deleted consumer's assignment; once its copy of the deleted group
+	// knows no leader and its JetStream has run 10 s, it answers every read of the consumer at once
+	// with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
+	// isGroupLeaderless). The row reads the consumer next, through check or reconcile, so the
+	// remake ends once every member has applied the meta group's log (AwaitMetaApplied), as
+	// docs/testing/a-request-after-a-delete-on-a-cluster.md has a request after a delete wait.
+	h.cluster.AwaitMetaApplied(t)
 }
 
 // writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or

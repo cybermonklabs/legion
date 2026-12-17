@@ -475,7 +475,7 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 			t.Fatal(err)
 		}
 		status, answer := readProxyTestResponse(t, conn)
-		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, edgeForwardedFor)
+		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, forwardedForHeader)
 		return oneRefusal(refusedCallerAddressMissing)
 	})
 	rows.row(t, refusedEdgeCredential, func(t *testing.T) map[registrationRefusal]int {

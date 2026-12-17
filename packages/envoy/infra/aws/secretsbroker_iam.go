@@ -55,17 +55,32 @@ func callerAdministrators(account, arn string) []string {
 	return []string{arn}
 }
 
-// resolveIDs sets account and ids, the broker's brokerIDs as one output.
-func (b *brokerBuild) resolveIDs() {
-	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
-	b.account = caller.AccountId()
-	b.ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
-		id := brokerIDs{account: v[0].(string), region: v[2].(string), admins: b.args.Administrators}
+// callerIDs are the brokerIDs of the identity caller answers for, in region: administered by
+// admins, or by that identity when admins is empty (callerAdministrators).
+func callerIDs(caller awssdk.GetCallerIdentityResultOutput, region pulumi.StringOutput, admins []string) pulumi.AnyOutput {
+	return pulumi.All(caller.AccountId(), caller.Arn(), region).ApplyT(func(v []any) brokerIDs {
+		id := brokerIDs{account: v[0].(string), region: v[2].(string), admins: admins}
 		if len(id.admins) == 0 {
 			id.admins = callerAdministrators(id.account, v[1].(string))
 		}
 		return id
 	}).(pulumi.AnyOutput)
+}
+
+// keyDeletionWindow is how many days a key the component makes waits before AWS deletes it: the
+// shortest, 7, for a disposable stack, otherwise 30.
+func keyDeletionWindow(disposable bool) int {
+	if disposable {
+		return 7
+	}
+	return 30
+}
+
+// resolveIDs sets account and ids, the broker's brokerIDs as one output.
+func (b *brokerBuild) resolveIDs() {
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account = caller.AccountId()
+	b.ids = callerIDs(caller, b.region, b.args.Administrators)
 }
 
 // policy is document rendered from the broker's ids and the values of others.
@@ -151,13 +166,18 @@ func denyCondition(patterns []string) core.Object {
 
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
-// keyPolicy is a key's policy: the administrators hold kms:*, then grants, then the metadata reads,
-// then a Deny of every use and change to everyone who is neither an administrator nor a grantee.
+// keyPolicy is the package's keyPolicy with the broker's metadata readers under its metadata Sid.
 func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
 	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
 }
 
-func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string) string {
+// keyPolicy is a key's policy: the administrators hold kms:*, then grants, then metadataReaders'
+// reads of the key's metadata under metadataSid, then a Deny of every use and change to everyone
+// who is neither an administrator nor a grantee. Each of denyExcept is one more condition of that
+// Deny, so it leaves out the requests that condition does not match.
+func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string,
+	denyExcept ...core.Field,
+) string {
 	root := core.Object{{Key: "AWS", Value: "arn:aws:iam::" + id.account + ":root"}}
 	statements := []core.Object{{
 		{Key: "Sid", Value: "AgentSecretsAdministrators"}, {Key: "Effect", Value: "Allow"}, {Key: "Principal", Value: root},
@@ -174,7 +194,7 @@ func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, me
 	statements = append(statements, core.Object{
 		{Key: "Sid", Value: "DenyEveryoneElse"}, {Key: "Effect", Value: "Deny"}, {Key: "Principal", Value: everyone()},
 		{Key: "Action", Value: deniedKeyActions}, {Key: "Resource", Value: "*"},
-		{Key: "Condition", Value: denyCondition(append(slices.Clone(id.admins), grantees...))},
+		{Key: "Condition", Value: append(denyCondition(append(slices.Clone(id.admins), grantees...)), denyExcept...)},
 	})
 	return core.PyJSON(core.Object{{Key: "Version", Value: "2012-10-17"}, {Key: "Id", Value: policyID}, {Key: "Statement", Value: statements}},
 		core.PyJSONOptions{EnsureASCII: true})

@@ -57,18 +57,22 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
-// requestTimeout bounds each request of the JetStream API that Apply and Check send, as nats.go
-// v1.55.0's jetstream client bounds each of its own (defaultAPITimeout, jetstream/jetstream.go:461):
-// a request whose answer is lost fails after it, though the caller's context, envoy-infra
-// topology's among them, has no deadline.
+// requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
+// nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
+// jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
+// context, envoy-infra topology's among them, has no deadline. A create or an update takes no such
+// bound. nats-server answers such a write on a store of more than one copy from the store's leader
+// once its group has elected one (processStreamLeaderChange and processConsumerLeaderChange,
+// server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election whose first vote is lost
+// waits a random 4 to 9 seconds more (minElectionTimeoutDefault and maxElectionTimeoutDefault,
+// server/raft.go), so the answer can come after requestTimeout from a server that made the change.
 const requestTimeout = 5 * time.Second
 
-// request sends body on subject through conn, bounded by requestTimeout within ctx, and decodes
-// the answer into answer, unless answer is nil. An answer that holds an error object returns it as
-// an *APIError.
+// request sends body on subject through conn within ctx and decodes the answer into answer, unless
+// answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
+// closed connection ends a request that is never answered: envoy-infra topology's create or update
+// ends at the command's interrupt or SIGTERM.
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
 		return err
@@ -96,9 +100,11 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 type rawConfig map[string]json.RawMessage
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
-// and reports false, with no error, where the answer is the error code missing: a stream or a
-// consumer the hub lacks.
+// bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
+// error code missing: a stream or a consumer the hub lacks.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}

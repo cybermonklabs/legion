@@ -44,12 +44,14 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/repository-head.sh
 . "$root/scripts/e2e/lib/repository-head.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 # The store's image: the pinned Postgres with pgvector the repository's CI tests against, by the
 # digest of .github/ci-images.yaml's copy (Envoy's testpg.Image).
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-# The nats-server the driver starts: the version packages/envoy/go.mod pins and the VM hub runs.
-nats_version=v2.15.1
+# The nats-server the driver starts: the version packages/envoy/go.mod pins and the clustered hub runs.
+nats_version=v2.15.4
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
 cluster=legion-role-profile-$$
@@ -118,10 +120,11 @@ CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/role-pro
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
-goroot=$(go env GOROOT) || fail "go env GOROOT failed"
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-  fail "could not install nats-server $nats_version"
-note "static driver, listener and nats-server $nats_version in $work"
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "fixturebuckets did not build"
+CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
+  fail "could not build nats-server $nats_version"
+note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
 pass
 
 begin cluster
@@ -165,6 +168,7 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" --env-file "$work/driver.env" \
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
+  -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
   -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_REVIEW_HEAD="$review_head" \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=300m -test.v -test.run "^$1\$"' \
   "$work/role-profile.test" "$test_name" 2>&1 | tee "$evidence/proof.log" ||
