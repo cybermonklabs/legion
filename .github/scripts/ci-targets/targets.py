@@ -59,11 +59,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
      names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
      runner (RUNNER_CPUS and RUNNER_MEMORY_MB), each holding what its tags reserve (needs: cpu:<n>,
-     resources:cpu:<n>, resources:memory:<MB>), and its exclusive tests one at a time after the
-     rest, so a leg's expected seconds (leg_seconds) are Bazel's admission played over its tests.
-     A class takes the fewest legs in which no leg's expected seconds run past LEG_SECONDS, or past
-     the leg's own longest test where that is longer (partition): at least one, never more legs
-     than tests, and never more than its job's maximum in JOBS. Its tests pack onto those legs
+     resources:cpu:<n>, resources:memory:<MB>, else one CPU and its size's memory), and its
+     exclusive tests one at a time after the rest, so a leg's expected seconds (leg_seconds) are
+     Bazel's admission played over its tests. A class takes the fewest legs the packing below finds
+     in which no leg's expected seconds run past LEG_SECONDS, or past the leg's own longest test
+     where that is longer (partition): at least one, never more legs than tests, and never more
+     than its job's maximum in JOBS. Its tests pack onto those legs
      longest first, each onto the leg it would end soonest, which spreads the tests that cannot run
      beside each other and, with every estimate equal, deals the sorted labels to the legs in turn.
      The listener image's
@@ -97,7 +98,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
      pair limit on a run that owes the daily pair), else its setup plus LEG_WORK_FACTOR times its
-     estimated serial test work plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline
+     expected test seconds plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline
      (its tag deadline:<seconds>) plus the family's setup is longer, that. GitHub cancels a leg that
      runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
@@ -144,17 +145,18 @@ JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browse
 # for a pull-request job. A class takes the fewest legs that keep each leg's expected seconds within
 # it, since each leg pays its setup (about four minutes before its first test: runs 49969365392 to
 # 49969380027) whatever its tests take. A 20-minute bound would start about a third as many legs on
-# the last 40 pull requests and lengthen a medium one's run by up to 10 minutes.
+# the last 50 pull requests and lengthen a medium one's run by up to 10 minutes.
 LEG_SECONDS = 600
 # What Bazel hands a leg's local actions, which it runs at once up to these: every test job's
 # runner (ubuntu-24.04 and ubuntu-24.04-arm) has 4 CPUs, and .bazelrc's build:ci
-# --local_resources=memory=8000 caps memory. Bazel 8.9.0's ResourceManager starts an action when
-# nothing runs, or when the CPUs in use plus CPU_ADMISSION of its own fit and the memory in use plus
-# its own fits; a test that names no memory reserves TEST_MEMORY_MB, a medium test's.
+# --local_resources=memory=8000 caps memory. Bazel 8.9.0's ResourceManager grants each resource
+# when the action requests none of it, none of it is in use, or the use plus the request fits, the
+# CPU request counted at CPU_ADMISSION (fits); a test that names no memory reserves its size's
+# TEST_MEMORY_MB (TestTargetProperties).
 RUNNER_CPUS = 4
 RUNNER_MEMORY_MB = 8000
 CPU_ADMISSION = 0.6
-TEST_MEMORY_MB = 100
+TEST_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -203,9 +205,9 @@ BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
 MAX_MINUTES = 360
 # A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
 DEFAULT_SETUP_MINUTES = 15
-# A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
-# uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
-# so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
+# A leg's limit where the table names none: its setup, twice its expected test seconds (leg_seconds,
+# its tests at once up to its runner) and 15 minutes for its builds and evidence, so a leg that
+# stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
@@ -312,7 +314,7 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, size, tags, data and env_inherit.
     A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
     //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
     srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
@@ -331,7 +333,8 @@ def query_xml(expression):
             data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
-        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
+        size = next((item.get("value") for item in element.findall("string") if item.get("name") == "size"), "medium")
+        rules[element.get("name")] = {"kind": element.get("class"), "size": size, "tags": tags, "data": data,
                                       "env_inherit": env_inherit}
     return rules
 
@@ -554,11 +557,11 @@ def estimates(labels, table, job):
     return times
 
 
-def needs(label, tags):
+def needs(label, tags, size="medium"):
     """What a test holds of its leg's runner while it runs, as Bazel 8.9.0's TestTargetProperties
     reserves it: its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
-    (resources:memory:<MB>, else TEST_MEMORY_MB)."""
-    cpus, memory = 1.0, TEST_MEMORY_MB
+    (resources:memory:<MB>, else its size's TEST_MEMORY_MB)."""
+    cpus, memory = 1.0, TEST_MEMORY_MB.get(size, TEST_MEMORY_MB["medium"])
     for tag in tags:
         if not tag.startswith(("cpu:", "resources:cpu:", "resources:memory:")):
             continue
@@ -574,23 +577,29 @@ def needs(label, tags):
 
 
 def share(held):
-    """The part of the runner a test holds: its CPUs' or its memory's, whichever is larger."""
+    """The part of the runner a test holds, by the resource it holds most of: the packer's tie
+    break spreads the tests that fill the runner first."""
     cpus, memory = held
     return min(1.0, max(cpus / RUNNER_CPUS, memory / RUNNER_MEMORY_MB))
 
 
+def fits(used, requested, available, ratio):
+    """Whether Bazel 8.9.0's ResourceManager.isAvailable grants one resource: nothing requested,
+    nothing in use, or the use plus ratio of the request within what it hands out."""
+    return requested == 0 or used < 1e-9 or used + ratio * requested <= available
+
+
 def leg_seconds(times, held, exclusive):
     """A leg's expected test seconds, as Bazel's local resource manager would run its tests: the
-    longest first, each started as soon as it fits beside the tests running (nothing runs, or the
-    CPUs in use plus CPU_ADMISSION of its own fit RUNNER_CPUS and the memory in use plus its own
-    fits RUNNER_MEMORY_MB), then its exclusive tests one at a time after every other test has
-    ended."""
+    longest first, each started as soon as its CPUs and its memory each fit beside the tests running
+    (fits: CPUs at CPU_ADMISSION of the request against RUNNER_CPUS, memory whole against
+    RUNNER_MEMORY_MB), then its exclusive tests one at a time after every other test has ended."""
     waiting = sorted((label for label in times if label not in exclusive), key=lambda label: (-times[label], label))
     clock, running, cpus, memory = 0.0, [], 0.0, 0.0
     while waiting or running:
         for label in list(waiting):
             cpu, mem = held[label]
-            if not running or (cpus + CPU_ADMISSION * cpu <= RUNNER_CPUS and memory + mem <= RUNNER_MEMORY_MB):
+            if fits(cpus, cpu, RUNNER_CPUS, CPU_ADMISSION) and fits(memory, mem, RUNNER_MEMORY_MB, 1.0):
                 waiting.remove(label)
                 heapq.heappush(running, (clock + times[label], label))
                 cpus, memory = cpus + cpu, memory + mem
@@ -601,18 +610,25 @@ def leg_seconds(times, held, exclusive):
 
 
 def partition(times, held, exclusive, most, target=LEG_SECONDS):
-    """The tests on the fewest legs in which no leg's expected seconds (leg_seconds) run past the
-    target, or past the leg's own longest test where that is longer, since no leg ends before its
-    longest test. A leg's setup (checkout, restores, Bazel's start) is paid once a leg, so a small
-    selection takes a leg or two, not one for each LEG_SECONDS of its tests' summed seconds while
-    Bazel runs them several at a time; and two tests that each hold the whole runner for most of the
-    target take a leg each. Never more than most legs, or than the tests: at most legs, a leg may
-    run past the target. Returns the parts and their expected seconds, no part for no test."""
+    """The tests on the fewest legs, as far as the longest-first packing finds them, in which no
+    leg's expected seconds (leg_seconds) run past the target, or past the leg's own longest test
+    where that is longer, since no leg ends before its longest test. A leg's setup (checkout,
+    restores, Bazel's start) is paid once a leg, so a small selection takes a leg or two, not one for
+    each LEG_SECONDS of its tests' summed seconds while Bazel runs them several at a time. The search
+    starts at a count no packing can beat: a leg runs its exclusive tests alone, after the rest, and
+    the memory its other tests hold at once stays within RUNNER_MEMORY_MB, so the exclusive seconds
+    plus the memory-seconds over RUNNER_MEMORY_MB fill at most the longest allowance a leg (CPUs give
+    no such bound: CPU_ADMISSION lets their use pass RUNNER_CPUS). Never more
+    than most legs, or than the tests: at most legs, a leg may run past the target. Returns the parts
+    and their expected seconds, no part for no test."""
     if not times:
         return [], []
-    work = sum(seconds * (1.0 if label in exclusive else share(held[label])) for label, seconds in times.items())
+    allowance = max(target, max(times.values()))
+    serial = sum(seconds for label, seconds in times.items() if label in exclusive)
+    memory = sum(seconds * min(held[label][1], RUNNER_MEMORY_MB) for label, seconds in times.items()
+                 if label not in exclusive) / RUNNER_MEMORY_MB
     ceiling = min(most, len(times))
-    for legs in range(min(ceiling, max(1, math.ceil(work / max(target, max(times.values()))))), ceiling + 1):
+    for legs in range(min(ceiling, max(1, math.ceil((serial + memory) / allowance))), ceiling + 1):
         parts, predicted = pack(times, held, exclusive, legs)
         if all(seconds <= max(target, *(times[label] for label in part)) for part, seconds in zip(parts, predicted) if part):
             break
@@ -698,11 +714,10 @@ def limit_minutes(table, job, pair):
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
 
 
-def leg_minutes(limit, setup, serial_seconds):
-    """A leg's limit before its tests' own deadlines: the table's, else its estimated serial work's."""
+def leg_minutes(limit, setup, expected_seconds):
     if limit is not None:
         return limit
-    return setup + math.ceil(LEG_WORK_FACTOR * serial_seconds / 60) + LEG_BUILD_MINUTES
+    return setup + math.ceil(LEG_WORK_FACTOR * expected_seconds / 60) + LEG_BUILD_MINUTES
 
 
 def select(args):
@@ -797,7 +812,7 @@ def select(args):
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
-        held = {label: needs(label, tests[label]["tags"]) for label in times}
+        held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium")) for label in times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -834,7 +849,7 @@ def select(args):
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, sum(times[label] for label in part))]
+            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
                           + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "

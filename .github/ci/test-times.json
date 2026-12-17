@@ -1189,7 +1189,7 @@
       "uncached_runs": ["49935263740", "49956005393"]
     },
     "//packages/dispatch:e2e_full_shard_20": {
-      "uncached_seconds": 377.0,
+      "uncached_seconds": 377,
       "uncached_runs": ["49935263740", "49956005393"]
     },
     "//packages/dispatch:e2e_full_shard_201": {
@@ -1273,7 +1273,7 @@
       "uncached_runs": ["49978081621", "49978632868", "49981050928", "49982503409", "49982676857"]
     },
     "//packages/dispatch:e2e_pull_request_shard_22": {
-      "uncached_seconds": 57.0,
+      "uncached_seconds": 57,
       "uncached_runs": ["49978081621", "49978632868", "49981050928", "49982503409", "49982676857"]
     },
     "//packages/dispatch:e2e_pull_request_shard_23": {
@@ -1673,7 +1673,7 @@
       "uncached_runs": ["49499205604"]
     },
     "//packages/envoy/internal/dispatch/api:api_no_database_test": {
-      "uncached_seconds": 155.0,
+      "uncached_seconds": 155,
       "uncached_runs": ["49978081621", "49978632868", "49981050928", "49982503409"]
     },
     "//packages/envoy/internal/dispatch/api:api_norace_test": {
@@ -1689,7 +1689,7 @@
       "uncached_runs": ["49384048764"]
     },
     "//packages/envoy/internal/dispatch/api:api_source_guards_test": {
-      "uncached_seconds": 346.0,
+      "uncached_seconds": 346,
       "uncached_runs": ["49978081621", "49981050928", "49982503409"]
     },
     "//packages/envoy/internal/dispatch/api:api_test": {
