@@ -94,6 +94,7 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/oplimit",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -266,23 +267,13 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
-        # GitHub's captured compare answers, which the deploy attribution tests serve.
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-diverged.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-identical.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":delivery"],
     race = "on",  # keep
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -300,7 +291,6 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
-        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
@@ -326,6 +316,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/oplimit",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
@@ -337,8 +328,10 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# their prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
+# the sandbox.
 # keep
 go_test_part(
     name = "delivery_alone_test",
@@ -349,14 +342,7 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from delivery_test, so they name external again.
-    tags = [
-        "exclusive",
-        "external",
-        "requires-network",
-    ],
+    tags = ["exclusive"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

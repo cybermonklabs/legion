@@ -60,6 +60,7 @@ type connectOpts struct {
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
+	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
@@ -89,6 +90,9 @@ type connectOpts struct {
 	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
 	// zero or less for RequestTimeout.
 	bucketReadTimeout time.Duration
+	// jetStreamDefaultTimeout is WithJetStreamDefaultTimeout's default timeout of the jetstream
+	// handles the bus opens on the client's connection, zero or less for nats.go's own.
+	jetStreamDefaultTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -696,6 +700,12 @@ type Client struct {
 	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
 	// Nothing outside a test sets it.
 	jetStreamWatchTaken func()
+	// watchRead, when not nil, is called with the read of the watch a call through a bucket handle
+	// or a JetStream context is waited for beside (watchedBy), on the goroutine that reads it, and
+	// makes that read itself. It is nil outside tests: a test sets it to make the read only once the
+	// call's connection has dropped, and to learn when the read was made. Its cost in production is
+	// one nil check on each such call.
+	watchRead func(read func() connWatch) connWatch
 	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
@@ -724,6 +734,10 @@ type Client struct {
 	// consumerAnswered records that consumerRequest received a reply from requestGated with no
 	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
 	consumerAnswered atomic.Bool
+	// sessionReaderHandle is the SessionConsumers handle this client's own consumer reads are
+	// made through (SessionReadFloor), built once under sessionReaderOnce (sessionReader).
+	sessionReaderHandle *SessionConsumers
+	sessionReaderOnce   sync.Once
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
 	// is about to sleep, with the channel whose close is the loss the wait answers: the end of the
 	// life its window pinned (window.request). It is nil outside tests: a test sets it
@@ -999,6 +1013,10 @@ type Client struct {
 	// zero or less for RequestTimeout, read through ownBucketReadTimeout. It is set before the
 	// client connects and never changed.
 	bucketReadTimeout time.Duration
+	// jetStreamDefaultTimeout is WithJetStreamDefaultTimeout's default timeout of each jetstream
+	// handle the bus opens on the client's connection, zero or less for nats.go's own, read through
+	// jetStreamOptions. It is set before the client connects and never changed.
+	jetStreamDefaultTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
@@ -1266,6 +1284,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
+		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,
 		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
@@ -1280,6 +1299,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
+		jetStreamDefaultTimeout:     opts.jetStreamDefaultTimeout,
 		keepClock:                   opts.keepClock,
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,

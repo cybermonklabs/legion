@@ -92,17 +92,20 @@ go_test(
         "workflowjobs_test.go",
         "yamlinput_test.go",
     ],
+    # Its tests run the declared go and module proxy (go list -deps, -export of the packages this
+    # one imports) in the tree of the files declared here (source_tree, testcheckout): the module's
+    # whole tree, the fixtures and spec-check's testdata.
     data = glob(["testdata/**"]) + [
         ":specgraph",  # keep
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
     embed = [":specgraph"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/cputest",

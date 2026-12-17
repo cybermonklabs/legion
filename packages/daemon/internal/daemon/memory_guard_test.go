@@ -354,7 +354,7 @@ func TestMemoryGuardSupervisionStopWaitsForReportsBeforeObservationWithinTheStop
 				s := &supervision{
 					cfg: config.Config{Project: "LEGION"}, log: quietLogger(),
 					plan: plan{stopBudget: time.Second}, runtime: rt,
-					supervisor: newSupervisor(ctx, nil, "legion", "", quietLogger()),
+					supervisor: newSupervisor(ctx, nil, "legion", "LEGION", "", quietLogger()),
 					stream:     &stream.Listener{}, cancel: cancel,
 					draining: draining, endDrain: endDrain, decided: api.NewRouteDecisions(),
 					stopping: stopping, beginStop: beginStop, sessionStops: &sessionStopsInFlight{},

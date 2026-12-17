@@ -923,7 +923,10 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 // ageRoleClaim moves role's stored claim back by age, both the moment it was claimed and the
 // renewal that follows it (store.RoleClaim), as a holder that has stopped answering for its claim
 // leaves it. Nothing frees a claim renewed inside the live window, so a test about a holder that
-// is gone has to age the claim the holder left behind.
+// is gone has to age the claim the holder left behind. The age is counted back from the earlier of
+// the wall clock and the claim's own last answer: on a rig whose registries stand at its opening
+// (setupSessionsTest) the claim then reads exactly age old however long the row has run, and on a
+// rig whose registry reads the wall clock it reads at least age old.
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -938,7 +941,7 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := time.Now().Add(-age).UnixMilli()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
 	record, err := json.Marshal(claim)
 	if err != nil {
@@ -3100,7 +3103,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			// The writing listener and this one judge the senders on one fake clock, as two
 			// listeners of one machine do.
 			sessionClock := clocktest.New(time.Now())
-			registry, sessions := setupSessionsTest(t, nil, []string{target}, session.WithSessionClock(sessionClock.Now))
+			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, []string{target})
 			sessions.EndWatch(testwait.Context(t))
 			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 			if err != nil {

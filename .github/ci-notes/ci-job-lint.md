@@ -9,19 +9,10 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`, as `//.github/scripts:shellcheck_changed` is); merge groups run reached checks and Bazel's cache answers unchanged inputs.
+Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The test inventory is a whole-graph check in the `targets` job or a test leg.
-
-`//scripts:check_comment_citations` refuses a comment line the change adds over its base, the commit
-LEGION_BASE_SHA names, that cites a Dispatch issue or a pull request of this repository that the
-change adds (`scripts/check-comment-citations.ts`): a citation that a deleted comment line of the
-same diff held, moved word for word or kept in a rewritten line, is not added. with-legion-base.sh
-fetches that commit one commit deep without blobs where the checkout lacks it; a run with no change
-base (CI_COMPARISON_KIND=none) reads no added comment and passes. The check reads Go through
-go/scanner, with its helper under `go run` on the host go, and TypeScript and JavaScript through the
-TypeScript parser; shell is outside its scope. `//scripts:gofmt` holds the helper's formatting.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -60,7 +51,7 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The check is the Bazel test `//.github/scripts:check_azure_cli_lock`, whose data is the whole tree, so a test leg runs it on every change; on a change that touches neither file it costs two file reads.
+The check is the Bazel test `//.github/scripts:check_azure_cli_lock`, whose data is the two files, in the sandbox, so a test leg runs it again only when one of them changes.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target is `//.github/scripts:check_azure_cli_lock_test`.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
@@ -78,7 +69,8 @@ The text check still runs first, only on a ready pull request or a merge group, 
 Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
 Cancellation still stops the report's wait; non-pull-request runs do no report work.
 
-The job checks out the full pull-request merge tree and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
+A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
 It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
@@ -91,6 +83,20 @@ The known bounds total 30 minutes: the old title/checkout allowance of 10, the b
 The other 5 minutes allow for report setup, whose individual steps have no existing bounds.
 This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
 Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
+
+Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
+A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
+golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
+On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
+The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
+With 9 minutes, the report over that merge, run as `pr-title` runs it, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
+At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
+The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
+Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
+
+When the job waited longer than 5 minutes for its runner (the report's `--busy-limit`), or the report cannot read when the job started, the report runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
+Each of them that the change selects is a FAILED row that names why, for example "could not run: the job waited 7m12s for a runner, above the 5m limit" or "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
+Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean: 3 of the 113 reports above skipped golangci-lint after their job waited 5m13s to 6m42s, and so did #9736's reports at aca4c178 and cac9d330 (runs 49668399160 and 49698531027, waits 5m26s and 5m51s).
 
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.

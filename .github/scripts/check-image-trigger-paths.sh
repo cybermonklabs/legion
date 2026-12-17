@@ -30,7 +30,8 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces.
+#     call, which triggers_for traces; a call by this repository's own name, or any other
+#     repository's, is refused as a call outside this repository.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -187,8 +188,9 @@ cd "$(dirname "$0")/../.."
 
 # The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
 # repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
-# __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
+# __pycache__ in the tree. The caller's PYTHONPATH stays after them: a Bazel target's declared
+# PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import ast
 import functools
 import json
@@ -653,8 +655,9 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "tree holds it — the Dockerfile's path, every file of its build context directory, "
         ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. Its caller, "
+        "two are equal, that is, only where the package already serves, under the digest the "
+        "row names, an image built from this very recipe; each consumer that must run that "
+        "image pins that digest, and the push that moves the row moves those pins. Its caller, "
         ".github/workflows/image-publish.yaml, runs on every push to main with no path filter, "
         "so every change to a recipe input reaches this comparison. "
         "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
@@ -929,7 +932,6 @@ NON_BUILDING_ACTIONS = {
     "actions/setup-node",
     "actions/upload-artifact",
     "actions/upload-pages-artifact",
-    "aws-actions/configure-aws-credentials",
     "docker/login-action",
     "docker/metadata-action",
     "docker/setup-buildx-action",
@@ -939,7 +941,6 @@ NON_BUILDING_ACTIONS = {
     "github/codeql-action/init",
     "github/codeql-action/upload-sarif",
     "oven-sh/setup-bun",
-    "tailscale/github-action",
 }
 # `docker/build-push-action` inputs this check has read and found to add no build input, so a
 # build using only these is fully described by its `context` and `file`. `build-contexts` is
@@ -1218,7 +1219,6 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
-
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
     `workflow_call`; none when `workflow` has no such trigger."""
@@ -1226,7 +1226,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and job.get("uses") == f"./{workflow}":
+            if isinstance(job, dict) and str(job.get("uses", "")) == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 

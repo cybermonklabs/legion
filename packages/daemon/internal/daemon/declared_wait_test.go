@@ -248,7 +248,7 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	run := mergeRunOf(t, r.pool, r.records, leftRoot, token)
 	recordedWaits := func() []*api.WaitView {
 		t.Helper()
-		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, "")
+		recorder := r.call(http.MethodGet, "/legion/v1/issues/"+leftRoot+"/record", nil, leftOperatorToken)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("the record of %s = %d, want 200; body %s", leftRoot, recorder.Code, recorder.Body)
 		}

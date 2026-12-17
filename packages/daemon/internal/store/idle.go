@@ -12,8 +12,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -252,17 +254,24 @@ const (
 // IdlePods is every issue of project whose pod has a live claim — one neither failed, retired nor
 // already suspended — in key order: the issues the idle tick decides. An issue whose claims are
 // all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
-// release to do with it.
+// release to do with it. It reads the project's live claims through claims_live, planned as
+// LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
+// pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
+// hundred times over, the planner read every page of claims each minute instead
+// (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select distinct issue from claims
+		var err error
+		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
+			rows, err := tx.Query(ctx, `select distinct issue from claims
 			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
+			if err != nil {
+				return nil, err
+			}
+			return issueKeys(rows)
+		})
 		return err
 	})
 	if err != nil {
@@ -453,7 +462,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	if CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
 	records := s.idleRecordsOf()
@@ -477,7 +486,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, nil
 	}
 	var wrote bool
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
 			return err
@@ -764,7 +773,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		return false, err
 	}
 	var told bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

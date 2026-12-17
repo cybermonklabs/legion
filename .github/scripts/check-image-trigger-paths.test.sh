@@ -129,9 +129,9 @@ run_check() {
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 drop_path() {
-  local root=$1 pattern=$2
-  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
+  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
+  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$file"
 }
 
 # image_data <root> <label> <path>...: the source files of the data of the stand-in's image target
@@ -814,9 +814,9 @@ for shape in "false" "vars.RUN_IT == 'true'" "always() && vars.RUN_IT" "always()
 done
 
 echo "case: needs.<job>.result is neutral only when it admits 'skipped'"
-# The live shape this guards: envoy-smoke tidied up to reuse envoy-go's setup. always() does not
-# free the build from envoy-go's gate, because `result == 'success'` re-imposes it - GitHub
-# skips the smoke on a change that skips envoy-go, which is #1562's regression exactly. The push
+# The shape this guards is #1562's regression: a smoke job tidied up to reuse another job's setup.
+# always() does not free the build from that job's gate, because `result == 'success'` re-imposes
+# it - GitHub skips the smoke on a change that skips the job it needs. The push
 # trigger leaves .dockerignore out, so a build the gatekeeper's gate reaches owes push nothing and
 # passes, and one it does not reach fails on that file.
 # result_gate <fixture> <docker job's if:>: the docker job needs the gatekeeper under that if:.
@@ -2185,6 +2185,46 @@ PYEOF
 run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
+
+results_pair() {
+  local root=$1 file=$2 uses=$3
+  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
+name: CI results
+on:
+  workflow_call:
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+  cat > "$root/.github/workflows/$file" <<YAML
+name: CI results push
+on:
+  push:
+    paths:
+      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/ci-results.yaml"
+      - ".github/workflows/$file"
+jobs:
+  ci-results:
+    uses: $uses
+YAML
+}
+
+echo "case: a call of this repository's own workflow by the repository's name, at main, is refused"
+root=$(fixture results-call-main)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
 
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 two_events() {

@@ -55,6 +55,8 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
+check "and names nothing more: no call is admitted unpinned" \
+  "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"
 root=$(fixture tag)
@@ -144,6 +146,15 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
+
+echo "case: a job's call of a workflow of this repository at main fails, in any file: no call is admitted unpinned"
+root=$(fixture results-call-main)
+printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' \
+  cybermonklabs/legion/.github/workflows/ci-results.yaml@main > "$root/.github/workflows/ci-results-push.yaml"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and the uses" \
+  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
 
 echo "case: a file that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
