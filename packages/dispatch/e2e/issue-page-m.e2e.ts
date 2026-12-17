@@ -192,7 +192,7 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -3306,12 +3306,12 @@ test("a person hands an ask to another person and it moves between the two Inbox
     bob = await asUser(browser, "bob");
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list. Bob reads above it, where the card is the reading column's.
+    // Alice reads below the split width, where the row she opens is read in place of the list.
+    // Bob reads from it, where the card is the reading column's.
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();

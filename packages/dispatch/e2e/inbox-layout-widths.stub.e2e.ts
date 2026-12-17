@@ -1,0 +1,897 @@
+/**
+ * The Inbox page's two layouts by the window's width, as measured: from one split width the list
+ * and the reading pane stand side by side, and below it the phone layout draws the list under its
+ * one bar and an opened item under its one strip. Side by side, no vertical band of the Inbox is
+ * left empty, the divider keeps the list and the pane readable, the head above them is one row,
+ * and the opened question's card takes the pane's whole width (spec R7, R8, R2). The keys and the
+ * swipe are `inbox-layout-widths.e2e.ts`'s.
+ * @stack stub each row resizes the window over one fixed Inbox and reads the boxes the page draws,
+ * so a recording of the Inbox's reads answers it
+ */
+
+import { expectDesignAudits } from "./design-audits";
+import { nextFrames } from "./frames";
+import { boxOf, HEIGHT, openInbox, seedQuestions, seedTwelve } from "./inbox-layout-widths";
+import { dragDividerTo, inboxPane, selectRow } from "./inbox-pane";
+import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { drawnIds } from "./inbox-view";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
+import { settledValue } from "./settled";
+import { stubbed } from "./stub/stub-test";
+import { expect, type Page, type TestInfo } from "./test";
+
+/** The twelve items c-two-layouts and c-no-empty-band read. */
+const test = stubbed(seedTwelve);
+/** One question, three sentences long: the divider's and the card's rows. */
+const oneQuestionTest = stubbed(() => seedQuestions(1));
+/** Two questions: the head's row opens the first. */
+const twoQuestionsTest = stubbed(() => seedQuestions(2));
+/** Two questions, the second naming the first's issue by its reference: row 30 hovers it. */
+const referenceTest = stubbed(() =>
+  seedQuestions(2, (index) =>
+    index === 1
+      ? "Should the replay follow dispatch://CORE-1 before tonight's freeze?"
+      : "Do we hold the ledger's cost under its monthly cap?"
+  )
+);
+
+/** R7: the widest window the phone layout may still draw, and the smallest list and pane. */
+const SPLIT_AT_MOST = 1100;
+const LIST_AT_LEAST = 320;
+const PANE_AT_LEAST = 480;
+/** R7: the widest vertical band of the Inbox that may hold no text, control or picture. */
+const BAND_AT_MOST = 64;
+
+/**
+ * The layout the Inbox draws at one instant, after two frames: `side` where the list and the
+ * reading pane are both shown and neither covers the other, `phone` where the phone layout's bar
+ * stands over the list and the opened item is its phone reading view under its one strip.
+ * Anything else is named as found, for the failure.
+ */
+function drawnLayout(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    await frames.promise;
+    const shown = (element: Element | null) =>
+      element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
+    const list = document.querySelector('[data-testid="inbox-list"]');
+    const pane = document.querySelector('[data-testid="inbox-pane"]');
+    const view = document.querySelector('[data-testid="inbox-reading-view"]');
+    const bar = document.querySelector("[data-inbox-phone-bar]");
+    if (view !== null) {
+      if (view.querySelector("[data-inbox-reading-bar]") === null) {
+        return "main's ReadingView (a reading view with no strip) in place of the list";
+      }
+      if (bar === null || list === null)
+        return "a phone reading view with no phone bar over a list";
+      if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+        return "a phone reading view whose phone bar does not stand over the list";
+      }
+      if (shown(list)) return "a phone reading view beside a shown list";
+      return shown(view) ? "phone" : "a phone reading view that is not shown";
+    }
+    if (shown(list) && shown(pane) && list !== null && pane !== null) {
+      if (bar !== null) return "the list and the pane under the phone bar";
+      const left = list.getBoundingClientRect();
+      const right = pane.getBoundingClientRect();
+      if (left.right > right.left + 0.5) {
+        return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
+      }
+      return "side";
+    }
+    return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
+  });
+}
+
+/** The layout the Inbox draws at the window's width now, once two reads agree. Each read waits
+ *  two frames of its own, so the reads follow one another with no gap of the poll's. */
+function layoutNow(page: Page): Promise<string> {
+  const width = page.viewportSize()?.width;
+  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), {
+    intervals: [0],
+  });
+}
+
+/**
+ * The sidebar on a fresh load of the Inbox at `width`, against R1's last sentence: below 1280 px
+ * a drawer, whose navigation stays hidden until the Menu button opens it, and at 1280 px docked
+ * beside the Inbox with no Menu button. The page is loaded with no item in its address, so below
+ * the split width the list and its bar are drawn and the bar's Menu with them.
+ */
+async function expectSidebar(page: Page, width: number): Promise<void> {
+  await openInbox(page, width, 12);
+  const at = `at ${width}x${HEIGHT}`;
+  const navigation = page.locator('aside[aria-label="Navigation"]');
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  if (width >= COMPACT_VIEWPORT_WIDTH) {
+    await expect
+      .soft(navigation.and(page.locator(':not([role="dialog"])')), `${at} the sidebar is docked`)
+      .toBeVisible();
+    await expect.soft(menu, `${at} the sidebar draws no Menu button`).toHaveCount(0);
+    return;
+  }
+  await expect
+    .soft(navigation, `${at} the sidebar is a drawer, its navigation hidden until Menu opens it`)
+    .toBeHidden();
+  // The Menu is what the click below presses, so a sidebar that draws none ends the row here.
+  await expect(menu, `${at} the sidebar's drawer has its Menu button`).toBeVisible();
+  await menu.click();
+  await expect
+    .soft(page.getByRole("dialog", { name: "Navigation" }), `${at} Menu opens the sidebar's drawer`)
+    .toBeVisible();
+}
+
+/** The widths of the list's column and the pane's box, once two reads agree. The list's column
+ *  is its grid track: the list's box reaches 20 px past it into the page's inset (its negative
+ *  left margin), room for a row checkbox's press square. */
+function columnWidths(page: Page, what: string): Promise<{ list: number; pane: number }> {
+  return settledValue(what, () =>
+    page.evaluate(() => {
+      const list = document.querySelector('[data-testid="inbox-list"]');
+      const pane = document.querySelector('[data-testid="inbox-pane"]');
+      if (list === null || pane === null) return { list: 0, pane: 0 };
+      const reach = Number.parseFloat(getComputedStyle(list).marginLeft);
+      return {
+        list: Math.round(list.getBoundingClientRect().width + reach),
+        pane: Math.round(pane.getBoundingClientRect().width),
+      };
+    })
+  );
+}
+
+/** Writes a row's measured numbers into its results and its log, also when a limit fails. */
+async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>): Promise<void> {
+  const body = JSON.stringify(numbers);
+  console.log(`layout numbers: ${testInfo.title}: ${body}`);
+  await testInfo.attach("layout-numbers", { body, contentType: "application/json" });
+}
+
+// R7: one split width W of at most 1100 px: side by side at every width from W up, the phone
+// layout below it, read every 2 px from 768 px to 1440 px, 1146x900 - a third of an ultrawide -
+// among them. At W - 2 px, W, 1146, 1278 and 1280 px the sidebar is a drawer below 1280 px and
+// docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
+// wide at its default place and at both ends of a drag.
+// SLOW(>=2s): twelve items seeded, then the layout read at 337 widths, five loads read for the
+// sidebar, and six divider places.
+test("the Inbox has two layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, and the divider keeps the list 320 px and the pane 480 px wide @pr", async ({
+  page,
+  scene: _twelve,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const numbers: Record<string, number> = {};
+  try {
+    await openInbox(page, 1440, 12);
+    const third = (await drawnIds(page))[2] ?? "";
+    await selectRow(page, third);
+
+    const widths = Array.from({ length: 337 }, (_, index) => 768 + 2 * index);
+    const layouts = new Map<number, string>();
+    for (const width of widths) {
+      await page.setViewportSize({ height: HEIGHT, width });
+      layouts.set(width, await layoutNow(page));
+    }
+    await page.setViewportSize({ height: HEIGHT, width: 1146 });
+    layouts.set(1146, await layoutNow(page));
+    // The owner's own width, a third of an ultrawide, is named on its own: the list below names
+    // only the first widths that read neither layout. The layout checks are soft, so a row whose
+    // layouts fail still reads the sidebar and the divider and names what it finds there.
+    expect
+      .soft(layouts.get(1146), `the layout at 1146x${HEIGHT}, a third of an ultrawide`)
+      .toBe("side");
+    const others = [...layouts].filter(([, layout]) => layout !== "side" && layout !== "phone");
+    expect
+      .soft(
+        others.slice(0, 5).map(([width, layout]) => `at ${width}x${HEIGHT}: ${layout}`),
+        "every width reads one of the two layouts"
+      )
+      .toEqual([]);
+    const split = widths.find((width) => layouts.get(width) === "side");
+    if (split === undefined) throw new Error("no width from 768 px to 1440 px reads side by side");
+    numbers.splitWidth = split;
+    console.log(`split width: ${split} px`);
+    const misplaced = widths
+      .filter((width) => (layouts.get(width) === "side") !== width >= split)
+      .map((width) => `at ${width}x${HEIGHT}: ${layouts.get(width)}`);
+    expect
+      .soft(misplaced, `side by side from ${split} px up and the phone layout below it`)
+      .toEqual([]);
+    expect.soft(split, "the split width").toBeLessThanOrEqual(SPLIT_AT_MOST);
+    expect
+      .soft(split, "the split width the other rows of this suite read at (`SPLIT_WIDTH`)")
+      .toBe(SPLIT_WIDTH);
+
+    const sidebarWidths = [
+      split - 2,
+      split,
+      1146,
+      COMPACT_VIEWPORT_WIDTH - 2,
+      COMPACT_VIEWPORT_WIDTH,
+    ];
+    for (const width of sidebarWidths) await expectSidebar(page, width);
+
+    for (const width of [split, COMPACT_VIEWPORT_WIDTH]) {
+      await page.setViewportSize({ height: HEIGHT, width });
+      expect(await layoutNow(page), `the layout at ${width}x${HEIGHT}`).toBe("side");
+      const divider = page.getByTestId("inbox-pane-divider");
+      await divider.dblclick();
+      const places: [string, () => Promise<void>][] = [
+        ["at its default place", async () => {}],
+        ["dragged to the window's left edge", () => dragDividerTo(page, 0)],
+        ["dragged to the window's right edge", () => dragDividerTo(page, width - 1)],
+      ];
+      for (const [place, move] of places) {
+        await move();
+        const { list, pane } = await columnWidths(page, `the columns at ${width} px ${place}`);
+        numbers[`list ${width} ${place}`] = list;
+        numbers[`pane ${width} ${place}`] = pane;
+        expect
+          .soft(list, `at ${width}x${HEIGHT} with the divider ${place}, the list's width in px`)
+          .toBeGreaterThanOrEqual(LIST_AT_LEAST);
+        expect
+          .soft(pane, `at ${width}x${HEIGHT} with the divider ${place}, the pane's width in px`)
+          .toBeGreaterThanOrEqual(PANE_AT_LEAST);
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+});
+
+// The divider's limits where the columns and the divider mount in one commit: an item opened
+// below the split width, then the window widened past it. The divider's largest value is the
+// widest list that leaves the pane its minimum, and its value is the list's drawn width, also
+// after ArrowRight asks for a wider list than the grid can draw.
+// SLOW(>=2s): one ask seeded, opened on the phone layout, and the window widened.
+oneQuestionTest(
+  "an item opened below the split width keeps the divider's limits once the window widens past it @pr",
+  async ({ page, scene }) => {
+    const ask = scene.asks[0] ?? "";
+    await openInbox(page, PHONE_LAYOUT_WIDTH, 1);
+    await selectRow(page, ask);
+    await page.setViewportSize({ height: HEIGHT, width: COMPACT_VIEWPORT_WIDTH });
+    const at = `${COMPACT_VIEWPORT_WIDTH} px`;
+    const divider = page.getByTestId("inbox-pane-divider");
+    await expect(divider, `the divider at ${at}`).toBeVisible();
+    await divider.focus();
+    await page.keyboard.press("ArrowRight");
+    const { list } = await columnWidths(page, `the columns at ${at} after ArrowRight`);
+    const aria = await settledValue(`the divider's values at ${at}`, () =>
+      divider.evaluate((line) => ({
+        max: line.getAttribute("aria-valuemax"),
+        now: line.getAttribute("aria-valuenow"),
+      }))
+    );
+    expect
+      .soft(
+        Math.abs(Number(aria.max) - list),
+        `the divider's largest value (${aria.max}) against the list's drawn width, ${list} px`
+      )
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(
+        Math.abs(Number(aria.now) - list),
+        `the divider's value (${aria.now}) against the list's drawn width, ${list} px`
+      )
+      .toBeLessThanOrEqual(1);
+  }
+);
+
+/**
+ * The widest vertical band of the Inbox that no text, picture or painted control crosses, from the
+ * top of the list to the bottom of the window and between the sidebar's right edge (the window's
+ * left edge where no sidebar stands) and the window's right edge. A text counts by the boxes of
+ * its lines and a picture (`img`, `svg`, `canvas`) by its box. A control counts by its border box
+ * only where its computed style paints that box: a background colour that is not transparent, a
+ * background image, a border wider than 0 px whose colour is not transparent, or an outline wider
+ * than 0 px. A control that paints none counts only by the text and pictures inside it, as a
+ * reader sees it: the box of a row's issue link, which grows to fill its row, fills no band. Only
+ * what is drawn counts: a box is cut to every scroller around it, and an element hidden or cut to
+ * nothing counts for nothing. The failure names the boxes on each side of the band.
+ */
+function widestEmptyBand(
+  page: Page
+): Promise<{ after: string; before: string; left: number; width: number }> {
+  return page.evaluate(() => {
+    const describe = (element: Element | null): string => {
+      if (element === null) return "the window's edge";
+      const marks = [...element.attributes]
+        .filter(({ name }) => name.startsWith("data-") || name === "aria-label")
+        .map(({ name, value }) => (value === "" ? name : `${name}="${value.slice(0, 60)}"`));
+      const words = (element.textContent ?? "").trim().slice(0, 40);
+      return `<${element.tagName.toLowerCase()}${marks.length === 0 ? "" : ` ${marks.join(" ")}`}>${words === "" ? "" : ` "${words}"`}`;
+    };
+    // The page cannot lay itself out again inside this one synchronous read, so each element's
+    // two answers - whether it or an ancestor hides it, and the box its scrollers cut it to - are
+    // read once and kept for this read alone.
+    const hidden = new Map<Element, boolean>();
+    const unseen = (element: Element | null): boolean => {
+      if (element === null) return false;
+      const known = hidden.get(element);
+      if (known !== undefined) return known;
+      const style = getComputedStyle(element);
+      const answer =
+        style.display === "none" ||
+        style.visibility !== "visible" ||
+        style.opacity === "0" ||
+        style.clip === "rect(0px, 0px, 0px, 0px)" ||
+        style.clipPath === "inset(50%)" ||
+        unseen(element.parentElement);
+      hidden.set(element, answer);
+      return answer;
+    };
+    const painted = (color: string) => color !== "transparent" && !/,\s*0\)$/.test(color);
+    const paintsBox = (element: Element): boolean => {
+      const style = getComputedStyle(element);
+      if (painted(style.backgroundColor) || style.backgroundImage !== "none") return true;
+      if (style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0) return true;
+      return (["Top", "Right", "Bottom", "Left"] as const).some(
+        (side) =>
+          Number.parseFloat(style[`border${side}Width`]) > 0 &&
+          style[`border${side}Style`] !== "none" &&
+          painted(style[`border${side}Color`])
+      );
+    };
+
+    const main = document.querySelector("#main-content");
+    const list = document.querySelector('[data-testid="inbox-list"]');
+    if (main === null || list === null) throw new Error("the Inbox's list is not drawn");
+    const sidebar = document.querySelector('aside[aria-label="Navigation"]');
+    const sidebarBox = sidebar?.getBoundingClientRect();
+    const left = sidebarBox === undefined || sidebarBox.width === 0 ? 0 : sidebarBox.right;
+    const right = window.innerWidth;
+    const top = list.getBoundingClientRect().top;
+    const bottom = window.innerHeight;
+
+    const spans: { element: Element; from: number; to: number }[] = [];
+    type Cut = { bottom: number; left: number; right: number; top: number };
+    const cuts = new Map<Element, Cut>();
+    /** The box the scrollers around `element` cut it to: each ancestor whose overflow is not
+     *  visible either way cuts it to that ancestor's box. */
+    const cutAround = (element: Element): Cut => {
+      const known = cuts.get(element);
+      if (known !== undefined) return known;
+      const parent = element.parentElement;
+      let cut: Cut = {
+        bottom: Number.POSITIVE_INFINITY,
+        left: Number.NEGATIVE_INFINITY,
+        right: Number.POSITIVE_INFINITY,
+        top: Number.NEGATIVE_INFINITY,
+      };
+      if (parent !== null) {
+        cut = cutAround(parent);
+        const style = getComputedStyle(parent);
+        if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+          const box = parent.getBoundingClientRect();
+          cut = {
+            bottom: Math.min(cut.bottom, box.bottom),
+            left: Math.max(cut.left, box.left),
+            right: Math.min(cut.right, box.right),
+            top: Math.max(cut.top, box.top),
+          };
+        }
+      }
+      cuts.set(element, cut);
+      return cut;
+    };
+    const add = (element: Element, box: DOMRect) => {
+      const cut = cutAround(element);
+      const from = Math.max(box.left, cut.left, left);
+      const to = Math.min(box.right, cut.right, right);
+      const high = Math.max(box.top, cut.top);
+      const low = Math.min(box.bottom, cut.bottom);
+      if (to > from && Math.min(low, bottom) > Math.max(high, top))
+        spans.push({ element, from, to });
+    };
+    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent === null || (node.textContent ?? "").trim() === "" || unseen(parent)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const box of range.getClientRects()) add(parent, box);
+    }
+    const roles = [
+      "button",
+      "checkbox",
+      "combobox",
+      "link",
+      "listbox",
+      "menuitem",
+      "menuitemcheckbox",
+      "menuitemradio",
+      "option",
+      "radio",
+      "scrollbar",
+      "searchbox",
+      "slider",
+      "spinbutton",
+      "switch",
+      "tab",
+      "textbox",
+      "treeitem",
+    ];
+    const controls = `button, a, input, select, textarea, ${roles.map((role) => `[role="${role}"]`).join(", ")}`;
+    for (const element of main.querySelectorAll(`img, svg, canvas, ${controls}`)) {
+      if (unseen(element)) continue;
+      if (!element.matches("img, svg, canvas") && !paintsBox(element)) {
+        continue;
+      }
+      add(element, element.getBoundingClientRect());
+    }
+
+    spans.sort((one, other) => one.from - other.from);
+    let reach = left;
+    let reached: Element | null = null;
+    let widest = { after: null as Element | null, before: null as Element | null, left, width: 0 };
+    for (const span of spans) {
+      if (span.from - reach > widest.width) {
+        widest = { after: span.element, before: reached, left: reach, width: span.from - reach };
+      }
+      if (span.to > reach) [reach, reached] = [span.to, span.element];
+    }
+    if (right - reach > widest.width) {
+      widest = { after: null, before: reached, left: reach, width: right - reach };
+    }
+    return {
+      after: describe(widest.after),
+      before: describe(widest.before),
+      left: Math.round(widest.left),
+      width: Math.round(widest.width),
+    };
+  });
+}
+
+// R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
+// turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
+// SLOW(>=2s): twelve items seeded, then three items opened at each of four sizes.
+test("from the split width to 2560 px the Inbox leaves no empty band wider than 64 px, whichever item is open @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const numbers: Record<string, number> = {};
+  const opened: [string, string, string][] = [
+    ["a short ask", scene.short, "Ship it today?"],
+    ["a reply", scene.reply, "the clock test is green"],
+    ["a long document", scene.doc, "Paragraph 1:"],
+  ];
+  try {
+    for (const [width, height] of [
+      [SPLIT_WIDTH, HEIGHT],
+      [1440, 900],
+      [1920, 1080],
+      [2560, 1440],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      for (const [item, id, words] of opened) {
+        // The item opens by its address, which every build of the Inbox reads the same way, and
+        // the pointer rests off the list, so no row draws the controls a hover shows.
+        await page.goto(`/?item=${id}`);
+        await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+        await page.mouse.move(0, 0);
+        // The words the column shows, not a hidden name that holds them too: a shared list's
+        // trigger carries its own name in a `hidden` span (Snooze, the issue key and its title),
+        // which `getByText` matches and no reader sees.
+        await expect(
+          inboxPane(page).getByText(words).filter({ visible: true }).first()
+        ).toBeVisible();
+        const band = await settledValue(`the bands at ${width}x${height} with ${item} open`, () =>
+          widestEmptyBand(page)
+        );
+        numbers[`${width}x${height} ${item}`] = band.width;
+        expect
+          .soft(
+            band.width,
+            `at ${width}x${height} with ${item} open, an empty band ${band.width} px wide at x = ${band.left} px, between ${band.before} and ${band.after}`
+          )
+          .toBeLessThanOrEqual(BAND_AT_MOST);
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+});
+
+/** The windows row 27 reads the head in: the split width at a laptop's 768 px height, and
+ *  1180x820, each with touch on. */
+const HEAD_WINDOWS = [
+  { height: 768, width: SPLIT_WIDTH },
+  { height: 820, width: 1180 },
+] as const;
+
+/** The most of the window's top the head may take: the opened item's card and the list's first
+ *  row each start within it. On `main`'s head the card started at 309 px of a 1024x768 window. */
+const HEAD_AT_MOST = 128;
+
+/** The smallest press target of a control under a finger. */
+const TOUCH_TARGET = 44;
+
+/** Each control of the page's head as it is drawn: its name, its box, and the line it is centred
+ *  on. Hidden controls and the bar's closed popovers are not read. */
+function headControls(page: Page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("[data-inbox-head] :is(button, a, input)")]
+      .filter((element) => element.getClientRects().length > 0 && element.checkVisibility())
+      .map((element) => {
+        const box = element.getBoundingClientRect();
+        return {
+          bottom: Math.round(box.bottom),
+          centre: Math.round(box.top + box.height / 2),
+          height: Math.round(box.height),
+          name:
+            element.getAttribute("aria-label") ??
+            element.getAttribute("placeholder") ??
+            (element.textContent ?? "").trim().slice(0, 40),
+          width: Math.round(box.width),
+        };
+      })
+  );
+}
+
+// c-fixes row 27 (spec R2): from the split width the page draws no title a reader sees, the
+// search box and the Inbox's controls stand on one row with the Blocked line a control in it,
+// each control is at least 44 by 44 px under a finger, and the opened item's card and the list's
+// first row each start within 128 px of the window's top.
+// SLOW(>=2s): two windows, each with an item open and every control of the head read.
+twoQuestionsTest.describe("with touch", () => {
+  twoQuestionsTest.use({ hasTouch: true });
+  twoQuestionsTest(
+    "row 27: from the split width to 1279 px the Inbox's head is one row @pr",
+    async ({ page, scene }) => {
+      const open = scene.asks[0] ?? "";
+      for (const size of HEAD_WINDOWS) {
+        const named = `${size.width}x${size.height}`;
+        await page.setViewportSize(size);
+        await page.goto(`/?item=${open}`);
+        const card = page.locator(`[data-ask-card="${open}"]`).filter({ visible: true }).first();
+        await expect(card, `${named}: the opened item's card`).toBeVisible();
+        await nextFrames(page);
+
+        const controls = await settledValue(`${named}: the head's controls`, () =>
+          headControls(page)
+        );
+        const drawn = controls
+          .map(
+            (control) =>
+              `${control.name} ${control.width}x${control.height} centred on ${control.centre}`
+          )
+          .join(", ");
+        const cardTop = Math.round((await boxOf(card, `${named}: the card`)).y);
+        const firstRow = Math.round(
+          (
+            await boxOf(
+              page.locator("[data-inbox-row]").filter({ visible: true }).first(),
+              `${named}: the list's first row`
+            )
+          ).y
+        );
+        expect
+          .soft(
+            cardTop,
+            `${named}: the opened item's card starts ${cardTop} px down, under ${drawn}`
+          )
+          .toBeLessThanOrEqual(HEAD_AT_MOST);
+        expect
+          .soft(
+            firstRow,
+            `${named}: the list's first row starts ${firstRow} px down, under ${drawn}`
+          )
+          .toBeLessThanOrEqual(HEAD_AT_MOST);
+
+        // The page's title is there for a screen reader alone: the shell's bar or sidebar already
+        // names the page, and no reader sees a title in the head.
+        const title = page.getByRole("heading", { level: 1, name: "Inbox" });
+        expect
+          .soft(
+            await title.evaluate((heading) => heading.getBoundingClientRect().width),
+            `${named}: the head draws no page title a reader sees`
+          )
+          .toBeLessThanOrEqual(1);
+
+        expect
+          .soft(
+            controls.some((control) => control.name.includes("Search asks")),
+            `${named}: the search box stands in the head's one row, which holds ${drawn}`
+          )
+          .toBe(true);
+        expect
+          .soft(
+            controls.some((control) => control.name.includes("Blocked on you")),
+            `${named}: the Blocked line is a control of that row, which holds ${drawn}`
+          )
+          .toBe(true);
+        // One row, read on the line the controls are centred on rather than their top edges: the
+        // bar centres controls of its own heights on one line.
+        expect
+          .soft(
+            new Set(controls.map((control) => control.centre)).size,
+            `${named}: the head's controls stand on one row: ${drawn}`
+          )
+          .toBe(1);
+        expect
+          .soft(
+            controls
+              .filter((control) => control.width < TOUCH_TARGET || control.height < TOUCH_TARGET)
+              .map((control) => `${control.name} ${control.width}x${control.height}`),
+            `${named}: every control of the head is at least ${TOUCH_TARGET} by ${TOUCH_TARGET} px under a finger`
+          )
+          .toEqual([]);
+      }
+    }
+  );
+});
+
+/** The widths the card rows read the opened item at: a phone, either side of the split width, a
+ *  third of an ultrawide, and three desktop windows. */
+const CARD_WIDTHS = [390, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1146, 1440, 1920, 2560] as const;
+
+/** The opened question's card as drawn: its box, its question's top and width, the foot of its
+ *  asker's line, and the content box of the pane it stands in, its box less its padding. */
+interface CardParts {
+  readonly askerBottom: number | null;
+  readonly card: { readonly left: number; readonly right: number; readonly width: number };
+  readonly content: { readonly left: number; readonly right: number };
+  readonly question: { readonly top: number; readonly width: number } | null;
+}
+
+/** The card of `askId` and the pane it stands in (`CardParts`), or null where neither is drawn. */
+function cardParts(page: Page, askId: string): Promise<CardParts | null> {
+  return page.evaluate((id): CardParts | null => {
+    const card = [...document.querySelectorAll(`[data-ask-card="${id}"]`)].find(
+      (element) => element.getClientRects().length > 0
+    );
+    const content = card?.closest("[data-inbox-pane-content]");
+    if (card === undefined || content === null || content === undefined) return null;
+    const style = getComputedStyle(content);
+    const box = content.getBoundingClientRect();
+    const question = card.querySelector("[data-ask-question]")?.getBoundingClientRect();
+    const asker = card.querySelector("[data-ask-asker-name]")?.getBoundingClientRect();
+    const cardBox = card.getBoundingClientRect();
+    return {
+      askerBottom: asker === undefined ? null : Math.round(asker.bottom),
+      card: { left: cardBox.left, right: cardBox.right, width: cardBox.width },
+      content: {
+        left: box.left + Number.parseFloat(style.paddingLeft),
+        right: box.right - Number.parseFloat(style.paddingRight),
+      },
+      question:
+        question === undefined ? null : { top: Math.round(question.top), width: question.width },
+    };
+  }, askId);
+}
+
+/** Opens `ask` at each of `CARD_WIDTHS` in turn and hands `read` the card's parts there. */
+async function readCardAtEachWidth(
+  page: Page,
+  ask: string,
+  read: (at: string, parts: CardParts) => void
+): Promise<void> {
+  for (const width of CARD_WIDTHS) {
+    if (test.info().project.name === "stub-phone" && width !== 390) continue;
+    await page.setViewportSize({ height: HEIGHT, width });
+    await page.goto(`/?item=${ask}`);
+    await expect(
+      page.locator(`[data-ask-card="${ask}"]`).filter({ visible: true }).first()
+    ).toBeVisible();
+    const at = `at ${width} px`;
+    const parts = await settledValue(`the card ${at}`, () => cardParts(page, ask));
+    if (parts === null) throw new Error(`${at}: the card or its pane is not drawn`);
+    read(at, parts);
+  }
+}
+
+// c-fixes row 9: at each Inbox width the opened question keeps at least half the card's width,
+// and the asker's line stands above it.
+// SLOW(>=2s): one question seeded, then read at seven widths.
+oneQuestionTest(
+  "row 9: at each Inbox width the question keeps at least half the card's width @phone @pr",
+  async ({ page, scene }) => {
+    await readCardAtEachWidth(page, scene.asks[0] ?? "", (at, parts) => {
+      expect
+        .soft(parts.question?.width ?? 0, `${at}: the question's width against half the card's`)
+        .toBeGreaterThanOrEqual(parts.card.width / 2);
+      expect
+        .soft(
+          parts.askerBottom !== null &&
+            parts.question !== null &&
+            parts.askerBottom <= parts.question.top,
+          `${at}: the asker's line stands above the question`
+        )
+        .toBe(true);
+    });
+  }
+);
+
+// c-fixes row 10: at each Inbox width, and at 1440 px with the divider dragged to each end, the
+// opened question's card takes the whole width of the pane it stands in: its edges stand within
+// 1 px of the pane's content box.
+// SLOW(>=2s): one question seeded, then read at seven widths and two divider places.
+oneQuestionTest(
+  "row 10: the card takes the whole width of the column it stands in @phone @pr",
+  async ({ page, scene }) => {
+    const ask = scene.asks[0] ?? "";
+    const edges = (at: string, parts: CardParts) => {
+      expect
+        .soft(
+          Math.abs(parts.card.left - parts.content.left),
+          `${at}: the card's left edge against the pane's content box`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.abs(parts.card.right - parts.content.right),
+          `${at}: the card's right edge against the pane's content box`
+        )
+        .toBeLessThanOrEqual(1);
+    };
+    await readCardAtEachWidth(page, ask, edges);
+    if (test.info().project.name === "stub-phone") return;
+    await page.setViewportSize({ height: HEIGHT, width: 1440 });
+    await page.goto(`/?item=${ask}`);
+    for (const [place, x] of [
+      ["the window's left edge", 0],
+      ["the window's right edge", 1439],
+    ] as const) {
+      await dragDividerTo(page, x);
+      const at = `at 1440 px with the divider dragged to ${place}`;
+      const parts = await settledValue(`the card ${at}`, () => cardParts(page, ask));
+      if (parts === null) throw new Error(`${at}: the card or its pane is not drawn`);
+      edges(at, parts);
+    }
+  }
+);
+
+/** Row 30's widths: the phone layout's own and the column's, up to the last below 1280 px. */
+const ROW_30_WIDTHS = [820, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1180, 1279] as const;
+
+/** The least width any part of a hover card may be drawn at (c-fixes row 30). */
+const CARD_PART_FLOOR = 160;
+
+/** The open hover card's content box and each part it lays out in it, by the words that part
+ *  opens with. The card wraps its content in one link to the target where the target has a page
+ *  (`refs/RefPreview.tsx`), so the parts are that link's children, or the card's own. */
+interface HoverCardLayout {
+  readonly content: number;
+  readonly left: number;
+  readonly parts: readonly {
+    readonly left: number;
+    readonly name: string;
+    readonly width: number;
+  }[];
+}
+
+function hoverCardLayout(page: Page): Promise<HoverCardLayout> {
+  return page.getByRole("tooltip").evaluate((node): HoverCardLayout => {
+    const style = getComputedStyle(node);
+    const box = node.getBoundingClientRect();
+    const children = [...node.children];
+    const holder = children.length === 1 && children[0] !== undefined ? children[0] : node;
+    const inset = (side: "Left" | "Right") =>
+      Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+    return {
+      content: box.width - inset("Left") - inset("Right"),
+      left: box.left + inset("Left"),
+      parts: (holder.children.length > 0 ? [...holder.children] : [holder]).map((part) => {
+        const partBox = part.getBoundingClientRect();
+        return {
+          left: partBox.left,
+          name: `${part.tagName.toLowerCase()} "${(part.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40)}"`,
+          width: partBox.width,
+        };
+      }),
+    };
+  });
+}
+
+/** Hovers the reference to CORE-1 that the opened question draws, at each of row 30's widths, and
+ *  reads that its hover card draws its parts in one column, none narrower than 160 px, and its
+ *  title across the card's whole content box. */
+async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string): Promise<void> {
+  for (const width of ROW_30_WIDTHS) {
+    const named = `${width} px ${pointer}`;
+    await page.setViewportSize({ height: HEIGHT, width });
+    await page.goto(`/?item=${ask}`);
+    const reference = page
+      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref]`)
+      .filter({ visible: true })
+      .first();
+    await expect(reference, `${named}: the question's reference`).toBeVisible();
+    await reference.hover();
+    const card = page.getByRole("tooltip");
+    await expect(card, `${named}: the hover card opens`).toBeVisible();
+    await nextFrames(page);
+    const layout = await hoverCardLayout(page);
+    const drawn = layout.parts
+      .map(
+        (part) => `${part.name} at ${Math.round(part.left)} px, ${Math.round(part.width)} px wide`
+      )
+      .join("; ");
+    expect
+      .soft(
+        layout.parts.filter((part) => part.left > layout.left + 2).map((part) => part.name),
+        `${named}: the card draws its parts in one column, in a content box ${Math.round(layout.content)} px wide; it drew ${drawn}`
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        layout.parts.filter((part) => part.width < CARD_PART_FLOOR).map((part) => part.name),
+        `${named}: no part of the card is narrower than ${CARD_PART_FLOOR} px; it drew ${drawn}`
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        Math.round(layout.parts[0]?.width ?? 0),
+        `${named}: the card's title spans its whole content box; it drew ${drawn}`
+      )
+      .toBeGreaterThanOrEqual(Math.floor(layout.content) - 1);
+    await page.keyboard.press("Escape");
+    await expect(card, `${named}: the card closes`).toHaveCount(0);
+  }
+}
+
+// c-fixes row 30: the hover card at the Inbox's middle widths draws its title whole, with a mouse
+// and with touch on: below 1280 px a coarse pointer's 44 px floor made every link
+// `inline-flex`, which laid the card's one link's heading, pills and body out side by side.
+// SLOW(>=2s): five widths, each loaded and hovered.
+referenceTest(
+  "row 30: the hover card at the middle width draws its title whole @pr",
+  async ({ page, scene }) => {
+    await hoverCardsHoldOneColumn(page, scene.asks[1] ?? "", "with a mouse");
+  }
+);
+
+referenceTest.describe("with touch on", () => {
+  referenceTest.use({ hasTouch: true });
+  // SLOW(>=2s): five widths, each loaded and hovered.
+  referenceTest(
+    "row 30: the hover card at the middle width draws its title whole @pr",
+    async ({ page, scene }) => {
+      await hoverCardsHoldOneColumn(page, scene.asks[1] ?? "", "with touch on");
+    }
+  );
+});
+
+/** What row 7 audits of the Inbox's head and layouts: beside the column its one-row head and the
+ *  divider between the columns; in the phone layout its one bar, and the opened item's strip. The
+ *  rows and the card inside are the rows' and the card's own audits. */
+const HEAD_AND_LAYOUTS = [
+  "[data-inbox-head]",
+  '[data-testid="inbox-pane-divider"]',
+  "[data-inbox-phone-bar]",
+  "[data-inbox-reading-bar]",
+].join(", ");
+
+for (const width of [1440, SPLIT_WIDTH] as const) {
+  // Row 7 at the column's widths, with a mouse: the head, its controls and the divider take the
+  // design language's control height, spacing, type sizes and icon size.
+  // SLOW(>=2s): one load with an item open, and every audit read over the head.
+  oneQuestionTest(
+    `the Inbox head and layouts pass the design audits at ${width} px @pr`,
+    async ({ page, scene }) => {
+      await page.setViewportSize({ height: HEIGHT, width });
+      await page.goto(`/?item=${scene.asks[0] ?? ""}`);
+      await expect(page.locator("[data-inbox-head]")).toBeVisible();
+      await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
+      await nextFrames(page);
+      await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
+    }
+  );
+}
+
+// Row 7 on a phone, with a finger: the phone layout's bar over the list and the opened item's
+// strip, each control on its 44 px press square.
+// SLOW(>=2s): two loads, the list and an item open, every audit read over each.
+oneQuestionTest(
+  "the Inbox head and layouts pass the design audits with a finger at 390 px @phone @phone-only @pr",
+  async ({ page, scene }) => {
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
+    await nextFrames(page);
+    await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
+    await page.goto(`/?item=${scene.asks[0] ?? ""}`);
+    await expect(page.locator("[data-inbox-reading-bar]")).toBeVisible();
+    await nextFrames(page);
+    await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the opened item's strip");
+  }
+);

@@ -22,7 +22,7 @@ import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { handTo } from "./hand-on";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -136,13 +136,13 @@ test("a person hands an ask to another person and it moves between the two Inbox
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list: that is where she presses the control. Bob reads above it, where the card is the
-    // reading column's, which is the second surface this row drives it on.
+    // Alice reads below the split width, where the row she opens is read in place of the list:
+    // that is where she presses the control. Bob reads from it, where the card is the reading
+    // column's, which is the second surface this row drives it on.
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     const aliceIssue = await alice.newPage();
     const aliceAgents = await alice.newPage();
     const bobAgents = await bob.newPage();

@@ -4,20 +4,19 @@ import { hasReadingPane, isPhone } from "./reading-pane";
 import { clickExpandedControl, expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column and, below its width, its reading view,
- * for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column and, below the split width, its phone layout's reading view, for
+ * the specs that drive the Inbox at whatever width their project gives them.
  *
  * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
  * `data-inbox-*` attribute it had, its checkbox, its owner link, a kind badge, the question's
  * first line and its age. The row the reader picks shows its own surface - its document, or its
  * card - in `inbox-pane`, whose head carries that question's Snooze, its priority and its
- * "Assign to me". From `READING_PANE_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside
- * the list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
+ * "Assign to me". From `SPLIT_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside the
+ * list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
  * Below it a row the reader opens is read in `inbox-reading-view` in place of the list and its
- * header, which stay hidden until the view's own Inbox control (or the browser's Back) brings them
- * back at that
- * row. The drawer, at any width, is the list of cards it has always been: each row holds its own
- * card and its own controls.
+ * bar, which stay hidden until the view's own Back (or the browser's Back) brings them back at
+ * that row. The drawer, at any width, is the list of cards it has always been: each row holds its
+ * own card and its own controls.
  *
  * Each helper chooses its layout branch from the viewport's width, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
@@ -37,7 +36,7 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
-/** Below the column's width, the open row's reading view: its Inbox control over `inboxPane`. */
+/** Below the split width, the open row's reading view: its strip, with Back, over `inboxPane`. */
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
@@ -97,6 +96,20 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
+  // Below the split width React switches to the phone layout a frame or two after the window
+  // shrinks: until it has, the list still stands beside the reading column and the row is still
+  // visible in it, so the state read here would be the old layout's, and a click aimed at the row
+  // lands on a row the switch hides a moment later. The page is in its phone layout once a
+  // reading view stands over the list, or once the column has gone from beside it.
+  await expect
+    .poll(
+      async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
+      {
+        intervals: [20, 50, 100, 100, 500],
+        message: `the Inbox still draws its reading column beside the list below the split width, before ${askId} is opened`,
+      }
+    )
+    .toBe(true);
   const open = readingViewOf(page, askId);
   await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
@@ -110,7 +123,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   await expect(open).toBeVisible();
 }
 
-/** Below the column's width, presses the open reading view's own Inbox control, which brings the
+/** Below the split width, presses the Back of the open reading view's strip, which brings the
  *  list back at the row it showed; nothing to do where the column stands beside the list. The
  *  view must be open: a row that finds the list instead has not reached the state it claims. */
 export async function backToList(page: Page): Promise<void> {
@@ -189,7 +202,7 @@ export async function centreRow(row: Locator): Promise<void> {
 export const DONE = "/?show=done";
 
 /** Opens Done and the answered ask `askId`'s row in it, the way the pointer opens a row
- *  (`selectRow`): its reading column from `READING_PANE_WIDTH`, else its reading view. The row's
+ *  (`selectRow`): its reading column from `SPLIT_WIDTH`, else its reading view. The row's
  *  id is the ask's while the reader has not dismissed its thread. */
 export async function openAnswered(page: Page, askId: string): Promise<void> {
   await page.goto(DONE);
@@ -210,9 +223,24 @@ export function answerEntries(page: Page, askId: string, kind?: "answer" | "repl
 }
 
 /** Presses Change answer on the answered ask `askId`'s row of Done, which the list draws: the
- *  ask's card opens in its change form in the reading column from `READING_PANE_WIDTH`, else in
+ *  ask's card opens in its change form in the reading column from `SPLIT_WIDTH`, else in
  *  the row's reading view. Answers that card (`answerCard`). */
 export async function pressChangeAnswer(page: Page, askId: string): Promise<Locator> {
   await inboxRow(page, askId).locator(`[data-done-change="${askId}"]`).click();
   return answerCard(page, askId);
+}
+
+/** Drags the divider between the list and the pane to `x`, the way a pointer does. Only the
+ *  side-by-side layout draws one. */
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  // The divider is visible, as the line above waited for, so its box is drawn by now.
+  const box = await divider.boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }

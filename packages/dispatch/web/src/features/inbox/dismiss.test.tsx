@@ -12,7 +12,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
@@ -41,6 +41,7 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { inPhoneLayoutByDefault } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -58,6 +59,9 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+// Every row reads the list with no row selected, which the page draws below its split width.
+inPhoneLayoutByDefault();
+
 /** What a press carries for one of this file's Reply rows: the version the fixture draws them
  *  at, which every row of it shares. */
 const SEEN = { version: replyRow("c1").version };
@@ -69,6 +73,22 @@ afterEach(() => {
   cleanup();
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
+
+/** Presses the selection bar's `name`: in its own line where the bar draws it there, else in its
+ *  More selection actions, which the phone layout's bar keeps it in. */
+async function pressBar(user: UserEvent, name: string): Promise<void> {
+  const direct = screen.queryByRole("button", { name });
+  if (direct !== null) {
+    await user.click(direct);
+    return;
+  }
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  await user.click(
+    within(screen.getByRole("dialog", { name: "More selection actions" })).getByRole("button", {
+      name,
+    })
+  );
+}
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread
  *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
@@ -302,7 +322,7 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("below 1280 px a dismiss refused from the reading view's head is said where the reader is", async () => {
+test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -321,7 +341,7 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
+test("below the split width a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -352,7 +372,7 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   }
 });
 
-test("below 1280 px `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+test("below the split width `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
@@ -723,7 +743,7 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
   // The Inbox's thread read is unpaged, so every id of the group is in hand - the rows behind
@@ -756,12 +776,12 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
   // This list is the one the server pages, so the ids behind **Show more** are not loaded: the
   // press names the narrowing and the mark the list was read at instead, never both.
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -808,9 +828,9 @@ async function moveAllToInbox(
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
   await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
   const typed = byType.mock.calls[0];
   return typed === undefined
@@ -910,9 +930,9 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -948,9 +968,9 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
@@ -1018,6 +1038,9 @@ test.each([
       expect(standing.textContent).not.toContain("edited");
       expect(standing.querySelector("[data-post-deleted]")).toBeNull();
     } finally {
+      // Unmounted first: the window going back below the split width would draw the page's
+      // other layout while the column's reads still settle.
+      cleanup();
       testWindow.happyDOM.setViewport({ width: was });
     }
   }

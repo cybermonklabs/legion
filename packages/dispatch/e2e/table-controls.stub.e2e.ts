@@ -161,10 +161,6 @@ async function expectOneHeaderLine(
   spot.ran("the header line's search box shows its whole placeholder");
 }
 
-/** The page's header line: its `h1`, the search box, and the Done control, whose glyph is a part
- *  of its words. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "☑Done"'] as const;
-
 /** The drawer's header line: its title, the search box, and the Done control and its close button
  *  together in one part. */
 const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'span "☑DoneClose"'] as const;
@@ -184,16 +180,36 @@ async function expectDrawerNotSideways(
   spot.ran("the drawer's bar does not scroll sideways");
 }
 
+/** The page's head from the split width: one control bar under the page's title, which a screen
+ *  reader alone reads, whose search box comes first and the Done control right after it. */
+async function expectPageHead(root: Locator, where: string, spot: CoverageSpot): Promise<void> {
+  const head = root.locator("[data-inbox-head]");
+  await expect(head, `${where}: the page draws no one head`).toHaveCount(1);
+  await expect(
+    head.locator('[data-control="control-row"]'),
+    `${where}: the head holds no one control bar`
+  ).toHaveCount(1);
+  const order = await head.evaluate((node) =>
+    [...node.querySelectorAll('[data-control="search-box"], [data-done-control]')].map((part) =>
+      part.matches("[data-done-control]") ? "Done" : "search box"
+    )
+  );
+  expect(order, `${where}: the head's search box and Done`).toEqual(["search box", "Done"]);
+  spot.ran("the page's head is one bar, its search box and Done first");
+}
+
 async function expectInboxHeaderLine(
   name: SurfaceName,
   surface: Surface,
   where: string,
   spot: CoverageSpot
 ): Promise<void> {
-  const drawer = name === "Inbox drawer";
-  const parts = drawer ? DRAWER_HEADER_LINE : PAGE_HEADER_LINE;
-  await expectOneHeaderLine(surface.root, where, parts, spot);
-  if (drawer) await expectDrawerNotSideways(surface.root, where, spot);
+  if (name !== "Inbox drawer") {
+    await expectPageHead(surface.root, where, spot);
+    return;
+  }
+  await expectOneHeaderLine(surface.root, where, DRAWER_HEADER_LINE, spot);
+  await expectDrawerNotSideways(surface.root, where, spot);
 }
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
@@ -318,11 +334,11 @@ async function expectSingleControlRow(
   measured.push(`${where}: control row ${height}px`);
   expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
   plain.ran("the control row has a height");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8),
-  // and the header line and the control row are the two places between the title and the
-  // first row that may draw a search box, a panel trigger or a chip. So there the line's box
-  // is the page's search box, and the strays are read from under the line.
-  const headed = INBOXES.includes(name) && !(phone && name === "Inbox");
+  // The drawer draws its search box in its header line, beside its title (R8), and the header
+  // line and the control row are the two places between the title and the first row that may
+  // draw a search box, a panel trigger or a chip. So there the line's box is the drawer's search
+  // box, and the strays are read from under the line. The page's head is its control bar.
+  const headed = name === "Inbox drawer";
   const line = surface.root.locator(HEADER_LINE);
   if (headed) {
     await expect(line, `${where}: not exactly one header line`).toHaveCount(1);
@@ -525,11 +541,8 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
     const row = controlRow(surface.root);
     return {
       chip: await drawnStyle(row, CONTROL.chip),
-      // The Inbox's search box stands in its header line, the Board's in its control row (R8).
-      search: await drawnStyle(
-        name === "Inbox" ? surface.root.locator(HEADER_LINE) : row,
-        CONTROL.searchBox
-      ),
+      // The search box stands in the control row of the Inbox page and the Board (R8).
+      search: await drawnStyle(row, CONTROL.searchBox),
       trigger: await drawnStyle(row, CONTROL.panelTrigger),
     };
   };

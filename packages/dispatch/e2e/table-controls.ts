@@ -2010,9 +2010,10 @@ export async function expectOneBarOn(
   const plain = spot?.under("no narrowing on");
   await expect(surface.row, `${where}: not exactly one control bar above its list`).toHaveCount(1);
   plain?.ran("one control bar");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8), so
-  // there the strays are read from under that line, which holds the page's one search box.
-  const headed = INBOXES.includes(name);
+  // The drawer draws its search box in its header line, beside its title (R8), so there the
+  // strays are read from under that line. The Inbox page's head is its control bar, which holds
+  // its search box, as every other surface's bar does.
+  const headed = name === "Inbox drawer";
   const [top, bottom] = await Promise.all([
     headed
       ? surface.root.locator(HEADER_LINE).evaluate((node) => node.getBoundingClientRect().bottom)
@@ -2620,7 +2621,7 @@ export async function expectBarDesign(
   ).toBe(true);
   plain?.ran("the primary pointer is the project's kind");
   if (INBOXES.includes(name)) {
-    const header = surface.root.locator(HEADER_LINE);
+    const header = name === "Inbox" ? surface.row : surface.root.locator(HEADER_LINE);
     await expect(control(header, CONTROL.searchBox)).toBeVisible();
     plain?.ran("the header line draws a search box");
     const search = (await readBar(header, phone)).controls.filter(

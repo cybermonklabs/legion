@@ -1195,10 +1195,19 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
 // --- The bar's line, rewritten from the row's rules ---------------------------------------------
 
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
-  const view = render(<Bar />);
+  const view = render(
+    <Bar
+      lead={
+        <button aria-pressed={false} type="button">
+          Done
+        </button>
+      }
+    />
+  );
   try {
     expect(controlNames()).toEqual([
       "Search asks",
+      "Done",
       "All",
       "Blocked on you 2",
       "Filter · 1",
@@ -2245,6 +2254,11 @@ function PhoneRow({
       }))}
       clear={on.length === 0 ? undefined : () => setOn([])}
       display={{ label: "View", onOpenChange: setViewOpen, open: viewOpen, sections: [SORT] }}
+      lead={
+        <button aria-pressed={false} type="button">
+          Done
+        </button>
+      }
       main={main}
       narrowDisplayInMore
       phone={{
@@ -2258,11 +2272,6 @@ function PhoneRow({
           </header>
         ),
         label,
-        lead: (
-          <button aria-pressed={false} type="button">
-            Done
-          </button>
-        ),
       }}
       search={{ label: "Search", onChange: () => undefined, value: "" }}
       switch={{

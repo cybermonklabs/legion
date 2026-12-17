@@ -291,8 +291,6 @@ export interface ControlRowPhone {
   readonly bar: (parts: PhoneRowParts) => ReactNode;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's Done control. */
-  readonly lead?: ReactNode;
 }
 
 export interface ControlRowProps<TData = unknown> {
@@ -317,6 +315,9 @@ export interface ControlRowProps<TData = unknown> {
   readonly display?: DisplayMenuProps;
   /** The page's (i) hint, a `view-panel` trigger in the bar. */
   readonly hint?: ViewPanelProps;
+  /** A control the page draws right after its search box: in the bar's line, and on a phone at
+   *  the top of the panel the bar opens. The Inbox's is its Done control. */
+  readonly lead?: ReactNode;
   /** The page's one main action, the bar's last control and its one filled one. */
   readonly main?: BarActionProps;
   /** The bar's narrow display rule, which the Inbox and its drawer set: below 640 px of the
@@ -324,10 +325,11 @@ export interface ControlRowProps<TData = unknown> {
    *  because the Inbox's bar has no room for it there. **More** is then drawn while it holds the
    *  display menu alone. */
   readonly narrowDisplayInMore?: boolean;
-  /** A phone's places for the row's parts (`ControlRowPhone`), below 768 px where the page has
-   *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
-   *  the search box to draw and the props of the control that opens a panel, and draws its first
-   *  line - the switch, the trigger, the actions and the display menu - in that panel
+  /** A phone's places for the row's parts (`ControlRowPhone`), where the page has one bar of
+   *  44 px (#6159; the Inbox below its split width): the row draws the page's bar in its first
+   *  line's place, hands it the search box to draw and the props of the control that opens a
+   *  panel, and draws the page's lead control and its first line - the switch, the trigger, the
+   *  actions and the display menu - in that panel
    *  (`AnchoredPanel`), anchored under that control, over the page. The chips are in Filter.
    *  The row's box is the one element that carries the row's `data-control`.
    *  Opening the panel moves no row, and the panel is dismissed as every panel is: Escape, or
@@ -352,12 +354,12 @@ export interface ControlRowProps<TData = unknown> {
  * The one control bar a page's controls sit in, laid out as established inboxes lay theirs out
  * (GitHub Notifications, Outlook on the web, Linear's Inbox, Front): one line directly above the
  * list, which never wraps onto a second line and never grows. From its start to its end it
- * holds the search box, the switch and a divider after it, **Filter** and **Clear filters**, the
- * chips of the narrowings that are on, empty space, the page's actions, the hint, the columns
- * menu, the display menu, **More** and the page's one main action - in that order on every page,
- * so a reader who learns one page's bar has learned them all. A page hands each control as that
- * control's props, in a slot of its own kind, and the bar draws each shared component itself,
- * at the page's size.
+ * holds the search box, the page's lead control, the switch and a divider after it, **Filter**
+ * and **Clear filters**, the chips of the narrowings that are on, empty space, the page's actions,
+ * the hint, the columns menu, the display menu, **More** and the page's one main action - in that
+ * order on every page, so a reader who learns one page's bar has learned them all. A page hands
+ * each control as that control's props, in a slot of its own kind, and the bar draws each shared
+ * component itself, at the page's size.
  *
  * Its buttons are quiet - no border and no fill at rest, as Primer's ActionBar and Apple's
  * toolbars draw theirs (`BarLook`) - but the chosen part of the switch, which has a filled
@@ -475,6 +477,7 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  lead,
   main,
   narrowDisplayInMore = false,
   phone,
@@ -901,6 +904,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
+          {lead === undefined ? null : <Slot>{lead}</Slot>}
           {switchSlot}
           {segments === undefined ? null : (
             <span
@@ -926,7 +930,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
+          {lead}
           {/* The row's first line, one control under another: the row's own line, which stands
               here while the panel is open, and no second control row, so it carries no row's
               mark; the row counts a focus in it as one in its slots (`lineRef`). */}
