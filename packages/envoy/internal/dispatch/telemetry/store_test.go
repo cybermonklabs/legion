@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -68,44 +69,35 @@ var typedTables = map[string]string{
 // nothing fails every case; the daemon's events keyed on the envelope's event_id count twice,
 // since its second publish carries a new one; and the daemon's and Dispatch's events keyed on
 // their content count the two events of one content once.
+//
+// With TELEMETRY_RIG_EVENTS (telemetry-rig.sh) it runs the one case that names, and the controls
+// of the tables that case reaches (rigControls).
 func TestOneRecord(t *testing.T) {
 	store := migratedStore(t)
-	dirs := caseDirs(t)
-	for _, dir := range dirs {
+	var routes []string
+	for _, dir := range caseDirs(t) {
 		loaded, err := telemetrytest.LoadCase(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		loaded.Run(t, store)
+		routes = append(routes, loaded.Routes...)
 	}
+	counts := controlCounts(t, store)
 	if os.Getenv("TELEMETRY_RIG_EVENTS") != "" {
-		for table := range typedTables {
-			t.Logf("events.%s: %s rows", table, store.Query(t, telemetrytest.Admin, "SELECT count() FROM events."+table+" FINAL"))
-		}
+		rigControls(t, counts, routes)
 		return
 	}
-	views := viewSelects(t)
-	admin := store.Client(telemetrytest.Admin)
-	if err := admin.Exec(t.Context(), "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic"); err != nil {
-		t.Fatal(err)
-	}
-	for table := range typedTables {
-		copied := "control." + table
-		statement := "CREATE TABLE " + copied + " ENGINE = MergeTree ORDER BY tuple() AS " + withEnvelopeID(t, views[table])
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("copy events.%s with no key: %v", table, err)
-		}
-		keyed := count(t, store, "SELECT count() FROM events."+table+" FINAL")
-		byOwner := count(t, store, "SELECT uniqExact("+typedTables[table]+") FROM "+copied)
-		unkeyed := count(t, store, "SELECT count() FROM "+copied)
-		if keyed == 0 {
+	for _, table := range slices.Sorted(maps.Keys(typedTables)) {
+		c := counts[table]
+		if c.keyed == 0 {
 			t.Errorf("events.%s holds no row: the cases reach none of its events, so its check reads nothing", table)
 		}
-		if byOwner != keyed {
-			t.Errorf("events.%s holds %d rows, and its view's rows hold %d owner ids: a row is not one owner id", table, keyed, byOwner)
+		if c.byOwner != c.keyed {
+			t.Errorf("events.%s holds %d rows, and its view's rows hold %d owner ids: a row is not one owner id", table, c.keyed, c.byOwner)
 		}
-		if unkeyed <= keyed {
-			t.Errorf("control: events.%s's view with no key holds %d rows, no more than the %d of the keyed table: the cases deliver nothing twice, so the check cannot fail", table, unkeyed, keyed)
+		if c.unkeyed <= c.keyed {
+			t.Errorf("control: events.%s's view with no key holds %d rows, no more than the %d of the keyed table: the cases deliver nothing twice, so the check cannot fail", table, c.unkeyed, c.keyed)
 		}
 	}
 	stateByEnvelope := count(t, store, "SELECT uniqExact(envelope_event_id, seq) FROM control.legion_state_events WHERE project = 'LG'")
@@ -126,6 +118,82 @@ func TestOneRecord(t *testing.T) {
 		if found := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+name+"'"); found != "0" {
 			t.Errorf("the migrations make events.%s, which the store must not hold", name)
 		}
+	}
+}
+
+// tableCounts is what the controls read of one typed table: its rows (keyed, read with FINAL),
+// and, over the rows its view gives with no key (a copy in the database control), the owner ids
+// they hold, how many there are, and how many a table keyed on the owner's id and the
+// envelope's event_id together would keep.
+type tableCounts struct {
+	keyed, byOwner, unkeyed, byEnvelope int
+}
+
+// controlCounts copies each typed table's view, with no key and with the envelope's event_id
+// (withEnvelopeID), into the database control, made anew, and answers each table's counts.
+func controlCounts(t *testing.T, store *telemetrytest.Store) map[string]tableCounts {
+	t.Helper()
+	views := viewSelects(t)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "CREATE DATABASE control ENGINE = Atomic"} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := map[string]tableCounts{}
+	for table, owner := range typedTables {
+		copied := "control." + table
+		statement := "CREATE TABLE " + copied + " ENGINE = MergeTree ORDER BY tuple() AS " + withEnvelopeID(t, views[table])
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("copy events.%s with no key: %v", table, err)
+		}
+		counts[table] = tableCounts{
+			keyed:      count(t, store, "SELECT count() FROM events."+table+" FINAL"),
+			byOwner:    count(t, store, "SELECT uniqExact("+owner+") FROM "+copied),
+			unkeyed:    count(t, store, "SELECT count() FROM "+copied),
+			byEnvelope: count(t, store, "SELECT uniqExact("+owner+", envelope_event_id) FROM "+copied),
+		}
+	}
+	return counts
+}
+
+// envelopePerPublish are the routes that build a new envelope, with a new event_id, at each
+// publish (telemetrytest.Publish.Messages): a table keyed on the envelope's event_id keeps an
+// owner's event once for each publish through them.
+var envelopePerPublish = []string{"listener-publish", "github-webhook"}
+
+// rigControls are the controls of one case (telemetry-rig.sh): of each table the case reaches, it
+// logs the rows, the rows with no key and the rows a table keyed on the envelope's event_id would
+// keep, and fails where its rows are not one owner id each, where no key would have kept as many
+// (the case delivers nothing twice), or, for a case published through a route that builds a new
+// envelope at each publish, where no table it reaches would keep more rows keyed on the
+// envelope's event_id (the case cannot tell the owner's id from the envelope's). A case that
+// reaches no table fails: its checks read nothing.
+func rigControls(t *testing.T, counts map[string]tableCounts, routes []string) {
+	t.Helper()
+	reached, envelopeShows := 0, false
+	for _, table := range slices.Sorted(maps.Keys(counts)) {
+		c := counts[table]
+		t.Logf("events.%s: %d rows; %d with no key; %d keyed on the envelope's event_id", table, c.keyed, c.unkeyed, c.byEnvelope)
+		if c.keyed == 0 {
+			continue
+		}
+		reached++
+		if c.byOwner != c.keyed {
+			t.Errorf("events.%s holds %d rows, and its view's rows hold %d owner ids: a row is not one owner id", table, c.keyed, c.byOwner)
+		}
+		if c.unkeyed <= c.keyed {
+			t.Errorf("control: events.%s's view with no key holds %d rows, no more than the %d of the keyed table: the case delivers nothing twice, so its check cannot fail", table, c.unkeyed, c.keyed)
+		}
+		if c.byEnvelope > c.keyed {
+			envelopeShows = true
+		}
+	}
+	if reached == 0 {
+		t.Errorf("the case reaches no typed table, so its checks read nothing")
+	}
+	if slices.ContainsFunc(routes, func(route string) bool { return slices.Contains(envelopePerPublish, route) }) && !envelopeShows {
+		t.Errorf("control: the case publishes through %v, and no table it reaches keeps more rows keyed on the envelope's event_id than on the owner's id, so its check cannot tell the two apart", envelopePerPublish)
 	}
 }
 

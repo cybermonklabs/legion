@@ -13,10 +13,17 @@
 # each holds). With TELEMETRY_CLICKHOUSE_URL and TELEMETRY_NATS_URL set, the test uses the servers
 # they name instead of starting its own.
 #
-# It prints each check that failed, the row count of each typed table, `passed=N failed=K`, and
-# where go test's whole output is kept, and exits 0 only when the test ran and passed. A run in
-# which go test reported no test at all, a build failure among them, prints UNKNOWN and exits 1
-# rather than reading an empty run as a pass.
+# It also runs the case's controls (rigControls in the test): of each typed table the case
+# reaches, the rows, the rows its view gives with no key, and the rows a table keyed on the
+# envelope's event_id would keep. A table with no more rows unkeyed than keyed, or a case
+# published through a route that builds a new envelope at each publish where no table it reaches
+# would keep more rows keyed on the envelope's event_id, fails: the case could not have failed.
+# A daemon message of three events, published twice, is three rows, and six keyed on event_id.
+#
+# It prints each check that failed, each table's counts, `passed=N failed=K`, and where go test's
+# whole output is kept, and exits 0 only when the test ran and passed. A run in which go test
+# reported no test at all, a build failure among them, prints UNKNOWN and exits 1 rather than
+# reading an empty run as a pass.
 #
 # Run it from anywhere in the checkout, with Docker on the machine:
 #

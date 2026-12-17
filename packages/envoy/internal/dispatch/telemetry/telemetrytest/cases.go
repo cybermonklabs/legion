@@ -141,10 +141,12 @@ type Check struct {
 }
 
 // Case is a directory of recorded owner events: NN-<name>.json, one Publish each, applied in file
-// name order, and <name>.sql beside <name>.want, one Check each.
+// name order, and <name>.sql beside <name>.want, one Check each. Routes is each publish's route, in
+// the publishes' order.
 type Case struct {
 	Dir       string
 	Publishes []string
+	Routes    []string
 	Checks    []Check
 }
 
@@ -181,6 +183,17 @@ func LoadCase(dir string) (Case, error) {
 	slices.Sort(loaded.Publishes)
 	if len(loaded.Publishes) == 0 || len(loaded.Checks) == 0 {
 		return Case{}, fmt.Errorf("case %s holds %d publishes and %d checks; a case needs at least one of each", dir, len(loaded.Publishes), len(loaded.Checks))
+	}
+	for _, path := range loaded.Publishes {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return Case{}, err
+		}
+		var publish Publish
+		if err := json.Unmarshal(data, &publish); err != nil {
+			return Case{}, fmt.Errorf("read %s: %w", path, err)
+		}
+		loaded.Routes = append(loaded.Routes, publish.Route)
 	}
 	return loaded, nil
 }
