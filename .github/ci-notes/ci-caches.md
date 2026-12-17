@@ -85,8 +85,8 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs.
 - go-envoy-test: ci.yaml's test legs, for targets that run host Go, and the browser multiprocess
   job, which builds the previous release's Dispatch server with cgo enabled.
-- go-envoy-race: ci.yaml's arm64 test legs, for the forced-order targets' and the stale-bound
-  session test's host-Go race builds and the connection sizing program (#the-go-envoy-race-family).
+- go-envoy-race: ci.yaml's arm64 test legs, for the forced-order targets' host-Go race builds
+  (#the-go-envoy-race-family).
 - go-envoy-infra: the release-envoy-infra build, and ci.yaml's test legs that need the infra
   module's host-Go darwin vet (test-arm64) or provider build (host_pulumilive_test, test-x86_64).
 - go-envoy-darwin-vet: the test-x86_64 leg whose part holds //packages/envoy:go_vet_darwin, for that
@@ -285,12 +285,15 @@ fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
-go-envoy-race holds the race test binaries of the packages its readers build under -race and the
-plain build of the connection sizing program (`go run ./internal/dispatch/store/cmd/connections`).
+go-envoy-race holds the race test binaries of the packages its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets,
-and for `.github/scripts/pg-connection-ceiling.sh`'s
-`go run` of the sizing program. Bazel's own caches hold the objects of the targets Bazel builds.
+ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
+Bazel's own caches hold the objects of the targets Bazel builds.
+The legs once also ran the connection sizing program with the host go (`go run`), for a step that
+checked the job's Postgres allowed the Dispatch tests' connections. A Go test makes that check now,
+once per change: TestEveryCIPostgresServiceAllowsAFullSizeServer (internal/dispatch/testlimits)
+holds the settings of `.github/scripts/postgres-service-settings.sh`, which every service starts
+with and each leg's read-back step checks, to testlimits.FullSizeServerConnections.
 
 The following forced-order reader analysis and measurements predate the graph-only job cut.
 The forced-order targets
@@ -337,7 +340,7 @@ Those runs compiled the hooked copy and what imports it each time (22 build acti
 What the fill builds. The race test binaries of the packages the envoy module's forced-order
 targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
 internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`, then the sizing program. hooktest and hooktest/skiponly hold odatrace test files
+-race -run '^$'`. hooktest and hooktest/skiponly hold odatrace test files
 alone, so outside forced-order.sh they have no test binary, and what their tests import the other
 packages' builds compile. Until this list the fill built the race test binaries of a broader one
 (the Dispatch API, docs, store and delivery packages among them) that no reader builds.
