@@ -46,14 +46,16 @@ if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
   note "UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
   exit 0
 fi
-# The checkout holds the group's head alone. The entries are the commits from the base to it, one
-# for each pull request of the group, so the history down to the base is fetched first, however
-# deep the queue built it: --hold fetches deeper until the base is an ancestor of the head, as each
-# test leg does (ci-leg.sh validate). A base it cannot hold leaves the entries UNKNOWN in the
-# summary.
+# The entries are the commits from the base to the group's head, one for each pull request of the
+# group. The job's step "Fetch HEAD's and main's history, without their files"
+# (fetch-main-history.sh) put HEAD's whole history in the checkout before this, so they are read
+# from it and nothing is fetched here: git runs with lazy fetching off, so a base off that history
+# leaves the entries UNKNOWN rather than being fetched and read.
 head=$(git rev-parse HEAD)
-if ! GITHUB_SHA=$head "$script_dir/edited-migrations-base.sh" --hold "$base" > /dev/null; then
-  note "the history from $base to $head could not be fetched, so the entries are not known (the job's log says why)"
+export GIT_NO_LAZY_FETCH=1
+shallow=$(git rev-parse --is-shallow-repository)
+if [ "$shallow" != false ]; then
+  note "UNKNOWN: this checkout is shallow (git rev-parse --is-shallow-repository printed \"$shallow\"), so the entries from $base to $head cannot be read: the job's step that runs .github/scripts/fetch-main-history.sh did not run"
 fi
 
 read -r -a check <<< "${MERGE_BOT_CHECK:-bazel run --config=ci --ui_event_filters=-info --noshow_progress //packages/envoy/cmd/merge-bot-check --}"

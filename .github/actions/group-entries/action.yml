@@ -27,6 +27,9 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Fetch HEAD's and main's history, without their files
+      shell: bash
+      run: .github/scripts/fetch-main-history.sh
     - uses: ./.github/actions/setup-bazel
       with:
         cache-r2-endpoint: ${{ inputs.cache-r2-endpoint }}

@@ -201,7 +201,7 @@ Main can move between `targets` and a leg, and on a merge group whose group ahea
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
-Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title` and each leg of the three test jobs run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
+Every job that reads history fetches it once, after its checkout and before any step that reads it: `targets`, `pr-title`, each leg of the three test jobs and `group-entries` (in `.github/actions/group-entries`) run `.github/scripts/fetch-main-history.sh` as the step "Fetch HEAD's and main's history, without their files".
 `actions/checkout` leaves the tree one commit deep with its files; the step adds HEAD's and main's whole history and the `legion-envoy-v*` tags without file contents (`--filter=blob:none`), so the checkout is a partial clone of origin and git fetches a file of an older commit when a reader reads it.
 No script fetches the checkout's history after that: `edited-migrations-base.sh` and `ci-leg.sh validate` read git and refuse a shallow checkout by name, so a job that lost the step fails rather than fetching history of its own.
 Their reads of commits run with `GIT_NO_LAZY_FETCH=1`, as do the base readers' checks that the checkout holds the base (`with-legion-base.sh`, the daemon API contract check, `postgres-service-settings.sh` and the quality report): in a partial clone git otherwise fetches from origin any commit a read names that the checkout lacks, so a base off HEAD's and main's history would be fetched and used rather than refused.
@@ -304,7 +304,7 @@ For each failed target it gives:
 
 A group ahead counts as finished only once its ci-ok is listed and completed: GitHub lists a job only once its needs have ended, so every listed job can be completed while the legs are not listed yet.
 The job reads the groups ahead again every 20 seconds until each is finished, for at most 2 minutes; groups that build side by side finish within a minute or two of each other, and a group not finished by then is named as still running.
-The checkout holds the group's head alone, so the script runs `edited-migrations-base.sh --hold` with `base.txt`'s commit, which fetches deeper until the base is an ancestor of the head, however many entries the queue built; an entry list it cannot read is UNKNOWN in the summary.
+The entries are read from the history the job's step "Fetch HEAD's and main's history, without their files" fetched, with lazy fetching off, so the script fetches nothing: a shallow checkout (the step did not run) or a base off HEAD's history leaves the entry list UNKNOWN in the summary.
 Its reading is kept as the artifact `group-entries`.
 The reach is the coarse rule above, so an entry that reaches a target is not shown to be at fault; the first failing group is the stronger sign.
 On 2026-12-17, group run 50022824425 (#9599's) failed four targets that #9599's own change reaches, as do #7417's and #10049's; the first failing group names #7417 for `e2e_full_shard_20` and #10049 for `readme_guard`, and #9599 was the entry removed by hand.

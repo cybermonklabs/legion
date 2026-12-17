@@ -126,8 +126,8 @@ change reaches it (`mergebot.FindCause`, with one member for each commit of the 
 the base to the head) and the earliest group ahead on that chain whose run failed the same target.
 It reads each group ahead's merge-group run again every 20 seconds until its ci-ok is listed and
 completed, for at most `--wait`, and names a group whose result it could not read, or whose
-failed-target file is not complete. The checkout must hold the chain; `group-entries.sh` fetches it
-with `edited-migrations-base.sh --hold`. `mergebotgithub.RunFailuresOf`, which `untouched`,
+failed-target file is not complete. The checkout must hold the chain; the job's history step
+(`fetch-main-history.sh`) fetches it before `group-entries.sh`. `mergebotgithub.RunFailuresOf`, which `untouched`,
 `entries` and the merge bot share, leaves the job `group-entries` out of every run's jobs by its
 name (`mergebot.EntriesJobName`). `--from-file entries.json` replays a reading.
 
