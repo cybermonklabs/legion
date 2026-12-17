@@ -29,6 +29,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"rank-on-github-clock", 1, "dispatch rank row of #12"},
 		{"unreadable-source", 3, "issue events of #12"},
 		{"label-missing", 1, "#12 changed to free"},
+		{"label-other-app", 1, "#12 changed to free"},
 		{"fork-push-missing", 1, "no journal row for github push of #14"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
