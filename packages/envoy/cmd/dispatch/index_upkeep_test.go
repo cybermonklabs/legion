@@ -21,6 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// upkeepSigningKey is DISPATCH_SIGNING_KEY for every server an upkeep case starts, as a deployment
+// gives every process one key: a server refuses to join a live peer whose key set it does not share,
+// and a killed server's registry row stays live past its successor's start (processes.Register).
+const upkeepSigningKey = "index-upkeep-signing-key"
+
 // upkeepGiveWays is every give-way the lock watch of an upkeep harness's own store made, in order.
 // The watch tells it on its own goroutine while the case reads it.
 type upkeepGiveWays struct {
@@ -65,7 +70,7 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	}
 	return upkeeptest.Harness{DB: db, GaveWays: gave.all, GaugeFile: filepath.Join(t.TempDir(), "gauge.json"),
 		Start: func(label string, env map[string]string) (upkeeptest.Process, error) {
-			process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary, Env: env})
+			process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary, SigningKey: upkeepSigningKey, Env: env})
 			// The case's verdict names a predicate; the server's own lines say why it held.
 			t.Cleanup(func() {
 				if t.Failed() {
