@@ -221,6 +221,63 @@ func TestMeaningVectorOwnerRepairRejectsUnknownActivity(t *testing.T) {
 	repairRun(t, db, 10, 1)
 }
 
+// A transaction of the login whose start pg_stat_activity does not show, held open for a moment, is
+// waited out: the repair takes the entry once that transaction ends, within
+// meaningVectorOwnerUnreadableStartWait, rather than answering that the statistics are unavailable.
+// The held transaction turns track_activities off and on again, so its backend shows a virtual
+// transaction lock, the state idle in transaction and no start, as a backend whose transaction
+// begins between the pick's two reads shows them.
+func TestMeaningVectorOwnerRepairWaitsOutABriefUnreadableStart(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	execFixture(t, ctx, db, "seed repair", `insert into meaning_vectors_owner_repairs(kind,owner_id,seen_at)
+		values ('issue','missing',clock_timestamp()-interval '1 minute')`)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var pid int
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{`set local track_activities = off`, `select 1`, `set local track_activities = on`, `select 1`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("hold a transaction whose start is not shown (%s): %v", statement, err)
+		}
+	}
+	var unreadable bool
+	if err := db.Pool.QueryRow(ctx, `select xact_start is null and state = 'idle in transaction'
+		and exists (select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'virtualxid')
+		from pg_stat_activity a where pid = $1`, pid).Scan(&unreadable); err != nil || !unreadable {
+		t.Fatalf("the held backend %d shows its start or no lock: %t, %v", pid, unreadable, err)
+	}
+	const held = 250 * time.Millisecond
+	type end struct {
+		committing time.Time
+		err        error
+	}
+	ended := make(chan end, 1)
+	go func() {
+		time.Sleep(held)
+		committing := time.Now()
+		ended <- end{committing, tx.Commit(ctx)}
+	}()
+	n, err := RepairMeaningVectorOwners(ctx, db.Pool, 10, DefaultMeaningVectorOwnerRepairCopies)
+	returned := time.Now()
+	if err != nil {
+		t.Fatalf("with a transaction whose start is not shown held %s: %v; want the repair once it ended", held, err)
+	}
+	committed := <-ended
+	if committed.err != nil {
+		t.Fatal(committed.err)
+	}
+	if n != 1 || returned.Before(committed.committing) {
+		t.Fatalf("repaired %d, returning %s after the held transaction's commit began; want 1, after it", n, returned.Sub(committed.committing))
+	}
+}
+
 func TestMeaningVectorOwnerRepairIgnoresOtherDatabaseTransactions(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
