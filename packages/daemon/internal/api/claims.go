@@ -536,8 +536,8 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
 // turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
-// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
-// the report) or not (the stored claim is read). A token of an earlier launch is refused
+// answered 409 CLAIM_RETIRED here, whether the daemon still holds the claim's machine (its
+// published claim is read) or not (the stored claim is read). A token of an earlier launch is refused
 // InvalidBootToken; a retired claim's report for another generation is refused StaleGeneration
 // whether the machine is held or not, as a live claim's is while its machine is held. The
 // visibility route uses the same check so a stale pane cannot read through the newer launch; its
@@ -576,6 +576,16 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 	}
 	if generation != launch.Generation {
 		s.refuseStaleGeneration(w, r, name, launch, generation)
+		return "", nil, false
+	}
+	// A held retired machine is refused as its stored claim is once the machine is evicted (the
+	// branch above), so the answer does not depend on whether eviction has run.
+	if held := m.View(); held.State == supervise.StateRetired {
+		if held.Generation == launch.Generation {
+			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+		} else {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		}
 		return "", nil, false
 	}
 	return launch.Claim, m, true
