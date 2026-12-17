@@ -4,8 +4,8 @@ body: |-
   30% of the search items or more, reads its keyword candidates faster: each kind reads the index
   over every kind, filtered to the kind, takes each candidate's score from that scan, and scores
   only the 20 candidates that scan answers first again from their text. On production on
-  2026-12-17, over 26 of 104 judged queries, this read took 0.64 s instead of 2.44 s at the upper
-  median (the 14th of 26), and over all 104 it answered the reference top 10 in 516 of 519 lists of
+  2026-12-17, over 26 of 104 judged queries, this read took a median of 0.64 s instead of 2.32 s,
+  and over all 104 it answered the reference top 10 in 516 of 519 lists of
   one kind, where the read before, which scored every candidate from its text, answered 454. The 20
   are scored from their text because pg_textsearch 1.5.1 can hold a wrong index score for a query
   of several words after a segment merge. The rescore corrects such a score only in the first 20:

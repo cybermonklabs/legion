@@ -140,9 +140,6 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 		}
 		return items
 	}
-	// Both candidates of each kind are inside the wide read's rescore depth, so the wide list too
-	// holds them in the texts' order; TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText
-	// holds a candidate past the depth.
 	texts := order(text)
 	for path, want := range map[searchBM25Path][]string{searchBM25Wide: texts, searchBM25Narrow: texts} {
 		body := bm25BodyList(bm25ReadAnswerOf(t, ctx, database, bm25ReadOn(parameters, path), path, parameters))
