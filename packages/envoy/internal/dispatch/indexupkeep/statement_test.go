@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -411,29 +413,66 @@ func TestEachMaintenanceSessionCarriesItsIdentity(t *testing.T) {
 	h.idle(h.upkeep)
 }
 
-// sharedMemoryType reads the server's dynamic_shared_memory_type, and skips t unless it is posix:
-// under mmap a 2 GB segment would be written out as gigabytes of zeros in the data directory.
-func (h *harness) sharedMemoryType() {
+// refusedBuildMemory answers a build memory whose shared-memory segment the server cannot allocate:
+// one GiB more than the whole of the server's /dev/shm, in GB. A parallel HNSW build asks for one
+// segment about the size of its build memory, and tmpfs refuses an allocation longer than the file
+// system at once, with ENOSPC, before it hands out a page, so PostgreSQL refuses the build with
+// SQLSTATE 53100 on any host. It reads the size through the server (stat -f, run by COPY FROM
+// PROGRAM), so it sizes the /dev/shm the server allocates in, which a test process elsewhere
+// cannot see. Where no such build exists it skips t naming why, and fails t on GitHub Actions
+// (testdb.SkipOutsideCI), where indexupkeep_test's server is one that has it: a server that keeps
+// its segments elsewhere (dynamic_shared_memory_type is not posix), a login that may not run a
+// program on the server, a /dev/shm with no size limit, or one too large for the build memory to
+// pass within BuildMemoryCeiling.
+func (h *harness) refusedBuildMemory() string {
 	h.t.Helper()
 	var kind string
 	if err := h.db.Pool.QueryRow(h.ctx, `select current_setting('dynamic_shared_memory_type')`).Scan(&kind); err != nil {
 		h.t.Fatal(err)
 	}
 	if kind != "posix" {
-		h.t.Skipf("dynamic_shared_memory_type is %q, not posix: a 2 GB segment would be written to the data directory rather than refused by a 1 GiB /dev/shm", kind)
+		testdb.SkipOutsideCI(h.t, "dynamic_shared_memory_type is %q, not posix: a build's segment goes where no size of /dev/shm refuses it", kind)
 	}
+	tx, err := h.db.Pool.Begin(h.ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var size string
+	for _, step := range []string{`create temporary table dev_shm (size text) on commit drop`, `copy dev_shm from program 'stat -f -c %b:%S /dev/shm'`} {
+		if _, err := tx.Exec(h.ctx, step); err != nil {
+			testdb.SkipOutsideCI(h.t, "read the size of the server's /dev/shm (%s): %v", step, err)
+		}
+	}
+	if err := tx.QueryRow(h.ctx, `select size from dev_shm`).Scan(&size); err != nil {
+		h.t.Fatal(err)
+	}
+	blocks, blockSize, ok := strings.Cut(size, ":")
+	total, totalErr := strconv.ParseInt(blocks, 10, 64)
+	unit, unitErr := strconv.ParseInt(blockSize, 10, 64)
+	if !ok || totalErr != nil || unitErr != nil {
+		h.t.Fatalf("stat -f on the server's /dev/shm printed %q, want <blocks>:<block size>", size)
+	}
+	if total == 0 {
+		testdb.SkipOutsideCI(h.t, "the server's /dev/shm has no size limit, so no build's segment is refused before it fills memory")
+	}
+	memory := (total*unit)>>30 + 1
+	if memory<<30 > BuildMemoryCeiling {
+		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", total*unit, memory, BuildMemoryCeiling)
+	}
+	return fmt.Sprintf("%dGB", memory)
 }
 
-// TestASharedMemoryRefusalIsAFailureRetried (cf-rebuild o): on a server whose /dev/shm holds 1 GiB,
-// a rebuild with two workers and 2 GB of build memory asks for a shared-memory segment of about
-// 2 GB, which PostgreSQL refuses with SQLSTATE 53100: its line reads failure with that SQLSTATE; the
-// next pass, paused, drops its invalid _ccnew; and a later pass tries the same graph again with two
-// workers.
+// TestASharedMemoryRefusalIsAFailureRetried (cf-rebuild o): a rebuild with two workers and more
+// build memory than the server's /dev/shm holds (refusedBuildMemory) asks for a shared-memory
+// segment PostgreSQL cannot allocate, which it refuses with SQLSTATE 53100: its line reads failure
+// with that SQLSTATE; the next pass, paused, drops its invalid _ccnew; and a later pass tries the
+// same graph again with two workers.
 func TestASharedMemoryRefusalIsAFailureRetried(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
-	h.sharedMemoryType()
-	h.upkeep = h.buildWith(Config{Tables: named(t, "public.shm"), BuildMemory: "2GB", BuildWorkers: 2})
+	memory := h.refusedBuildMemory()
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.shm"), BuildMemory: memory, BuildWorkers: 2})
 	h.graphTable("shm", true, "all")
 	h.exec(`insert into shm (kind, embedding) select 'b', array[random(), random(), random()]::vector from generate_series(1, 200)`)
 	h.exec(`alter table shm set (parallel_workers = 2)`)
@@ -443,7 +482,7 @@ func TestASharedMemoryRefusalIsAFailureRetried(t *testing.T) {
 		t.Fatalf("the rebuild logged %q, want one line", ended)
 	}
 	if h.field(ended[0], "outcome") == string(OutcomeCompleted) {
-		t.Fatal("the rebuild with 2 workers and 2 GB of build memory completed: this server's /dev/shm holds 2 GB, and the test needs one of 1 GiB, as CI's service's --shm-size=1g gives")
+		t.Fatalf("the rebuild with 2 workers and %s of build memory completed, though the server's /dev/shm is smaller than its segment: %s", memory, ended[0])
 	}
 	if h.field(ended[0], "outcome") != string(OutcomeFailure) || h.field(ended[0], "sqlstate") != "53100" {
 		t.Fatalf("the rebuild logged %q, want a failure with SQLSTATE 53100", ended[0])
@@ -462,12 +501,13 @@ func TestASharedMemoryRefusalIsAFailureRetried(t *testing.T) {
 }
 
 // TestABuildWithNoWorkersAndTheSameMemoryCompletes: the control of
-// TestASharedMemoryRefusalIsAFailureRetried, the same table with no build workers and 2 GB of build
-// memory, completes: a build with no workers asks for no shared-memory segment.
+// TestASharedMemoryRefusalIsAFailureRetried, the same table with no build workers and the same build
+// memory, more than the server's /dev/shm holds, completes: a build with no workers asks for no
+// shared-memory segment.
 func TestABuildWithNoWorkersAndTheSameMemoryCompletes(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
-	h.upkeep = h.buildWith(Config{Tables: named(t, "public.serial"), BuildMemory: "2GB"})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.serial"), BuildMemory: h.refusedBuildMemory()})
 	h.graphTable("serial", true, "all")
 	h.exec(`insert into serial (kind, embedding) select 'b', array[random(), random(), random()]::vector from generate_series(1, 200)`)
 	h.exec(`alter table serial set (parallel_workers = 2)`)

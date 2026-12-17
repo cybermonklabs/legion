@@ -51,7 +51,9 @@ func (u *Upkeep) Run(ctx context.Context, leases duty.Leases) {
 //  4. On each table no statement of the record runs on, it resets the option of a table that left
 //     the setting, and sets it off on a named table once its cycle has rebuilt each graph or the
 //     server owns it (R6).
-//  5. While any backend holds UPKP it starts nothing more.
+//  5. While any backend holds UPKP, or where it cancelled a rebuild at step 2, it starts nothing
+//     more: the cancelled backend's end, and with it the release of UPKP, comes in its own time,
+//     and a pass that read it gone would drop the leftover it left and start beside the freeze.
 //  6. It decides each start the record holds undecided from the catalog (Classify with no
 //     response), drops the leftovers of the record's tables, and forgets each table that left the
 //     setting once nothing of it is undecided, its option is reset and no leftover remains.
@@ -82,6 +84,8 @@ type passReadings struct {
 	gaugeErr  error
 	oldest    hnswfreeze.Relation
 	threshold int64
+	// gaveWay is whether the near-limit check cancelled a rebuild in this pass.
+	gaveWay bool
 }
 
 func (u *Upkeep) pass(ctx context.Context) error {
@@ -123,7 +127,7 @@ func (u *Upkeep) pass(ctx context.Context) error {
 		return err
 	}
 	holders, err := u.keyHolders(ctx)
-	if err != nil || len(holders) > 0 {
+	if err != nil || len(holders) > 0 || r.gaveWay {
 		return err
 	}
 	running, err := u.decideStarts(ctx, catalog, tables, indexes)
@@ -168,7 +172,8 @@ func (u *Upkeep) readGauge(ctx context.Context, r *passReadings) error {
 // nearLimit reads the oldest relation the freeze may vacuum and the freeze threshold, and where that
 // relation's age reaches the near-limit age it cancels each backend that holds UPKP as a rebuild,
 // whose snapshot holds the freeze back: it records freezing as what held the rebuild's cycle, sends
-// pg_cancel_backend to that backend, pid and backend_start both, and logs the give-way.
+// pg_cancel_backend to that backend, pid and backend_start both, logs the give-way, and marks the
+// pass as one that gave way (passReadings.gaveWay).
 func (u *Upkeep) nearLimit(ctx context.Context, r *passReadings) error {
 	var err error
 	if r.oldest, err = hnswfreeze.Oldest(ctx, u.store.Pool); err != nil {
@@ -215,6 +220,7 @@ func (u *Upkeep) nearLimit(ctx context.Context, r *passReadings) error {
 			return fmt.Errorf("cancel the rebuild of backend %d: %w", holder.pid, err)
 		}
 		if signalled {
+			r.gaveWay = true
 			logGaveWay(u.log(), holder.pid, holder.backendStart, holder.application, StatementRebuild, table, to, "")
 		}
 	}

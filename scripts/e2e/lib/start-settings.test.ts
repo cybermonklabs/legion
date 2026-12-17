@@ -2284,6 +2284,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "checkpoint's callers (index-upkeep.sh:110, :153, :162, :175, :205) pass closed evidence files (stage records, source identities, binary hashes, the judge controls' summary and the verdict) and their names. checkpoint builds name from cf-$mode and that evidence name (:74), then runs RT_STORE put with only PATH and TMPDIR in its environment (:77). The $1 and $name words are file and name inputs, not shell source or secret-named settings; these exceptions cover only that forwarding site.",
+        refused: [
+          'scripts/e2e/lib/index-upkeep.sh:77: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/index-upkeep.sh:77: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "run_stage shifts its label and log (index-upkeep.sh:100) before running the remaining arguments (:102). Its callers run go clean and rm in cleanup (:127-131), go build (:159-160), bash with the committed lib/index-upkeep-judge-controls.sh and an output directory (:173-174), and the built upkeep-test driver with its mode, paths, case, sizes and pgvector version (:176-178, :184-187, :195-197). Those commands take build options, scratch and evidence paths and proof settings, not secret-named settings; DATABASE_URL stays in the environment. The shell among them runs that committed script, not text a caller gives. This exception covers the forwarding site, not arbitrary shell programs.",
+        refused: [
+          'scripts/e2e/lib/index-upkeep.sh:102: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:438. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
           'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
