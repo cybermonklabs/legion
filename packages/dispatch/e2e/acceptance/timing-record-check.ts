@@ -56,6 +56,7 @@ export interface Placement {
   readonly job: string;
   readonly runId: string;
   readonly label: { readonly key: string; readonly value: string };
+  readonly node: string;
   readonly cpuRequestMillis: number | null;
   readonly instanceType: string | null;
   readonly cpuModel: string | null;
