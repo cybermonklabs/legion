@@ -5,10 +5,11 @@
 // https://cybermonklabs.github.io/legion/broker/reference/api/. The broker opens no Dispatch ask
 // and issues nothing in Dispatch: Dispatch's server lists pending requests and links each to the
 // broker's page, and relays a machine login's decision with its typed code. The broker reads
-// Dispatch in two places, each with its own projected ServiceAccount token: its model judge,
-// whether an issue is open (BROKER_JUDGE_DISPATCH_URL), and its project reads, whether a person
-// may see the projects a token names and which repositories a project's issues resolve to, which
-// it relays to an edge listener (BROKER_PROJECT_ACCESS_URL).
+// Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
+// whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
+// see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
+// issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
+// to (BROKER_PROJECT_REPOSITORIES_URL).
 package main
 
 import (
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -398,25 +400,32 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
-	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
-	// unset. Project access is read by the token exchange, every enrollment and secret request, an
+	// The broker's client of the Dispatch at BROKER_PROJECT_ACCESS_URL, nil when it is unset.
+	// Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
-	// them all; the repository answer is what GET /v1/project-repositories relays to an edge
-	// listener, and a broker that reads none answers every edge listener 503 REPOSITORIES_UNKNOWN.
-	// Both present the broker's own projected ServiceAccount token for Dispatch's audience through
-	// one reader, read at call time, so a rotation needs no restart and the broker has one Dispatch
-	// address and one account there (projectAccessClients). config.Load holds the two settings to
-	// both or neither. Built before the loader, which serves a tagged secret, and each profile of
-	// one, only when this broker can ask whether its project is private
-	// (policy.Loader.ProjectChecks). Each call of either names the broker's build in its User-Agent
-	// (buildRelease). projectAccess is projectClient, for the hold
+	// them all. It presents the broker's own projected ServiceAccount token for Dispatch's audience,
+	// read at call time, so a rotation needs no restart (projectAccessClient). config.Load holds the
+	// two settings to both or neither. Built before the loader, which serves a tagged secret, and
+	// each profile of one, only when this broker can ask whether its project is private
+	// (policy.Loader.ProjectChecks). Each call names the broker's build in its User-Agent
+	// (buildRelease). The reader of which repositories a project's issues resolve to is built from
+	// BROKER_PROJECT_REPOSITORIES_URL and its token file alone (projectRepositoriesClient), since
+	// Dispatch admits that route to the broker's own machine identity alone: GET
+	// /v1/project-repositories relays its answer to an edge listener, and the request machine holds
+	// each project-form GitHub profile to it; a broker with none answers every edge listener 503
+	// REPOSITORIES_UNKNOWN and refuses every project-form request 503 PROJECT_ACCESS_UNAVAILABLE.
+	// projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
 	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
 	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
 	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
-	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
+	var projectRepositories api.ProjectRepositoriesReader
+	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
+		projectRepositories = client
+	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
 		projectClient.Keep(st, slog.Default(), registry)
@@ -560,7 +569,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	reqMachine.Issuers = identities.Issuers
+	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -761,7 +770,8 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
+		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
+		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
@@ -1724,27 +1734,38 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 	return projectAccess != nil
 }
 
-// projectAccessClients is the broker's two clients of the Dispatch at baseURL, both reading the
-// broker's own projected ServiceAccount token at tokenFile, read at call time: its project access,
-// over projectAccessHTTPClient, and the repository answer GET /v1/project-repositories relays. Both
-// are nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. Each
-// names the broker's build in its User-Agent (buildRelease). The
-// project access client is the concrete client, which main keeps answers on (Client.Keep) and
-// builds the hold gate on; main puts it in an Access field only where it is not nil, since a nil
-// *Client in an interface is a non-nil Access. main wires the broker with these, and the test of the
-// client's connections reads its project access through this same call, so a client built here on
-// another transport fails it.
-func projectAccessClients(baseURL, tokenFile string, failureTTL time.Duration) (*projectaccess.Client, api.ProjectRepositoriesReader) {
+// projectAccessClient is the broker's client of the project access of the Dispatch at baseURL,
+// over projectAccessHTTPClient, reading the broker's own projected ServiceAccount token at
+// tokenFile, read at call time, and naming the broker's build in its User-Agent (buildRelease). It
+// is nil when baseURL is empty, so a broker with no BROKER_PROJECT_ACCESS_URL holds none. It is the
+// concrete client, which main keeps answers on (Client.Keep) and builds the hold gate on; main puts
+// it in an Access field only where it is not nil, since a nil *Client in an interface is a non-nil
+// Access. main wires the broker with it, and the test of the client's connections reads its
+// project access through this same call, so a client built here on another transport fails it.
+func projectAccessClient(baseURL, tokenFile string, failureTTL time.Duration) *projectaccess.Client {
 	if baseURL == "" {
-		return nil, nil
+		return nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
 	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
 	access.Commit = buildRelease()
 	access.FailureTTL = failureTTL
-	repositories := projectrepos.New(baseURL, account, nil)
-	repositories.Commit = buildRelease()
-	return access, repositories
+	return access
+}
+
+// projectRepositoriesClient is the broker's reader of which repositories a project's issues
+// resolve to, of the Dispatch at baseURL (BROKER_PROJECT_REPOSITORIES_URL), presenting the broker's
+// own projected ServiceAccount token at tokenFile (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), read at
+// call time, and naming the broker's build in its User-Agent (buildRelease). It is nil when baseURL
+// is empty; main puts it in an interface field only where it is not nil, since a nil
+// *projectrepos.Client in an interface is a non-nil reader.
+func projectRepositoriesClient(baseURL, tokenFile string) *projectrepos.Client {
+	if baseURL == "" {
+		return nil
+	}
+	client := projectrepos.New(baseURL, ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", tokenFile), nil)
+	client.Commit = buildRelease()
+	return client
 }
 
 // The broker's group reader answers every question a decision site asks of group members.
@@ -1983,12 +2004,95 @@ func newKMS() *secrets.KMS {
 	return &secrets.KMS{Signers: &kmssign.Client{}}
 }
 
-// newGitHubApp is the broker's GitHub App minter, of github-app and github-app-kms secrets alike:
-// against the stand-in GitHub BROKER_AIRLOCK_TEST_GITHUB_API_BASE names, else GitHub itself, with
-// retry, signing through kms, and signing for a github-app-kms secret only with the key version
-// BROKER_KMS_APP_SECRETS binds to it.
+// newGitHubApp is the one GitHub App minter the releases and the App operations share, of github-app
+// and github-app-kms secrets alike, so both reach the same GitHub, the stand-in a test names
+// included, and reuse kms's tokens: it signs through kms, and for a github-app-kms secret only with
+// the key version BROKER_KMS_APP_SECRETS binds to it.
 func newGitHubApp(cfg config.Config, retry *secrets.Retry, kms *secrets.KMS) secrets.GitHubApp {
 	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry, KMS: kms, KMSKeyVersions: cfg.KMSAppSecrets}
+}
+
+// AppOperationUnboundMessage is logged, at WARN, once after boot for each caller of the GitHub App
+// operations whose every operation the route would refuse, followed by caller=, which names it and
+// why (appOperationsUnresolved). The broker serves all the same.
+const AppOperationUnboundMessage = "broker: a caller of the GitHub App operations would be refused every operation"
+
+// appOperationsCheckTimeout bounds the boot check of the App operations' bindings, which reads one
+// store value for each binding: sixty of the broker's time units (config.Config.TimeUnit), a minute
+// where no test sets BROKER_TEST_SECOND. It runs beside serving, so the bound ends its goroutine
+// rather than holding up the start: the AWS SDK sets no limit on waiting for an answer.
+func appOperationsCheckTimeout(cfg config.Config) time.Duration {
+	return 60 * cfg.TimeUnit()
+}
+
+// newAppOperations is the broker's executor of the GitHub App operations (POST
+// /v1/github/app-operations): each caller's binding of BROKER_GITHUB_APP_OPERATIONS, read from the
+// live policy current and the store secretStore at every operation, and signed and sent by
+// githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
+// serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
+// delay the start of a broker whose sockets are already bound.
+func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
+	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
+	for _, account := range unscopedAppAccounts(cfg) {
+		logger.Warn(AppOperationUnscopedMessage, "account", account)
+	}
+	go checkAppOperations(serving, cfg, executor, logger)
+	return executor
+}
+
+// AppOperationUnscopedMessage is logged, at WARN, once at boot for each account
+// unscopedAppAccounts names, followed by account=: the repository scope is opt-in, so such an
+// account may ask getRepositoryInstallation about any repository until
+// BROKER_GITHUB_APP_REPOSITORIES gives it a list.
+const AppOperationUnscopedMessage = "broker: an account may name any repository in its GitHub App operations, since BROKER_GITHUB_APP_REPOSITORIES gives it no list"
+
+// unscopedAppAccounts is each account BROKER_API_ACCOUNTS lists, as it writes it, in order, whose
+// caller BROKER_GITHUB_APP_OPERATIONS binds and may make getRepositoryInstallation, and to which
+// BROKER_GITHUB_APP_REPOSITORIES gives no repositories.
+func unscopedAppAccounts(cfg config.Config) []string {
+	var unscoped []string
+	for account, entry := range cfg.APIAccounts {
+		_, bound := cfg.AppOperations[entry.Name]
+		if bound && len(entry.Repositories) == 0 && slices.Contains(api.AppOperationsOf(entry.Name), wire.AppOperationGetRepositoryInstallation) {
+			unscoped = append(unscoped, account.Address)
+		}
+	}
+	slices.Sort(unscoped)
+	return unscoped
+}
+
+// checkAppOperations logs, to logger, each caller appOperationsUnresolved names
+// (AppOperationUnboundMessage), reading the bindings within appOperationsCheckTimeout. It writes
+// nothing once serving has ended: a read the end of serving cut off is no binding fault.
+func checkAppOperations(serving context.Context, cfg config.Config, executor *appops.Executor, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(serving, appOperationsCheckTimeout(cfg))
+	defer cancel()
+	unresolved := appOperationsUnresolved(ctx, cfg, executor)
+	if serving.Err() != nil {
+		return
+	}
+	for _, caller := range unresolved {
+		logger.Warn(AppOperationUnboundMessage, "caller", caller)
+	}
+}
+
+// appOperationsUnresolved is each caller executor would refuse every operation, by the live policy
+// and the store (appops.Executor.Unresolved): a caller name BROKER_API_ACCOUNTS lists that may make
+// App operations and that BROKER_GITHUB_APP_OPERATIONS binds to no App, and a binding whose secret
+// the policy serves as no GitHub App, the store does not answer, or names another App. None while
+// BROKER_GITHUB_APP_OPERATIONS binds no caller: the operations are then not set up at all, and
+// dispatch, which every deployment lists, holds them whether or not it is meant to make them.
+func appOperationsUnresolved(ctx context.Context, cfg config.Config, executor *appops.Executor) []string {
+	if len(cfg.AppOperations) == 0 {
+		return nil
+	}
+	var listed []string
+	for _, account := range cfg.APIAccounts {
+		if len(api.AppOperationsOf(account.Name)) > 0 {
+			listed = append(listed, account.Name)
+		}
+	}
+	return executor.Unresolved(ctx, executor.Policy.Get(), listed)
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than

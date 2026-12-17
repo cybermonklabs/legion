@@ -75,6 +75,7 @@ func podHarness(t *testing.T, phaseWorker claim.Role) *harness {
 // after the settle and at its moment, until the grant's decision has posted the pause's stop or the
 // grant waits for the clock to stand still; with the daemon's post, the move then fires the stop.
 func TestThePodHarnessPostsAGrantTheClocksMoveMadeAfterThatMove(t *testing.T) {
+	t.Parallel()
 	h, first, second, _, stops := pausedPodWithAWaitingStart(t, nil)
 	h.registered(first)
 	// Armed after the registration armed its settle, for the same moment, so the move runs it right
@@ -107,6 +108,7 @@ func TestThePodHarnessPostsAGrantTheClocksMoveMadeAfterThatMove(t *testing.T) {
 // still posted after it: a test that moved the clock past such a stop read it fired or not as the
 // scheduler ordered the two.
 func TestThePodHarnessRunsAGrantsDecisionBeforeTheClockMoves(t *testing.T) {
+	t.Parallel()
 	var hold atomic.Bool
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	h, first, second, _, stops := pausedPodWithAWaitingStart(t, func(ctx context.Context) context.Context {
@@ -159,6 +161,7 @@ func TestThePodHarnessRunsAGrantsDecisionBeforeTheClockMoves(t *testing.T) {
 // does, is counted as returned (fakeClock.whenStill), so the next move of the clock does not wait
 // for it and does not panic at its bound (settlePosts).
 func TestTheFakeClockCountsAPostThatEndedItsGoroutineAsReturned(t *testing.T) {
+	t.Parallel()
 	c := newFakeClock()
 	ended := make(chan struct{})
 	c.whenStill(func() {
@@ -552,6 +555,7 @@ func parkedPromptly(t *testing.T, what string, done <-chan error) {
 // running: the subtests that stop a waiting claim, cut a start or stop the let-go process at the
 // park run the bodies podstart_stop_test.go holds.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
+	t.Parallel()
 	t.Run("the second start waits for the first role's registration", func(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
@@ -878,6 +882,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 // that holds nothing goes first, whatever its role, and the ones that wait behind it go with the
 // role working the issue's phase first, then the others in the order of claim.Roles.
 func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
+	t.Parallel()
 	t.Run("a start a request raised goes first, then the others in the order asked", func(t *testing.T) {
 		// The tester works the phase, which a start a request raised goes ahead of.
 		h := podHarness(t, claim.RoleTester)

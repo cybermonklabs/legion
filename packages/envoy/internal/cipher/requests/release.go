@@ -300,7 +300,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.repositories)
 		if err != nil {
 			return nil, err
 		}

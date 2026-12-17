@@ -64,6 +64,7 @@ go_test(
         "profile_federation_test.go",
         "profile_groups_test.go",
         "profile_project_test.go",
+        "profile_repositories_test.go",
         "profile_restricted_test.go",
         "profiles_test.go",
         "profileset_test.go",
@@ -77,9 +78,9 @@ go_test(
         "type_test.go",
         "value_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":policy"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups/groupstest",

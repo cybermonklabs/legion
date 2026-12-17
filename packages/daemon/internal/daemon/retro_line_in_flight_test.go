@@ -415,13 +415,9 @@ func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	return w
 }
 
-// read is one read of d's state, whose phase words it keeps.
+// read is one read of d's state, with the operator's bearer, whose phase words it keeps.
 func (w *phaseWords) read(ctx context.Context, d *daemon) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/legion/v1/state", nil)
-	if err != nil {
-		return
-	}
-	response, err := d.client.Do(request)
+	response, err := operatorGet(ctx, d.client, d.base+"/legion/v1/state")
 	if err != nil {
 		return
 	}

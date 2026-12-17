@@ -29,6 +29,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import {
+  CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
   correctionIsOffered,
@@ -274,16 +275,18 @@ export function ArtifactHeader({
                     key={artifact.id}
                     onRemoved={(removed) => {
                       // The route stays on the document's own address, where its owner's read no
-                      // longer holds it, so the page draws its deleted page in its place. A
-                      // version route is normalised away first: no version of a deleted document
-                      // is read. That is the way back only while the route is still the deleted
-                      // document's (`drawn`): a delete that lands after the reader moved on leaves
-                      // them on the page they moved to. Pushed, as this move always was, so Back
-                      // returns to the address the reader deleted the document from.
+                      // longer holds it, so the page says the document is not there, with the
+                      // line to the edits this browser kept of it. A version route is normalised
+                      // away first: no version of a removed document is read. That is the way
+                      // back only while the route is still the removed document's (`drawn`): a
+                      // delete that lands after the reader moved on leaves them on the page they
+                      // moved to. Pushed, as this move always was, so Back returns to the address
+                      // the reader deleted the document from.
                       if (drawn.current === removed.id) {
                         navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
+                    refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
                   />
                 )}
                 {version === undefined ? null : nameVersion}
@@ -299,7 +302,11 @@ export function ArtifactHeader({
                       {showDiff ? "Show version" : "Diff vs current"}
                     </button>
                   )}
-                  <ConnectionDot connection={toolbar.connection} pending={toolbar.pending} />
+                  <ConnectionDot
+                    artifactId={artifact.id}
+                    connection={toolbar.connection}
+                    pending={toolbar.pending}
+                  />
                 </div>
               </div>
             )}

@@ -114,6 +114,9 @@ var settingRoles = map[string]settingRole{
 
 	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 
+	"BROKER_PROJECT_REPOSITORIES_URL":        givesNone("a Dispatch's URL"),
+	"BROKER_PROJECT_REPOSITORIES_TOKEN_FILE": givesNone("a file path"),
+
 	"BROKER_SECRETS_KMS_KEY_ARN":        givesNone("a KMS key"),
 	"BROKER_SECRETS_KMS_KEY_NAME":       givesNone("a KMS key"),
 	"BROKER_MEMORY_SECRETS_FILE":        givesNone("a file path"),
@@ -139,6 +142,8 @@ var settingRoles = map[string]settingRole{
 	),
 	"BROKER_SERVICE_ACCOUNT_SECRETS":  givesNone("a Google account for each secret"),
 	"BROKER_KMS_APP_SECRETS":          givesNone("a Cloud KMS key version for each secret"),
+	"BROKER_GITHUB_APP_OPERATIONS":    givesNone("a secret and an App id for each caller name, whose account BROKER_API_ACCOUNTS gives"),
+	"BROKER_GITHUB_APP_REPOSITORIES":  givesNone("repositories for each account BROKER_API_ACCOUNTS lists"),
 	"BROKER_DIRECTORY_URL":            givesNone("the Directory API's URL"),
 	"BROKER_DIRECTORY_ACCOUNT":        givesNone("a Google account the group read mints for"),
 	"BROKER_SIGNIN_DEVICE_AUDIENCE":   givesNone("an audience"),
