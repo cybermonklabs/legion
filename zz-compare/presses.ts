@@ -3,6 +3,10 @@
 // its presses in a child process (`servePresses`) that announces each press before it starts it;
 // the script's own process (`PressChild`) kills that child at a bound, takes the press in flight as
 // passing it, and starts a new child from the next press.
+//
+// A press makes a fixed number of whole-text GFM reads, whose cost is the reader's: one read of a
+// paragraph of deeply nested marks takes seconds by itself. So the child reads each text once
+// before its presses, and the bounds of those presses scale with that read's time and memory.
 import type { Subprocess } from "bun";
 import { readFileSync, writeSync } from "node:fs";
 
@@ -12,16 +16,62 @@ export const PRESS_CHILD = "--press-child";
 /** The bound a press passed: `hang`, its time, or `memory`, its child's resident memory. */
 export type Overrun = "hang" | "memory";
 
-/** A press's outcome: what the child's press returned, or the bound it passed. */
-export type Pressed<R> = { readonly result: R; readonly overrun?: undefined } | { readonly overrun: Overrun; readonly result?: undefined };
+/** A time in ms and a resident memory in MiB. */
+export interface TimeAndMemory {
+  readonly ms: number;
+  readonly mebibytes: number;
+}
 
-/** The time bound of one press, in seconds. */
+/** The read of a text the child made before its presses, its time and the child's peak resident
+ *  memory during it, and the bounds of those presses that it set. */
+interface Measured {
+  readonly read: TimeAndMemory;
+  readonly bound: TimeAndMemory;
+}
+
+/** A press that passed a bound: which one, with the read and bounds of its text. */
+export interface Overran extends Measured {
+  readonly overrun: Overrun;
+  readonly result?: undefined;
+}
+
+/** A press's outcome: what the child's press returned, or the bound it passed. */
+export type Pressed<R> = { readonly result: R; readonly overrun?: undefined } | Overran;
+
+/** The time bound of a press's own work, outside its whole-text reads, in seconds. */
 export const PRESS_SECONDS = 2;
+/** The whole-text reads a press may make: its time bound is `PRESS_SECONDS` plus this many times
+ *  one read of its text. */
+export const READS_PER_PRESS = 5;
+/** A press's child may hold this multiple of its peak during one read of the text, where that
+ *  passes the script's fixed bound. A press child at rest holds about 0.3 GiB, and this multiple of
+ *  it stays under collect's fixed 512 MiB and the census's 1024 MiB, so a text whose read adds
+ *  little keeps the fixed bound. */
+export const MEMORY_MULTIPLE = 1.5;
 const TICK_MS = 50;
+/** collect presses each case's key in a job on the case's text and its typing in a job on the
+ *  text the key left, so the last two texts' reads serve a text's later jobs. */
+const KEPT_READS = 2;
+
+/** The bounds in words, for a summary line: `mebibytes` is the script's fixed memory bound. */
+export function boundRule(mebibytes: number): string {
+  return `a press's time past ${PRESS_SECONDS} s + ${READS_PER_PRESS} × one GFM read of its text, or its child's resident memory past the larger of ${mebibytes} MiB and ${MEMORY_MULTIPLE} × the child's peak during that read`;
+}
+
+/** A press's read and bounds in words, for a log line. */
+export function boundsInWords({ bound, read }: Measured): string {
+  return `one read ${read.ms} ms at ${read.mebibytes} MiB, bounds ${bound.ms} ms and ${bound.mebibytes} MiB`;
+}
+
+function tenths(value: number): number {
+  return Math.round(value * 10) / 10;
+}
 
 interface Job<P, R> {
   readonly text: string;
   readonly presses: readonly P[];
+  /** Undefined until the child has read `text`. */
+  measured: Measured | undefined;
   /** Outcomes come in press order; `ready` holds those not yet taken, `waiting` the takers. */
   readonly ready: Pressed<R>[];
   readonly waiting: { readonly resolve: (pressed: Pressed<R>) => void; readonly reject: (error: Error) => void }[];
@@ -33,6 +83,8 @@ interface Child {
   readonly process: Subprocess<"pipe", "pipe", "inherit">;
   /** When the child announced its press in flight; undefined between presses. */
   started: number | undefined;
+  /** The child's most resident memory seen while it reads a job's text; undefined outside it. */
+  reading: number | undefined;
 }
 
 /** The child's resident memory in MiB; 0 once it is gone. */
@@ -50,9 +102,12 @@ function residentMebibytes(pid: number): number {
 }
 
 /** The parent's side: one child at a time, running `command`, makes one job's presses after
- *  another. A press whose announcement is `PRESS_SECONDS` old, or whose child's resident memory
- *  passes `mebibytes`, gets that bound as its outcome; its child is killed, and the job's later
- *  presses go to a new child. A child that throws out of a press or exits during one fails the job. */
+ *  another, the child reading the job's text once before them where no read of it is kept. A press
+ *  whose announcement is older than `PRESS_SECONDS` plus `READS_PER_PRESS` times that read's time,
+ *  or whose child's resident memory passes the larger of `mebibytes` and `MEMORY_MULTIPLE` times the
+ *  child's peak during that read, gets that bound as its outcome; its child is killed, and the
+ *  job's later presses go to a new child. A child that throws out of a press or exits during one,
+ *  or during its read, fails the job. */
 export class PressChild<P, R> {
   readonly #command: readonly string[];
   readonly #mebibytes: number;
@@ -61,6 +116,8 @@ export class PressChild<P, R> {
   /** The job's index of the first press the child was sent. */
   #first = 0;
   #timer: Timer | undefined;
+  /** The reads of the last `KEPT_READS` texts, by text, the last used last. */
+  readonly #reads = new Map<string, Measured>();
 
   constructor(command: readonly string[], mebibytes: number) {
     this.#command = command;
@@ -74,7 +131,12 @@ export class PressChild<P, R> {
     if (earlier !== undefined && earlier.failure === undefined && earlier.done < earlier.presses.length) {
       throw new Error("a press job started before the one before it ended");
     }
-    const job: Job<P, R> = { done: 0, failure: undefined, presses, ready: [], text, waiting: [] };
+    const measured = this.#reads.get(text);
+    if (measured !== undefined) {
+      this.#reads.delete(text);
+      this.#reads.set(text, measured);
+    }
+    const job: Job<P, R> = { done: 0, failure: undefined, measured, presses, ready: [], text, waiting: [] };
     this.#job = job;
     if (presses.length > 0) this.#send(job, 0);
     return () => {
@@ -106,13 +168,17 @@ export class PressChild<P, R> {
     const child = this.#child ?? this.#spawn();
     this.#first = first;
     child.started = undefined;
-    child.process.stdin.write(`${JSON.stringify({ presses: job.presses.slice(first), text: job.text })}\n`);
+    child.process.stdin.write(`${JSON.stringify({ presses: job.presses.slice(first), read: job.measured === undefined, text: job.text })}\n`);
     child.process.stdin.flush();
     this.#timer ??= setInterval(() => this.#tick(), TICK_MS);
   }
 
   #spawn(): Child {
-    const child: Child = { process: Bun.spawn({ cmd: [...this.#command], stderr: "inherit", stdin: "pipe", stdout: "pipe" }), started: undefined };
+    const child: Child = {
+      process: Bun.spawn({ cmd: [...this.#command], stderr: "inherit", stdin: "pipe", stdout: "pipe" }),
+      reading: undefined,
+      started: undefined,
+    };
     this.#child = child;
     const read = this.#read(child);
     void Promise.all([child.process.exited, read]).then(() => this.#exited(child));
@@ -136,15 +202,36 @@ export class PressChild<P, R> {
 
   #line(child: Child, line: string): void {
     const job = this.#job;
-    const [tag, index] = line.split(" ", 2);
-    if (job === undefined || this.#first + Number(index) !== job.done) throw new Error(`the press child's line ${JSON.stringify(line.slice(0, 80))} is out of turn`);
+    const [tag, field] = line.split(" ", 2);
+    const outOfTurn = () => new Error(`the press child's line ${JSON.stringify(line.slice(0, 80))} is out of turn`);
+    if (job === undefined) throw outOfTurn();
+    if (job.measured === undefined) {
+      if (tag === "B" && child.reading === undefined) {
+        child.reading = Number(field);
+      } else if (tag === "G" && child.reading !== undefined) {
+        const [ms, after] = line.slice(2).split(" ").map(Number);
+        const read = { mebibytes: tenths(Math.max(child.reading, after)), ms: tenths(ms) };
+        child.reading = undefined;
+        job.measured = {
+          bound: { mebibytes: tenths(Math.max(this.#mebibytes, MEMORY_MULTIPLE * read.mebibytes)), ms: tenths(PRESS_SECONDS * 1000 + READS_PER_PRESS * read.ms) },
+          read,
+        };
+        this.#reads.set(job.text, job.measured);
+        const [oldest] = this.#reads.keys();
+        if (this.#reads.size > KEPT_READS) this.#reads.delete(oldest);
+      } else {
+        throw outOfTurn();
+      }
+      return;
+    }
+    if (tag === "B" || tag === "G" || this.#first + Number(field) !== job.done) throw outOfTurn();
     if (tag === "S") {
       child.started = performance.now();
     } else if (tag === "R") {
       child.started = undefined;
-      this.#deliver(job, { result: JSON.parse(line.slice(tag.length + index.length + 2)) });
+      this.#deliver(job, { result: JSON.parse(line.slice(tag.length + field.length + 2)) });
     } else {
-      this.#fail(job, new Error(`the press child threw at press ${job.done} on ${JSON.stringify(job.text)}: ${JSON.parse(line.slice(tag.length + index.length + 2))}`));
+      this.#fail(job, new Error(`the press child threw at press ${job.done} on ${JSON.stringify(job.text)}: ${JSON.parse(line.slice(tag.length + field.length + 2))}`));
     }
   }
 
@@ -155,15 +242,20 @@ export class PressChild<P, R> {
       this.#stop();
       return;
     }
-    if (child.started === undefined) return;
-    const overrun: Overrun | undefined = residentMebibytes(child.process.pid) > this.#mebibytes
+    if (child.reading !== undefined) {
+      child.reading = Math.max(child.reading, residentMebibytes(child.process.pid));
+      return;
+    }
+    const measured = job.measured;
+    if (child.started === undefined || measured === undefined) return;
+    const overrun: Overrun | undefined = residentMebibytes(child.process.pid) > measured.bound.mebibytes
       ? "memory"
-      : performance.now() - child.started > PRESS_SECONDS * 1000 ? "hang" : undefined;
+      : performance.now() - child.started > measured.bound.ms ? "hang" : undefined;
     if (overrun === undefined) return;
     this.#child = undefined;
     child.process.kill("SIGKILL");
     const next = job.done + 1;
-    this.#deliver(job, { overrun });
+    this.#deliver(job, { ...measured, overrun });
     if (next < job.presses.length) this.#send(job, next);
   }
 
@@ -173,7 +265,7 @@ export class PressChild<P, R> {
     const job = this.#job;
     if (job === undefined || job.failure !== undefined || job.done === job.presses.length) return;
     const status = child.process.signalCode ?? `status ${child.process.exitCode}`;
-    this.#fail(job, new Error(`the press child exited (${status}) during press ${job.done} on ${JSON.stringify(job.text)}`));
+    this.#fail(job, new Error(`the press child exited (${status}) during ${child.reading === undefined ? `press ${job.done}` : "its read"} on ${JSON.stringify(job.text)}`));
   }
 
   #deliver(job: Job<P, R>, pressed: Pressed<R>): void {
@@ -198,11 +290,14 @@ export class PressChild<P, R> {
   }
 }
 
-/** The child's side: reads jobs from its input, one JSON line each, and makes each job's presses
- *  in order with `press`, writing `S <i>` before press i starts and `R <i> <result JSON>` once it
- *  returns, or `E <i> <error JSON>` and exiting where it throws. Each line is written before the
- *  next step starts, so a press that never returns leaves its announcement with the parent. */
-export async function servePresses<P, R>(press: (text: string, each: P) => R): Promise<void> {
+/** The child's side: reads jobs from its input, one JSON line each. Where a job asks, it first
+ *  reads the job's text once with `read`, writing `B <MiB>`, its resident memory, before and
+ *  `G <ms> <MiB>`, the read's time and its resident memory then, after. Then it makes the job's
+ *  presses in order with `press`, writing `S <i>` before press i starts and `R <i> <result JSON>`
+ *  once it returns, or `E <i> <error JSON>` and exiting where it throws. Each line is written
+ *  before the next step starts, so a press that never returns leaves its announcement with the
+ *  parent. */
+export async function servePresses<P, R>(press: (text: string, each: P) => R, read: (text: string) => unknown): Promise<void> {
   const send = (line: string) => {
     const bytes = Buffer.from(`${line}\n`);
     for (let at = 0; at < bytes.length; ) at += writeSync(1, bytes, at, bytes.length - at);
@@ -214,8 +309,14 @@ export async function servePresses<P, R>(press: (text: string, each: P) => R): P
     pending += decoder.decode(chunk, { stream: true });
     let start = 0;
     for (let end = pending.indexOf("\n", searched); end >= 0; end = pending.indexOf("\n", start)) {
-      const job: { readonly text: string; readonly presses: readonly P[] } = JSON.parse(pending.slice(start, end));
+      const job: { readonly text: string; readonly presses: readonly P[]; readonly read: boolean } = JSON.parse(pending.slice(start, end));
       start = end + 1;
+      if (job.read) {
+        send(`B ${residentMebibytes(process.pid)}`);
+        const started = performance.now();
+        read(job.text);
+        send(`G ${performance.now() - started} ${residentMebibytes(process.pid)}`);
+      }
       for (const [index, each] of job.presses.entries()) {
         send(`S ${index}`);
         let result: R;

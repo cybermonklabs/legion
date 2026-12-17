@@ -116,7 +116,7 @@ import {
   UNNEEDED_DROP,
 } from "./named.ts";
 import { boxEmptySinkColumns, type DropJudgment, dropJudgment, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
-import { type Overrun, PRESS_CHILD, PRESS_SECONDS, PressChild, servePresses } from "./presses.ts";
+import { boundRule, boundsInWords, type Overran, type Overrun, PRESS_CHILD, PressChild, servePresses, type TimeAndMemory } from "./presses.ts";
 import {
   type BoxConduct,
   holdsShapesAndPaths,
@@ -486,6 +486,9 @@ interface HangRecord {
   readonly press:
     | { readonly stage: "key"; readonly from: number; readonly to?: number }
     | { readonly stage: "typing"; readonly target: TypingTarget; readonly text: string; readonly caret: number; readonly words: string };
+  /** The press child's one GFM read of the pressed text before its presses, and the bounds it set. */
+  readonly read: TimeAndMemory;
+  readonly bound: TimeAndMemory;
 }
 
 type CollectedRecord = ValidationRecord | TextRecord | CaseRecord | HangRecord;
@@ -497,7 +500,8 @@ type TextareaPressed = KeyPressed | readonly PathTyped[];
 
 // SHARDS=4 collections share a compare Job's 22Gi container (jobs/launch.sh), which their whole-set
 // run filled to 19.61 GiB with the presses inside them; their four press children hold about 0.3 GiB
-// each, so a runaway press is stopped within about 0.2 GiB of its own, in the room left.
+// each, so a runaway press is stopped within about 0.2 GiB of its own, in the room left. A text
+// whose read takes more memory than the generated set's texts raises its presses' bound above it.
 const PRESS_MEBIBYTES = 512;
 
 /** collect's press child: the checkout's helper (with the hang control's key where HANG_PRESS
@@ -701,21 +705,19 @@ async function collect(args: Args) {
     return result;
   };
   let pressed = 0;
-  let overran = 0;
   for (const { boxOnly, boxSeed, spec, items, cases, seed } of chosen) {
     const baseline = baselines.get(spec.id);
     if (baseline?.current.baseline !== "ok") continue;
     for (const each of cases) {
       if (each.id % shards !== shard - 1) continue;
-      const overrun = (press: HangRecord["press"], bound: Overrun): HangRecord => ({
-        class: bound, id: each.id, key: each.key, kind: spec.kind, place: placeLabel(each), press, scope: each.scope, shape: spec.shape, text: spec.text, textId: spec.id, type: "hang",
+      const overrun = (press: HangRecord["press"], { bound, overrun: passed, read }: Overran): HangRecord => ({
+        bound, class: passed, id: each.id, key: each.key, kind: spec.kind, place: placeLabel(each), press, read, scope: each.scope, shape: spec.shape, text: spec.text, textId: spec.id, type: "hang",
       });
       const from = offsetOf(items, each.from);
       const to = each.to === undefined ? undefined : offsetOf(items, each.to);
       const [keyed] = await boxPresses.all(spec.text, [{ from, key: each.key, to }]);
       if (keyed.overrun !== undefined) {
-        records.push(overrun({ from, stage: "key", to }, keyed.overrun));
-        overran++;
+        records.push(overrun({ from, stage: "key", to }, keyed));
         continue;
       }
       const key = keyed.result as KeyPressed;
@@ -744,8 +746,7 @@ async function collect(args: Args) {
       const typed = await boxPresses.all(key.text, typings.map(({ caret, words }) => ({ caret, words })));
       const over = typed.findIndex((outcome) => outcome.overrun !== undefined);
       if (over >= 0) {
-        records.push(overrun({ ...typings[over], stage: "typing", text: key.text }, typed[over].overrun as Overrun));
-        overran++;
+        records.push(overrun({ ...typings[over], stage: "typing", text: key.text }, typed[over] as Overran));
         continue;
       }
       const paths = typed.map((outcome) => outcome.result as readonly PathTyped[]);
@@ -834,8 +835,10 @@ async function collect(args: Args) {
   console.log(`input-model read-back refusals in shard ${shard}/${shards}: ${witnesses.length}; case ids 0–${total - 1}, dimension cases 99134–${total - 1}`);
   await boxPresses.close();
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
+  const hangs = records.filter((record): record is HangRecord => record.type === "hang");
+  const overran = hangs.map((hang) => `case ${hang.id} ${hang.class}: ${boundsInWords(hang)}`).join("; ");
   console.log(
-    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts)${overran > 0 ? `, ${overran} more over a bound (hang or memory)` : ""}, ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
+    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts)${hangs.length > 0 ? `, ${hangs.length} more over a bound (${overran}; ${boundRule(PRESS_MEBIBYTES)})` : ""}, ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
   );
 }
 
@@ -2301,12 +2304,13 @@ async function compare(args: Args) {
   if (uncompared > 0)
     say(`the gate counts the ${uncompared} cases of the ${skipped.length} baseline-differs texts as unnamed differing cases`);
   if (hangs.length > 0) {
-    say(`the gate counts the ${hangs.length} cases whose textarea press passed a bound (hang: ${PRESS_SECONDS} s; memory: its process's ${PRESS_MEBIBYTES} MiB) as unnamed differing cases:`);
-    for (const { class: bound, id, key, place, press, scope, text, textId } of hangs) {
+    say(`the gate counts the ${hangs.length} cases whose textarea press passed a bound (${boundRule(PRESS_MEBIBYTES)}) as unnamed differing cases:`);
+    for (const hang of hangs) {
+      const { class: passed, id, key, place, press, scope, text, textId } = hang;
       const where = press.stage === "key"
         ? `the key ${press.to === undefined ? `at ${press.from}` : `over ${press.from}..${press.to}`} of ${JSON.stringify(text)}`
         : `${JSON.stringify(press.words)} typed (${press.target}) at ${press.caret} of ${JSON.stringify(press.text)}`;
-      say(`  ${bound}: case ${id} ${textId} ${key} ${scope} ${place}, ${where}`);
+      say(`  ${passed}: case ${id} ${textId} ${key} ${scope} ${place}, ${where}; ${boundsInWords(hang)}`);
     }
   }
   const unnamed = failed + uncompared + hangs.length;
@@ -2460,7 +2464,8 @@ function coverage(
 }
 
 if (process.argv[2] === PRESS_CHILD) {
-  await servePresses(await textareaPress(JSON.parse(process.argv[3])));
+  const child: Parameters<typeof textareaPress>[0] = JSON.parse(process.argv[3]);
+  await servePresses(await textareaPress(child), (await loadReaders(child.root)).parse);
 } else {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === "collect") await collect(args);

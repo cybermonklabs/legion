@@ -6,7 +6,7 @@ import type { FunctionDeclaration, Node, ReturnStatement, SourceFile } from "typ
 import { type CaseSpec, generateTexts, itemPlaces, offsetOf, pieceFamilyErrors, planSet, type TextPlan } from "./cases.ts";
 import { type CensusText, frozenSet, SAMPLED_LINES, sampledSet } from "./key-census-corpus.ts";
 import { hangingKey, hangPressNamed } from "./hang-key.ts";
-import { type Overrun, PRESS_CHILD, PressChild, servePresses } from "./presses.ts";
+import { boundRule, type Overrun, PRESS_CHILD, PressChild, servePresses, type TimeAndMemory } from "./presses.ts";
 
 const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json> | --slice <i>/<n>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
@@ -38,7 +38,8 @@ const PATH_CODES: Readonly<Record<CensusPath, string>> = {
 // A press over a bound (presses.ts) took no path: its row is its bound's letter.
 const OVERRUN_CODES: Readonly<Record<Overrun, string>> = { hang: "H", memory: "M" };
 // A census Job's container holds 6Gi (jobs/launch.sh); on set 1 the census process takes about
-// 0.8 GiB and its press child at most 0.34 GiB, so a child stopped here leaves half of it free.
+// 0.8 GiB and its press child at most 0.34 GiB, so a child stopped here leaves half of it free. A
+// text whose read takes more memory than the sets' texts raises its presses' bound above it.
 const PRESS_MEBIBYTES = 1024;
 const GENERATORS: Readonly<Record<"generated" | "1" | "2", readonly string[]>> = {
   generated: ["cases.ts", "items.ts"],
@@ -451,7 +452,8 @@ interface SetUnlisted {
   readonly trace: Trace | null;
 }
 
-/** An Enter row whose press passed a bound (presses.ts): no outcome of either key, no trace. */
+/** An Enter row whose press passed a bound (presses.ts): no outcome of either key, no trace; the
+ *  press child's one GFM read of the text before its presses, and the bounds it set. */
 interface SetOverrun {
   readonly class: Overrun;
   readonly caseId: number;
@@ -459,6 +461,8 @@ interface SetOverrun {
   readonly text: string;
   readonly caret: number;
   readonly key: "Enter";
+  readonly read: TimeAndMemory;
+  readonly bound: TimeAndMemory;
 }
 
 /** One census press: both keys' outcomes and the copy's trace. */
@@ -468,11 +472,13 @@ interface CensusPressed {
   readonly trace: Trace;
 }
 
-/** The modules the press child imports, and the hang control's press (hang-key.ts). */
+/** The modules the press child imports, the checkout's GFM parser it reads each text with, and
+ *  the hang control's press (hang-key.ts). */
 interface CensusChild {
   readonly real: string;
   readonly shadow: string;
   readonly observer: string;
+  readonly parser: { readonly fromMarkdown: string; readonly gfm: string; readonly gfmTree: string };
   readonly hang?: { readonly text: string; readonly caret: number };
 }
 
@@ -504,6 +510,14 @@ async function censusPress({ hang, observer: observerPath, real: realPath, shado
     const copied = invoke(shadow.listNewlineEdit, text, caret);
     return { actual, copied, trace: observer.take() };
   };
+}
+
+/** One whole-text GFM read in the census's press child, with the parser the census reads with. */
+async function censusRead({ fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfmTreePath }: CensusChild["parser"]) {
+  const { fromMarkdown } = await import(parserPath);
+  const { gfm } = await import(gfmPath);
+  const { gfmFromMarkdown } = await import(gfmTreePath);
+  return (text: string): unknown => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
 }
 
 /** A throw message keeps its fixed prefix: the key's unlisted report appends a JSON case after it. */
@@ -650,7 +664,9 @@ async function census(args: Args) {
       }
       hang = { caret: named.caret, text: plan.spec.text };
     }
-    const child: CensusChild = { hang, observer: observerPath, real: join(conversation, KEY), shadow: shadowPath };
+    const child: CensusChild = {
+      hang, observer: observerPath, parser: { fromMarkdown: parserPath, gfm: gfmPath, gfmTree: gfmTreePath }, real: join(conversation, KEY), shadow: shadowPath,
+    };
     presses = new PressChild([process.execPath, import.meta.path, PRESS_CHILD, JSON.stringify(child)], PRESS_MEBIBYTES);
     const counts = Object.fromEntries(PATHS.map((path) => [path, 0])) as Record<CensusPath, number>;
     const rows: { caseId: number; textId: string; caret: number | null; path: CensusPath | Overrun }[] = [];
@@ -690,7 +706,7 @@ async function census(args: Args) {
         inputs.update(JSON.stringify([spec.id, plan.spec.id, plan.spec.text, caret]) + "\n");
         const pressed = await next();
         if (pressed.overrun !== undefined) {
-          hangs.push({ caret, caseId: spec.id, class: pressed.overrun, key: "Enter", text: plan.spec.text, textId: plan.spec.id });
+          hangs.push({ bound: pressed.bound, caret, caseId: spec.id, class: pressed.overrun, key: "Enter", read: pressed.read, text: plan.spec.text, textId: plan.spec.id });
           if (args.set === undefined) rows.push({ caret, caseId: spec.id, path: pressed.overrun, textId: plan.spec.id });
           else paths += OVERRUN_CODES[pressed.overrun];
           processed.enterRows++;
@@ -832,7 +848,8 @@ async function census(args: Args) {
 }
 
 if (import.meta.main && process.argv[2] === PRESS_CHILD) {
-  await servePresses(await censusPress(JSON.parse(process.argv[3])));
+  const child: CensusChild = JSON.parse(process.argv[3]);
+  await servePresses(await censusPress(child), await censusRead(child.parser));
 } else if (import.meta.main) {
   let args: Args | undefined;
   try {
@@ -844,7 +861,7 @@ if (import.meta.main && process.argv[2] === PRESS_CHILD) {
       coverage: result.coverage,
       errors: result.errors.length,
       failures: result.failures,
-      ...(result.hangs === undefined ? {} : { hangs: result.hangs.length }),
+      ...(result.hangs === undefined ? {} : { bound: boundRule(PRESS_MEBIBYTES), hangs: result.hangs.length }),
       mode: result.mode,
       ...(result.schema !== "newline-path-census-v177" ?
         { idSums: result.idSums, ids: result.ids, set: args.set, slice: result.slice, unlistedGroups: result.unlistedGroups.length } : {}),
