@@ -12,8 +12,8 @@
 -- recompute tests make it as one of their write kinds (issue_resolved_test.go,
 -- priority_members_fields_test.go). Each foreign key cascades the update, so a move carries every
 -- keyed child row to the new project rather than refusing the move; a table whose key only its
--- trigger holds (one with no foreign key to issues) keeps its old key, which `envoy-dispatch
--- key-census` counts.
+-- trigger holds (one with no foreign key to issues) takes it from issues_rekey_children
+-- (20261217063010).
 --
 -- A plain build in this migration's transaction, not a concurrent one: pgmigrate's
 -- non-transactional mode admits a non-unique build alone (pgmigrate/nontransactional.go,

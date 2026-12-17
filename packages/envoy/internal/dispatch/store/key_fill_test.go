@@ -499,6 +499,51 @@ func TestASuggestionStoresItsTarget(t *testing.T) {
 	}
 }
 
+// keyUnmoved are the tables of keySeeds whose key no issue gives, so an issue's move leaves it.
+var keyUnmoved = map[string]bool{"word_questions": true}
+
+// TestAnIssueMoveTakesEveryRowItOwns: an issue moved to another project, by an update of
+// issues.project_key, takes every row it owns to the new project, in the move's own statement:
+// each seeded row of keySeeds, all of whose parents are PUB-1 but word_questions' (keyUnmoved),
+// holds MOVE wherever it held PUB, whether its key a foreign key's `on update cascade` holds or
+// its trigger alone (issues_rekey_children); a key of PRIV-1, which did not move, stays PRIV; and
+// the census of every table of keyFills counts no row.
+//
+// Control: issues_rekey_children dropped fails it naming the tables whose key only their trigger
+// holds (issue_sessions among them), and the census counts their rows.
+func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	checkEveryFillHasASeed(t)
+	seedKeyWorld(t, ctx, database)
+	keyExec(t, ctx, database.Pool, "move PUB-1 to MOVE",
+		`insert into projects (key, name, default_assignee) values ('MOVE', 'Moved', 'alice')`,
+		`update issues set project_key = 'MOVE' where key = 'PUB-1'`)
+	moved := 0
+	for _, seed := range keySeeds {
+		want := slices.Clone(seed.want)
+		if !keyUnmoved[seed.table] {
+			for index, value := range want {
+				if value == "PUB" {
+					want[index] = "MOVE"
+				}
+			}
+		}
+		got := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys)
+		if !slices.Equal(got, want) {
+			t.Errorf("after PUB-1 moved to MOVE, %s's row keys %v are %v, want %v", seed.table, seed.keys, got, want)
+		}
+		if slices.Contains(want, "MOVE") {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatal("no seeded row is PUB-1's, so this test reads no move")
+	}
+	checkCensus(t, ctx, database, "after PUB-1 moved to MOVE")
+}
+
 // keyNotifyChannel finds each channel a migration's SQL sends a notification on, by pg_notify of a
 // literal or by NOTIFY.
 var keyNotifyChannel = regexp.MustCompile(`(?i)pg_notify\(\s*'([a-z0-9_]+)'|\bnotify\s+([a-z0-9_]+)`)
