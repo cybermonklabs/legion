@@ -1745,7 +1745,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	waitForQueued(t, pull, 2)
 	held := waitForAckPending(t, consumers, session, 2)
 	t.Logf("before Release the consumer has NumWaiting %d and NumAckPending %d", held.NumWaiting, held.NumAckPending)
-	if returned, err := pull.Release(ctx); returned != 2 || err != nil {
+	if returned, err := pull.Release(ctx, nil); returned != 2 || err != nil {
 		t.Fatalf("Release returned %d messages, %v; want the two the pull held unread and no error", returned, err)
 	}
 	again := pullSession(t, consumers, session)
@@ -1821,7 +1821,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	if !strings.Contains(detachErr.Error(), "could not be drained") {
 		t.Fatalf("Detach reported %q, want it naming the drain that failed", detachErr)
 	}
-	returned, err := pull.Release(ctx)
+	returned, err := pull.Release(ctx, nil)
 	if returned != 0 {
 		t.Fatalf("Release returned %d messages on a closed connection, want none: no nak of it reached the server", returned)
 	}
@@ -1879,7 +1879,7 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	answered := make(chan answer, 1)
 	started := time.Now()
 	go func() {
-		returned, err := pull.Release(t.Context())
+		returned, err := pull.Release(t.Context(), nil)
 		answered <- answer{returned, err}
 	}()
 	got := testwait.Receive(t, "Release on a link that stopped answering to end", answered)
@@ -1979,7 +1979,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	thaw()
 
-	returned, err := pull.Release(rowWait(t))
+	returned, err := pull.Release(rowWait(t), nil)
 	if err != nil {
 		t.Fatalf("a Release after a Detach cancelled before the server confirmed returned: %v; want the drain confirmed by the Release's own flush, and no error", err)
 	}
@@ -2076,7 +2076,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 	live := rowWait(t)
 	released := make(chan answer, 1)
 	go func() {
-		returned, err := pull.Release(live)
+		returned, err := pull.Release(live, nil)
 		released <- answer{returned, err}
 	}()
 	letReceiveGo()
@@ -3463,6 +3463,84 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 			}
 			if info.Config.InactiveThreshold != tc.want {
 				t.Fatalf("the consumer's inactive threshold = %s, want the %s its handle was opened with", info.Config.InactiveThreshold, tc.want)
+			}
+		})
+	}
+}
+
+// returnAcker is a pulled message's acker that records the naks it is asked to send and refuses
+// them with err.
+type returnAcker struct {
+	naks int
+	err  error
+}
+
+func (a *returnAcker) Ack() error        { return nil }
+func (a *returnAcker) InProgress() error { return nil }
+func (a *returnAcker) NakWithDelay(time.Duration) error {
+	a.naks++
+	return a.err
+}
+
+// ReturnMessages reads its bound just before each nak, and once the bound has run out it naks none
+// of the messages left and says how many it left (ErrSessionPullBound), beside any nak that
+// failed. A nil bound bounds nothing.
+func TestReturnMessagesNaksOnlyWhileItsBoundHolds(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("nats: connection closed")
+	for _, row := range []struct {
+		name string
+		// left is the bound each read answers, in order, and then zero.
+		left       []time.Duration
+		failFirst  bool
+		naked      []int
+		returned   int
+		pastBound  bool
+		naksFailed bool
+	}{
+		{name: "no bound", naked: []int{1, 1, 1}, returned: 3},
+		{name: "a bound that holds", left: []time.Duration{time.Second, time.Second, time.Second}, naked: []int{1, 1, 1}, returned: 3},
+		{name: "a bound that runs out after the first nak", left: []time.Duration{time.Second}, naked: []int{1, 0, 0}, returned: 1, pastBound: true},
+		{name: "a bound already run out", left: []time.Duration{}, naked: []int{0, 0, 0}, pastBound: true},
+		{name: "a failed nak before the bound runs out", left: []time.Duration{time.Second, time.Second}, failFirst: true, naked: []int{1, 1, 0}, returned: 1, pastBound: true, naksFailed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ackers := []*returnAcker{{}, {}, {}}
+			if row.failFirst {
+				ackers[0].err = refused
+			}
+			var bound PullBound
+			if row.left != nil {
+				reads := 0
+				bound = func() time.Duration {
+					reads++
+					if reads > len(row.left) {
+						return 0
+					}
+					return row.left[reads-1]
+				}
+			}
+			held := make([]SessionAcker, len(ackers))
+			for i, acker := range ackers {
+				held[i] = acker
+			}
+			returned, err := ReturnMessages("the row's relay", held, bound)
+			naked := make([]int, len(ackers))
+			for i, acker := range ackers {
+				naked[i] = acker.naks
+			}
+			if !slices.Equal(naked, row.naked) || returned != row.returned {
+				t.Fatalf("ReturnMessages naked %v and returned %d, want %v and %d", naked, returned, row.naked, row.returned)
+			}
+			if past := errors.Is(err, ErrSessionPullBound); past != row.pastBound {
+				t.Fatalf("ReturnMessages answered %v, past its bound %t, want %t", err, past, row.pastBound)
+			}
+			if failed := errors.Is(err, refused); failed != row.naksFailed {
+				t.Fatalf("ReturnMessages answered %v, naming the failed nak %t, want %t", err, failed, row.naksFailed)
+			}
+			if !row.pastBound && !row.naksFailed && err != nil {
+				t.Fatalf("ReturnMessages answered %v, want no error", err)
 			}
 		})
 	}

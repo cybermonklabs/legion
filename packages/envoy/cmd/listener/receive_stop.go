@@ -18,9 +18,12 @@ import (
 // The term stops electing this pod the relayer of its machine's session consumers before any of
 // that (sessionRelays.setOwned, set by durableReceiver.begin): every act a relay started on a
 // session's consumer under the term ends here (sessionRelays.termContext), and the relay loop then
-// cancels every run (sessionRelays.stopAll), whose settle and hand-over follow no term, so the pod
-// that takes over is the only one pulling each session's consumer, and each consumer's position
-// in the stream is left for it.
+// cancels every run (sessionRelays.stopAll), whose settle acks what the session answers done and
+// whose hand-over naks only until another pod may act on a session's consumer
+// (sessionRelays.handOverLeft): to the lease's loss deadline, and after a graceful stop's release
+// for the settle wait the pod that takes the lease keeps (lease.UntilHandedOver). So no nak of
+// this pod's reaches a consumer the pod that takes over has created again, and each consumer's
+// position in the stream is left for it.
 func (r *durableReceiver) end(ctx context.Context) {
 	r.mu.Lock()
 	t := r.term

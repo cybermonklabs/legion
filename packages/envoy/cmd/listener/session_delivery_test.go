@@ -970,8 +970,10 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	roleClaimOverMissingRecord(t, false)
 }
 
-// A handover returns an earlier frame whose done reply has not yet been processed. Force that
-// state and check its redelivery precedes the message held during the missing record.
+// A relay that stops for the bare record gives back nothing it held (relayCancelNotOurs), so an
+// earlier frame whose done reply has not yet been processed comes back at the relay's restart after
+// the heartbeat. Force that state and check its redelivery precedes the message held during the
+// missing record.
 func TestARoleClaimOverAMissingRecordReturnsAnUnacknowledgedEarlierFrame(t *testing.T) {
 	t.Parallel()
 	roleClaimOverMissingRecord(t, true)

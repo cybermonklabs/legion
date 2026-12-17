@@ -3975,8 +3975,12 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	// waits for that, out of what the receive stop left of the budget. Each relay then returns to the
 	// server, with a nak, every message it still holds (sessionRelays.release), the frames the settle
 	// left in doubt among them, so the machine's pod that receives the durable next is delivered them
-	// at once, not after their ack wait. Past the budget the stop warns and the shutdown goes on, and
-	// a run still going may publish, have a frame acked or nak what it holds (sessionRelays.stop).
+	// at once, not after their ack wait. The naks go out only until that pod may act on a session's
+	// consumer: the wait it keeps after this pod's release (sessionRelays.handOverLeft,
+	// lease.UntilHandedOver); what they leave, its restart at the ack floor sends once more. The
+	// settle's acks of what the session answers done go out whatever that bound says. Past the
+	// budget the stop warns and the shutdown goes on, and a run still going may publish, have a
+	// frame acked or nak what it holds (sessionRelays.stop).
 	parts.relays.stop(shutdownCtx)
 	// An edge listener's relay sockets close next, each with 1012, on which its client opens it
 	// again at once on another replica, and every upgrade after it is refused. They stay open

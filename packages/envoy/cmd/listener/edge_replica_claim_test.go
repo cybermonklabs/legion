@@ -89,12 +89,12 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	requireFrames(t, frames, before)
 	// The claim below moves the relay to B, which restarts the session's consumer at its ack
 	// floor. Until the server has taken A's ack of this frame, the move can send it again: A gives
-	// back the frames it holds unacknowledged, and B's restart, finding the frame still awaiting
-	// its ack, deletes the consumer and creates it again at the floor. A delete that soon after
-	// the delivery can also meet the consumer's state write still under way, which fails the
-	// create (awaitSessionConsumerStored). So the row waits for the server to take A's ack, and
-	// then for the consumer's stored state: A then holds nothing, and B's restart keeps the
-	// consumer and starts past this frame.
+	// back nothing it holds once the session is no longer its to relay (relayCancelNotOurs), and
+	// B's restart, finding the frame still awaiting its ack, deletes the consumer and creates it
+	// again at the floor. A delete that soon after the delivery can also meet the consumer's state
+	// write still under way, which fails the create (awaitSessionConsumerStored). So the row waits
+	// for the server to take A's ack, and then for the consumer's stored state: A then holds
+	// nothing, and B's restart keeps the consumer and starts past this frame.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 	awaitSessionConsumerStored(t, publisher.Conn, sessionID)
 

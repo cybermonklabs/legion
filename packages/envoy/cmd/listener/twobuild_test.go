@@ -182,10 +182,10 @@ func (s tbStop) waitExit(t *testing.T) {
 // tbAwaitHandBacks waits until the stopped pod has logged, since the SIGTERM, a hand-back line for
 // every one of sessions or has exited, whichever comes first, and fails the test on a hand-back line
 // whose returned is above 0: tbQuiesce left nothing in flight to give back. A hand-back line is the
-// line a session's relay writes at its stop, each of whose four texts starts "session relay
-// stopped;" (relayHandOverLines), in this build and in the released one, with the session_id and
-// the count of messages it gave the server back (returned). A run that held no pull at the stop
-// writes none, so the pod's exit ends the wait as well.
+// line a session's relay writes at its stop, each of whose texts starts "session relay stopped;"
+// (relayHandOverLines, relayHandOverPastBoundLine), in this build and in the released one, with
+// the session_id and the count of messages it gave the server back (returned). A run that held no
+// pull at the stop writes none, so the pod's exit ends the wait as well.
 func tbAwaitHandBacks(t *testing.T, stop tbStop, sessions []string) {
 	t.Helper()
 	var handBacks map[string]int

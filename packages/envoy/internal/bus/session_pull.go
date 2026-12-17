@@ -122,11 +122,12 @@ type PullBound func() time.Duration
 // ErrSessionPullBound ends a pull's Next once the pull's bound (PullBound) has run out: Next hands
 // out no message and sends no pull request past it, and what the pull holds stays in it for
 // Release. SessionConsumers.Publish returns it too, and sends nothing, for a frame whose bound has
-// run out by the time the frame could be sent. It promises nothing of a later Next on the same
-// pull, the bound above zero again included: a message that arrived past the bound was left
-// unanswered (receive) without counting against the request in flight, so such a Next can wait for
-// that request to expire, or for the pull to stall, before it pulls again. A caller that pulls
-// again starts a new pull (SessionConsumers.Pull).
+// run out by the time the frame could be sent, and so do ReturnMessages and SessionPull.Release
+// for the messages a bound that ran out left unanswered. It promises nothing of a later Next on
+// the same pull, the bound above zero again included: a message that arrived past the bound was
+// left unanswered (receive) without counting against the request in flight, so such a Next can
+// wait for that request to expire, or for the pull to stall, before it pulls again. A caller that
+// pulls again starts a new pull (SessionConsumers.Pull).
 var ErrSessionPullBound = errors.New("bus: the session consumer's pull is past its bound")
 
 // errSessionPullLateConfirmation identifies a drain whose initial-flush bound passed
@@ -852,16 +853,18 @@ func flushEndOf(caller context.Context, err error) SessionPullFlushEnd {
 }
 
 // Release ends the pull and returns to the server, at once, every message it holds that Next did
-// not read, and reports how many it returned. It detaches the pull (Detach, under ctx) before it
-// naks any of them, so the server has no interest of this pull's on its connection left to deliver
-// them back into; a subscription an earlier connection left at the server still counts (Detach).
-// The consumer's next pull is delivered those messages at once rather than after
-// SessionConsumerAckWait, in the server's own order; a restart of the consumer at its ack floor
-// (RestartAtFloor) delivers them in stream order.
+// not read, while bound holds (ReturnMessages; nil bounds nothing), and reports how many it
+// returned. It detaches the pull (Detach, under ctx) before it naks any of them, so the server has
+// no interest of this pull's on its connection left to deliver them back into; a subscription an
+// earlier connection left at the server still counts (Detach). The consumer's next pull is
+// delivered those messages at once rather than after SessionConsumerAckWait, in the server's own
+// order; a restart of the consumer at its ack floor (RestartAtFloor) delivers them in stream
+// order.
 //
-// Its error carries both halves of what can go wrong: the detach, and the naks, as how many of
-// them failed and the first of their errors. Every message is tried whatever the others did.
-func (p *SessionPull) Release(ctx context.Context) (int, error) {
+// Its error carries every half of what can go wrong: the detach, the naks, as how many of them
+// failed and the first of their errors, and the messages the bound left unanswered
+// (ErrSessionPullBound). Every message is tried whatever the others did, until the bound runs out.
+func (p *SessionPull) Release(ctx context.Context, bound PullBound) (int, error) {
 	detachErr := p.Detach(ctx)
 	p.mu.Lock()
 	queue := p.queue
@@ -876,24 +879,30 @@ func (p *SessionPull) Release(ctx context.Context) (int, error) {
 		}
 		held = append(held, sessionAck{msg})
 	}
-	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held)
+	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held, bound)
 	return returned, errors.Join(detachErr, nakErr)
 }
 
 // ReturnMessages naks every one of ackers with no delay, so the server delivers those messages
 // again at once rather than once the consumer's ack wait (SessionConsumerAckWait) has passed, and
-// reports how many of them it returned. Every message is tried whatever the others did. whose is
-// the phrase the error names the holder of the messages by -- a consumer's pull, a session's
-// relay -- so that the two halves of one hand-over read apart in a log; the error carries the
-// package's own prefix itself, so no caller spells it.
+// reports how many of them it returned. Every message is tried whatever the others did, each only
+// while bound holds, which it reads just before that message's nak (nil bounds nothing): once the
+// bound has run out it naks none of the rest, leaves them unanswered, and says how many it left
+// (ErrSessionPullBound). whose is the phrase the error names the holder of the messages by -- a
+// consumer's pull, a session's relay -- so that the two halves of one hand-over read apart in a
+// log; the error carries the package's own prefix itself, so no caller spells it.
 //
 // The naks of one hand-over fail together, since the connection is closed or nats.go is
 // reconnecting it (ErrReconnecting), so a failure is one error naming how many failed and the
 // first of their errors rather than up to SessionConsumerMaxAckPending copies of that one error.
-func ReturnMessages(whose string, ackers []SessionAcker) (int, error) {
+func ReturnMessages(whose string, ackers []SessionAcker, bound PullBound) (int, error) {
 	returned, failed := 0, 0
-	var firstErr error
-	for _, acker := range ackers {
+	var firstErr, past error
+	for i, acker := range ackers {
+		if bound != nil && bound() <= 0 {
+			past = fmt.Errorf("%w: %s left %d of the %d messages it held unanswered", ErrSessionPullBound, whose, len(ackers)-i, len(ackers))
+			break
+		}
 		if err := acker.NakWithDelay(0); err != nil {
 			failed++
 			if firstErr == nil {
@@ -903,8 +912,9 @@ func ReturnMessages(whose string, ackers []SessionAcker) (int, error) {
 		}
 		returned++
 	}
+	var naks error
 	if failed > 0 {
-		return returned, fmt.Errorf("bus: %s could not return %d of the messages it held; the first failed with: %w", whose, failed, firstErr)
+		naks = fmt.Errorf("bus: %s could not return %d of the messages it held; the first failed with: %w", whose, failed, firstErr)
 	}
-	return returned, nil
+	return returned, errors.Join(naks, past)
 }

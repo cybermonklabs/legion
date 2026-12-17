@@ -188,8 +188,13 @@ type lease struct {
 	// how long a former holder that released the record has had to settle is read from it
 	// (FormerHolder), with no wall clock of another pod or of the server in the comparison.
 	termStarted time.Time
-	how         leaseAcquisition
-	settle      bool
+	// handOverTerm is the last term this process released while it held it, and handOverEnds the
+	// moment until which its relays may still give back what they held under it, with a nak
+	// (UntilHandedOver), both set as the release ends the hold (endHoldLocked).
+	handOverTerm uint64
+	handOverEnds time.Time
+	how          leaseAcquisition
+	settle       bool
 	// handBack is whether the term is a candidate for a clean hand-back and replaced the revision
 	// of the record its acquiring write wrote over, which the mark that would vouch for that
 	// hand-back is keyed by (leaseStatus, HandBackMarked).
@@ -354,6 +359,47 @@ func (l *lease) UntilLoss(term uint64) time.Duration {
 		return 0
 	}
 	return max(0, l.validUntil.Sub(l.now()))
+}
+
+// UntilHandedOver is how long, on this pod's monotonic clock, this process's relays may still nak
+// on a session's consumer what they held under term once term ends, and pass on a session's nak
+// or progress (sessionRelays.handOverLeft), which is until another pod may act on that consumer.
+// While term is this process's hold it is UntilLoss. Once this process released term itself
+// (Release, GiveUp, releaseReceiveLost), it is what is left until handOverEnds: a pod that takes a
+// released record waits relayFormerSettle from its acquisition before any of its relays restarts
+// a session's consumer (FormerSettleWait), and its acquisition comes after this process cleared
+// its hold, so the wait is counted from that clear and shortened by (ttl - margin) / ttl, as the
+// validity is against a standby's ttl, for the two pods' clock rates. It never runs past the
+// validity the release cut: a release whose write did not land leaves a record a standby takes as
+// an expired one, with no wait. It is zero for any other term: one another pod took (stepDown),
+// one whose validity ran out, released or not, and one this process never held.
+func (l *lease) UntilHandedOver(term uint64) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	switch {
+	case l.held && l.term == term:
+		return max(0, l.validUntil.Sub(now))
+	case l.handOverTerm == term:
+		return max(0, l.handOverEnds.Sub(now))
+	}
+	return 0
+}
+
+// endHoldLocked ends this process's hold for a release it writes next (letGo,
+// releaseReceiveLost). A hold it ends records how long the term's relays may still hand it over
+// (UntilHandedOver): the successor's settle wait from now, shortened for clock rates, and no later
+// than the validity it cuts. Callers must hold l.mu.
+func (l *lease) endHoldLocked() {
+	if l.held {
+		now := l.now()
+		ends := now.Add(time.Duration(float64(relayFormerSettle) * float64(l.cfg.ttl-l.cfg.margin) / float64(l.cfg.ttl)))
+		if l.validUntil.Before(ends) {
+			ends = l.validUntil
+		}
+		l.handOverTerm, l.handOverEnds = l.term, ends
+	}
+	l.held, l.validUntil = false, time.Time{}
 }
 
 // Status reads the lease now.
@@ -535,7 +581,7 @@ func (l *lease) letGo() (uint64, error) {
 	l.mu.Lock()
 	held, rev := l.held, l.rev
 	record := l.releasedRecordLocked(l.held && !l.holdingLocked())
-	l.held, l.validUntil = false, time.Time{}
+	l.endHoldLocked()
 	l.mu.Unlock()
 	if !held {
 		return 0, nil
@@ -675,11 +721,13 @@ func (l *lease) standDown(rev uint64) time.Duration {
 // answer here.
 //
 // The hold ends before the release is written, as letGo ends it: under l.mu it takes the
-// revision, builds the released record and clears the hold, so Holding reads false before the
-// write goes out. A release that lands while its reply is slow or lost hands the record to a
-// standby that can subscribe at once, and this pod already counts itself no holder by then, so
-// when its receive connection comes back in place the two do not both deliver a message. A record
-// another pod has already taken writes nothing and is no error: the revision logged is then zero.
+// revision, builds the released record and clears the hold (endHoldLocked), so Holding reads false
+// before the write goes out, and the relays' settle and hand-back from then on are held to the
+// successor's settle wait (UntilHandedOver). A release that lands while its reply is slow or lost
+// hands the record to a standby that can subscribe at once, and this pod already counts itself no
+// holder by then, so when its receive connection comes back in place the two do not both deliver a
+// message. A record another pod has already taken writes nothing and is no error: the revision
+// logged is then zero.
 // A release the bucket does not take is noted (noteFailure) and this pod stands down all the
 // same, with no renewal: a standby takes the record it leaves unreleased as an expired one once
 // that has lain unchanged for the ttl, and settles. In every case the change is signalled, as
@@ -690,7 +738,7 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 	rev := l.rev
 	record := l.releasedRecordLocked(true)
 	record.StaleBinding = true
-	l.held, l.validUntil = false, time.Time{}
+	l.endHoldLocked()
 	l.mu.Unlock()
 	defer l.signal()
 	next, err := l.writeRelease(record, rev)

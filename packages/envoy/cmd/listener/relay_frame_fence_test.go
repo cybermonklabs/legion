@@ -24,9 +24,12 @@ import (
 // A relay frame goes out only while the relay's term is current and before another pod may hold
 // the lease, its publish's wait for the session-consumer connection included: a frame whose
 // publish waits for that connection, and whose term ends or whose loss deadline passes before the
-// connection comes back, is not sent once it does. Its message stays the run's unanswered frame,
-// which the term's end settles and hands back, so the pod that holds the lease next delivers it,
-// in stream order and under the same event id, and the session takes nothing from the old pod.
+// connection comes back, is not sent once it does. Its message stays the run's unanswered frame.
+// The run's bound to act on the session's consumer is spent by the time the term's end reaches it
+// (sessionRelays.handOverLeft), so it gives back nothing, neither that frame nor the message its
+// pull holds, and says so: the pod that holds the lease next delivers both at its restart at the
+// ack floor, once each, in stream order and under the same event ids, and the session takes nothing
+// from the old pod.
 //
 // Each row holds the old pod's relay at its first frame's publish (sessionRelays.publish), cuts
 // the session-consumer link, and lets the publish go on into its wait for the connection, which
@@ -157,8 +160,8 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 
 	old.relays.setOwned(c.term)
 	testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
-	// Both messages are delivered to the old pod's pull and await an ack: the pull handed the first
-	// out, and the second waits in the pull.
+	// The server delivered both messages to the old pod's pull and both await an ack: the pull
+	// handed the first out, and the second went to the pull's inbox.
 	awaitAckState(t, old.consumers, sessionID, 2, 0)
 
 	conn := consumersClient.Connection()
@@ -194,24 +197,19 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 		t.Fatalf("flush the old pod's session-consumer connection: %v", err)
 	}
 
-	// The term's end reaches the old pod's relay loop, which cancels the run: the run settles its
-	// frame and hands both messages back.
+	// The term's end reaches the old pod's relay loop, which cancels the run. Another pod may act on
+	// the session's consumer by now, so the run gives back nothing: neither its unanswered frame nor
+	// the message the server delivered to its pull. Whether nats.go had read that second message
+	// into the pull by the cut changes nothing here.
 	old.relays.setOwned(nil)
 	if c.gate != nil {
 		c.gate.open()
 	}
-	whole, failed := relayHandOverLines(relayCancelTermEnded)
-	var logs string
-	testwait.Eventually(t, "the relay of session "+sessionID+" to write its hand-over line", func() bool {
-		logs = old.harness.logs.String()
-		return len(linesIn(logs, whole, map[string]any{"session_id": sessionID}))+len(linesIn(logs, failed, map[string]any{"session_id": sessionID})) > 0
-	})
-	reports := linesIn(logs, whole, map[string]any{"session_id": sessionID})
-	if len(reports) != 1 {
-		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
-	}
-	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 2 {
-		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 2: the first frame, left unanswered, and the second message, still in the pull:\n%v", sessionID, reports[0]["returned"], reports[0])
+	awaitLogLine(t, old, "session relay stopped;")
+	logs := old.harness.logs.String()
+	record := handOverLineNaming(t, logs, sessionID)
+	if record["msg"] != relayHandOverPastBoundLine || record["reason"] != relayCancelTermEnded.String() || record["returned"] != float64(0) {
+		t.Fatalf("the hand-over line of session %s is %v, want the line of a hand-over whose bound ran out, for term_ended, with nothing returned:\n%s", sessionID, record, logs)
 	}
 
 	// The next holder's restart at the ack floor finds this consumer.

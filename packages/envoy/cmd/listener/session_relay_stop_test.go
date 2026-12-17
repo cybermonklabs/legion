@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,6 +65,20 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	}
 }
 
+// requireEach fails the row unless the pull's flushes ended as want, each of them, and there were
+// at least one and at most most of them. A run whose term's end reached its pull before the relay
+// loop cancelled it detaches that pull itself at its term's end (relayNATS, pastTerm), under its
+// own context, which the loop's cancel then ends; its hand-over's detach resumes the drain with a
+// flush of its own (bus.SessionPull.Detach). Which of the two comes first is the scheduler's.
+func (f *flushEnds) requireEach(t *testing.T, want bus.SessionPullFlushEnd, most int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ends) == 0 || len(f.ends) > most || slices.ContainsFunc(f.ends, func(end bus.SessionPullFlushEnd) bool { return end != want }) {
+		t.Fatalf("the pull's flushes ended %v, want from one to %d, each %s", f.ends, most, want)
+	}
+}
+
 // stopRelays stops rig's relays with no deadline of the stop's own, so how long the hand-overs take
 // is the relays' own doing, and waits for the stop with testwait.Returns.
 func stopRelays(t *testing.T, rig *relayRig) {
@@ -109,6 +124,10 @@ func TestAStopOnASilentHubEndsItsHandOversAtTheStopsWait(t *testing.T) {
 // the stop ends. The row waits for that hand-over to begin (handOverBegins) before it stops the
 // relays. The stop's hand-over bound as production sets it (handOverWait, bus.SessionPullDrainWait)
 // is the row's own subject, as it is the silent hub's row's above: the row runs through it in full.
+// The term's end can reach the run's pull before the relay loop cancels the run, and the run then
+// detaches the pull itself first, so the pull flushes once or twice, each flush ended by its
+// caller's context (flushEnds.requireEach); a flush that nats.go's own bound ended would end
+// otherwise.
 func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	t.Parallel()
 	began := make(chan string, 1)
@@ -125,7 +144,7 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
-	ends.require(t, bus.SessionPullFlushEndedByCaller)
+	ends.requireEach(t, bus.SessionPullFlushEndedByCaller, 2)
 	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 

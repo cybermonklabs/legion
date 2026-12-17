@@ -157,10 +157,14 @@ func (r leaseRecord) encode() ([]byte, error) {
 // that grace and a margin: where the lease's own loop releases the record while the relays hold
 // the term (a receive connection that is down), the term's end reaches the relays once the
 // release's write returns, a moment after the release the successor takes when its reply is
-// prompt, so the successor must wait a little longer than they hold; when that reply is slow, up to
-// listenerStateRequestWait (2 s), their settle can outlast the successor's wait
-// (sessionRelays.termContext). A give-up comes only before the relays take the term (abandon,
-// before durableReceiver.begin), and a graceful stop clears the relays' term before it releases.
+// prompt, so the successor must wait a little longer than they hold. The stopping pod's relays keep
+// to the same wait from their side: from the moment its release cleared the hold, shortened for
+// clock rates, they hand back no longer than it (lease.UntilHandedOver, sessionRelays.handOverLeft),
+// so when the release's reply is slow, up to listenerStateRequestWait (2 s), a hand-back still
+// going at that bound naks no more and leaves the frames it did not give back to the successor's
+// restart; the settle's acks of what the session answers done go on, since an ack names a message
+// the session holds. A give-up comes only before the relays take the term (abandon, before
+// durableReceiver.begin), and a graceful stop clears the relays' term before it releases.
 //
 // It is a wait every message of the session pays once per soft take-over, so it is kept as short
 // as the grace allows rather than tied to the ledger's own wait below, which bounds something
