@@ -755,15 +755,14 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 // without waiting in its update's round trip (issueVectorRowTake), not in the transaction's first,
 // since the row lock gives the transaction its xid.
 func issueVectorHold(key string) store.HoldStep {
-	return store.HoldKeys(store.MeaningVectorOwnerKey("issue", key)).
-		AwaitingRows(`select 1 from embeddings where kind = 'issue' and id = $1 for update`, "", key)
+	return store.HoldKeys(store.MeaningVectorOwnerKey("issue", key))
 }
 
 // issueVectorRowTake is what an issue write that writes its title sends ahead of its update, in the
 // update's round trip: the issue's embeddings row, taken without waiting (issueVectorHold). A row
 // another transaction holds rolls the write back with store.ErrRowsBusy, and the write runs again
 // (writeIssueAgainOnStale), its hold waiting for the row before it begins.
-const issueVectorRowTake = `select 1 from embeddings where kind = 'issue' and id = $1 for update nowait`
+const issueVectorRowTake = `select 1 from embeddings where kind = 'issue' and id = $1 for update`
 
 // writeIssueRow runs update, the write of issue key's row, with args. A write of the title sends
 // issueVectorRowTake ahead of it in its round trip, and answers store.ErrRowsBusy where another
