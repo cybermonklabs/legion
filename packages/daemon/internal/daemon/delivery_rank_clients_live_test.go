@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 // c-clients: the Codex plugin's dispatch tool and a session's own dispatch command (this
@@ -164,7 +165,9 @@ func (p *deliveryRankProof) codexToolTest() {
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
-		"TMPDIR=" + os.TempDir(),
+		// The test binds its proxy sockets at <its temporary directory>/s/p.sock and /s/f.sock, so
+		// its TMPDIR leaves room for the longest of them under 107 bytes.
+		"TMPDIR=" + testtmp.Dir(p.t, "codex-dispatch-e2e-00000000/s/p.sock"),
 		"XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 		"XDG_STATE_HOME=" + filepath.Join(dir, "state"),
 		"XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),

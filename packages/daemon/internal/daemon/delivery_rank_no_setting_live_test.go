@@ -557,6 +557,9 @@ func (p *deliveryRankProof) noSettingLapse() {
 	})
 	freed := time.Now()
 	q.free(holder, "backlog")
+	// The holder leaves its slot once the daemon applies its move; until then the line has no free
+	// slot to start from, and a read of the state would show the holder, not a start.
+	q.wait("Q's holder to leave its slot", func(s api.State) bool { return !slices.Contains(holders(s), holder.Key) })
 	next := p.answered(proxy, board.server.base, freed)
 	if next.status == http.StatusOK {
 		p.t.Fatalf("Q's rank read after its slot freed reached the earlier process, which answered a decision: %s", next.body)

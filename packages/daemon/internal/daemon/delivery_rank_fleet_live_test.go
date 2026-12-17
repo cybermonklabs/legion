@@ -43,8 +43,10 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // stand-down on an unreadable setting. It must hold every migration file of HEAD except this
 // change's additions, byte-for-byte in HEAD's text, since a release refuses a database whose
 // migration it holds in another text (cmd/dispatch/README.md, "The limit").
-// build-dispatch-build.sh also requires a commit no older than rankFloorTag.
-const rankEarlierDispatchDefault = "2a5eadb3a7f3ad2ebe366222dd3cd577d55c2e9b"
+// build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is the
+// main this branch last merged: main edited 20261105121325_text_trees after 2a5eadb3, so that
+// earlier default no longer holds HEAD's text and refuses the branch's database.
+const rankEarlierDispatchDefault = "c508a7cd4444f8ebd6a666c30af3f7dc941b4723"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
