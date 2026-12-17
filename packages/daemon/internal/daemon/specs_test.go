@@ -565,7 +565,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	}
 	const reach = "your role's GitHub App is installed on the owners acme, zeta, and its token reaches every repository of those owners."
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
-		"Your task's branch and your issue's pull request are on acme/widgets. " +
+		"Your issue's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
 
 	s.repository = func(context.Context, string) (launchRepository, error) {

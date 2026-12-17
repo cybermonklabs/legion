@@ -662,7 +662,7 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
-		fmt.Sprintf("The daemon does not push for you. Push each commit that you keep to the branch of the working copy that holds it, the issue's own branch legion/%s for the issue's own working copy, and abandon the work that you do not keep. "+
+		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
 			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
 			"You are told this once.", issue))
 	return strings.Join(found, " ")
@@ -695,8 +695,8 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push each commit to the branch of the working copy that holds it. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
-			"You are told this once for this pod.", issue, issue))
+		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
+			"You are told this once for this pod.", issue, issue, issue))
 }
 
 // keptEnded is what a keep's message says of the round after stays, the sentence that says the pod
@@ -720,7 +720,7 @@ func keptEnded(stays, reasons string) string {
 // when the notice is queued (roundMove). Where it is a move, or the record could not be read
 // (repositoryMove.unread), "at origin" would send a role to the wrong place: the read ran in the
 // round's pod, whose origin was the repository the pod was built from, and every push a role made
-// before the replacement is on that repository's branch of the task, while the new pod's origin is the
+// before the replacement is on that repository's issue branch, while the new pod's origin is the
 // record's repository. So each sentence that names the work no branch holds names it by the pod's
 // repository (podOrigin), what the notice says of a kept volume names that repository's workspace
 // (keptDiskMessage), and the sentence of the pushed work names both repositories
@@ -816,7 +816,7 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 		took,
 		readFound(taken.Work, taken.Err, origin),
 		"Work that is not on a branch " + origin + " is lost.",
-		"To find pushed work, read each task's branch " + origin + ".",
+		"To find pushed work, read the issue branch " + origin + ".",
 		"You are told this once for this replacement.",
 	}, " ")
 }
@@ -834,7 +834,7 @@ func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
 		return fmt.Sprintf("No read of the workspace could be made before the replacement. The error of the read, in quotes, is: %s. The daemon does not know if the workspace held work %s.",
 			readError(failed), held)
 	}
-	found := append([]string{"Before the replacement, the daemon read the working copy of each task of the issue. The read found work " + held + "."},
+	found := append([]string{"Before the replacement, the daemon read the issue workspace. The read found work " + held + "."},
 		workSentences(work, "held", held)...)
 	return strings.Join(found, " ")
 }

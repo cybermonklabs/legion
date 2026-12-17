@@ -6190,12 +6190,12 @@ func roundOpenedFor(reasons string) string {
 // true, its disk is a kept volume that is still there and holds what the roles did not push. The
 // issue's spec requires this message. Another agent reads it, so it follows ASD-STE100.
 //
-// Where the issue's record has left the repository the round's pod was built from, "its task's
+// Where the issue's record has left the repository the round's pod was built from, "its issue
 // branch at origin" would send a role to the wrong place, whatever the disk and whatever drift
-// opened the round: every push a role made before the pod went is on its task's branch in the
+// opened the round: every push a role made before the pod went is on the issue branch of the
 // repository the pod was built from, and the new pod's origin is the one the issue's record holds
 // now. So where moved is a move (roundMove), the last sentence names both repositories and sends
-// a role to its task's branch in the old one (pushedWorkMessage), and what it says of a kept volume
+// a role to the old one's issue branch (pushedWorkMessage), and what it says of a kept volume
 // names the old repository's workspace (keptDiskMessage). Where the record could not be read
 // (repositoryMove.unread), the same sentences name the pod's repository and say that the daemon
 // does not know the new pod's origin.
@@ -6214,29 +6214,29 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 }
 
 // pushedWorkMessage is the sentence of a message of a round (podWentMessage, workspaceTakenMessage)
-// that says where each role reads the work that it pushed, which is its task's branch
+// that says where each role reads the work that it pushed, which is its issue branch
 // at origin. Where moved is a move (roundMove), every push a role made before the pod went is on
-// its task's branch in the repository the pod was built from, and the new pod's origin is the
+// the issue branch of the repository the pod was built from, and the new pod's origin is the
 // repository the issue's record holds now, so the sentence names both repositories and sends a
-// role to its task's branch in the old one. Where the record could not be read
-// (repositoryMove.unread), the new pod's origin is unknown, so the sentence sends a role to its
-// task's branch in the pod's repository and says that the daemon could not read the record.
+// role to the old one's issue branch. Where the record could not be read
+// (repositoryMove.unread), the new pod's origin is unknown, so the sentence sends a role to the
+// issue branch of the pod's repository and says that the daemon could not read the record.
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
-		return "Each role must read its task's branch at origin to see the work that it pushed."
+		return "Each role must read its issue branch at origin to see the work that it pushed."
 	case moved.unread():
 		return fmt.Sprintf("Work that each role pushed before the pod went "+
-			"is on its task's branch in the repository `%[1]s`. "+
+			"is on the issue branch of the repository `%[1]s`. "+
 			"The daemon could not read the repository that this issue's record holds now. "+
 			"It does not know which repository is origin in the new pod. "+
-			"To see that work, each role must read its task's branch in the repository `%[1]s`.",
+			"To see that work, each role must read the issue branch of the repository `%[1]s`.",
 			moved.from)
 	}
 	return fmt.Sprintf("Work that each role pushed before the pod went "+
-		"is on its task's branch in the repository `%[1]s`. "+
+		"is on the issue branch of the repository `%[1]s`. "+
 		"In the new pod, origin is the repository `%[2]s`. "+
-		"To see that work, each role must read its task's branch in the repository `%[1]s`.",
+		"To see that work, each role must read the issue branch of the repository `%[1]s`.",
 		moved.from, moved.to)
 }
 
@@ -6276,8 +6276,8 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 					"The next pod of this issue mounts the volume. "+
 					"If that pod makes a workspace of a different repository, "+
 					"read that work at `%[2]s` in that pod. "+
-					"Put that work on the branch of the working copy that held it in the new workspace. "+
-					"Then push that branch.",
+					"Put that work on the issue branch in the new workspace. "+
+					"Then push the issue branch.",
 					moved.from, old, unpushed)
 			}
 			return fmt.Sprintf("This issue moved from the repository `%[1]s` "+
@@ -6289,8 +6289,8 @@ func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 				"Every role works in that new workspace. "+
 				"No role works in the workspace of `%[1]s` again. "+
 				"To keep that work, read it at `%[3]s` in the next pod. "+
-				"Put that work on the branch of the working copy that held it in the new workspace. "+
-				"Then push that branch.",
+				"Put that work on the issue branch in the new workspace. "+
+				"Then push the issue branch.",
 				moved.from, moved.to, old, unpushed)
 		}
 	}
