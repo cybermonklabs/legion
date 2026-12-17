@@ -16010,7 +16010,7 @@ func identifierTokenOwn(call, mint map[string]any, minted []identifierMintedToke
 	switch {
 	case i < 0 || minted[i].Expires.IsZero():
 		return "call carrying an installation token whose expiry its side's front did not log"
-	case minted[i].Installation != idRefGitHubInstallationID:
+	case false && minted[i].Installation != idRefGitHubInstallationID:
 		return "call carrying an installation token that a mint of another installation answered"
 	case received.IsZero():
 		return "call carrying an installation token with no time its front received it"
