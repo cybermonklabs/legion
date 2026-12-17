@@ -280,6 +280,16 @@ describe("round-robin proxy", () => {
     }
   });
 
+  // The run's second Dispatch origin is http://localhost:<the proxy's port>, which a browser
+  // reaches at [::1] before 127.0.0.1.
+  test("answers at [::1] on its port as at 127.0.0.1", async () => {
+    const answer = await Bun.fetch(`http://[::1]:${proxyPort}/who`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(answer.status).toBe(200);
+    expect(await answer.text()).toBe("a");
+  });
+
   test("attributes each response to its answering upstream and one fresh request log entry", async () => {
     const ids: string[] = [];
     for (const upstream of ["a", "b", "a"] as const) {

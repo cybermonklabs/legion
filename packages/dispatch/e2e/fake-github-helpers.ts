@@ -162,7 +162,8 @@ export async function resetFakeGithub(): Promise<void> {
 /** The fake GitHub's origin as Dispatch and a browser reach its web flow: the one run-server.sh
  *  hands the server as DISPATCH_GITHUB_WEB_ORIGIN. It is `localhost`, not `127.0.0.1`, so that it
  *  is another site than the Dispatch origin the single callback lands on, and a navigation from
- *  it to that callback is cross-site, as one from github.com is. */
+ *  it to that callback is cross-site, as one from github.com is. The fake holds its port at both
+ *  addresses of that name (e2e/localhost-serve.ts). */
 export function fakeGithubWebOrigin(): string {
   return `http://localhost:${harnessPorts().fakeGithub.port}`;
 }
