@@ -155,7 +155,7 @@ test("the Inbox draws every priority in one grey, and urgency grey but for Block
   scene,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/inbox");
+  await page.goto("/?assignee=everyone");
   const row = (urgency: string) => page.locator(`[data-inbox-row="${scene.asks[urgency]}"]`);
   for (const urgency of Object.keys(scene.asks)) await expect(row(urgency)).toBeVisible();
 

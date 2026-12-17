@@ -1,10 +1,12 @@
 /** @stack stub
  *  The compact popover every list built on `MultiSelect` opens (`components/field-list.tsx`):
- *  the Board's status filter and the issue page's label picker pass the design audits
- *  (`e2e/design-audits.ts`) at 1440, 1024 and 390 px. Each reads what the browser draws over
- *  one fixed answer, so each runs against a recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows at 390 px are tagged
- *  `@phone`, and run with a finger on the `stub-phone` project. */
+ *  the Issues list's Status filter and the issue page's label picker pass the design audits
+ *  (`e2e/design-audits.ts`) at 1440, 1024 and 390 px. The Board draws no Status picker of its
+ *  own: its cards stand in their status's column, and its narrowings are chips of its Filters
+ *  panel. Each row reads what the browser draws over one fixed answer, so each runs against a
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). The rows at 390 px are tagged `@phone @phone-only`, and run with a finger on the
+ *  `stub-phone` project. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";
@@ -35,10 +37,9 @@ async function panelOf(trigger: Locator): Promise<string> {
   return panel;
 }
 
-async function openBoardStatusFilter(page: Page, project: string): Promise<string> {
-  await page.goto(`/projects/${project}`);
-  await page.getByRole("button", { name: "Board" }).click();
-  await expect(page.getByTestId("board-scroll-container")).toBeVisible();
+async function openStatusFilter(page: Page, project: string): Promise<string> {
+  await page.goto(`/projects/${project}/issues`);
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
   const trigger = filterPicker(page, "Status");
   await trigger.click();
   await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
@@ -55,13 +56,13 @@ async function openLabelPicker(page: Page, issue: string): Promise<string> {
 }
 
 for (const width of [1440, 1024] as const) {
-  test(`the Board's status filter opens the compact popover, which passes the design audits at ${width} px`, async ({
+  test(`the Issues list's Status filter opens the compact popover, which passes the design audits at ${width} px`, async ({
     page,
     scene,
   }) => {
     await page.setViewportSize({ height: 900, width });
-    const panel = await openBoardStatusFilter(page, scene.project);
-    await expectDesignAudits(page, panel, "the Board's status filter");
+    const panel = await openStatusFilter(page, scene.project);
+    await expectDesignAudits(page, panel, "the Issues list's Status filter");
   });
 
   test(`the issue page's label picker opens the compact popover, which passes the design audits at ${width} px`, async ({
@@ -74,12 +75,12 @@ for (const width of [1440, 1024] as const) {
   });
 }
 
-test("the Board's status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({
+test("the Issues list's Status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({
   page,
   scene,
 }) => {
-  const panel = await openBoardStatusFilter(page, scene.project);
-  await expectDesignAudits(page, panel, "the Board's status filter");
+  const panel = await openStatusFilter(page, scene.project);
+  await expectDesignAudits(page, panel, "the Issues list's Status filter");
 });
 
 test("the issue page's label picker opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({

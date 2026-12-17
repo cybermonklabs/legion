@@ -48,7 +48,10 @@ function pageOf({
   icon = 16,
   words = '<span style="font-size: 12px">Saved · now</span>',
 }: Parts = {}): string {
+  // The viewport meta gives a phone's window its own width, not the 980 px a page without one
+  // lays out at, so the audits read the phone's width there.
   return `<!doctype html>
+<meta content="width=device-width, initial-scale=1" name="viewport" />
 <style>
   body { margin: 0; font: 14px/20px sans-serif; }
   button { padding: 0 8px; margin: 0; border: 0; font: inherit; }
