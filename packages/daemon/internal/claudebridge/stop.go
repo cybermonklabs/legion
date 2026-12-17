@@ -517,6 +517,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 	for _, uuid := range uuids {
 		h := b.handed[uuid]
 		d, ok := b.handedDelivery(uuid)
+		b.log.Printf("DIAG stop %s sees frame %s: state=%q final=%t ok=%t lifecycleSeen=%t version=%q unstarted=%t stop=%t", p.requests[0].id, uuid, h.state, h.final, ok, b.lifecycleSeen, b.claudeVersion, b.unstarted(h), h.stop != nil)
 		if h.final || !ok {
 			continue
 		}
