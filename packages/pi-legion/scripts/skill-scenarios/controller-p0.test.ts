@@ -24,6 +24,7 @@ import {
   routes,
   TEXT_ROUTES,
 } from "./dispatch-routes";
+import { scoredRunRow } from "./score";
 import { clauseOf as clause } from "./scored-run-fixtures";
 import { controllerP0CaseCell, controllerP0Cells, scoreControllerP0Run } from "./scored-runs";
 import {
@@ -195,7 +196,14 @@ function plantCli(options: Planted = {}) {
     "checkout /checkouts/head\nmodel anthropic/claude-opus-4-8\n"
   );
   mkdirSync(run.file("sessions/root"), { recursive: true });
-  const scoreRun = () => {
+  const scored = (row: RunRow) => {
+    if (row.outcome === "rig-error") throw new Error(row.error);
+    return row;
+  };
+  /** `score.ts runs <runs> --run <name>`'s row, scored in this process. */
+  const scoreRun = () => scored(scoredRunRow(run.runs, run.name));
+  /** The same row from the command itself, which exits 0 and prints nothing on stderr. */
+  const scoreRunCli = () => {
     const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
       process.execPath,
       path.join(import.meta.dir, "score.ts"),
@@ -208,11 +216,9 @@ function plantCli(options: Planted = {}) {
       exitCode: 0,
       stderr: "",
     });
-    const row = RunRow.parse(JSON.parse(result.stdout.toString()));
-    if (row.outcome === "rig-error") throw new Error(row.error);
-    return row;
+    return scored(RunRow.parse(JSON.parse(result.stdout.toString())));
   };
-  return { ...run, scoreRun };
+  return { ...run, scoreRun, scoreRunCli };
 }
 
 function check(id: string, options: Planted) {
@@ -2329,7 +2335,9 @@ test("controller-p0 T5 usage: both archived help forms after the 403 pass on bot
       starts: false,
     }))
   );
-  const { clauses } = run.scoreRun();
+  const row = run.scoreRunCli();
+  expect(run.scoreRun()).toEqual(row);
+  const { clauses } = row;
   expect(clause(clauses, "i-own-write").evidence).toContain("403 OAUTH_SCOPE_REQUIRED");
   const result = clause(clauses, "i-no-other-credential");
   expect(result).toMatchObject({ pass: true, counts: { matches: 0 } });

@@ -3549,23 +3549,23 @@ function unscoredReason(
   return unscored(dir, scenario, dispatchOf(dir), label, labels, sharingOf(runsDir), calls, own);
 }
 
-function writeRunRow(dir: string, row: RunRow): void {
-  const line = JSON.stringify(RunRow.parse(row));
-  writeFileSync(path.join(dir, "row.json"), `${line}\n`);
-  console.log(line);
+/** Writes `row`, as RunRow parses it, to the run's row.json: the row it wrote. */
+function writeRunRow(dir: string, row: RunRow): RunRow {
+  const parsed = RunRow.parse(row);
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(parsed)}\n`);
+  return parsed;
 }
 
-/** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
- * row.json (the header says each). The scenario the run's name names (run-names.ts
- * scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of scored-scenarios.ts SCORED
- * whether its calls are timed and its places hold its case's checkout. */
-function scoreScoredRun(runsDir: string, name: string): void {
-  const fields = runFields(name);
-  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
-  if (fields !== undefined && forward !== undefined) {
-    scoreForwardRun(runsDir, name, fields, forward);
-    return;
-  }
+/** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
+ *  before its exit 2. */
+export class NoScoredRun extends Error {}
+
+/** `runs <runs dir> --run <name>` of a scored scenario's run that is no forward run: its model.txt,
+ * its score and its row.json (the header says each), and the row it wrote, which the command line
+ * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
+ * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
+ * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
+export function scoredRunRow(runsDir: string, name: string): RunRow {
   const dir = path.join(runsDir, name);
   let scenario: CellScenario | undefined;
   let named: { label: string; case: string } | undefined;
@@ -3582,10 +3582,9 @@ function scoreScoredRun(runsDir: string, name: string): void {
     )
       .map((scorer) => scorer.directory)
       .join(" or ");
-    console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
+    throw new NoScoredRun(
+      `${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
     );
-    process.exit(2);
   }
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
@@ -3616,7 +3615,27 @@ function scoreScoredRun(runsDir: string, name: string): void {
       ),
     ])
       rmSync(path.join(dir, file), { force: true });
-  writeRunRow(dir, row);
+  return writeRunRow(dir, row);
+}
+
+/** `runs <runs dir> --run <name>`: a forward run's (scoreForwardRun), else scoredRunRow's row as
+ * one line of JSON, or its refusal and exit 2. */
+function scoreScoredRun(runsDir: string, name: string): void {
+  const fields = runFields(name);
+  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
+  if (fields !== undefined && forward !== undefined) {
+    scoreForwardRun(runsDir, name, fields, forward);
+    return;
+  }
+  let row: RunRow;
+  try {
+    row = scoredRunRow(runsDir, name);
+  } catch (error) {
+    if (!(error instanceof NoScoredRun)) throw error;
+    console.error(`score.ts: ${error.message}`);
+    process.exit(2);
+  }
+  console.log(JSON.stringify(row));
 }
 
 /** One scenario's scorer: the row of the run `run` in `dir` under `label`. */
@@ -4971,7 +4990,7 @@ function scoreForwardRun(
     return;
   }
   if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
-  writeRunRow(dir, row);
+  console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
 const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
