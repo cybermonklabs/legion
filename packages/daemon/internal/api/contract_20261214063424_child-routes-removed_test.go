@@ -1,41 +1,10 @@
 package api
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
-
-// childTodoBodies are set_child_todo's answers the record of this entry's number is taken from:
-// one child that runs, and one for each word `why.state` can carry.
-func childTodoBodies() []any {
-	bodies := []any{ChildTodoResponse{Issue: "LEGION-209", Status: "todo", Running: true}}
-	for _, state := range []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted} {
-		bodies = append(bodies, ChildTodoResponse{Issue: "LEGION-209", Status: "todo", Why: &WhyView{State: state, Reason: "It waits on LEGION-300, which is not done."}})
-	}
-	return bodies
-}
-
-func init() {
-	registerEntryTestRows(entryTestRows{
-		entry: childTodoReplacesReleaseContract,
-		requests: map[string]reflect.Type{
-			"POST /legion/v1/children/todo": reflect.TypeFor[ChildRequest](),
-		},
-		answers: func(*testing.T) map[AnswerID]answerFixture {
-			return map[AnswerID]answerFixture{
-				AnswerChildTodo: {roots: typesOf(ChildTodoResponse{}), bodies: childTodoBodies()},
-			}
-		},
-	})
-}
-
-// child-todo.json is set_child_todo's answer for a child a blocker holds.
-func TestChildTodoAnswerGolden(t *testing.T) {
-	golden(t, "child-todo.json", ChildTodoResponse{Issue: "LEGION-209", Status: "todo",
-		Why: &WhyView{State: WhyBlocked, Reason: "It waits on LEGION-300, which is not done."}})
-}
 
 // An entry retires an answer whose every route an entry removes: the answer leaves Answers(),
 // which the shape gates read, and stays in answerRows(), which answers.json and the entry
@@ -94,14 +63,14 @@ func TestTheShapeGateHoldsALiveAnswerToItsRecordAndNotARetiredOne(t *testing.T) 
 	}
 	without := make(map[shapeKey]contractShape, len(records))
 	for key, record := range records {
-		if key != (shapeKey{contract: DaemonAPIVersion(), answer: AnswerChildTodo}) {
+		if key != (shapeKey{contract: DaemonAPIVersion(), answer: AnswerPlanRegister}) {
 			without[key] = record
 		}
 	}
 	problems := allShapeProblems(without, served, own)
 	if !slices.ContainsFunc(problems, func(problem string) bool {
-		return strings.Contains(problem, string(AnswerChildTodo)+" answer has no record")
+		return strings.Contains(problem, string(AnswerPlanRegister)+" answer has no record")
 	}) {
-		t.Fatalf("the gate reported %q with the record of the live %s taken away, want it named", problems, AnswerChildTodo)
+		t.Fatalf("the gate reported %q with the record of the live %s taken away, want it named", problems, AnswerPlanRegister)
 	}
 }

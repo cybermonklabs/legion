@@ -4069,8 +4069,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await expect(
         worker.legionTool.execute(
-          "call-set-child-todo",
-          { op: "set_child_todo", issue: "REPO-44" },
+          "call-sign-off",
+          { op: "sign_off", issue: "REPO-44" },
           undefined,
           undefined,
           worker.context
@@ -4078,7 +4078,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ).resolves.toMatchObject({
         isError: true,
         content: [
-          { type: "text", text: "set_child_todo is not available to a phase-worker session" },
+          { type: "text", text: "sign_off is not available to a phase-worker session" },
         ],
       });
     });

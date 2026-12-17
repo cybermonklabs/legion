@@ -782,7 +782,6 @@
     "LegionCapabilityReport": "schema:strict",
     "LegionCapabilityReportBody": "type",
     "LegionCapabilityRow": "type",
-    "LegionChildRequest": "schema:strict",
     "LegionClaimRequest": "schema:strict",
     "LegionClaimState": "type",
     "LegionCompactResponse": "schema:tolerant",

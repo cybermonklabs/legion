@@ -73,7 +73,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/phase/retry":             reflect.TypeFor[PhaseRetryRequest](),
 	"POST /legion/v1/signoff":                 reflect.TypeFor[SignOffRequest](),
 	"POST /legion/v1/roots/close":             reflect.TypeFor[RootCloseRequest](),
-	"POST /legion/v1/children/rerun":          reflect.TypeFor[ChildRequest](),
 	"POST /legion/v1/project/pause":           reflect.TypeFor[ProjectPauseRequest](),
 	"POST /legion/v1/project/resume":          reflect.TypeFor[ProjectResumeRequest](),
 	"POST /legion/v1/intake/replay":           reflect.TypeFor[IntakeReplayRequest](),
@@ -131,10 +130,12 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The routes park_child and release_children called, which answer every call with their
-	// refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
-	"POST /legion/v1/waves/release": true,
+	// The routes park_child, release_children, set_child_todo and rerun_child called, which answer
+	// every call with their refusal (RemovedRoutes).
+	"POST /legion/v1/children/park":  true,
+	"POST /legion/v1/waves/release":  true,
+	"POST /legion/v1/children/todo":  true,
+	"POST /legion/v1/children/rerun": true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key

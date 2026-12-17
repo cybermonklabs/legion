@@ -259,8 +259,8 @@ type Options struct {
 	Handlers []intake.Handler
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before a route applies its view of an issue (the daemon's prepareObserved, handed the issue as
-	// Dispatch's row of it shows it, intake.ObservedIssue): set_child_todo's child and a route's own
-	// status write. Nil prepares nothing.
+	// Dispatch's row of it shows it, intake.ObservedIssue): a route's own status write. Nil prepares
+	// nothing.
 	PrepareRepository func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
@@ -347,13 +347,12 @@ type Options struct {
 	// any write back is made (acceptStatus). Nil, a test's server, takes a set of its own, which
 	// serializes this server's acceptances alone.
 	IssueLocks *issuelock.Locks
-	// StatusWriteRead is told of each status write a route makes for its caller (set_status,
-	// set_child_todo, rerun_child: setDispatchStatus) once the route holds the reading it writes
-	// at and before the write goes to Dispatch: the route's name and the issue, on the route's own
-	// context and goroutine, so the write waits for it to return. set_status's reading is the
-	// request's own expectedSequence; each architect route's is its own read of the issue in the
-	// request. It is a test's seam alone, to act on Dispatch between a route's reading and its
-	// write; nil, the daemon's, tells no one.
+	// StatusWriteRead is told of each status write set_status makes for its caller
+	// (setDispatchStatus) once the route holds the reading it writes at and before the write goes
+	// to Dispatch: the route's name and the issue, on the route's own context and goroutine, so the
+	// write waits for it to return. The reading is the request's own expectedSequence. It is a
+	// test's seam alone, to act on Dispatch between a route's reading and its write; nil, the
+	// daemon's, tells no one.
 	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
@@ -763,8 +762,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/children/todo", s.childTodo},
-		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/children/todo", s.removedTodoRoute},
+		{"POST /legion/v1/children/rerun", s.removedRerunRoute},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},

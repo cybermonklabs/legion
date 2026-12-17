@@ -215,29 +215,29 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 }
 
 // A person's backlog takes a running child out of the workflow at the write's own sequence, and
-// rerun_child then starts the child's next run in the record within its own request, as the todo
-// move's event would, without waiting for that event: the rerun writes todo to Dispatch, and the
-// child's entry into planning writes in_progress, the status of that phase, over it. The write's
-// echo, once it arrives, changes nothing.
-func TestAPersonsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+// the controller's set_status todo then starts the child's next run in the record within its own
+// request, as the todo move's event would, without waiting for that event: the route writes todo
+// to Dispatch, and the child's entry into planning writes in_progress, the status of that phase,
+// over it. The write's echo, once it arrives, changes nothing.
+func TestAPersonsBacklogThenTheControllersTodoRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+	grant := controllerGrant(t, h)
 	personsBacklog(t, h, handlers, statuses, statusChild)
 	planners := superviseRows(t, h, "start", claim.RolePlanner)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "todo", ExpectedSequence: 5}, nil)
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
+		t.Fatalf("set_status = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v: the person's backlog is no write of the daemon", statuses.writes, want)
 	}
-	rerun := recordedChild(t, h, statusChild)
-	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", rerun)
+	restarted := recordedChild(t, h, statusChild)
+	if restarted == nil || restarted.Phase != phase.Planning || restarted.Status != "in_progress" || restarted.LastDispatchSeq != 6 || restarted.Generation != 2 {
+		t.Fatalf("the child's record once set_status answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", restarted)
 	}
 	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners+1 {
-		t.Fatalf("planner start rows = %d, want the rerun to start the planner once more than the %d before it", got, planners)
+		t.Fatalf("planner start rows = %d, want the todo to start the planner once more than the %d before it", got, planners)
 	}
 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))

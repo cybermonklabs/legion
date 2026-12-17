@@ -406,7 +406,15 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 			r.answers[place].TypedSettings = r.typedSettings
 		}
 	}
+	// A route an entry removed answers every call with its refusal (RemovedRoutes), so the table a
+	// caller is served names it on no row, while the rows, which only gain, keep it (answerRows).
 	r.live = slices.DeleteFunc(slices.Clone(r.answers), func(answer Answer) bool { return retired[answer.ID] })
+	for place, answer := range r.live {
+		r.live[place].Routes = slices.DeleteFunc(slices.Clone(answer.Routes), func(route string) bool {
+			_, removed := r.removedRoutes[route]
+			return removed
+		})
+	}
 
 	r.enumeratedFields = fields
 	r.arrivals = map[string]fieldArrivals{}

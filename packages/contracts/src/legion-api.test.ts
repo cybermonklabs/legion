@@ -20,8 +20,6 @@ import {
   LegionActivityRequest,
   LegionAgentActionResponse,
   LegionCapabilityReport,
-  LegionChildRequest,
-  LegionChildTodoResponse,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
@@ -294,12 +292,10 @@ const schemas: Record<string, z.ZodType> = {
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
-  "child-todo.json": LegionChildTodoResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
-  "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
@@ -734,8 +730,6 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
   // contract): the claim's `state`, and who holds a suspension over it.
   "agent-action": LegionAgentActionResponse,
-  // set_child_todo's answer, whose `why.state` is the record's own word.
-  "child-todo": LegionChildTodoResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -2681,7 +2675,6 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 7,
       },
     ],
-    ["child todo", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "phase backward",
       LegionPhaseBackwardRequest,
@@ -2712,7 +2705,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
     ],
-    ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "review assignment",
       LegionReviewAssignRequest,
@@ -3360,20 +3352,6 @@ test("the state names the live trees and each issue's own tree", () => {
   }
   issue.tree = "not an issue key";
   expect(LegionStateResponse.safeParse(malformed).success).toBeFalse();
-});
-
-// set_child_todo's answer names the child, its Dispatch status, whether it runs a phase, and why it
-// cannot start, as read_record says it. No plugin code reads the answer — the `legion` tool hands
-// it to the agent whole — so a body with `issue` alone is read, and `why` is the record's own view.
-test("set_child_todo answers why a child cannot start", () => {
-  expect(LegionChildTodoResponse.parse(fixture("child-todo.json"))).toEqual({
-    issue: "LEGION-209",
-    status: "todo",
-    running: false,
-    why: { state: "blocked", reason: "It waits on LEGION-300, which is not done." },
-  });
-  expect(LegionChildTodoResponse.safeParse({ issue: "LEGION-209", status: "in_progress", running: true }).success).toBeTrue();
-  expect(LegionChildTodoResponse.safeParse({ issue: "LEGION-209", why: { state: "parked" } }).success).toBeFalse();
 });
 
 test("the Stage 3 state golden carries the record status and pending Dispatch status write", () => {

@@ -3169,16 +3169,6 @@ export const LegionEmptyResponse = z.object({});
 /** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
  * nothing, so no completion has anything to answer with. */
 export const LegionHandoffCompleteResponse = z.object({});
-/** `api.ChildTodoResponse`, set_child_todo's answer: the child, its Dispatch status once the call
- * is done, whether it runs a phase now, and, where it does not, why it cannot start — the record
- * route's own answer for the child (`why` of `read_record`). The tool hands the answer to its agent
- * whole, so no field is read (LEGION_ANSWER_READS). */
-export const LegionChildTodoResponse = z.object({
-  issue: nonEmptyString.optional(),
-  status: nonEmptyString.optional(),
-  running: z.boolean().optional(),
-  why: legionWhyView.optional(),
-});
 
 /** `api.PauseView` as the pause and resume answers carry it (contract 178): the pause a pause
  * began, or the pause a resume ended, with `endedAt` and `endedBy`, when and by whom. The
@@ -3790,21 +3780,6 @@ export const LegionRootCloseRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   reason: nonEmptyString,
-});
-
-/** `api.ChildRequest`, an architect's set_child_todo or rerun_child of one issue it owns: any
- * child of its tree for the tree root's architect, and only an issue under its own issue for a
- * child's own architect (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as
- * `LegionIssueStatusRequest`'s does where it is not made or not known to be made: `500
- * RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer leaves
- * it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it names
- * none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
- * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
- * among them. Such an answer says the write may have landed and tells the architect to read the
- * child again before deciding again. */
-export const LegionChildRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
 });
 
 /** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
