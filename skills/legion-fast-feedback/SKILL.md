@@ -28,7 +28,7 @@ Get a pass or a fail for each change in minutes, not hours. Iterate on the small
 
 3. **Time it.** Run the small case once and read how long it took. Where it takes longer than a few minutes, find what costs the time. Examples are a cold build of the base, a whole suite or a large fixture. Cut that cost with a narrower target, a cached build or a smaller fixture.
 4. **Iterate on it.** Change, run the small case, read the result, and change again. Run nothing larger while the small case fails.
-5. **Confirm once.** When the small case passes, run the full check once on the final head: the repository's required checks. Run them through CI, or the route that the deployment's instructions give for heavy work. Where CI tests a head only once an approving review stands, its tests confirm the head after the approval, and the merge waits for them.
+5. **Confirm once.** When the small case passes, run the full check once on the final head: the repository's required checks. Run them through CI, or the route that the deployment's instructions give for heavy work.
 6. **Keep every required check.** A small case adds speed. It removes no check, and it never stands in for a required check.
 
 ## When the only proof is slow

@@ -317,3 +317,5 @@ On pass, `ci-ok-judge.sh` accepts the failed test jobs, and only them; on fail o
 The legs stay failed, so the run still concludes failure and counts toward the failed-run bound; the step's summary names each failed target and whether the change reaches it, and its reading is kept as the artifact `ci-ok-untouched`.
 The summary names no owner: INFRA-7800's record joins each failure to the owner of its fix in private (R10, R12).
 A test that a pull request of the group reaches still fails the group, so a new intermittent fault in a changed test blocks, as a test seeded to fail does.
+
+<!-- INFRA-6469 gate proof marker; this pull request never merges. -->
