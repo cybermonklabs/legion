@@ -22,6 +22,6 @@ alter table public.issue_links add column target_project_key text;
 create trigger issue_links_keys before insert or update of issue_key, target_key on public.issue_links
 	for each row execute function public.dispatch_keys_from_issue('issue_key', 'target_key');
 alter table public.issue_links add constraint issue_links_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;
 alter table public.issue_links add constraint issue_links_target_project_fkey
-	foreign key (target_key, target_project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (target_key, target_project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

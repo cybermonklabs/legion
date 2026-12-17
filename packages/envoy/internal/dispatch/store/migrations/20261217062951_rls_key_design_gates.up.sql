@@ -17,4 +17,4 @@ alter table public.design_gates add column project_key text;
 create trigger design_gates_keys before insert or update of issue on public.design_gates
 	for each row execute function public.dispatch_keys_from_issue('issue');
 alter table public.design_gates add constraint design_gates_issue_project_fkey
-	foreign key (issue, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

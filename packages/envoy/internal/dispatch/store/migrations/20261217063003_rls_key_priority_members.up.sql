@@ -14,4 +14,4 @@
 -- issues and reads no row. It rewrites and refuses no row, and the release before writes the issue's
 -- own project, which the key admits. Rollback is an image rollback, and the key stays.
 alter table public.priority_members add constraint priority_members_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

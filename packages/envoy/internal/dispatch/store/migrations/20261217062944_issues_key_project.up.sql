@@ -3,9 +3,17 @@
 --
 -- Each table an issue owns stores its issue's project_key, copied by its key trigger, and its key
 -- migration adds `foreign key (<issue column>, project_key) references issues (key, project_key)
--- not valid`. Postgres takes a unique, non-partial index on exactly the referenced columns as a
--- foreign key's target, and issues has none on (key, project_key): its primary key is (key) alone.
--- key is unique on its own, so (key, project_key) is too and the build refuses no row.
+-- on update cascade not valid`. Postgres takes a unique, non-partial index on exactly the
+-- referenced columns as a foreign key's target, and issues has none on (key, project_key): its
+-- primary key is (key) alone. key is unique on its own, so (key, project_key) is too and the build
+-- refuses no row.
+--
+-- No route moves an issue to another project, but the database admits the update, and the
+-- recompute tests make it as one of their write kinds (issue_resolved_test.go,
+-- priority_members_fields_test.go). Each foreign key cascades the update, so a move carries every
+-- keyed child row to the new project rather than refusing the move; a table whose key only its
+-- trigger holds (one with no foreign key to issues) keeps its old key, which `envoy-dispatch
+-- key-census` counts.
 --
 -- A plain build in this migration's transaction, not a concurrent one: pgmigrate's
 -- non-transactional mode admits a non-unique build alone (pgmigrate/nontransactional.go,

@@ -18,4 +18,4 @@ alter table public.issue_resolved add column project_key text;
 create trigger issue_resolved_keys before insert or update of issue_key on public.issue_resolved
 	for each row execute function public.dispatch_keys_from_issue('issue_key');
 alter table public.issue_resolved add constraint issue_resolved_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

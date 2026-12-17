@@ -18,4 +18,4 @@ alter table public.user_issue_state add column project_key text;
 create trigger user_issue_state_keys before insert or update of issue_key on public.user_issue_state
 	for each row execute function public.dispatch_keys_from_issue('issue_key');
 alter table public.user_issue_state add constraint user_issue_state_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on update cascade not valid;

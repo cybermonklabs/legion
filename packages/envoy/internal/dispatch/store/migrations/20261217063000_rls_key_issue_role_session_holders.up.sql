@@ -18,4 +18,4 @@ alter table public.issue_role_session_holders add column project_key text;
 create trigger issue_role_session_holders_keys before insert or update of issue_key on public.issue_role_session_holders
 	for each row execute function public.dispatch_keys_from_issue('issue_key');
 alter table public.issue_role_session_holders add constraint issue_role_session_holders_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

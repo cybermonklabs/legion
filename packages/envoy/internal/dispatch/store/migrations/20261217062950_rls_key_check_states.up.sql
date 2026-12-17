@@ -16,4 +16,4 @@ alter table public.check_states add column project_key text;
 create trigger check_states_keys before insert or update of issue_key on public.check_states
 	for each row execute function public.dispatch_keys_from_issue('issue_key');
 alter table public.check_states add constraint check_states_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

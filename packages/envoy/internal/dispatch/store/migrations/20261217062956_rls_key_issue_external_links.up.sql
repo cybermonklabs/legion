@@ -19,4 +19,4 @@ alter table public.issue_external_links add column project_key text;
 create trigger issue_external_links_keys before insert or update of issue_key on public.issue_external_links
 	for each row execute function public.dispatch_keys_from_issue('issue_key');
 alter table public.issue_external_links add constraint issue_external_links_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;

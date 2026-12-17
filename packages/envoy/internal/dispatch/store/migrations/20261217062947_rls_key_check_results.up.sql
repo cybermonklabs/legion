@@ -18,6 +18,6 @@ alter table public.check_results add column target_project_key text;
 create trigger check_results_keys before insert or update of issue_key, check_issue_key on public.check_results
 	for each row execute function public.dispatch_keys_from_issue('issue_key', 'check_issue_key');
 alter table public.check_results add constraint check_results_issue_project_fkey
-	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (issue_key, project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;
 alter table public.check_results add constraint check_results_check_issue_project_fkey
-	foreign key (check_issue_key, target_project_key) references public.issues (key, project_key) on delete cascade not valid;
+	foreign key (check_issue_key, target_project_key) references public.issues (key, project_key) on delete cascade on update cascade not valid;
