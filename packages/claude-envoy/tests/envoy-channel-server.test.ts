@@ -1,11 +1,12 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
@@ -33,6 +34,7 @@ import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import codexPkg from "../codex/package.json" with { type: "json" }
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import pkg from "../package.json" with { type: "json" }
+import type { ChannelTopicSubscription } from "../src/channel-topics"
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
@@ -350,11 +352,12 @@ async function paneSendHarness(
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
+    readonly nats?: FakeNats
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
-  const nats = new FakeNats()
+  const nats = options.nats ?? new FakeNats()
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
@@ -594,6 +597,79 @@ for (const first of ["Send", "card"] as const) {
   })
 }
 
+/** A connection on which `raw` is relayed to `recipient` the moment its relay subject is
+ *  subscribed: a relay sends a frame that found no subscriber again until one takes the subject,
+ *  so the first copy that lands can reach a session that is still starting. */
+class RelayedOnSubscribe extends FakeNats {
+  private sent = false
+
+  constructor(
+    private readonly recipient: string,
+    private readonly raw: string,
+  ) {
+    super()
+  }
+
+  override subscribe(subject: string): ChannelTopicSubscription {
+    const subscription = super.subscribe(subject)
+    if (!this.sent && subject === deliverSubject(this.recipient)) {
+      this.sent = true
+      relayed(this, 1, this.raw, this.recipient)
+    }
+    return subscription
+  }
+}
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  // The record of the attempts the session handled is a named pipe here, which its start reads
+  // only once the row writes it: the start waits there for as long as the row lets it. A frame
+  // that reached the session before its record was read would find no router and keep its card.
+  test(`a ${host} Send relayed the moment the starting session takes its relay subject is the person's own turn`, async () => {
+    const recipient = "ses_claude"
+    const stateDirectory = scratchState()
+    const record = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(record), { recursive: true })
+    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+    const nats = new RelayedOnSubscribe(
+      recipient,
+      listenerSend("start", { messageId: FIRST_SEND, recipient }),
+    )
+    const starting = paneSendHarness({ host, nats, stateDirectory })
+    // A write end opens without blocking only once the start has the pipe open to read.
+    let relayTakenFirst: boolean | undefined
+    await waitFor(async () => {
+      let pipe: number
+      try {
+        pipe = openSync(record, constants.O_WRONLY | constants.O_NONBLOCK)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+        throw error
+      }
+      relayTakenFirst = nats.subscriptions.has(deliverSubject(recipient))
+      try {
+        writeSync(pipe, JSON.stringify({ handled: [], commands: [], rows: [] }))
+      } finally {
+        closeSync(pipe)
+      }
+      return true
+    }, "the start to read its record of handled attempts")
+    const { accepts, firstWrite, stop, writes } = await starting
+    try {
+      firstWrite.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("done")
+      expect(accepts.map(({ messageId, handled }) => ({ messageId, handled }))).toEqual([
+        { messageId: FIRST_SEND, handled: [handledAttemptKey(FIRST_SEND, 1)] },
+      ])
+      expect(writes.map(({ content, eventId }) => ({ content, eventId }))).toEqual([
+        { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
+      ])
+      expect(relayTakenFirst, "the relay subject was taken before the record was read").toBe(false)
+    } finally {
+      await stop()
+    }
+  })
+}
+
 function movedSendReply(
   messageId: string,
   recipient: string,
@@ -634,9 +710,9 @@ async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
     )
 
     await move(nextId)
-    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:switch", "nak"])
     expect(nats.repliesOn("_INBOX.3")).toEqual(["received"])
-    expect(nats.repliesOn("_INBOX.4")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.4")).toEqual(["received", "refused:switch", "nak"])
     expect(await nats.settled("_INBOX.2")).toBe("nak")
     expect(replies).toEqual([movedSendReply(FIRST_SEND, oldId)])
     const newStoredAt = relayed(
@@ -720,6 +796,31 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
 
 test("a Codex session change returns accepted Sends as cards with one reply each", async () => {
   await sendsAcrossClear("Codex")
+})
+
+// A /clear closes the relay while a Send waits on Dispatch's accept: the frame is answered only
+// once Dispatch has the reply that says it moved, after the close. The session's stop begins in
+// between, and the frame still goes back with the class of the switch that closed its relay.
+test("a frame the /clear's close answers late keeps the switch's class, though the stop began before its answer", async () => {
+  const accept = Promise.withResolvers<void>()
+  const { accepts, channel, move, nats, stop } = await paneSendHarness({
+    acceptGate: { messageId: SECOND_SEND, waiting: accept.promise },
+  })
+  try {
+    relayed(nats, 1, listenerSend("accepting", { messageId: SECOND_SEND, recipient: "ses_claude" }))
+    await waitFor(async () => accepts.length === 1, "the Send's accept in Dispatch")
+    await move("ses_new")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    const stopping = channel.shutdown()
+    accept.resolve()
+
+    expect(await nats.settled("_INBOX.1")).toBe("nak")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:switch", "nak"])
+    await stopping
+  } finally {
+    accept.resolve()
+    await stop()
+  }
 })
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
@@ -1054,8 +1155,10 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
           "the new relay to receive the card",
         )
       }
+      // The old relay's close returns each frame with its class: the stop, or the /clear.
+      const refused = stop === "shutdown" ? "refused:shutdown" : "refused:switch"
       for (const seq of [1, 3, 4]) {
-        expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", "nak"])
+        expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", refused, "nak"])
       }
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect(replies).toEqual([])
@@ -1124,7 +1227,7 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
     )
     await waitFor(async () => stopped, "shutdown to finish while Dispatch still holds the accept")
     expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-    expect(nats.repliesOn("_INBOX.3")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.3")).toEqual(["received", "refused:shutdown", "nak"])
     expect(replies).toEqual([])
 
     accept.resolve()
