@@ -363,22 +363,34 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
-// SearchItemsQueueChannel is the Postgres channel a statement that queued at least one row of
-// search_items_queue notifies at its commit, whichever build wrote it (migration
-// 20261217042201_search_items_queue_notify), and that Postgres never delivers for a rollback: the
-// wake of the worker that drains the queue (api.RunSearchItemsWorker).
-const SearchItemsQueueChannel = "dispatch_search_items_owed"
+// searchItemsQueuedQuery reads whether the queue holds a row. It takes no lock but the access share
+// every read of the table takes, so it waits on no batch (lockSearchItemsQuery) and no writer.
+const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
+
+// SearchItemsQueued answers whether search_items_queue holds a committed row, in one statement that
+// opens no transaction block: the worker's read before it drains (api.RunSearchItemsWorker). The
+// worker wakes on every commit that appends an event, and many of those queue nothing, so a pass
+// that finds the queue empty costs this read alone. A row committed after the read comes with its
+// own notification (migration 20261217042201_search_items_queue_notify), which earns the worker
+// another pass.
+func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
+	var queued bool
+	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the search items queue holds a row: %w", err)
+	}
+	return queued, nil
+}
 
 // SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
 //
-// The worker drains on each notification of the queue, at most once a second, and drains again at
-// once while a batch comes back full, so the size bounds one batch and not the rate: a burst of
-// writes drains in batches of this size within the same pass. Each item of a batch is one probe of
-// its table's primary key and of the joins its arm makes, and the batch two statements more, the
-// upsert and the delete of what is gone, so 500 keeps one batch's transaction short, and with it
-// the time a fill batch waits behind it on the shared lock. It is a bound and not a measured
-// optimum. It also bounds what a batch holds in memory: each item's text and vector, which for a
-// document is its whole markdown.
+// The worker drains on a wake that finds the queue holding a row, at most once a second, and
+// drains again at once while a batch comes back full, so the size bounds one batch and not the
+// rate: a burst of writes drains in batches of this size within the same pass. Each item of a
+// batch is one probe of its table's primary key and of the joins its arm makes, and the batch two
+// statements more, the upsert and the delete of what is gone, so 500 keeps one batch's transaction
+// short, and with it the time a fill batch waits behind it on the shared lock. It is a bound and
+// not a measured optimum. It also bounds what a batch holds in memory: each item's text and
+// vector, which for a document is its whole markdown.
 const SearchItemsQueueBatch = 500
 
 // drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
