@@ -1999,8 +1999,7 @@ var deadStatement = `
 	),
 	changed as (
 		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, dead = true, dead_model = $6::text,
-		    embedding = null, model = null, embedded_hash = null, embedded_at = null
+		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures, dead = true, dead_model = $6::text
 		from v join owned o on o.kind = v.kind and o.id = v.id
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		returning e.kind, e.id
