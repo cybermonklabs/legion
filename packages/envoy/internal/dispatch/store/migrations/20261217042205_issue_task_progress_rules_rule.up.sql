@@ -1,12 +1,12 @@
 -- pgmigrate:non-transactional
--- 20261217042205_issue_task_progress_rules_rule.up.sql
 --
 -- The index of the task count stamps (issue_task_progress_rules, 20261209152803) by the rule each
--- count was read by. The task progress loop (docs.Service.RunTaskProgressReconciliation) owes, at
--- its boot and after each change of the registry's membership, every issue a stamp of another rule
--- than its own vouches for, written as two ranges of rule (below and above its own), so the read is
--- two probes of this index that find nothing while every stamp names the loop's rule; `rule <> $1`
--- would read the whole table.
+-- count was read by and then the issue's key. The task progress loop (docs.Service.
+-- RunTaskProgressReconciliation) owes, at its boot and after each change of the registry's
+-- membership, every issue a stamp of another rule than its own vouches for. It walks the stamps of
+-- the rules below its own and then of those above it, a page at a time in (rule, issue_key) order
+-- from the last stamp the page before read, so each page reads at most a page of this index,
+-- whether the issues it names are owed already or not; `rule <> ...` would read the whole table.
 --
 -- It is built `concurrently`, outside the runner's transaction, because every version write stamps
 -- its count in issue_task_progress_rules: a plain build holds SHARE on the table, which blocks those
@@ -14,4 +14,4 @@
 -- read or write waits on. A failed build leaves an INVALID index of this name, which the runner
 -- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot. The release
 -- before reads the table by its key alone, so the index changes none of its plans.
-create index concurrently if not exists issue_task_progress_rules_rule on issue_task_progress_rules (rule);
+create index concurrently if not exists issue_task_progress_rules_rule on issue_task_progress_rules (rule, issue_key);

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +140,52 @@ func TestATaskProgressResumeRunsNoRound(t *testing.T) {
 		t.Fatalf("after the wake the worker reads %s, want %s", got, want)
 	}
 	requireCounted(t, database, key, 1, 2, 1)
+}
+
+// A wake that comes with a pause, before the loop takes either, is not lost. The loop is held in
+// its waiting hook after its boot round, before it waits; an issue is owed, the loop's wake
+// signalled and a pause asked, and once both signals have left their channels the loop goes on to
+// wait, so it takes them together. That pass holds under the pause and runs no round; once resumed,
+// the loop runs the round the wake earned and counts the issue. A pause and its resume with no wake
+// run no round (TestATaskProgressResumeRunsNoRound).
+func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, _ := hookedTaskProgressService(t, database, Deps{})
+	hold := newParkOnce(t)
+	var holding atomic.Bool
+	holding.Store(true)
+	service.taskProgressTest = &taskProgressTest{waiting: func(time.Time, bool) {
+		if holding.CompareAndSwap(true, false) {
+			hold.park(0)
+		}
+	}}
+	loop := runTaskProgressLoop(t, service)
+	testwait.Receive(t, "the loop to be held before it waits after its boot round", hold.parked)
+	key := seedUncountedIssue(t, database, 1, oneOfTwo)
+	loop.wake()
+	answered := pauseInTheBackground(t, service)
+	worker := service.hooks.taskProgressWorker()
+	testwait.Until(t, "the loop's wake and the pause's to leave their channels", func() (string, bool) {
+		return fmt.Sprintf("owed %d, asked %d, pause %s", len(loop.owed), len(worker.asked), readWorker(t, service).Pause),
+			len(loop.owed) == 0 && len(worker.asked) == 0 && readWorker(t, service).Pause == TaskProgressPausing
+	})
+	hold.free()
+	answer := testwait.Receive(t, "the pause to hold the loop", answered)
+	if answer.err != nil {
+		t.Fatalf("the pause answered %v", answer.err)
+	}
+	if got, want := workerShape(answer.state), "boot_done=true pause=paused rounds=1 last=1:boot:no drift"; got != want {
+		t.Fatalf("the pause answered %s, want %s", got, want)
+	}
+	requireUncounted(t, database, key)
+
+	resumeWorker(t, service)
+	awaitCounted(t, database, key, 1, 2, 1)
+	loop.awaitRounds(t, 2, "the loop to end the round the wake earned")
+	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:owed:no drift"; got != want {
+		t.Fatalf("after the resume the worker reads %s, want %s", got, want)
+	}
 }
 
 // tracedTaskProgressService is a document service with the test hooks on a pool of database's

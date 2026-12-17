@@ -1045,122 +1045,109 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 	requireTaskOwed(t, database, "after an issue's creation with no count,", uncounted)
 }
 
-// loopMark marks the context of a loop whose statements a markedStatements keeps.
+// loopMark marks the context of a loop whose statements a loopTracer keeps.
 type loopMark struct{}
 
-// loopStatement is one statement a markedStatements kept: its SQL and the arguments it was sent
-// with.
+// explainingMark marks the context of a statement a loopTracer sends itself, which it neither
+// keeps nor explains.
+type explainingMark struct{}
+
+// loopStatement is one statement a loopTracer kept: its SQL and the arguments it was sent with.
 type loopStatement struct {
 	sql  string
 	args []any
 }
 
-// markedStatements is a pgx tracer that keeps each statement whose context carries loopMark, with
-// its arguments, in the order they started.
-type markedStatements struct {
-	mu   sync.Mutex
-	sent []loopStatement
-}
-
-func (m *markedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(loopMark{}) != nil {
-		m.mu.Lock()
-		m.sent = append(m.sent, loopStatement{sql: data.SQL, args: slices.Clone(data.Args)})
-		m.mu.Unlock()
-	}
-	return ctx
-}
-
-func (m *markedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (m *markedStatements) statements() []loopStatement {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return slices.Clone(m.sent)
-}
-
-// explainedStatement is a statement a passExplainer explained: the hook it was explained at, its
-// SQL, and its plan as it ran.
+// explainedStatement is a statement a loopTracer explained: its SQL and its plan as it ran.
 type explainedStatement struct {
-	at, sql string
-	plan    explainedPlan
+	sql  string
+	plan explainedPlan
 }
 
-// passExplainer runs `explain (analyze, buffers)` of each statement a loop sends, once armed, on
-// the test's own pool inside a transaction it rolls back, at the first hook of the loop after the
-// statement was sent (explainSent): the batch's count phase, its publish between the owner locks and
-// the write, the end of each of its transactions, and the loop's wait. The database then holds the
-// state the statement read, or the state its own transaction left. It skips only the
-// statements that open and end a transaction (control).
-type passExplainer struct {
-	database *store.Store
-	recorder *markedStatements
-	control  map[string]bool
-	armed    atomic.Bool
+// loopTracer is a pgx tracer that keeps each statement whose context carries loopMark, with its
+// arguments, in the order they started; and, once armed, first runs `explain (analyze, buffers)` of
+// each such statement on the connection that is about to send it, inside a savepoint it rolls back
+// where that connection is in a transaction, or in a transaction it rolls back where it is not. So
+// each plan reads exactly the state the statement then runs on, the rows its own transaction wrote
+// and deleted included, and leaves nothing of its own behind. It skips the statements of control,
+// those that open and end a transaction.
+type loopTracer struct {
+	control map[string]bool
+	armed   atomic.Bool
 
 	mu        sync.Mutex
-	next      int
+	sent      []loopStatement
 	explained []explainedStatement
 	failures  []error
 }
 
-// arm makes the explainer explain every statement the loop sends from now on.
-func (e *passExplainer) arm() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.next = len(e.recorder.statements())
-	e.armed.Store(true)
-}
-
-// explainSent explains, once armed, every statement sent since the last call, at the hook at.
-func (e *passExplainer) explainSent(at string) {
-	if !e.armed.Load() {
-		return
+func (l *loopTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(loopMark{}) == nil || ctx.Value(explainingMark{}) != nil {
+		return ctx
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	sent := e.recorder.statements()
-	for _, statement := range sent[e.next:] {
-		if e.control[statement.sql] {
-			continue
-		}
-		plan, err := explainAnalyzed(e.database, statement)
-		if err != nil {
-			e.failures = append(e.failures, fmt.Errorf("explain at %s %q: %w", at, statement.sql, err))
-			continue
-		}
-		e.explained = append(e.explained, explainedStatement{at: at, sql: statement.sql, plan: plan})
+	statement := loopStatement{sql: data.SQL, args: slices.Clone(data.Args)}
+	l.mu.Lock()
+	l.sent = append(l.sent, statement)
+	l.mu.Unlock()
+	if !l.armed.Load() || l.control[data.SQL] {
+		return ctx
 	}
-	e.next = len(sent)
-}
-
-// since answers what the explainer explained from the first'th statement it explained on, and
-// the failures of its explains.
-func (e *passExplainer) since(first int) ([]explainedStatement, []error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.explained[first:]), slices.Clone(e.failures)
-}
-
-// count is how many statements the explainer has explained.
-func (e *passExplainer) count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.explained)
-}
-
-// explainAnalyzed runs statement under `explain (analyze, buffers, format json)`, with the
-// arguments it was sent with, in a transaction of database's pool that it rolls back, so the
-// statement runs as it ran and writes nothing that stays.
-func explainAnalyzed(database *store.Store, statement loopStatement) (explainedPlan, error) {
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	plan, err := explainOn(context.WithValue(ctx, explainingMark{}, true), conn, statement)
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if err != nil {
+		l.failures = append(l.failures, fmt.Errorf("explain %q: %w", statement.sql, err))
+	} else {
+		l.explained = append(l.explained, explainedStatement{sql: statement.sql, plan: plan})
+	}
+	return ctx
+}
+
+func (l *loopTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (l *loopTracer) statements() []loopStatement {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sent)
+}
+
+// since answers what the tracer explained from the first'th statement it explained on, and the
+// failures of its explains.
+func (l *loopTracer) since(first int) ([]explainedStatement, []error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.explained[first:]), slices.Clone(l.failures)
+}
+
+// count is how many statements the tracer has explained.
+func (l *loopTracer) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.explained)
+}
+
+// explainOn runs statement under `explain (analyze, buffers, format json)` on conn, with the
+// arguments it is about to be sent with, inside a savepoint it rolls back where conn is in a
+// transaction, or in a transaction it rolls back where conn is in none, so the statement runs as it
+// is about to and nothing of it stays.
+func explainOn(ctx context.Context, conn *pgx.Conn, statement loopStatement) (explainedPlan, error) {
+	open, undo := "savepoint loop_explain", "rollback to savepoint loop_explain; release savepoint loop_explain"
+	switch conn.PgConn().TxStatus() {
+	case 'I':
+		open, undo = "begin", "rollback"
+	case 'T':
+	default:
+		return explainedPlan{}, errors.New("the connection's transaction has failed")
+	}
+	if _, err := conn.Exec(ctx, open, pgx.QueryExecModeSimpleProtocol); err != nil {
 		return explainedPlan{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var plan explainedPlan
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&plan.text); err != nil {
+	err := conn.QueryRow(ctx, "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&plan.text)
+	if _, undone := conn.Exec(context.WithoutCancel(ctx), undo, pgx.QueryExecModeSimpleProtocol); undone != nil && err == nil {
+		err = undone
+	}
+	if err != nil {
 		return explainedPlan{}, err
 	}
 	var explained []struct {
@@ -1210,18 +1197,22 @@ func (p explainedPlan) relationsRead() []string {
 // statement whose context carries the loop's mark, so what it keeps is what the loop sent.
 //
 // Then three of the issues are owed, by versions written with no count, and the loop is woken.
-// Each statement the woken pass sends runs again under `explain (analyze)` at the next hook of the
-// pass (passExplainer), and at the loop's rest, which reaches a statement sent after the last
-// batch. Every scan of issues in those plans examines at most the three owed issues' rows. A wake
-// with nothing owed then sends one statement, which reads task_progress_owed alone.
+// Each statement the woken pass sends runs first under `explain (analyze)` on its own connection,
+// in a savepoint rolled back before it runs (loopTracer), so each plan reads the state the
+// statement runs on, the owed rows its transaction has not yet deleted included. Every scan of
+// issues in those plans examines at most the three owed issues' rows. A wake with nothing owed
+// then sends one statement, which reads task_progress_owed alone.
+//
+// Control: a statement in the publish, before its write, that counts every issue while
+// task_progress_owed holds a row, fails this test on its scan of issues.
 func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	keys := seedCountedIssues(t, database, 1000)
 	requireTaskOwed(t, database, "once the counted issues have committed,")
 
-	recorder := &markedStatements{}
-	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = recorder })
+	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{
@@ -1229,26 +1220,8 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		NoCompactionQueue: true,
 	})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	// The publish's explain runs while the publish waits between its owner locks and its write, so
-	// the idle bound is off: it judges how long a session idles, which this row does not.
-	bounds := taskProgressLimits
-	bounds.idle = 0
-	explainer := &passExplainer{
-		database: database, recorder: recorder,
-		control: map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true},
-	}
 	waits := make(chan loopWait, 64)
-	recordWait := recordWaits(service, waits)
-	service.taskProgressTest = &taskProgressTest{
-		bounds:           &bounds,
-		inCount:          func(context.Context, []string) { explainer.explainSent("the count phase") },
-		inPublish:        func(context.Context, uint32) { explainer.explainSent("the publish, before its write") },
-		afterTransaction: func(record taskProgressTransaction) { explainer.explainSent("the end of the " + record.phase) },
-		waiting: func(at time.Time, ok bool) {
-			explainer.explainSent("the loop's wait")
-			recordWait(at, ok)
-		},
-	}
+	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
 	started := time.Now()
 	loop := runTaskProgressLoopIn(t, context.WithValue(context.Background(), loopMark{}, true), service)
 	var booted loopWait
@@ -1258,7 +1231,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
 		t.Fatalf("after its boot round the worker reads %s, want %s", got, want)
 	}
-	boot := len(recorder.statements())
+	boot := len(tracer.statements())
 	if boot == 0 {
 		t.Fatal("the tracer kept no statement of the boot round, so it would keep none the hour sent either")
 	}
@@ -1272,7 +1245,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		"a loop at rest leaves no state to wait on; a timer of the real clock, which neither Deps.Clock "+
 			"nor synctest.Wait reaches, the loop talking to Postgres, fires only once its minute has passed; "+
 			"and no later action of the test shows a round it was not woken for")
-	if sent := recorder.statements()[boot:]; len(sent) != 0 {
+	if sent := tracer.statements()[boot:]; len(sent) != 0 {
 		t.Fatalf("an hour of the loop's clock and %s of the real one sent %d statements, want none: %v",
 			time.Since(started).Round(time.Second), len(sent), sent)
 	}
@@ -1289,7 +1262,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		appendSpecVersion(t, database, key, 2, twoOfThree)
 	}
 	requireTaskOwed(t, database, "once three versions with no count have committed,", owed...)
-	explainer.arm()
+	tracer.armed.Store(true)
 	loop.wake()
 	if rested := awaitRest(t, waits, "the loop to rest after the round its wake ran"); rested.rounds != 2 {
 		t.Fatalf("once woken the loop rested after %d rounds, want its boot round and the woken one", rested.rounds)
@@ -1297,26 +1270,26 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	for _, key := range owed {
 		requireCounted(t, database, key, 2, 3, 2)
 	}
-	woken, failures := explainer.since(0)
+	woken, failures := tracer.since(0)
 	if len(failures) > 0 {
 		t.Fatalf("explaining the woken pass's statements failed: %v", failures)
 	}
 	if len(woken) == 0 {
-		t.Fatal("the explainer explained no statement of the woken pass")
+		t.Fatal("the tracer explained no statement of the woken pass")
 	}
 	for _, statement := range woken {
 		if read, scans := statement.plan.rowsRead("issues"); read > float64(len(owed)) {
-			t.Errorf("explained at %s, a statement of the woken pass examined %v rows of issues through %v, want at most the %d owed: %s\n%s",
-				statement.at, read, scans, len(owed), statement.sql, statement.plan.text)
+			t.Errorf("a statement of the woken pass examined %v rows of issues through %v, want at most the %d owed: %s\n%s",
+				read, scans, len(owed), statement.sql, statement.plan.text)
 		}
 	}
 
-	first := explainer.count()
+	first := tracer.count()
 	loop.wake()
 	if rested := awaitRest(t, waits, "the loop to rest after the round a wake with nothing owed ran"); rested.rounds != 3 {
 		t.Fatalf("woken with nothing owed the loop rested after %d rounds, want 3", rested.rounds)
 	}
-	idle, failures := explainer.since(first)
+	idle, failures := tracer.since(first)
 	if len(failures) > 0 {
 		t.Fatalf("explaining the statements of the wake with nothing owed failed: %v", failures)
 	}
@@ -1325,6 +1298,51 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	}
 	if read := idle[0].plan.relationsRead(); !slices.Equal(read, []string{"task_progress_owed"}) {
 		t.Errorf("a wake with nothing owed read %v, want task_progress_owed alone: %s\n%s", read, idle[0].sql, idle[0].plan.text)
+	}
+}
+
+// A pass reads the owed rows a page at a time: with a backlog of many pages, each statement of the
+// pass examines at most one page of task_progress_owed's rows (taskProgressBatch), on its first
+// page and on each later one. Two hundred counted issues are owed three rows each, twelve pages of
+// rows, and analyzed. Each statement the pass sends runs first under `explain (analyze)` on its own
+// connection (loopTracer), against the state it runs on. The pass deletes every row, since every
+// issue is current.
+func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	keys := seedCountedIssues(t, database, 200)
+	if _, err := database.Pool.Exec(ctx, `insert into task_progress_owed (issue_key) select k from unnest($1::text[]) k, generate_series(1, 3)`, keys); err != nil {
+		t.Fatalf("owe each issue three rows: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze task_progress_owed`); err != nil {
+		t.Fatalf("read the owed rows' statistics: %v", err)
+	}
+	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
+	tracer.armed.Store(true)
+	passed := make(chan bool, 1)
+	go func() { passed <- service.ReconcileTaskProgress(context.WithValue(ctx, loopMark{}, true)) }()
+	if testwait.Receive(t, "the pass to return", passed) {
+		t.Fatal("the pass left drift with nothing held")
+	}
+	requireTaskOwed(t, database, "once the pass has ended,")
+	explained, failures := tracer.since(0)
+	if len(failures) > 0 {
+		t.Fatalf("explaining the pass's statements failed: %v", failures)
+	}
+	snapshots := 0
+	for _, statement := range explained {
+		if statement.sql == taskProgressSnapshot {
+			snapshots++
+		}
+		if read, scans := statement.plan.rowsRead("task_progress_owed"); read > taskProgressBatch {
+			t.Errorf("a statement of the pass examined %v owed rows through %v, want at most a page of %d: %s\n%s",
+				read, scans, taskProgressBatch, statement.sql, statement.plan.text)
+		}
+	}
+	if want := 3 * len(keys) / taskProgressBatch; snapshots < want {
+		t.Errorf("the pass read %d pages, want at least the %d its %d owed rows fill", snapshots, want, 3*len(keys))
 	}
 }
 
@@ -1520,13 +1538,12 @@ func (p explainedPlan) scansTable(table string) bool {
 	return p.hasNode(func(node planNode) bool { return node.NodeType == "Seq Scan" && node.RelationName == table })
 }
 
-// owePlan is the plan Postgres runs the step that owes the stamps of another rule with
-// (taskProgressOweOtherRules), prepared with its two parameters, the cursor and the batch, and run
-// from the empty cursor with taskProgressOweBatch under plan_cache_mode mode and each of settings:
-// force_custom_plan plans it for those values, force_generic_plan for none, as a prepared
-// statement may run from its sixth call on. The prepared statement outlives the transaction, so it
-// is deallocated before the rollback.
-func owePlan(t *testing.T, database *store.Store, mode string, settings ...string) explainedPlan {
+// explainPage runs statement, with the arguments it was sent with, prepared and under `explain
+// (analyze, format json)`, in a transaction of database's pool that it rolls back, under
+// plan_cache_mode mode and each of settings: force_custom_plan plans it for those arguments,
+// force_generic_plan for no value, as a prepared statement may run from its sixth call on. The
+// prepared statement outlives the transaction, so it is deallocated before the rollback.
+func explainPage(t *testing.T, database *store.Store, mode string, statement loopStatement, settings ...string) explainedPlan {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -1535,17 +1552,21 @@ func owePlan(t *testing.T, database *store.Store, mode string, settings ...strin
 	}
 	defer tx.Rollback(ctx)
 	steps := append([]string{"set local plan_cache_mode = " + mode}, settings...)
-	for _, step := range append(steps, "prepare owe_plan(text, int) as "+taskProgressOweOtherRules) {
+	for _, step := range append(steps, "prepare owe_page as "+statement.sql) {
 		if _, err := tx.Exec(ctx, step, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
-	var plan explainedPlan
-	explain := "explain (format json) execute owe_plan('', " + strconv.Itoa(taskProgressOweBatch) + ")"
-	if err := tx.QueryRow(ctx, explain, pgx.QueryExecModeSimpleProtocol).Scan(&plan.text); err != nil {
-		t.Fatalf("%s under %s: %v", explain, mode, err)
+	params := make([]string, len(statement.args))
+	for index := range params {
+		params[index] = "$" + strconv.Itoa(index+1)
 	}
-	if _, err := tx.Exec(ctx, "deallocate owe_plan", pgx.QueryExecModeSimpleProtocol); err != nil {
+	var plan explainedPlan
+	explain := "explain (analyze, format json) execute owe_page(" + strings.Join(params, ", ") + ")"
+	if err := tx.QueryRow(ctx, explain, statement.args...).Scan(&plan.text); err != nil {
+		t.Fatalf("%s under %s with %v: %v", explain, mode, statement.args, err)
+	}
+	if _, err := tx.Exec(ctx, "deallocate owe_page", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("deallocate the prepared statement: %v", err)
 	}
 	var explained []struct {
@@ -1558,36 +1579,67 @@ func owePlan(t *testing.T, database *store.Store, mode string, settings ...strin
 	return plan
 }
 
-// The step that owes the stamps of another rule reads them through the index of the stamps by
-// rule (issue_task_progress_rules_rule, migration 20261217042205), and never the whole table, in
-// each plan Postgres can run its statement with: the custom plan, made for the cursor and the batch
-// a call binds, and the generic plan, made for no value. The database is one outside a roll: five
-// thousand counted issues, every stamp but ten naming this build's rule, with the tables'
-// statistics read. The control plans the same statement with every index scan turned off, which
-// leaves it reading the whole table of stamps: the same check finds that plan's read, so it can
-// fail.
+// The step that owes the stamps of another rule reads them a page at a time through the index of
+// the stamps by rule and key (issue_task_progress_rules_rule, migration 20261217042205): each page
+// reads at most a batch of stamps, whether their issues are owed already or not, and never the
+// whole table, in each plan Postgres can run it with: the custom plan, made for the cursor and the
+// batch a call binds, and the generic plan, made for no value. Of two thousand counted issues, four
+// hundred are stamped by a rule below this build's and two hundred by one above it, and three
+// hundred and a hundred and fifty of those are owed already. The step runs with a batch of fifty,
+// its pool's tracer keeps each page it sends, and each page is then explained again with every
+// issue it could owe owed. The control explains each page with every index scan turned off, which
+// leaves it reading the whole table of stamps: the same check finds that read, so it can fail.
 func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedCountedIssues(t, database, 5000)
-	if _, err := database.Pool.Exec(ctx, `
-		update issue_task_progress_rules set rule = 'an-earlier-rule'
-		where issue_key in (select 'TP-' || g from generate_series(500, 5000, 500) g)`); err != nil {
-		t.Fatalf("stamp ten counts by another rule: %v", err)
+	const batch = 50
+	seedCountedIssues(t, database, 2000)
+	for _, step := range []string{
+		`update issue_task_progress_rules set rule = 'an-earlier-rule' where issue_key in (select 'TP-' || g from generate_series(1, 400) g)`,
+		`update issue_task_progress_rules set rule = 'zz-a-later-rule' where issue_key in (select 'TP-' || g from generate_series(401, 600) g)`,
+		`insert into task_progress_owed (issue_key) select 'TP-' || g from generate_series(1, 300) g`,
+		`insert into task_progress_owed (issue_key) select 'TP-' || g from generate_series(401, 550) g`,
+		`analyze issue_task_progress_rules, task_progress_owed`,
+	} {
+		if _, err := database.Pool.Exec(ctx, step); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze issue_task_progress_rules`); err != nil {
-		t.Fatalf("read the stamps' statistics: %v", err)
+	tracer := &loopTracer{}
+	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
+	service.taskProgressTest = &taskProgressTest{oweBatch: batch}
+	if !service.oweOtherRules(context.WithValue(ctx, loopMark{}, true)) {
+		t.Fatal("the step that owes the stamps of another rule failed")
+	}
+	var owed int
+	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) from task_progress_owed`).Scan(&owed); err != nil || owed != 600 {
+		t.Fatalf("after the step %d issues are owed (%v), want the 600 a stamp of another rule vouches for", owed, err)
+	}
+	control := map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}
+	var pages []loopStatement
+	for _, statement := range tracer.statements() {
+		if !control[statement.sql] {
+			pages = append(pages, statement)
+		}
+	}
+	if len(pages) < 4 {
+		t.Fatalf("the step sent %d pages, want several: %v", len(pages), pages)
 	}
 	noIndex := []string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off", "set local enable_bitmapscan = off"}
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		if plan := owePlan(t, database, mode); !plan.scansIndex("issue_task_progress_rules_rule") ||
-			plan.scansTable("issue_task_progress_rules") {
-			t.Errorf("under %s the step's plan does not read the stamps through issue_task_progress_rules_rule alone: %s", mode, plan.text)
-		}
-		if plan := owePlan(t, database, mode, noIndex...); plan.scansIndex("issue_task_progress_rules_rule") ||
-			!plan.scansTable("issue_task_progress_rules") {
-			t.Errorf("under %s with no index scan the control's plan still reads the stamps through issue_task_progress_rules_rule, or not the whole table, so the check cannot fail: %s", mode, plan.text)
+	for index, page := range pages {
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			plan := explainPage(t, database, mode, page)
+			if read, scans := plan.rowsRead("issue_task_progress_rules"); read > batch ||
+				!plan.scansIndex("issue_task_progress_rules_rule") || plan.scansTable("issue_task_progress_rules") {
+				t.Errorf("under %s page %d of %d (%v) read %v stamps through %v, want at most a batch of %d through issue_task_progress_rules_rule alone: %s\n%s",
+					mode, index+1, len(pages), page.args, read, scans, batch, page.sql, plan.text)
+			}
+			if plan := explainPage(t, database, mode, page, noIndex...); plan.scansIndex("issue_task_progress_rules_rule") ||
+				!plan.scansTable("issue_task_progress_rules") {
+				t.Errorf("under %s with no index scan the control's plan of page %d still reads the stamps through issue_task_progress_rules_rule, or not the whole table, so the check cannot fail: %s",
+					mode, index+1, plan.text)
+			}
 		}
 	}
 }
