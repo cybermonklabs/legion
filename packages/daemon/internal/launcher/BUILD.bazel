@@ -141,13 +141,12 @@ go_test(
     deadline = 900,  # keep
     embed = [":launcher"],
     race = "on",  # keep
-    # Its tests that need a database use a Postgres server of the target's own (services), and the
-    # TestPGDisk tests serve their clusters with the worker image's legion-testpg, which runs the
+    # The TestPGDisk tests serve their clusters with the worker image's legion-testpg, which runs the
     # server in PGBIN and psql and pg_isready from PATH: the pinned PostgreSQL 18 tree of
-    # //bazel/postgres (tools). So it runs in the sandbox under block-network, reaches no server a
-    # job runs, and its passes are cached. The role layouts of namespaceScratch
-    # (rolenamespace_test.go) sit outside /tmp, which a role mounts over: under TMPDIR when that is
-    # outside /tmp, else under the test's own HOME.
+    # //bazel/postgres (tools). The role layouts of namespaceScratch (rolenamespace_test.go) sit
+    # outside /tmp, which a role mounts over: under TMPDIR when that is outside /tmp, else under the
+    # test's own HOME, or, where that HOME is too long for a unix socket, on a memory filesystem of
+    # the case's own stage (stageScratch).
     services = ["postgres"],
     tags = [
         "requires-userns",

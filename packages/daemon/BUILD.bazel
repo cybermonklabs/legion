@@ -635,19 +635,20 @@ exports_files(
 
 # The daemon's legion, which the legion release path check
 # (//.github/scripts:check_legion_release_paths), packages/pi-legion's rebuild tests, and the tests
-# of internal/leakguard, internal/runtime/sandbox and internal/runtime/tmux build with a go command
-# (bazel/go:srcs.bzl), and whose packages internal/textcheck's go list part lists and type-checks.
-# The leak guard's push harness and the tmux rig link -X flags of their own into the legion they
-# build, so no binary Bazel built serves them; they build it with the declared go in the tree of
-# their declared files (source_tree). The legion release path check lists legion's packages with
-# the declared go in the tree of its declared files (source_tree_git), so these sources must be all
-# of what legion builds from for every release target. Their runs compile none of it as Bazel
-# actions.
+# of cmd/legion, internal/leakguard, internal/runtime/sandbox and internal/runtime/tmux build with a
+# go command (bazel/go:srcs.bzl), and whose packages internal/textcheck's go list part lists and
+# type-checks. cmd/legion's tests, the leak guard's push harness and the tmux rig link -X flags of
+# their own into the legion they build, so no binary Bazel built serves them; they build it with the
+# declared go in the tree of their declared files (source_tree). The legion release path check lists
+# legion's packages with the declared go in the tree of its declared files (source_tree_git), so
+# these sources must be all of what legion builds from for every release target. Their runs compile
+# none of it as Bazel actions.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/runtime/tmux:__pkg__",

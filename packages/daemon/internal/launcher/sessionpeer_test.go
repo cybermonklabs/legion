@@ -376,6 +376,17 @@ type writerRig struct {
 // socket of generation 9.
 var writerSocket = filepath.Join("tester", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName)
 
+// peerFixedSocket is the path of the role's session socket of generation 9 under a peer
+// generation's fixed root, which a role reaches from inside its namespaces.
+var peerFixedSocket = filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName)
+
+// inShortScratch answers whether t runs in this process: true where namespaceScratch gives a peer
+// generation's sockets a directory outside /tmp that fits them, false once t has run in a stage of
+// its own where it does (runInShortScratch, Linux). A gVisor pod's generation runs in the test's
+// own namespaces, so in Bazel's sandbox, whose only short writable directories are /tmp and
+// /dev/shm, which role-init covers, its case needs that stage.
+var inShortScratch = func(t *testing.T) bool { return true }
+
 // newWriterRig is a writerRig whose roles directory no role's namespace reads: only the launcher
 // of the test's own process binds its sockets there, so it is a short directory of the test's own
 // (testtmp.Dir), under /tmp where TMPDIR is too long for the socket, as in Bazel's sandbox.
@@ -925,7 +936,7 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 	home, homeMounts := filepath.Join(scratch, "home"), filepath.Join(scratch, "home-mounts")
 	// The fixed root is where the role finds its socket, so it is short, as the image's
 	// /var/run/legion is.
-	fixed := namespaceScratch(t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
+	fixed := namespaceScratch(t, peerFixedSocket)
 	for _, dir := range []string{filepath.Join(fixed, RoleGHDir), filepath.Join(fixed, RolePrivateDir), filepath.Join(fixed, RoleStateDir),
 		filepath.Join(fixed, RoleAgentSecretsDir), home, homeMounts} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -993,6 +1004,9 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
 	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
+	if !inShortScratch(t) {
+		return
+	}
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	_, agent := g.requireAgentAdmittedAndChildRefused()
@@ -1072,6 +1086,9 @@ func TestTheWriterTokenIsInNoEnvironmentAndNoFileOfItsGeneration(t *testing.T) {
 	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
 	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
 	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
+	if !inShortScratch(t) {
+		return
+	}
 	g := startPeerGeneration(t, false)
 	defer g.release()
 	for _, entry := range strings.Split(g.said(peerAgentEnviron), "\x00") {
