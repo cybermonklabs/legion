@@ -1419,12 +1419,9 @@ func (s *Service) removeConnection(room string, id uint64) {
 // A room instance that has failed settles nothing here (send_hold.go): the close of its room,
 // which its failure started, closes its sockets with 4412 before it closes the room, so the last
 // one leaving runs this while that close waits; no settlement of the failed instance could write
-// a version, and the close, not its departing browser, decides how the document settles. Nor does
-// an instance whose sockets a delete closed (closeDeletedRoomSockets): the delete's close holds the
-// document owner's lock while it waits for them, and a settlement of a deleted document writes
-// nothing.
+// a version, and the close, not its departing browser, decides how the document settles.
 func (s *Service) settleLastPeer(_ context.Context, room string) {
-	if instance := s.liveInstance(room); instance.deliveryFailure() != nil || instance.deleteClosed() {
+	if s.liveInstance(room).deliveryFailure() != nil {
 		return
 	}
 	state := s.lockExistingState(room)

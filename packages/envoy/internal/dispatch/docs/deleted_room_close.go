@@ -30,17 +30,6 @@ func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
 	}
 }
 
-// deleteClosed reports whether a delete closed the instance's sockets (closeSocketsForDelete), false
-// for a nil instance.
-func (instance *roomInstance) deleteClosed() bool {
-	if instance == nil {
-		return false
-	}
-	instance.unstoredMu.Lock()
-	defer instance.unstoredMu.Unlock()
-	return instance.delivery.deleted
-}
-
 // deletedRoomClose is the close a delete gives admission's socket (earlierPageClose).
 func deletedRoomClose(admission *schemaAdmission, earlier4410 bool) deleteClose {
 	return earlierPageClose(admission.earlierPage, earlier4410, "the document was deleted")

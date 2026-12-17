@@ -187,7 +187,7 @@ func carriedAfter(text string, stored ...string) frameRule {
 
 // heldFrames is what one socket received: every sync message's update, the watched texts that have
 // arrived, the messages that must never have arrived, the awareness messages, Pongs and answers to
-// its token it read, and how the socket ended.
+// its token it read, the outer types of every other message it read, and how the socket ended.
 type heldFrames struct {
 	mu        sync.Mutex
 	seen      map[string]bool
@@ -197,6 +197,7 @@ type heldFrames struct {
 	awareness int
 	pongs     int
 	auths     int
+	others    []uint64
 	ended     error
 }
 
@@ -293,6 +294,9 @@ func (r *storeHoldRig) watch(who string, connection *gws.Conn, rules ...frameRul
 				continue
 			case hocuspocusSync:
 			default:
+				frames.mu.Lock()
+				frames.others = append(frames.others, kind)
+				frames.mu.Unlock()
 				continue
 			}
 			if update == nil {
