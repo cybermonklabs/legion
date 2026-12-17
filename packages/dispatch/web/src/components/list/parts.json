@@ -288,7 +288,6 @@
     { "file": "features/agents/AgentsPage.tsx", "parts": ["age", "controls"] },
     { "file": "features/agents/BroadcastPage.tsx", "parts": ["age"] },
     { "file": "features/agents/BroadcastsPage.tsx", "parts": ["age"] },
-    { "file": "features/answers/AnswersPage.tsx", "parts": ["age"] },
     { "file": "features/architecture/ArchitecturePage.tsx", "parts": ["age"] },
     { "file": "features/artifacts/ArtifactDetails.tsx", "parts": ["age"] },
     { "file": "features/artifacts/ArtifactHeader.tsx", "parts": ["age"] },

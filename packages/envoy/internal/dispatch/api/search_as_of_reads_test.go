@@ -114,25 +114,27 @@ var cutReadsPerWindow = map[string]float64{"issue": 14.4, "document": 9.7, "comm
 // cutReadsWalk is the blocks each meaning arm's walk at the cut may read, its scan of embeddings
 // (cutReadsArm.walk), which cutReadsPerWindow leaves out. Each walk reads every window of the
 // arm's kind that the project searched holds, by a Bitmap Heap Scan of embeddings, and sorts
-// them, about 3.1 blocks a window: the corpus sets the walk. The ask and message walks also test
-// the reader's sight of each window's item before they read its distance (searchAsOfPostWindows),
-// through one hashed read of the item kind's nodes that searchAsOfVisibleItem holds: an Index Scan
-// of graph_nodes_hidden, under the walk's Bitmap Heap Scan of embeddings, 2 blocks on this corpus,
-// whose graph_nodes holds no node that index holds. The rest of each of those two walks reads
-// what the oracle's walk (cutMainMeaningQuery) reads, block for block. No plan of graph_nodes
-// moves the other walks.
+// them, about 3.1 blocks a window: the corpus sets the walk, by the windows of the arm's kind and
+// the pages of embeddings that hold them, which are the same on every server (loadCutReadsWindows
+// says why). The ask and message walks also test the reader's sight of each window's item before
+// they read its distance (searchAsOfPostWindows), through one hashed read of the item kind's nodes
+// that searchAsOfVisibleItem holds: an Index Scan of graph_nodes_hidden, under the walk's Bitmap
+// Heap Scan of embeddings, 2 blocks on this corpus, whose graph_nodes holds no node that index
+// holds. The rest of each of those two walks reads what the oracle's walk (cutMainMeaningQuery)
+// reads, block for block. No plan of graph_nodes moves the other walks.
 //
-// Measured on this corpus, the same in each of 30 runs: on CI's PostgreSQL 18.6 image, 3,481
-// blocks for the issue arm, 6,674 for the document arm, 6,413 for the comment arm, 3,800 for the
-// ask arm and 3,981 for the message arm, where the oracle's walks of the ask and message arms read
-// 3,798 and 3,979 in the same runs: the 2 blocks more of each are that Index Scan of
-// graph_nodes_hidden; and on PostgreSQL 18.7, under each plan of graph_nodes, 3,481, 6,674 and
-// 6,403 blocks for the issue, document and comment arms. Each bound is the arm's largest measure,
-// with nothing on it, since no walk moved from run to run on either server: the bound is the
-// smallest that holds every measured run. A change of the corpus, of the walk's plan or of the
-// server that moves a walk changes it on purpose and must set the bound again from new runs, as a
-// change of the window limit must set cutReadsChecked again.
-var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6413, "ask": 3800, "message": 3981}
+// Measured on this corpus on CI's PostgreSQL 18.6 image and on the PostgreSQL 18.7 server CI's
+// api_test runs (//bazel/postgres:server), the same in every run, on servers that
+// allow one backend 14 pins and on servers that allow it 34: 3,482 blocks for the issue arm, 6,674
+// for the document arm, 6,396 for the comment arm, 3,799 for the ask arm and 3,977 for the message
+// arm, where the oracle's walks of the ask and message arms read 3,797 and 3,975 in the same runs:
+// the 2 blocks more of each are that Index Scan of graph_nodes_hidden. Each bound is the arm's
+// measure, with nothing on it, since no walk moved from run to run or from server to server: the
+// bound is the smallest that holds every measured run, and a second read of the hidden nodes in a
+// walk breaks it (cutReadsWalkControl). A change of the corpus, of the walk's plan or of the
+// server's version that moves a walk changes it on purpose and must set the bound again from new
+// runs, as a change of the window limit must set cutReadsChecked again.
+var cutReadsWalk = map[string]float64{"issue": 3482, "document": 6674, "comment": 6396, "ask": 3799, "message": 3977}
 
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent, where every window of the project
@@ -174,7 +176,9 @@ const cutReadsWindowStream = 3 << 32
 // settings (cutReadsArmBlocks), once to warm the buffers and then to count them, and reads each
 // meaning arm of the kinds union (meaningArms) for the shared buffers its subtree and its walk hit
 // and read and the windows its test checked. A block a node reads twice counts twice, and a hit
-// counts as a read does, so the count is the plan's work and not the cache's state.
+// counts as a read does, so the count is the plan's work and not the cache's state. Last it plants
+// a second read of the hidden nodes in the ask and message arms' walks, and fails unless the walk's
+// bound finds it (cutReadsWalkControl).
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -225,6 +229,46 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	if len(problems) > 0 {
 		t.Errorf("at the cut %s", strings.Join(problems, "; "))
 	}
+	cutReadsWalkControl(t, database, atCut)
+}
+
+// cutReadsWalkPlants is the arms whose walk cutReadsWalkControl plants its read in: the ask and
+// message arms, whose walks test each window's post against the hidden nodes of its kind
+// (searchAsOfPostWindows' windowFilter).
+var cutReadsWalkPlants = []string{"ask", "message"}
+
+// cutReadsWalkControl plants, on a copy of statement, a second read of the hidden nodes of the
+// ask and the message arms' kinds in each of those arms' walks: each walk's test of a window's
+// post (searchAsOfVisibleItem, bound in the walk as searchAsOfPostWindows' windowFilter), made
+// twice. statement must hold each such test once, so that a plant that did not take fails the
+// test. PostgreSQL plans each copy of the test as a hashed subplan of its own under the walk's scan
+// of embeddings, so each walk reads the hidden nodes' index (graph_nodes_hidden) once more, 2
+// blocks on this corpus, and keeps the windows it kept. It reads the copy as cutReadsArmBlocks
+// reads statement, and fails the test unless the bounds of each of those arms
+// (cutReadsArm.problems) find its walk over cutReadsWalk, naming the arm and its walk where they
+// do not: a walk bound with slack for such a read, or a count that missed it, would pass the
+// regression the plant makes.
+func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaintest.Statement) {
+	t.Helper()
+	planted := statement
+	for _, kind := range cutReadsWalkPlants {
+		visible := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
+		if count := strings.Count(planted.SQL, visible); count != 1 {
+			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
+		}
+		planted.SQL = strings.Replace(planted.SQL, visible, visible+" and "+visible, 1)
+	}
+	arms := cutReadsArmBlocks(t, database, planted)
+	for _, kind := range cutReadsWalkPlants {
+		arm := cutReadsArmOf(t, arms, kind)
+		over := fmt.Sprintf("the %s arm's walk read %.0f blocks, over %v", kind, arm.walk, cutReadsWalk[kind])
+		if !slices.Contains(arm.problems(kind, cutReadsChecked[kind], cutReadsWalk[kind], cutReadsPerWindow[kind]), over) {
+			t.Errorf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found nothing: the walk read %.0f blocks, against a bound of %v; by scan:\n%s",
+				kind, arm.walk, cutReadsWalk[kind], arm.reads)
+			continue
+		}
+		t.Logf("the control read the hidden nodes twice in the %s arm's walk, and the walk's bound found it: %s", kind, over)
+	}
 }
 
 // cutReadsSharedIssuesCounts is cutReadsCounts with few issues, so that each issue of the project
@@ -246,11 +290,12 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // from the issues shadow (searchAsOfKeptIssues). Measured on this corpus in 30 runs on CI's
 // PostgreSQL 18.6 image, the same in every run: 11.56 blocks a window for the comment arm and 8.54
 // for the document arm. Each bound is that figure with at most 20% on it, rounded down to a tenth
-// of a block, as cutReadsPerWindow's are. The ask and message arms have no such bound: in the same
-// runs the ask arm read 6,926 blocks, 3,235 of them in its walk, for 1,000 windows checked, and
-// the message arm 7,252 blocks, 3,049 of them in its walk, for 981. The test also holds each arm's
-// windows checked (cutReadsChangedIssueChecked) and its walk (cutReadsChangedIssueWalk), for the
-// reason cutReadsPerWindow gives.
+// of a block, as cutReadsPerWindow's are. The ask and message arms have no such bound: on this
+// corpus, the same in every run on servers that allow one backend 14 pins and 34
+// (loadCutReadsWindows), the ask arm read 6,965 blocks, 3,232 of them in its walk, for 1,000
+// windows checked, and the message arm 7,294 blocks, 3,048 of them in its walk, for 981. The test
+// also holds each arm's windows checked (cutReadsChangedIssueChecked) and its walk
+// (cutReadsChangedIssueWalk), for the reason cutReadsPerWindow gives.
 var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "document": 10.2}
 
 // cutReadsChangedIssueWalk is the blocks the comment and document arms' walks at the cut may read
@@ -258,11 +303,12 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "documen
 // on TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's. Each walk reads every window of the
 // arm's kind that the project searched holds, here by an Index Scan of embeddings using
 // embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
-// no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
-// plan of graph_nodes on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938 for the
-// document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is the arm's larger
-// measure of the two servers, with nothing on it, as cutReadsWalk's are.
-var cutReadsChangedIssueWalk = map[string]float64{"comment": 5779, "document": 5938}
+// no plan of graph_nodes moves it. Measured on this corpus on CI's PostgreSQL 18.6 image and on
+// the PostgreSQL 18.7 server CI's api_test runs (//bazel/postgres:server), the same
+// in every run, on servers that allow one backend 14 pins and on servers that allow it 34
+// (loadCutReadsWindows): 5,780 blocks for the comment arm and 5,939 for the document arm. Each
+// bound is the arm's measure, with nothing on it, as cutReadsWalk's are.
+var cutReadsChangedIssueWalk = map[string]float64{"comment": 5780, "document": 5939}
 
 // cutReadsChangedIssueChecked is the windows the comment and document arms check on the corpus of
 // TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows, where every window of the project
@@ -654,8 +700,36 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 // copyWindows writes the synthetic corpus's windows (asOfSyntheticCorpus.windowRow), but with a
 // vector whose cosine with queryVector() is drawn from 0.3 to 0.95: its first component that
 // cosine, and the rest a random direction of the length that makes it a unit vector.
+//
+// It writes them with one COPY, in that order, into embeddings truncated in the same transaction,
+// then rewrites embeddings (VACUUM FULL), so that the rows lie on the same pages of embeddings on
+// every server and at any time. A COPY extends a table through a bulk-insert state, by more pages
+// each time, up to the buffers the backend may still pin: its share of shared_buffers over
+// max_connections and the server's other processes, less the pins it holds (PostgreSQL 18's
+// MaxProportionalPins and GetAdditionalPinLimit, bufmgr.c, and RelationAddBlocks, hio.c). Into a
+// table whose storage the transaction did not make, once it has used the pages of one extension it
+// asks the free space map for a page, which can answer an earlier page whose space is left, so
+// where the COPY backfills an earlier page moves with those two settings, and with it the pages
+// each walk reads (cutReadsWalk). On CI's image such a COPY of the windows of cutReadsCounts left
+// the walks of the comment, ask and message arms 6,411, 3,799 and 3,981 blocks where the server
+// allowed one backend 14 pins (max_connections 1,039 with shared_buffers 128MB, or 400 with 52MB),
+// and 6,406, 3,802 and 3,977 where it allowed 34 (max_connections 400 with 128MB, or 1,039 with
+// 300MB). An INSERT has no bulk-insert state, but it keeps its page in the backend's storage
+// manager, which a DROP DATABASE anywhere on the server resets mid-statement (its
+// PROCSIGNAL_BARRIER_SMGRRELEASE), and then asks the free space map too.
+//
+// The truncate gives embeddings new storage in the load's transaction, so the COPY consults no free
+// space map (copyfrom.c, TABLE_INSERT_SKIP_FSM) and puts each row on the page it fills or on the
+// next, keeping that page in its bulk-insert state: the rows lie in the order they were drawn,
+// whatever the server allows a backend to pin. The settings decide only how many empty pages the
+// last extension leaves at the end, which the rewrite drops. The truncate drops no window: the
+// load fails unless embeddings is empty before it. It also fires embeddings' two TRUNCATE
+// triggers, search_coverage_embeddings_truncate, which zeroes the window kinds' coverage counts
+// and refreshes each issue's, and meaning_vectors_truncate, which empties meaning_vectors; the
+// COPY's own insert triggers count every window again, and meaning_vectors is empty here.
 func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
+	ctx := t.Context()
 	kinds := corpus.windowKinds()
 	random := rand.New(rand.NewPCG(asOfSyntheticSeed, cutReadsWindowStream))
 	components := make([]float64, embed.Dimension-1)
@@ -681,8 +755,29 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		}
 		return corpus.windowRow(random, of.kind, window, identity, vector), nil
 	})
-	if _, err := database.Pool.CopyFrom(t.Context(), pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the load of the windows: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var before int
+	if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
+		t.Fatalf("count the rows of embeddings before the load of the windows: %v", err)
+	}
+	if before != 0 {
+		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
+	}
+	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
+		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the load of the windows: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 	}
 }
 

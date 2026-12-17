@@ -18,6 +18,7 @@ import (
 // runs before that user's search. A deployment that names no pane user gets no new launch failure
 // from a sessions directory it never needed to read.
 func TestAResumeWithNoPaneUserOfARecordedFileThatIsThereNeedsNoSessionsDirectory(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendOmp: unresolvedSessions{NewOmpLauncher(nil, "omp")}}
