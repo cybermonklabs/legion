@@ -294,26 +294,30 @@ func TestAnOlderPluginsLineAHookRemovesOnAClaudeCodeWithNoLifecycleStatesGoesAga
 }
 
 // A claude-envoy 7.3.0 Send G saved behind an undecided Send F is reported held behind_undecided,
-// then awaiting_take once F is taken, and goes to Claude Code. G's card, which that client sends
-// while G runs, waits on G's line, answered as G's attempt is (answeredAsCard). A prompt_check
-// result drops G's line, and the bridge hands the line over again itself under a row id of its
-// own, where it runs: the card waits for that offer as the line does, is answered taken once the
-// offer is taken, and is never written, and that take clears G's hold in Dispatch. A bridge that
-// answers the waiting card not taken at the drop has that client bring the card again, and the
-// card's answer removes G's hold, so the take clears nothing and the person's card of G keeps its
-// waiting line for a Send that ran.
+// then awaiting_take once F is taken, and goes to Claude Code. F is one a Claude Code of unknown
+// version reporting no lifecycle state ended its step on without echoing or writing it, which the
+// read after that step left undecided, before its bound, and which its echo takes once Claude Code
+// goes on (quietScript). G's card, which that client sends while G runs, waits on G's line,
+// answered as G's attempt is (answeredAsCard). A prompt_check result drops G's line, and the bridge
+// hands the line over again itself under a row id of its own, where it runs: the card waits for
+// that offer as the line does, is answered taken once the offer is taken, and is never written, and
+// that take clears G's hold in Dispatch. A bridge that answers the waiting card not taken at the
+// drop has that client bring the card again, and the card's answer removes G's hold, so the take
+// clears nothing and the person's card of G keeps its waiting line for a Send that ran.
 func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold(t *testing.T) {
-	const gScript = "cancelscript once:queued;started;init:self;echo;assistant;result:self:1;completed,queued,started,init,gate:card,result:self:0:pc,cancelled"
+	const gScript = "cancelscript once:init:self;echo;assistant;result:self:1,init:self,gate:card,result:self:0:pc"
 	held, clock := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, &advanceClock{}
-	r := lifecycleShown(t, held, clock)
+	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
 	f, g := heldTag(releasedCardMessage), heldTag(releasedLaterMessage)
 	chain := r.dialInbox()
-	chain.writeLine(releasedSendLine(releasedCardMessage, frozenScript))
+	chain.writeLine(releasedSendLine(releasedCardMessage, quietScript))
 	within(t, r, "Claude Code to read F", func() bool { return r.writes(f) == 1 })
-	clock.advance(unreadBound)
+	r.release("ends")
 	chain.plainlyRefused(releasedCardMessage)
 	chain.writeLine(releasedSendLine(releasedLaterMessage, gScript))
 	chain.plainlyRefused(releasedLaterMessage)
+	behind := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldBehindUndecided}
+	within(t, r, "G reported held behind F", func() bool { return slices.Contains(held.taken(), behind) })
 	awaiting := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldAwaitingTake}
 	r.release("thaw")
 	within(t, r, "G reported awaiting its take", func() bool { return slices.Contains(held.taken(), awaiting) })

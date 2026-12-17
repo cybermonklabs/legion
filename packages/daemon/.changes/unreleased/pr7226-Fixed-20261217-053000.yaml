@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A Claude Code bridge start writes a stopped turn's rows again where the journal holds that turn's repair but the restored transcript predates it, as where the store kept the repair's record and lost the launcher's save after it. Before, the start skipped every repaired turn, so the resumed session lacked the Send's row and the interrupt row, and the Send was not handed over again either. Where the transcript holds the repaired rows, the start writes and records nothing.

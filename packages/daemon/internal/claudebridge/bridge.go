@@ -896,6 +896,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.expireStop()
 		case <-b.pressBoundPassed():
 			b.expirePress()
+		case <-b.cancelBound():
+			b.lapseCancels()
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():
@@ -1237,10 +1239,18 @@ func (b *bridge) sendable() bool {
 // sendableBeforeHandoff is whether nothing but its handoff record holds the oldest queued delivery
 // back (sendable).
 func (b *bridge) sendableBeforeHandoff() bool {
-	if len(b.queue) == 0 || b.recording || len(b.settling) > 0 || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
+	if len(b.queue) == 0 || b.recording || b.settlingHolds() || len(b.withdrawing) > 0 || b.framesHold() || b.queue[0].saving || b.awaitsRehand() {
 		return false
 	}
 	return b.queue[0].uuid == "" || b.native != nil && b.restoredLoaded && b.journalWritable() && b.recovered
+}
+
+// settlingHolds is whether a stop in settling may still withdraw the oldest queued delivery: one
+// queued before that stop's step ended (turnStop.ended). A Send that came later is no part of what
+// any stop took out, so it goes by the ordinary rules while a stop waits for a read of the
+// transcript, which may keep failing: behind an undecided input until that input's bound.
+func (b *bridge) settlingHolds() bool {
+	return slices.ContainsFunc(b.settling, func(p *turnStop) bool { return b.queue[0].seq < p.ended })
 }
 
 // startQueued starts a turn with the oldest queued delivery where nothing holds it: no turn runs,
@@ -2118,6 +2128,10 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 		b.input.deferred, b.input.hasDeferred = res, true
 	}
 	b.ownTurnEnds()
+	// A stop that already waits no more for its cancels' answers settles now, as at their lapse.
+	if p := b.pendingStop; p != nil && p.cancelsLapsed && b.stoppedAnotherTurn(p) {
+		b.settleStoppedAnotherTurn(p)
+	}
 }
 
 // showFailure puts a failed result on the pane as Oh My Pi reports a failed step, the assistant
