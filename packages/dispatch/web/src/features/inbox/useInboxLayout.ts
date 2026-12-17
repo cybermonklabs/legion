@@ -68,16 +68,6 @@ export function columnTemplate(listWidth: number, open: boolean): string {
     : "minmax(0, 1fr)";
 }
 
-/** The mode of an Inbox drawn in `layout`, with the row `openId` open or none. */
-export function inboxMode(
-  layout: Pick<InboxLayout, "columns" | "phonePage">,
-  openId: string | undefined
-): InboxMode {
-  if (layout.columns) return "columns";
-  if (!layout.phonePage) return "cards";
-  return openId === undefined ? "list" : "reading";
-}
-
 /** The list's width the reader set beside the pane, kept for their browser. */
 export function useListWidth(): [number, (next: number) => void] {
   return useUserPreference<number>(

@@ -246,7 +246,7 @@ import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
-import { columnTemplate, inboxMode, useInboxLayout } from "./useInboxLayout";
+import { columnTemplate, type InboxMode, useInboxLayout } from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
@@ -2004,8 +2004,15 @@ function InboxBody({
     ownSend.afterSelection();
   });
   // How this Inbox reads its rows, chosen once here for every binding and the layout below
-  // (`InboxMode`).
-  const mode = inboxMode({ columns, phonePage }, paneSelection.id);
+  // (`InboxMode`), read inline from the layout so the composer census follows each form it
+  // decides back to the window's width.
+  const mode: InboxMode = columns
+    ? "columns"
+    : !phonePage
+      ? "cards"
+      : paneSelection.id === undefined
+        ? "list"
+        : "reading";
   /** The phone layout with a row open, the one layout that reads a row in the list's place. */
   const phoneReading = mode === "reading";
   /** Whether the keys act on the row the reading column or view shows rather than on the focused
