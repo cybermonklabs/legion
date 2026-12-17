@@ -77,10 +77,14 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
 	// The release before passed every pod role's shim --stop-grace <grace>, and every role but the
-	// controller --warm-codegraph, for the CodeGraph warm-up this shim no longer runs. A pod's shim
-	// is the worker image's own binary, which can meet a daemon of that release (a rollback, or an
-	// image that ships first), so both are accepted, hidden, and ignored rather than refused, which
-	// would fail every launch of that daemon.
+	// controller --warm-codegraph, for the CodeGraph warm-up this shim no longer runs. A pod keeps
+	// its image for its life, so after a rollback a live pod's shim, this binary, meets a daemon of
+	// that release: both flags are accepted, hidden, and ignored rather than refused, which would
+	// fail every launch of that daemon. Starting is not all its role needs. That daemon tells it no
+	// LEGION_AGENT, which the shim reads as that release's launch and checks the issue's workspace
+	// out whole for (internal/shim's checkOutForReleaseBefore), and which `legion working-copy`
+	// reads as that release's command (workspace.ProvisionShared), so the role works the copies
+	// every session of that release shared.
 	flags.Duration("stop-grace", 0, "ignored: the release before's grace for the CodeGraph warm-up")
 	flags.Bool("warm-codegraph", false, "ignored: the release before's CodeGraph warm-up of the issue's workspace")
 	for _, name := range []string{"stop-grace", "warm-codegraph"} {

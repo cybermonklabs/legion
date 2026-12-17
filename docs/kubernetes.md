@@ -6295,7 +6295,7 @@ Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-cont
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role: the issue's workspace, which holds no file of the tree, beside which `legion working-copy` makes each agent session's own working copy | `agentEnv`, `podkind.go` |
-| `LEGION_AGENT` | the agent session the role is, the name its claim token ends in, for every issue role | `agentEnv`, `podkind.go` |
+| `LEGION_AGENT` | the agent session the role is, the name its claim token ends in, for every issue role. A daemon of the release before tells it to no role, and the image reads a launch without it as that daemon's, after a rollback, in a live pod this release made: the shim checks the issue's workspace out whole before the agent starts, and `legion working-copy` works the copies every session shared (`workspace.ProvisionShared`) | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_HEAD` | the recorded pull request head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a reviewer told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |

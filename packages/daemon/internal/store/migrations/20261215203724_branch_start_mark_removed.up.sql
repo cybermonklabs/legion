@@ -13,9 +13,14 @@
 --
 -- The way back needs one step outside the database too. This release checks the issue's own
 -- workspace out with the one sparse pattern .git, and the release before reads any sparse pattern
--- as a finished checkout and works in that workspace: under tmux, and on a kept volume, run
--- `jj sparse reset` in each issue workspace this release provisioned, or its roles start in a tree
--- that holds no file.
+-- as a finished checkout and works in that workspace. A live issue pod this release made keeps its
+-- image across the way back, on a pod-owned disk and on a kept volume alike, and that image reads a
+-- launch that names no LEGION_AGENT, as every launch of the release before is, as that release's:
+-- its shim checks the issue's workspace out whole before the agent starts, and its `legion
+-- working-copy` works the copies every session of the issue shared. Two cases still need `jj
+-- sparse reset` run by hand in each issue workspace this release provisioned, or their roles start
+-- in a tree that holds no file: under tmux, where the release before runs its own shim; and on a
+-- kept volume whose next pod the release before makes, which runs that release's image.
 --
 -- begin;
 -- alter table issues add column branch_started_generation bigint not null default 0
