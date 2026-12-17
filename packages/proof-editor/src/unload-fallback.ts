@@ -1,0 +1,196 @@
+/**
+ * `@legion/proof-editor/unload-fallback`: the input a page keeps in `localStorage` as it is left,
+ * and the move of that input into the store of saved rows at the next load.
+ *
+ * A page being left (`pagehide`: a reload, a navigation away, a tab close) cannot wait. Its
+ * sessions start the write of their input there (`startEverySessionSave`), but nothing promises
+ * that a browser commits an IndexedDB write started then. So the page also writes each edit no
+ * store is known to hold to `localStorage`, which has written it when the call returns: one key
+ * per edit, under a tab id the page makes once, so no tab reads or rewrites a key another tab
+ * wrote. The next load moves the kept edits into the store as saved rows before any document
+ * opens (`moveUnloadFallback`) and removes only the keys it read and recorded, so a key a tab
+ * writes while the move runs stays for the move after. An edit both kept here and committed by
+ * IndexedDB is two rows, and a restore applies it once: the second copy changes nothing and goes.
+ */
+
+import { startEverySessionSave } from "./editing-session";
+import { openPendingEdits, type RowDocument, setPageHiding } from "./pending-edits";
+
+declare global {
+  interface Window {
+    /** A browser check sets this to learn whether the browser commits an IndexedDB write started
+     *  in `pagehide` on its own: the page then keeps nothing in `localStorage` as it goes. The
+     *  page never sets it. */
+    __dispatchUnloadFallbackOff?: boolean;
+  }
+}
+
+/** What every key of a kept edit starts with; the tab's id, the document's id and the time the
+ *  key names follow it, each after a colon. */
+export const UNLOAD_FALLBACK_PREFIX = "dispatch.pending-edits.unload.v1:";
+
+/** One edit a page being left keeps: the row its store would have held. */
+export interface UnloadRow {
+  artifactId: string;
+  /** When the edit was recorded, in milliseconds since the epoch. */
+  at: number;
+  /** The tab's Yjs client, whose rows of the document the edit follows (`PendingKey`). */
+  clientId: number;
+  /** The count of the document's deletes the tab's connection carried. */
+  deletes: number | undefined;
+  document: RowDocument | undefined;
+  login: string | undefined;
+  update: Uint8Array;
+}
+
+/** This page's tab id, made once as the page loads. `crypto.randomUUID` is left alone: a page
+ *  served over plain HTTP from a name other than localhost has none. */
+const TAB_ID = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+  byte.toString(16).padStart(2, "0")
+).join("");
+
+/** The time the last key this page wrote names: each key names a later one, so two edits kept in
+ *  one millisecond take two keys, and a tab's keys sort in the order it made its edits. */
+let lastKeyTime = 0;
+
+function base64Of(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/**
+ * Writes each of `rows` to `storage` under a key of its own, in this task, in their order. A
+ * storage that refuses a write - a full quota - ends the run there: each later edit builds on the
+ * one refused.
+ */
+export function writeUnloadFallback(
+  rows: readonly UnloadRow[],
+  storage: Storage,
+  tabId: string = TAB_ID
+): void {
+  for (const { update, ...row } of rows) {
+    lastKeyTime = Math.max(Date.now(), lastKeyTime + 1);
+    storage.setItem(
+      `${UNLOAD_FALLBACK_PREFIX}${tabId}:${row.artifactId}:${lastKeyTime}`,
+      JSON.stringify({ ...row, update: base64Of(update) })
+    );
+  }
+}
+
+/** The row a kept value holds, or `undefined` where it holds no row of this form. */
+function rowOf(value: string | null): UnloadRow | undefined {
+  try {
+    const row = JSON.parse(value ?? "") as Record<string, unknown>;
+    const document = row.document as Record<string, unknown> | undefined;
+    if (
+      typeof row.artifactId !== "string" ||
+      typeof row.at !== "number" ||
+      typeof row.clientId !== "number" ||
+      typeof row.update !== "string" ||
+      !(row.deletes === undefined || typeof row.deletes === "number") ||
+      !(row.login === undefined || typeof row.login === "string") ||
+      !(
+        document === undefined ||
+        ((document.issue === null || typeof document.issue === "string") &&
+          typeof document.name === "string" &&
+          typeof document.slug === "string")
+      )
+    ) {
+      return undefined;
+    }
+    return {
+      artifactId: row.artifactId,
+      at: row.at,
+      clientId: row.clientId,
+      deletes: row.deletes,
+      document: document as RowDocument | undefined,
+      login: row.login,
+      update: Uint8Array.from(atob(row.update), (character) => character.charCodeAt(0)),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Moves every edit a page kept in `storage` as it went into the store, each as a saved row of its
+ * document with what the going page's store would have held, and removes the key of each it
+ * recorded; answers how many. It lists the keys in this task, before it waits for anything, and
+ * removes no key it did not list: a key a tab writes after that stays. One tab's edits of a
+ * document are recorded in the order it made them, after the rows its store already holds; a
+ * refused record keeps its key and every later key of that run, each of which builds on it, for
+ * the next move. A key whose value it cannot read stays as it is.
+ */
+export async function moveUnloadFallback(storage: Storage = window.localStorage): Promise<number> {
+  const runs = new Map<string, { key: string; row: UnloadRow; time: number }[]>();
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key === null || !key.startsWith(UNLOAD_FALLBACK_PREFIX)) continue;
+    const row = rowOf(storage.getItem(key));
+    if (row === undefined) {
+      console.error("A kept document edit could not be read, and stays where it is", key);
+      continue;
+    }
+    const run = JSON.stringify([
+      row.artifactId,
+      row.clientId,
+      row.deletes,
+      row.login,
+      row.document,
+    ]);
+    const kept = { key, row, time: Number(key.slice(key.lastIndexOf(":") + 1)) };
+    const listed = runs.get(run);
+    if (listed === undefined) runs.set(run, [kept]);
+    else listed.push(kept);
+  }
+  const recorded: string[] = [];
+  for (const run of runs.values()) {
+    run.sort((left, right) => left.time - right.time);
+    const first = run[0]?.row;
+    if (first === undefined) continue;
+    const store = await openPendingEdits(first.artifactId, first.clientId, first.deletes, {
+      document: first.document,
+      login: first.login,
+    });
+    if (store === undefined) continue;
+    try {
+      for (const { key, row } of run) {
+        await store.record(row.update, row.at).written;
+        recorded.push(key);
+      }
+    } catch (error) {
+      console.error("Could not record a kept document edit; it stays for the next load", error);
+    } finally {
+      store.close();
+    }
+  }
+  for (const key of recorded) storage.removeItem(key);
+  return recorded.length;
+}
+
+/**
+ * What the page does as it is left (`pagehide`): every session's view takes its unread input and
+ * its write starts, and each edit no store is known to hold is kept in `localStorage` in this task,
+ * unless a browser check turned that copy off (`window.__dispatchUnloadFallbackOff`).
+ */
+export function saveOnPagehide(): void {
+  setPageHiding(true);
+  const rows = startEverySessionSave();
+  if (rows.length === 0 || window.__dispatchUnloadFallbackOff === true) return;
+  try {
+    writeUnloadFallback(rows, window.localStorage);
+  } catch (error) {
+    console.error("Could not keep unsaved document input in localStorage as the page went", error);
+  }
+}
+
+let installed = false;
+
+/** Has the page run `saveOnPagehide` as it is left, once per page however many documents open. */
+export function installPagehideSave(): void {
+  if (installed) return;
+  installed = true;
+  window.addEventListener("pagehide", saveOnPagehide);
+  window.addEventListener("pageshow", () => setPageHiding(false));
+}

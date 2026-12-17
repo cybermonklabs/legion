@@ -5,6 +5,7 @@ import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import { installPagehideSave, moveUnloadFallback } from "@legion/proof-editor/unload-fallback";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -216,6 +217,21 @@ const NEWER_CONTENT_RELOAD_MS = 60_000;
  * document that has synced by then holds them until its first wave mounts, however long its editor
  * takes to build. */
 const FIRST_SYNC_WAIT_MS = 2_500;
+
+/** The moves of the input a page kept in `localStorage` as it went into the store of saved rows
+ * (`moveUnloadFallback`), one after another: each admission waits for a move it starts before its
+ * connection opens, so the connection's first restore takes what a tab that went left, and two
+ * documents opening at once never record one kept edit twice. */
+let keptInputMoves: Promise<unknown> = Promise.resolve();
+
+function moveKeptInput(): Promise<unknown> {
+  keptInputMoves = keptInputMoves
+    .then(() => moveUnloadFallback())
+    .catch((error: unknown) => {
+      console.error("Could not move the input a page kept as it went into the store", error);
+    });
+  return keptInputMoves;
+}
 
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
  * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
@@ -950,6 +966,8 @@ export function ProofDocument({
     // which closes the editor only once it has taken the input its page holds that it has not read.
     const session = createEditingSession(artifact.id);
     sessionRef.current = session;
+    // The page saves every open session's input as it goes (`pagehide`), from one listener.
+    installPagehideSave();
     // Whether the host has this effect's editor: its view as it was constructed, or its handle.
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
@@ -1147,7 +1165,8 @@ export function ProofDocument({
     // admission that found content this build cannot read yet reads the text again on its own
     // timer instead. The read's answer carries the document's count of deletes, which the
     // connection it opens sends with every socket, so the server closes a socket whose page read
-    // the document before a delete (`DOCUMENT_DELETED_CLOSE_CODE`).
+    // the document before a delete (`DOCUMENT_DELETED_CLOSE_CODE`). The connection opens only once
+    // the input a page kept as it went is in the store (`moveKeptInput`).
     const admit = () => {
       let deleteCount: number | undefined;
       const textRead = queryClient
@@ -1162,7 +1181,7 @@ export function ProofDocument({
           // failure, and deletes no saved row: the block shows the rows the browser kept of it.
           (error: unknown) => admissionBlock(error)
         );
-      void Promise.all([textRead, loadTransport()])
+      void Promise.all([textRead, loadTransport(), moveKeptInput()])
         .then(([block, connect]) => {
           if (!mounted) {
             return;

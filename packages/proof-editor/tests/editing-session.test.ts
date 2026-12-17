@@ -10,13 +10,15 @@ import * as Y from "yjs";
 
 import {
   createEditingSession,
+  type EditingSession,
   onUnsavedInput,
   type SessionConnection,
   unsavedInputOf,
 } from "../src/editing-session";
 import { saveInputBeforeTeardown } from "../src/flush-input";
-import { type PendingEdits, readKeptRows } from "../src/pending-edits";
-import { type SaveOutcome, startPendingSync } from "../src/pending-sync";
+import { type PendingEdits, readKeptRows, setPageHiding } from "../src/pending-edits";
+import { type PendingSync, type SaveOutcome, startPendingSync } from "../src/pending-sync";
+import { moveUnloadFallback, saveOnPagehide, UNLOAD_FALLBACK_PREFIX } from "../src/unload-fallback";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { withMarksEditor } from "./marks-editor";
 import { before, typeOnThePage } from "./page-input";
@@ -36,19 +38,27 @@ function textsOf(entries: readonly { text: string | undefined }[]): (string | un
   return entries.map((entry) => entry.text);
 }
 
+/** What a row of a session over unread input runs with. */
+interface UnreadInput {
+  /** The document as the editor drew it, before the typing: what a saved row applies to. */
+  base: Uint8Array;
+  session: EditingSession;
+  sync: PendingSync;
+  view: { readonly isDestroyed: boolean };
+}
+
 /**
  * Opens a session of a fresh document's editor over a real pending sync, types `text` into the
- * page before "Bravo" where the editor has not read it yet, and closes the session in the same
- * task, as a page that unmounts does. `wrapStore` stands in for the document's store.
+ * page before "Bravo" where the editor has not read it yet, and runs `run` while the editor
+ * stands. `wrapStore` stands in for the document's store.
  */
-async function closeWithUnreadInput(
+async function withUnreadInput(
   artifact: string,
   text: string,
+  run: (input: UnreadInput) => Promise<void> | void,
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
-): Promise<{ base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean }> {
-  let result: { base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean } | undefined;
+): Promise<void> {
   await withMarksEditor("Alpha Bravo", async ({ handle, view, ydoc }) => {
-    // The document as the editor drew it, before the typing: what a saved row applies to.
     const base = Y.encodeStateAsUpdate(ydoc);
     const store = wrapStore(await storeFor(artifact, ydoc.clientID));
     const sync = startPendingSync({
@@ -60,7 +70,19 @@ async function closeWithUnreadInput(
     // The store is open, as it is long before a page tears down.
     await sync.saved();
     const session = createEditingSession(artifact);
-    session.open({ destroy: () => sync.destroy(), saved: () => sync.saved() });
+    session.open({
+      destroy: () => sync.destroy(),
+      saved: () => sync.saved(),
+      unsavedRows: () =>
+        sync.unconfirmed().map((edit) => ({
+          ...edit,
+          artifactId: artifact,
+          clientId: ydoc.clientID,
+          deletes: undefined,
+          document: undefined,
+          login: undefined,
+        })),
+    });
     session.mount({
       destroy: () => handle.destroy(),
       saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
@@ -68,12 +90,46 @@ async function closeWithUnreadInput(
     view.focus();
     placeCaret(view, before(view.state.doc, "Bravo"));
     typeOnThePage(view, text);
-
-    // The first read of a view's DOM change calls `getComputedStyle` bare (`checkCSS`).
-    withDomGlobals(["getComputedStyle"], () => session.close());
-
-    result = { base, closed: sync.saved().then(() => {}), viewDestroyed: view.isDestroyed };
+    try {
+      await run({ base, session, sync, view });
+    } finally {
+      session.close();
+    }
   });
+}
+
+/** The text of `base` with each of `updates` applied, without the editor's marks. */
+function textWith(base: Uint8Array, updates: readonly Uint8Array[]): string {
+  const saved = new Y.Doc();
+  Y.applyUpdate(saved, base);
+  for (const update of updates) Y.applyUpdate(saved, update);
+  // The editor marks typed text as its author's, so the text is read without its marks.
+  return paragraphText(saved)
+    .toDelta()
+    .map((op: { insert: unknown }) => op.insert)
+    .join("");
+}
+
+/**
+ * Types `text` where the editor has not read it, and closes the session in the same task, as a
+ * page that unmounts does.
+ */
+async function closeWithUnreadInput(
+  artifact: string,
+  text: string,
+  wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
+): Promise<{ base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean }> {
+  let result: { base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean } | undefined;
+  await withUnreadInput(
+    artifact,
+    text,
+    ({ base, session, sync, view }) => {
+      // The first read of a view's DOM change calls `getComputedStyle` bare (`checkCSS`).
+      withDomGlobals(["getComputedStyle"], () => session.close());
+      result = { base, closed: sync.saved().then(() => {}), viewDestroyed: view.isDestroyed };
+    },
+    wrapStore
+  );
   if (result === undefined) throw new Error("the editor ran");
   return result;
 }
@@ -88,15 +144,13 @@ test("a view its session closes leaves the input it had not read a saved row", a
   await closed;
 
   expect(viewDestroyed).toBe(true);
-  const saved = new Y.Doc();
-  Y.applyUpdate(saved, base);
-  for (const row of await readKeptRows(artifact, undefined)) Y.applyUpdate(saved, row.update);
-  // The editor marks typed text as its author's, so the text is read without its marks.
-  const shown = paragraphText(saved)
-    .toDelta()
-    .map((op: { insert: unknown }) => op.insert)
-    .join("");
-  expect(shown).toBe("Alpha typed Bravo");
+  const rows = await readKeptRows(artifact, undefined);
+  expect(
+    textWith(
+      base,
+      rows.map((row) => row.update)
+    )
+  ).toBe("Alpha typed Bravo");
   expect(unsavedInputOf(artifact)).toEqual([]);
 });
 
@@ -150,6 +204,7 @@ function heldConnection(): SessionConnection & {
       answers.push(answer.resolve);
       return answer.promise;
     },
+    unsavedRows: () => [],
   };
   return connection;
 }
@@ -163,6 +218,7 @@ test("saveUnreadInput settles once the connection says what the store holds", as
   const connection = heldConnection();
   const session = createEditingSession(artifact);
   session.open(connection);
+  cleanups.push(() => session.close());
   let settled = false;
 
   const saving = session.saveUnreadInput().then(() => {
@@ -186,6 +242,7 @@ test("unsaved input is each connection's latest answer, and a closed connection'
   const first = heldConnection();
   const session = createEditingSession(artifact);
   session.open(first);
+  cleanups.push(() => session.close());
 
   const saving = session.saveUnreadInput();
   first.answer({ unsaved: [entry("acknowledged later"), entry("kept")] });
@@ -207,4 +264,142 @@ test("unsaved input is each connection's latest answer, and a closed connection'
 
   expect(textsOf(unsavedInputOf(artifact))).toEqual(["kept", "fresh copy"]);
   expect(unsavedInputOf(artifactId())).toEqual([]);
+});
+
+/** A store whose write of each edit, once it is stored, waits for `answer` and then refuses it, as
+ *  a browser over its quota does: `reached` settles as the first write waits. */
+function refusingOnceAnswered(answer: Promise<void>): {
+  reached: Promise<void>;
+  wrap: (store: PendingEdits) => PendingEdits;
+} {
+  const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  const reached = Promise.withResolvers<void>();
+  return {
+    reached: reached.promise,
+    wrap: (store) => ({
+      ...store,
+      record(update, at) {
+        const row = store.record(update, at);
+        const written = row.written.then(() => {
+          reached.resolve();
+          return answer;
+        });
+        return { seq: row.seq, written: written.then(() => Promise.reject(quota)) };
+      },
+    }),
+  };
+}
+
+// A reload the page starts waits for the save before the unload (`reloadAfterSave`): the session
+// has the view take its unread input, and settles only once the store has answered that write,
+// with what it answered, a refusal included.
+test("saveBeforeUnload settles with what the store answered of the view's unread input, once it answers", async () => {
+  const artifact = artifactId();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+  const answer = Promise.withResolvers<void>();
+  const store = refusingOnceAnswered(answer.promise);
+
+  await withUnreadInput(
+    artifact,
+    "lost ",
+    async ({ session }) => {
+      let outcome: SaveOutcome | undefined;
+      const saving = withDomGlobals(["getComputedStyle"], () => session.saveBeforeUnload()).then(
+        (answered) => {
+          outcome = answered;
+        }
+      );
+      await store.reached;
+      await Promise.resolve();
+      expect(outcome, "the save settles before the store answers").toBeUndefined();
+
+      answer.resolve();
+      await saving;
+
+      expect(textsOf(outcome?.unsaved ?? [])).toEqual(["lost "]);
+      expect(textsOf(unsavedInputOf(artifact))).toEqual(["lost "]);
+    },
+    store.wrap
+  );
+});
+
+/** The keys of the page's `localStorage` that hold input a going page kept. */
+function keptUnloadKeys(): string[] {
+  const storage = window.localStorage;
+  const keys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(UNLOAD_FALLBACK_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+/** Sets a browser check's page switch on the page's window for the rest of the row. */
+function setPageSwitch(name: "__dispatchAbortPagehideWrite" | "__dispatchUnloadFallbackOff"): void {
+  const page = window;
+  page[name] = true;
+  cleanups.push(() => {
+    Reflect.deleteProperty(page, name);
+  });
+}
+
+// On `pagehide` the page cannot wait. The session has the view take its unread input and starts
+// its write, and keeps the input in `localStorage` in the same task. A browser that never commits
+// a write started there leaves IndexedDB without the row; the next load moves the kept input into
+// the store, and the document's saved rows hold the typing.
+test("on pagehide the view's unread input is kept in localStorage at once, and the next load makes it a saved row", async () => {
+  const artifact = artifactId();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+  cleanups.push(() => setPageHiding(false));
+
+  await withUnreadInput(artifact, "typed ", async ({ base, sync }) => {
+    setPageSwitch("__dispatchAbortPagehideWrite");
+
+    withDomGlobals(["getComputedStyle"], () => saveOnPagehide());
+    const kept = keptUnloadKeys();
+
+    expect(kept, "the input is kept in the task of the pagehide").toHaveLength(1);
+    expect(textsOf((await sync.saved()).unsaved), "the write started in pagehide").toEqual([
+      "typed ",
+    ]);
+    expect(await readKeptRows(artifact, undefined), "IndexedDB holds no row").toEqual([]);
+
+    // The next load of the page.
+    setPageHiding(false);
+    expect(await moveUnloadFallback(window.localStorage as unknown as Storage)).toBe(1);
+    const rows = await readKeptRows(artifact, undefined);
+    expect(
+      textWith(
+        base,
+        rows.map((row) => row.update)
+      )
+    ).toBe("Alpha typed Bravo");
+    expect(keptUnloadKeys()).toEqual([]);
+  });
+});
+
+// A browser check turns the `localStorage` copy off to learn whether the browser commits the write
+// started in `pagehide` alone. Nothing is kept there, and the write still starts in the task of
+// the pagehide: the store holds the typing as a saved row.
+test("on pagehide with the localStorage copy off the session still starts the write of its unread input", async () => {
+  const artifact = artifactId();
+  cleanups.push(() => setPageHiding(false));
+
+  await withUnreadInput(artifact, "typed ", async ({ base, sync }) => {
+    setPageSwitch("__dispatchUnloadFallbackOff");
+
+    withDomGlobals(["getComputedStyle"], () => saveOnPagehide());
+
+    expect(keptUnloadKeys()).toEqual([]);
+    expect((await sync.saved()).unsaved).toEqual([]);
+    const rows = await readKeptRows(artifact, undefined);
+    expect(
+      textWith(
+        base,
+        rows.map((row) => row.update)
+      )
+    ).toBe("Alpha typed Bravo");
+  });
 });

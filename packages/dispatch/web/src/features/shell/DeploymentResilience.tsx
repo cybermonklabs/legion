@@ -19,6 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
+import { reloadAfterSave } from "./save-before-reload";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -326,7 +327,8 @@ function holdsUnkeptInput(): boolean {
  * whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`) reloads by itself while it is
  * hidden, holds no write still out and nothing typed or open that a reload would lose
  * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
- * where the reader dismissed the notice before, since its live updates have stopped.
+ * where the reader dismissed the notice before, since its live updates have stopped. Either reload
+ * waits until each open document's input is a saved row, or shown as not saved (`reloadAfterSave`).
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -357,7 +359,7 @@ export function DeploymentResilience(): ReactNode {
           !holdsUnkeptInput() &&
           spendChunkReload(Date.now())
         ) {
-          window.location.reload();
+          void reloadAfterSave();
           return;
         }
         if (retired || !dismissed.current) setUpdateAvailable(true);
@@ -402,7 +404,7 @@ export function DeploymentResilience(): ReactNode {
       <div className="flex shrink-0 items-center gap-2">
         <button
           className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={() => window.location.reload()}
+          onClick={() => void reloadAfterSave()}
           type="button"
         >
           Reload

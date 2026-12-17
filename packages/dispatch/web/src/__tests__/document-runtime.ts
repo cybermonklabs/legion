@@ -171,6 +171,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         return connection.outcome;
       },
       savedAsked: 0,
+      unsavedRows: () => [],
     };
     callbacks.push(nextCallbacks);
     connections.push(connection);

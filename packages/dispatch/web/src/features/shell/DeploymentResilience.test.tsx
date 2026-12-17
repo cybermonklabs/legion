@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -568,6 +569,52 @@ test("an unknown event offers Reload without a build check or automatic reload",
   }
 });
 
+// The notice's Reload waits until the open document's input is a saved row, or the store refused
+// it, and reloads only then: a reload taken at once would drop a keystroke the editor had not read
+// and a write IndexedDB had not committed.
+test("the notice's Reload reloads only once the open document's save has settled", async () => {
+  const user = userEvent.setup();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-notice-reload");
+  const view = render(<DeploymentResilience />);
+  try {
+    act(() => requireEventReload());
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+
+    expect(save.asked(), "the press asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+  }
+});
+
+// A retired build's own reload of a hidden page waits for the same save.
+test("a retired build's reload of a hidden page waits for the open document's save", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-retired-reload");
+  window.sessionStorage.clear();
+  const view = render(<DeploymentResilience />);
+  try {
+    setPageHidden(true);
+    act(() => requireBuildReload());
+
+    expect(save.asked()).toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 /** Appends `element` to the page as the reader left it, and returns what takes it away again. */
 function onThePage(element: HTMLElement): () => void {
   document.body.append(element);
@@ -586,33 +633,34 @@ function typedField(tag: "input" | "textarea", value: string): HTMLElement {
 // stops its old reads with no one to disturb, and spends one of the tab's recovery reloads, so a
 // page that comes back retired cannot reload for ever. A field that holds nothing is nothing to
 // lose.
-test("a retired build reloads a hidden page that holds nothing the reader would lose", () => {
+test("a retired build reloads a hidden page that holds nothing the reader would lose", async () => {
   const pages: [string, () => () => void][] = [
     ["a page with no field", () => () => undefined],
     ["a page whose only field is empty", () => onThePage(typedField("input", ""))],
   ];
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   try {
-    const seen = pages.map(([name, arrange]) => {
+    const seen: { name: string; reloads: number; spent: number }[] = [];
+    for (const [name, arrange] of pages) {
       window.sessionStorage.clear();
       reload.mockClear();
       const undo = arrange();
       const view = render(<DeploymentResilience />);
       try {
         setPageHidden(true);
-        act(() => requireBuildReload());
+        await act(async () => requireBuildReload());
         const spent = storedChunkReloads();
-        return {
+        seen.push({
           name,
           reloads: reload.mock.calls.length,
           spent: Array.isArray(spent) ? spent.length : 0,
-        };
+        });
       } finally {
         restorePageVisibility();
         view.unmount();
         undo();
       }
-    });
+    }
     expect(seen).toEqual(pages.map(([name]) => ({ name, reloads: 1, spent: 1 })));
   } finally {
     reload.mockRestore();
@@ -1078,7 +1126,7 @@ for (const row of KEPT_ROWS) {
       }
       const before = keptEntries();
       if (row.hidden) setPageHidden(true);
-      act(() => requireBuildReload());
+      await act(async () => requireBuildReload());
       const reloads = reload.mock.calls.length;
       // A page that reloads goes, and what the tab holds as it goes is all the next load finds.
       if (reloads > 0) {

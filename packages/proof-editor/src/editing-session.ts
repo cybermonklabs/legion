@@ -7,17 +7,23 @@
  * page holds that it has not read, an open composition's text among it (`./flush-input.ts`), so
  * that input is a saved row of the connection's store. An edit the store refused is the document's
  * unsaved input: kept for the life of the page, after the view, the connection and the session
- * that held it, and read with its text (`unsavedInputOf`). The entry loads no library, so a host
- * imports it with its first screen.
+ * that held it, and read with its text (`unsavedInputOf`). The page leaves through the sessions
+ * too: a reload it starts waits for every open session's save (`saveEverySessionBeforeUnload`),
+ * and its `pagehide`, which cannot wait, starts each save and keeps the input no store is known to
+ * hold elsewhere (`startEverySessionSave`, `./unload-fallback.ts`). The entry loads no library, so
+ * a host imports it with its first screen.
  */
 
 import type { SaveOutcome, UnsavedEntry } from "./pending-sync";
+import type { UnloadRow } from "./unload-fallback";
 
 export type { UnsavedEntry };
 
 /** What a session needs of a document's live connection (`DocumentConnection`). */
 export interface SessionConnection {
   saved(): Promise<SaveOutcome>;
+  /** The edits of the connection no store is known to hold, as a page being left keeps them. */
+  unsavedRows(): readonly UnloadRow[];
   destroy(): void;
 }
 
@@ -38,6 +44,9 @@ export interface EditingSession {
   /** Has the view take its unread input into the document, and settles once the store has
    *  answered of it: for a teardown that waits, as after a socket close. */
   saveUnreadInput(): Promise<void>;
+  /** Has the view take its unread input into the document, and settles once the store has
+   *  answered of it, with what it answered: for a reload the page starts. */
+  saveBeforeUnload(): Promise<SaveOutcome>;
   /** Has the view take its unread input, then destroys the view and the connection. The store's
    *  close is queued after the write of that input, which still lands (`PendingSync.destroy`). */
   close(): void;
@@ -84,6 +93,31 @@ export function onUnsavedInput(listener: () => void): () => void {
   };
 }
 
+/** What the page's reload and its `pagehide` ask of each session with an open connection. */
+interface OpenSession {
+  save(): Promise<SaveOutcome>;
+  unsavedRows(): readonly UnloadRow[];
+}
+
+const openSessions = new Set<OpenSession>();
+
+/** Has the view of every session with an open connection take its unread input, and settles once
+ *  each store has answered of it, with what each answered: what a reload the page starts waits
+ *  for. */
+export function saveEverySessionBeforeUnload(): Promise<SaveOutcome[]> {
+  return Promise.all(Array.from(openSessions, (session) => session.save()));
+}
+
+/** Has the view of every session with an open connection take its unread input and starts its
+ *  write, which nothing waits for, and answers in this task each edit of theirs no store is known
+ *  to hold: what a page being left keeps elsewhere (`./unload-fallback.ts`). */
+export function startEverySessionSave(): UnloadRow[] {
+  return Array.from(openSessions).flatMap((session) => {
+    void session.save();
+    return session.unsavedRows();
+  });
+}
+
 /** A session of document `artifactId`, holding no connection and no view yet. */
 export function createEditingSession(artifactId: string): EditingSession {
   let connection: { id: number; open: SessionConnection } | undefined;
@@ -92,27 +126,35 @@ export function createEditingSession(artifactId: string): EditingSession {
   // recorded for it is stale, since a later save waited for every write the earlier one did.
   let saves = 0;
   const recordedSave = new Map<number, number>();
-  const take = (): Promise<void> => {
+  const take = (): Promise<SaveOutcome> => {
     const current = connection;
-    if (current === undefined) return Promise.resolve();
+    if (current === undefined) return Promise.resolve({ unsaved: [] });
     saves += 1;
     const save = saves;
+    let outcome: SaveOutcome = { unsaved: [] };
     const record = async () => {
-      const { unsaved } = await current.open.saved();
+      outcome = await current.open.saved();
       if ((recordedSave.get(current.id) ?? 0) > save) return;
       recordedSave.set(current.id, save);
-      answered(artifactId, current.id, unsaved);
+      answered(artifactId, current.id, outcome.unsaved);
     };
-    return (view === undefined ? record() : view.saveInputBeforeTeardown(record)).catch(
+    return (view === undefined ? record() : view.saveInputBeforeTeardown(record)).then(
+      () => outcome,
       (error: unknown) => {
         console.error("Could not save the editor's unread input before its teardown", error);
+        return outcome;
       }
     );
+  };
+  const registered: OpenSession = {
+    save: take,
+    unsavedRows: () => connection?.open.unsavedRows() ?? [],
   };
   return {
     open(next) {
       connectionsOpened += 1;
       connection = { id: connectionsOpened, open: next };
+      openSessions.add(registered);
     },
     mount(next) {
       view = next;
@@ -120,9 +162,11 @@ export function createEditingSession(artifactId: string): EditingSession {
     takeUnreadInput() {
       void take();
     },
-    saveUnreadInput: take,
+    saveUnreadInput: () => take().then(() => {}),
+    saveBeforeUnload: take,
     close() {
       void take();
+      openSessions.delete(registered);
       const closing = { connection, view };
       connection = undefined;
       view = undefined;

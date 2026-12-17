@@ -77,6 +77,15 @@ export interface PendingSync {
    * shown as unsaved where the store refused it.
    */
   saved(): Promise<SaveOutcome>;
+  /**
+   * The edits this tab recorded that no acknowledgement has cleared, from the first whose write
+   * the store has not taken, in the order they were made: what a page that cannot wait keeps
+   * elsewhere as it goes (`./unload-fallback.ts`). Each edit continues its Yjs client's clock, and
+   * the next load records what was kept after the rows the store already holds, so a later edit
+   * the store took is restored before the earlier one it builds on, and parks: the kept run
+   * carries its own copy, applied in order after the earlier one.
+   */
+  unconfirmed(): { at: number; update: Uint8Array }[];
   destroy(): void;
 }
 
@@ -644,6 +653,10 @@ export function startPendingSync({
           recorded.filter((entry) => entry.stored === false)
         ),
       };
+    },
+    unconfirmed() {
+      const first = recorded.findIndex((entry) => entry.stored !== true);
+      return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
     },
     destroy() {
       if (destroyed) {

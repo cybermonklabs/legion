@@ -21,6 +21,7 @@ import {
   type SaveOutcome,
   startPendingSync,
 } from "./pending-sync";
+import type { UnloadRow } from "./unload-fallback";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -73,6 +74,12 @@ export interface DocumentConnection {
    * (`ProofEditorConstruction.saveInputBeforeTeardown`), and shows a refused edit as unsaved.
    */
   saved(): Promise<SaveOutcome>;
+  /**
+   * Each edit this connection's page recorded that no store is known to hold yet, as the row its
+   * store would hold, in this task (`PendingSync.unconfirmed`): what a page being left keeps in
+   * `localStorage`, since it cannot wait for its store (`./unload-fallback.ts`).
+   */
+  unsavedRows(): UnloadRow[];
 }
 
 export interface ConnectionCallbacks {
@@ -326,6 +333,17 @@ export function createDocumentConnection({
     },
     saved() {
       return sync?.saved() ?? Promise.resolve({ unsaved: [] });
+    },
+    unsavedRows() {
+      return (sync?.unconfirmed() ?? []).map(({ at, update }) => ({
+        artifactId,
+        at,
+        clientId: doc.clientID,
+        deletes: callbacks.deleteCount,
+        document: callbacks.writer.document,
+        login: callbacks.writer.login,
+        update,
+      }));
     },
   };
 }

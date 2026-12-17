@@ -17,6 +17,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The editing session (`./editing-session`), with no library: it holds a document's connection, the editor view over it and the input no store holds, so a host imports it with its first screen.
 
+- The unload fallback (`./unload-fallback`), with no library: what a page keeps in `localStorage` as it is left, and the move of it into the store at the next load, which a host registers and runs with its first screen.
+
 - The store of unsent edits alone (`./pending-store`), with no Yjs, which the web app's Inbox line reads.
 
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
@@ -60,7 +62,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save: its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
   The transport's `saved` answers what the store holds: an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
-  A host shows it as not saved, with its text to copy, never as saved: a reload loses it.
+  A host shows it as not saved, with its text to copy, never as saved.
+  A reload the page starts waits for every open session's save (`saveEverySessionBeforeUnload`).
+  A page being left (`pagehide`) cannot wait: each session's view takes its unread input and its write starts, and each edit no store is known to hold, a refused one included, is kept in `localStorage` under a key of its own (`src/unload-fallback.ts`), since nothing promises that a browser commits an IndexedDB write started then.
+  The next load moves those edits into the store before a document opens, and removes only the keys it read and recorded.
 
 ## Build and deploy
 

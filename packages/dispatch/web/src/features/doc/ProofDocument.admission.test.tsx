@@ -5,6 +5,7 @@ import {
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { serverWith, typeInto, Y } from "@legion/proof-editor/testing";
+import { UNLOAD_FALLBACK_PREFIX, writeUnloadFallback } from "@legion/proof-editor/unload-fallback";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -95,6 +96,63 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
+});
+
+/** The keys of the page's `localStorage` that hold input a going page kept. */
+function keptUnloadKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(UNLOAD_FALLBACK_PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
+// A page that went kept its unsaved input in `localStorage`, where its own IndexedDB write may
+// never have committed (`@legion/proof-editor/unload-fallback`). The next page moves that input
+// into the store as saved rows before the document's connection opens, so the connection's first
+// restore takes it.
+test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
+  const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
+  const browser = new Y.Doc();
+  browser.clientID = 41;
+  Y.applyUpdate(browser, Y.encodeStateAsUpdate(serverWith("The live document", 100)));
+  const updates: Uint8Array[] = [];
+  browser.on("update", (update: Uint8Array) => updates.push(update));
+  typeInto(browser, " typed as the page went");
+  writeUnloadFallback(
+    updates.map((update) => ({
+      artifactId: document.id,
+      at: 1_800_000_000_000,
+      clientId: 41,
+      deletes: 0,
+      document: undefined,
+      login: "alice",
+      update,
+    })),
+    window.localStorage,
+    "a-tab-that-went"
+  );
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const connect = await fake.runtime.loadTransport();
+  const keptAtOpen: string[][] = [];
+  fake.runtime.loadTransport = async () => (artifactId, callbacks) => {
+    keptAtOpen.push(keptUnloadKeys());
+    return connect(artifactId, callbacks);
+  };
+  try {
+    const { connections, view } = renderProofDocument({ document, fake });
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    expect(keptAtOpen).toEqual([[]]);
+    expect((await readKeptRows(document.id, "alice")).map((row) => [...row.update])).toEqual(
+      updates.map((update) => [...update])
+    );
+    view.unmount();
+  } finally {
+    for (const key of keptUnloadKeys()) window.localStorage.removeItem(key);
+    await discardAll(document.id);
+  }
 });
 
 // The repair replaces this document, so it uploads under the document's own name whatever the

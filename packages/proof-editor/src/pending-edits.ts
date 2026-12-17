@@ -106,9 +106,11 @@ export interface PendingTally {
 }
 
 export interface PendingEdits {
-  /** Appends `update` as this client's next row. The sequence number is assigned at once;
-   * `written` settles when the row is stored, and the tally counts the row from then on. */
-  record(update: Uint8Array): { seq: number; written: Promise<void> };
+  /** Appends `update` as this client's next row, recorded at `at` (now where it is not given: a
+   * row the page kept elsewhere as it went keeps the time it was typed). The sequence number is
+   * assigned at once; `written` settles when the row is stored, and the tally counts the row from
+   * then on. */
+  record(update: Uint8Array, at?: number): { seq: number; written: Promise<void> };
   /** Deletes this client's row at exactly `seq`. */
   clear(seq: number): Promise<void>;
   /** Deletes this client's rows at `seq` and below. */
@@ -174,6 +176,23 @@ function keptUnsent(
   deleteCount: number | undefined
 ): boolean {
   return rowParks(row) || rowBelowDeleteCount(row, deleteCount);
+}
+
+declare global {
+  interface Window {
+    /** A browser check sets this to learn whether the browser commits an IndexedDB write started
+     *  in `pagehide` (`./unload-fallback.ts`): each write a store starts while the page is being
+     *  left aborts. The page never sets it. */
+    __dispatchAbortPagehideWrite?: boolean;
+  }
+}
+
+/** Whether the page is being left: from its `pagehide` until a `pageshow` shows it again. */
+let pageHiding = false;
+
+/** Marks the page as being left (`pagehide`), or shown again (`pageshow`). */
+export function setPageHiding(hiding: boolean): void {
+  pageHiding = hiding;
 }
 
 function keptRow(row: PendingRow): KeptRow {
@@ -277,6 +296,9 @@ export async function openPendingEdits(
   const write = (change: (store: IDBObjectStore) => void): Promise<void> => {
     const transaction = database.transaction(STORE, "readwrite");
     change(transaction.objectStore(STORE));
+    if (pageHiding && typeof window !== "undefined" && window.__dispatchAbortPagehideWrite) {
+      transaction.abort();
+    }
     return committed(transaction);
   };
   const readable = async (): Promise<PendingRow[]> =>
@@ -364,11 +386,11 @@ export async function openPendingEdits(
   };
 
   return {
-    record(update) {
+    record(update, at = Date.now()) {
       seq += 1;
       const row: PendingRow = {
         artifactId: storedId,
-        at: Date.now(),
+        at,
         clientId,
         seq,
         update,
