@@ -37,7 +37,9 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - In a unit test, silence `console.error` only with `quietConsoleError()` (`__tests__/act-warnings.ts` says why): a row's own spy or replacement turns the act rule off.
 
-- `//packages/dispatch:build` (`scripts/build-checks.sh`) holds each route's JavaScript beyond the entry chunk, and the entry chunk's own, to its line in `web/route-budgets.json`.
-  `bun run check:bundle-budget` runs the same check after `bun run build:web -- --manifest`.
+## The build (paths under `packages/dispatch/`)
+
+- `//packages/dispatch:build` (`scripts/build-checks.sh`) runs `bun run check:bundle-budget`, which holds each route's JavaScript beyond the entry chunk's static closure, and the entry chunk and every chunk it imports statically, to its line in `web/route-budgets.json`.
+  Run it locally after `bun run build:web -- --manifest`.
   A new route adds its line at its count plus 20,000 bytes (`bun web/scripts/bundle-budget.ts dist --init` prints every count so).
   A raised line is a change in the diff that a reviewer weighs.

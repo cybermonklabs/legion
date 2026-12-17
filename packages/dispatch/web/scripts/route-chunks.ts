@@ -134,17 +134,18 @@ export function htmlEntryKeys(manifest: ReadonlyMap<string, ManifestChunk>): str
 }
 
 /**
- * For each route of `routes` whose page module a chunk holds, the key of that chunk, by route id.
- * It reads only the chunks the HTML entry chunks reach through their static and dynamic imports,
- * where `modulesOf(key)` gives each module the chunk's source map lists, as `repoPath` names it.
- * A chunk of the entry's static closure comes first, so a page module that a static chunk holds
- * is found there, whatever dynamic chunk also lists it.
+ * The keys of the HTML entry chunks' static closure, sorted, and for each route of `routes` whose
+ * page module a chunk holds, the key of that chunk, by route id. It reads only the chunks the HTML
+ * entry chunks reach through their static and dynamic imports, where `modulesOf(key)` gives each
+ * module the chunk's source map lists, as `repoPath` names it. A chunk of the static closure comes
+ * first, so a page module that a static chunk holds is found there, whatever dynamic chunk also
+ * lists it.
  */
 export function routePageChunks(
   manifest: ReadonlyMap<string, ManifestChunk>,
   routes: readonly RouteEntry[],
   modulesOf: (key: string) => readonly string[]
-): Map<string, string> {
+): { staticKeys: string[]; pages: Map<string, string> } {
   const entries = htmlEntryKeys(manifest);
   const staticKeys = closure(manifest, entries, (entry) => entry.imports, new Set());
   const isStatic = new Set(staticKeys);
@@ -162,5 +163,5 @@ export function routePageChunks(
     const key = holder.get(`${ROUTE_MODULE_DIR}${module}`);
     if (key !== undefined) pages.set(id, key);
   }
-  return pages;
+  return { staticKeys, pages };
 }

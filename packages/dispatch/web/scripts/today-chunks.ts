@@ -215,16 +215,15 @@ export function routeChunkRule(
   if (entries.length === 0) {
     breaks.push("rule (5): the manifest names no HTML entry chunk, so the rule reads no route");
   }
-  const staticKeys = new Set(closure(manifest, entries, (entry) => entry.imports, new Set()));
-  const pages = routePageChunks(manifest, routes, modulesOf);
+  const { staticKeys, pages } = routePageChunks(manifest, routes, modulesOf);
+  const isStaticKey = new Set(staticKeys);
 
   for (const { id, load, module } of routes) {
     const broke = breaks.length;
     const src = `src/${module}`;
     const page = pages.get(id);
-    // routePageChunks names only keys the manifest holds.
-    const file = page === undefined ? undefined : (manifest.get(page) as ManifestChunk).file;
-    const isStatic = page !== undefined && staticKeys.has(page);
+    const file = page === undefined ? undefined : manifest.get(page)?.file;
+    const isStatic = page !== undefined && isStaticKey.has(page);
     if (load === "lazy") {
       if (isStatic) {
         breaks.push(
