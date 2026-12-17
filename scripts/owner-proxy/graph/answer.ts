@@ -3,7 +3,8 @@ import { type GraphAct, GraphEntryError, type GraphVerdict, parseJudgedAct } fro
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { answerOf } from "./judge.ts";
 
-export const MAX_SEARCHES = 3;
+/** The searches and issue reads a judge may ask for, as its reference promises. */
+const MAX_SEARCHES = 3;
 export const MAX_NEEDED_ISSUES = 5;
 
 /** One Dispatch search a judge asks for in its first round. */
@@ -12,7 +13,7 @@ export interface Search {
   project: string | null;
 }
 
-type JudgeAnswer =
+type JudgeReading =
   /** The judge asked for more evidence and gave no verdict. */
   | { kind: "needs"; searches: Search[]; issues: string[] }
   /** The owner reversed the previous act. */
@@ -41,7 +42,7 @@ function searchesOf(value: unknown): Search[] | null {
 }
 
 /** Reads one judge's reply: its JSON answer, normalised for `item` in `recordsProject`. */
-export function readJudgeAnswer(text: string, item: string, recordsProject: string): JudgeAnswer {
+export function readJudgeAnswer(text: string, item: string, recordsProject: string): JudgeReading {
   const answer = answerOf(text);
   if (answer === null) return { kind: "refused", reason: "the judge gave no JSON answer" };
   const verdict = answer.verdict ?? null;

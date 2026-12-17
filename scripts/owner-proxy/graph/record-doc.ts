@@ -35,7 +35,7 @@ export interface RecordDeps {
 
 type RecordAppend =
   | { ok: true; sends: number }
-  /** `full`: Dispatch refused the entry as too large to store, as it would any later insert. */
+  /** `full`: Dispatch refused the entry as too large to store. */
   | { ok: false; sends: number; reason: string; full: boolean };
 
 export interface RecordEntries {
@@ -82,13 +82,19 @@ export function recordDay(at: string): string {
   return at.slice(0, 10);
 }
 
+/** The name every day record document starts with, which the audit also matches. */
+export const RECORD_PREFIX = "owner-proxy-record-";
+
 export function recordName(day: string): string {
-  return `owner-proxy-record-${day}.md`;
+  return `${RECORD_PREFIX}${day}.md`;
 }
 
 export function recordSlug(day: string): string {
-  return `owner-proxy-record-${day}-md`;
+  return `${RECORD_PREFIX}${day}-md`;
 }
+
+/** A heading of level 1 or 2 ends the kind's section, for the reader and the writer alike. */
+const SECTION_END = /^#{1,2}\s/;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -195,7 +201,7 @@ export function readRecordEntries(markdown: string): RecordEntries {
     const line = (lines[i] as string).trim();
     const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence === null) {
-      if (/^#{1,2}\s/.test(line)) {
+      if (SECTION_END.test(line)) {
         noBlock();
         inSection = line === SECTION;
       } else if (inSection && line.startsWith(KIND_LINE)) {
@@ -233,7 +239,7 @@ function placement(doc: RecordDocument, rendered: string): { after: string; mark
   if (start === -1) return { after: "end", markdown: `${SECTION}\n\n${rendered}` };
   let last = top[start] as Block;
   for (const block of top.slice(start + 1)) {
-    if (block.type === "heading" && /^#{1,2}\s/.test(text(block))) break;
+    if (block.type === "heading" && SECTION_END.test(text(block))) break;
     last = block;
   }
   return { after: `block:${last.id}`, markdown: rendered };
@@ -263,17 +269,23 @@ export async function appendRecordEntry(
   let sends = 0;
   let created: CommandText | null = null;
   let refused = "";
+  const failed = (reason: string, full = false): RecordAppend => ({
+    ok: false,
+    sends,
+    full,
+    reason,
+  });
   for (;;) {
     let doc: RecordDocument | null;
     try {
       doc = await readRecordDocument(deps.dispatchGet, project, day);
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
-      return { ok: false, sends, full: false, reason: error.message };
+      return failed(error.message);
     }
     if (doc === null && created !== null) {
       const why = created.ok ? "it was made, yet no read finds it" : created.text.split("\n")[0];
-      return { ok: false, sends, full: false, reason: `${recordName(day)} cannot be made: ${why}` };
+      return failed(`${recordName(day)} cannot be made: ${why}`);
     }
     if (doc === null) {
       // Without --force the command refuses a name another writer made meanwhile, and the read
@@ -286,14 +298,7 @@ export async function appendRecordEntry(
       continue;
     }
     if (held(doc).has(wanted)) return { ok: true, sends };
-    if (sends === MAX_SENDS) {
-      return {
-        ok: false,
-        sends,
-        full: false,
-        reason: `${sends} sends were refused, the last: ${refused}`,
-      };
-    }
+    if (sends === MAX_SENDS) return failed(`${sends} sends were refused, the last: ${refused}`);
     sends += 1;
     const answer = await deps.dispatchDocEdit({
       project,
@@ -309,31 +314,15 @@ export async function appendRecordEntry(
         after = await readRecordDocument(deps.dispatchGet, project, day);
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error;
-        return {
-          ok: false,
-          sends,
-          full: false,
-          reason: `the send was accepted, but the read back failed: ${error.message}`,
-        };
+        return failed(`the send was accepted, but the read back failed: ${error.message}`);
       }
       if (after !== null && held(after).has(wanted)) return { ok: true, sends };
-      return {
-        ok: false,
-        sends,
-        full: false,
-        reason: "the send was accepted, but the entry does not read back",
-      };
+      return failed("the send was accepted, but the entry does not read back");
     }
     const tooLarge = answer.text.split("\n").find((line) => TOO_LARGE.test(line.trim()));
-    if (tooLarge !== undefined) {
-      // The document cannot take this insert, nor any later one: no send of its day goes again.
-      return {
-        ok: false,
-        sends,
-        full: true,
-        reason: `${recordName(day)} is full: ${tooLarge.trim()}`,
-      };
-    }
+    // The runner sends a full day nothing more (FullRecords in the runner says why); it is no retry.
+    if (tooLarge !== undefined)
+      return failed(`${recordName(day)} is full: ${tooLarge.trim()}`, true);
     refused = answer.text.split("\n")[0] as string;
   }
 }

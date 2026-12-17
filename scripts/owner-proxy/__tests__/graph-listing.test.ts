@@ -246,12 +246,13 @@ test("a judgement that retried three times waits for its record to change or the
   expect(twice.work[0]).toMatchObject({ item: "q/stuck.md", reason: "resume" });
 });
 
-test("two items that never settle are judged at most four times in a day of five-minute wakes", () => {
+test("two items that never settle are judged three times, then once a back-off, in a day of five-minute wakes", () => {
   // The day record holds one entry per judgement, so the listing is what bounds its size.
   const paths = ["q/one.md", "q/two.md"];
   const entries: GraphEntry[] = [];
   const start = Date.parse("2026-12-10T00:00:00.000Z");
   let judged = 0;
+  let ids = 0;
   for (let wake = 0; wake < 288; wake += 1) {
     const at = new Date(start + wake * 5 * 60_000);
     const { work } = listGraphWork({
@@ -260,7 +261,7 @@ test("two items that never settle are judged at most four times in a day of five
       entries,
       asks: new Map(),
       now: at,
-      newId: () => `id-${wake}`,
+      newId: () => `id-${++ids}`,
     });
     for (const w of work) {
       judged += 1;
@@ -269,7 +270,6 @@ test("two items that never settle are judged at most four times in a day of five
       );
     }
   }
-  // Three in the streak, then one for each six-hour back-off of the day.
-  expect(judged).toBeLessThanOrEqual(2 * 7);
-  expect(judged).toBeGreaterThan(2 * 3);
+  // Each item: 00:00, 00:05 and 00:10, then 06:10, 12:10 and 18:10 after each six-hour back-off.
+  expect(judged).toBe(2 * 6);
 });

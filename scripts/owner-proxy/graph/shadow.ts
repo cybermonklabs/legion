@@ -14,6 +14,7 @@ import { COST_LINE, costLine, dayOutcomes, type MetricsGet } from "./cost.ts";
 import { type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
 import { type GraphEntry, latestEntries, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import { FRONTMATTER } from "./frontmatter.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { isolationFault, type JudgeRun, packetsRootOf } from "./judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
@@ -88,19 +89,15 @@ interface DispatchActor {
 
 /**
  * What one wake read and listed, one JSON line of `wakes.jsonl`. `dispatch_actor` is null on a
- * record written before the field and on a wake that could not read it, which wrote nothing.
+ * wake that could not read it, which wrote nothing.
  */
-type WakeRecord =
+type WakeRecord = {
+  at: string;
+  source: "graph_items";
+  dispatch_actor: DispatchActor | null;
+} & (
+  | { ok: false; reason: string }
   | {
-      at: string;
-      source: "graph_items";
-      ok: false;
-      reason: string;
-      dispatch_actor: DispatchActor | null;
-    }
-  | {
-      at: string;
-      source: "graph_items";
       ok: true;
       owner: string[];
       waiting_on: string[];
@@ -108,8 +105,8 @@ type WakeRecord =
       listed: string[];
       running: number;
       waiting: number;
-      dispatch_actor: DispatchActor | null;
-    };
+    }
+);
 
 type ReadableWake = Extract<WakeRecord, { ok: true }>;
 
@@ -122,8 +119,6 @@ const RUNNER_SESSION = "graph-shadow-runner";
 export const RUNNER_CTX_SESSION = "owner-proxy.graph_items.shadow-runner";
 const SEARCH_BYTES = 8_000;
 const DAY_MS = 86_400_000;
-/** The record's frontmatter: a quote there is someone else's words, not the owner's edit. */
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 /** Why the judge cost is a floor: model calls with no price, or an advisor whose calls no stream prices. */
 function costFloor(unpriced: number, advisor: number): string {
@@ -195,15 +190,12 @@ function parseWake(value: unknown, i: number): WakeRecord {
     return badWake(i + 1, "not a graph_items wake");
   }
   const actor = raw.dispatch_actor ?? null;
-  const kind = field(actor, "kind");
-  const id = field(actor, "id");
-  if (
-    actor !== null &&
-    (typeof kind !== "string" || kind === "" || typeof id !== "string" || id === "")
-  ) {
+  const kind = stringField(actor, "kind");
+  const id = stringField(actor, "id");
+  if (actor !== null && (kind === "" || id === "")) {
     return badWake(i + 1, "a dispatch_actor without its kind and id");
   }
-  const dispatch_actor = actor === null ? null : { kind: kind as string, id: id as string };
+  const dispatch_actor = actor === null ? null : { kind, id };
   if (ok === false) {
     if (typeof reason !== "string") return badWake(i + 1, "an unreadable wake with no reason");
     return { at, source, ok, reason, dispatch_actor };
@@ -250,6 +242,7 @@ function reversalFault(last: GraphEntry | undefined, record: string): string | n
   const claim = "the judge answered that the owner reversed the last act";
   if (last === undefined) return `${claim}, but the log holds no act of this item`;
   const line = `Reversed at the owner's word: owner proxy entry ${last.id}`;
+  // The frontmatter is the graph's: a quote there is someone else's words, not the owner's edit.
   const body = record.replace(FRONTMATTER, "").split(/\r?\n/);
   return body.some((l) => l.trim().replace(/^[-*]\s+/, "") === line)
     ? null
@@ -261,7 +254,7 @@ function reversalFault(last: GraphEntry | undefined, record: string): string | n
  * the cursor or rewrite earlier output, so control characters other than tab and line feed go.
  */
 function printable(line: string): string {
-  return line.replace(/[^\t\n -~\u00a0-\uffff]/g, "");
+  return line.replace(/(?![\t\n])\p{Cc}/gu, "");
 }
 
 /** The code-owner review kind's mode for a repository's project, as the owner's config sets it. */
@@ -300,9 +293,10 @@ function promptOf(reference: string, packet: string, round: 1 | 2, now: Date): s
 
 /**
  * The days whose record document Dispatch refused an entry of as too large to store, one line each
- * of the state's `record-full.jsonl`. Every later insert there would be refused too, so the runner
- * sends that document nothing more, on this wake or a later one; the entries stay in
- * `entries.jsonl`, and the report and the audit count them as missing from the record.
+ * of the state's `record-full.jsonl`. The document is at Dispatch's limit, where a smaller insert
+ * may still fit but each try reads the whole document again, every wake; so the runner sends that
+ * document nothing more, on this wake or a later one. The entries stay in `entries.jsonl`, and the
+ * report and the audit count them as missing from the record.
  */
 class FullRecords {
   private constructor(
@@ -638,7 +632,9 @@ async function judgeWake(
   const { orgs, teams } = settings;
   const entries = await readStateEntries(state);
   const at = deps.now().toISOString();
-  let actor: DispatchActor | null = null;
+  // Read before any write, reconciliation's too: the audit names the runner's writes by this actor.
+  const whoami = await deps.dispatchWhoami();
+  const actor = whoami.ok ? actorOf(whoami.text) : null;
   const unreadable = async (reason: string): Promise<number> => {
     const record: WakeRecord = {
       at,
@@ -651,9 +647,6 @@ async function judgeWake(
     deps.out(`graph_items shadow wake ${at}: unreadable: ${reason}`);
     return 1;
   };
-  // Read before any write, reconciliation's too: the audit names the runner's writes by this actor.
-  const whoami = await deps.dispatchWhoami();
-  actor = whoami.ok ? actorOf(whoami.text) : null;
   if (actor === null) {
     const said = whoami.text.trim().split("\n")[0];
     return unreadable(

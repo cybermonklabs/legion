@@ -1,3 +1,5 @@
+import type { CommandText, DocumentInsert } from "./record-doc.ts";
+
 export interface CommandResult {
   code: number | null;
   stdout: string;
@@ -87,10 +89,10 @@ export async function captureText(
  * on stderr must not hide it.
  */
 export async function dispatchDocInsert(
-  edit: { project: string; slug: string; after: string; markdown: string; token: string },
+  edit: DocumentInsert,
   timeoutMs: number,
   bin = "dispatch"
-): Promise<{ ok: boolean; text: string }> {
+): Promise<CommandText> {
   const r = await captureCommand(
     [
       bin,

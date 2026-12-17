@@ -29,7 +29,7 @@ import { noteBadLines, readRecords } from "./records.ts";
 import { checkJudgeRuns, runnerActors } from "./runner-state.ts";
 import { readSnapshot } from "./snapshot.ts";
 import { checkTranscripts } from "./transcripts.ts";
-import { daysOf, inside } from "./window.ts";
+import { DAY_MS, daysOf, inside } from "./window.ts";
 
 export interface AuditDeps {
   /** A ctx runner bound to one server, as `spawnCtx` makes it. */
@@ -228,13 +228,13 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(start.getTime())) {
     throw new UsageError(`--day ${day} is not a date YYYY-MM-DD`);
   }
-  const last = new Date(start.getTime() + 24 * HOUR_MS - 1);
+  const last = new Date(start.getTime() + DAY_MS - 1);
   const project = projectOf(flags);
   const commits = commitsOf(flags, deps);
   const findings = new Findings();
 
   // An entry lands just after the write it records, so a write late in the day has it the next day.
-  const next = new Date(start.getTime() + 24 * HOUR_MS).toISOString().slice(0, 10);
+  const next = new Date(start.getTime() + DAY_MS).toISOString().slice(0, 10);
   const log = await readRecords(deps.dispatchGet, project, [day, next], findings);
   noteBadLines(log, findings);
   if (log.found > 0 && log.entries.length === 0) {

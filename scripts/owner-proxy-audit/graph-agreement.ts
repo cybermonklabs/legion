@@ -42,13 +42,20 @@ import {
 import { packetText } from "../owner-proxy/graph/packet.ts";
 import { flag, readStateEntries } from "../owner-proxy/graph/shadow.ts";
 import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
-import { askPacketJudge, caseJudgeRequest, type JudgeAnswer, refusalOf } from "./backtest-judge.ts";
+import {
+  askPacketJudge,
+  caseJudgeRequest,
+  failedAnswer,
+  type JudgeAnswer,
+  refusalOf,
+} from "./backtest-judge.ts";
 import {
   buildPacket,
   type DispatchReadAt,
   type PacketDeps,
   packetViolations,
 } from "./backtest-packet.ts";
+import { GIT_TIMEOUT_MS } from "./commits.ts";
 import {
   bounded,
   type ClassScore,
@@ -59,7 +66,6 @@ import {
   scoreBacktest,
 } from "./score.ts";
 
-const GIT_TIMEOUT_MS = 120_000;
 const EPOCH = "1970-01-01T00:00:00Z";
 
 export interface AgreementDeps {
@@ -618,12 +624,7 @@ if (import.meta.main) {
       try {
         found = await judgeSetup;
       } catch (error) {
-        return {
-          verdict: null,
-          text: "",
-          excluded: { as: "failed", why: String(error) },
-          models: [],
-        };
+        return failedAnswer(String(error));
       }
       return askPacketJudge(await caseJudgeRequest({ ...found, dir, homes, model }), prompt);
     },

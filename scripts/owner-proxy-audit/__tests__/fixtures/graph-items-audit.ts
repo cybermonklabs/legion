@@ -310,11 +310,11 @@ export interface RunOver {
 }
 
 /**
- * Registers the file's scratch directories and the graph repository it builds before its first
- * row, and returns what reads them. Call it once at a test file's module scope: its hooks land in
- * the scope of the call.
+ * Registers the file's scratch directories and, unless `repository` is false, the graph
+ * repository it builds before its first row, and returns what reads them. Call it once at a test
+ * file's module scope: its hooks land in the scope of the call.
  */
-export function auditHarness() {
+export function auditHarness({ repository = true }: { repository?: boolean } = {}) {
   // `bun test scripts/owner-proxy-audit` sets no measured --timeout, and the repository fixture's
   // git runs pass Bun's 5 s on a loaded machine: this is a hang guard, not a verdict, for every row
   // and hook of the file that calls this.
@@ -331,6 +331,7 @@ export function auditHarness() {
     kindCommit: "",
   };
   beforeAll(async () => {
+    if (!repository) return;
     const env = versionControlEnvironment(join(repoRoot, "home"));
     const bin = await gitBinary(repoRoot);
     const work = join(repoRoot, "graph");

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_NEEDED_ISSUES, MAX_SEARCHES, readJudgeAnswer } from "../graph/answer.ts";
+import { readJudgeAnswer } from "../graph/answer.ts";
 import { graphAskLine } from "../graph/ask-marker.ts";
 import type { GraphAct, GraphVerdict } from "../graph/entry.ts";
 
@@ -37,8 +37,9 @@ test.each([
   ["an empty search", { needs: { search: [" "] } }],
   ["a search scoped to no project key", { needs: { search: [{ query: "x", project: "acme" }] } }],
   ["issue keys that are not text", { needs: { issues: [7] } }],
-  ["one search past the limit", { needs: { search: Array(MAX_SEARCHES + 1).fill("x") } }],
-  ["one issue past the limit", { needs: { issues: Array(MAX_NEEDED_ISSUES + 1).fill("ACME-1") } }],
+  // The judge's reference promises up to 3 searches and up to 5 issue keys.
+  ["one search past the limit", { needs: { search: Array(4).fill("x") } }],
+  ["one issue past the limit", { needs: { issues: Array(6).fill("ACME-1") } }],
 ])("an answer with %s is refused", (_name, needs) => {
   expect(read({ verdict: null, ...needs })).toEqual({
     kind: "refused",
@@ -70,13 +71,10 @@ test("needs with no verdict are read as each search, with its project or none, a
     ],
     issues: ["ACME-3"],
   });
-  // Control for the limits above: as many as the packet serves are read.
+  // Control for the limits above: as many as the reference promises are read.
   const most = read({
     verdict: null,
-    needs: {
-      search: Array(MAX_SEARCHES).fill("x"),
-      issues: Array(MAX_NEEDED_ISSUES).fill("ACME-1"),
-    },
+    needs: { search: Array(3).fill("x"), issues: Array(5).fill("ACME-1") },
   });
   expect(most.kind).toBe("needs");
 });

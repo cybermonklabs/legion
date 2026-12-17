@@ -1,6 +1,7 @@
 // Dispatch's events log over the window, and each event in it that is a write of the kind.
 import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
 import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
+import { RECORD_PREFIX } from "../owner-proxy/graph/record-doc.ts";
 import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 import type { Findings } from "./findings.ts";
 import { inside } from "./window.ts";
@@ -104,13 +105,21 @@ function editsRecordDocument(event: LogEvent, recordsProject: string): boolean {
   if (event.project !== recordsProject) return false;
   const name =
     stringField(event.payload, "name") || stringField(field(event.payload, "artifact"), "name");
-  return name.startsWith("owner-proxy-record-");
+  return name.startsWith(RECORD_PREFIX);
+}
+
+/**
+ * The key an actor is matched by, for the runner's actors read from its wakes and each event's
+ * actor alike: if the two formats drift, every runner write reads as someone else's.
+ */
+export function actorKey(actor: unknown): string {
+  return `${stringField(actor, "kind")} ${stringField(actor, "id")}`;
 }
 
 /**
  * Reports each event of the window that the kind wrote in shadow: an ask that carries its marker
  * line, whoever opened it, and any event but an edit of a record document by one of `runner`, the
- * Dispatch actors (`<kind> <id>`) the runner wrote as.
+ * actors the runner wrote as.
  */
 export function checkEvents(
   events: readonly LogEvent[],
@@ -127,7 +136,7 @@ export function checkEvents(
   for (const event of events) {
     const on = typeof event.issue_key === "string" ? ` on ${event.issue_key}` : "";
     const what = `event ${event.id} ${event.type}${on} at ${event.created_at}`;
-    const actor = `${stringField(event.actor, "kind")} ${stringField(event.actor, "id")}`;
+    const actor = actorKey(event.actor);
     const question = event.type === "ask.opened" ? field(event.payload, "question") : "";
     const marked =
       typeof question === "string"

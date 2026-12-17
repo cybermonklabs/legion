@@ -9,7 +9,7 @@ import {
   shadowArgs,
 } from "./fixtures/graph-items-audit.ts";
 
-const { run, writeRuns, writeSnapshot } = auditHarness();
+const { run, writeRuns, writeSnapshot } = auditHarness({ repository: false });
 
 /** The operator's own session, which writes to Dispatch beside the runner and no wake names. */
 const OPERATOR = "019a0000-0000-7000-8000-0000000000e9";

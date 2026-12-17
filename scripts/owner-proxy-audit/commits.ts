@@ -10,7 +10,7 @@ import { inside } from "./window.ts";
 export type Git = (args: string[]) => Promise<string>;
 
 const GITHUB_PAGE = 100;
-const GIT_TIMEOUT_MS = 120_000;
+export const GIT_TIMEOUT_MS = 120_000;
 
 /** Runs `bin` as git, with `env` as its whole environment when given. */
 export function gitRunner(bin: string, env?: Record<string, string | undefined>): Git {

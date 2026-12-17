@@ -16,7 +16,7 @@ import {
   wake,
 } from "./fixtures/graph-items-audit.ts";
 
-const { run, writeRuns, writeSnapshot } = auditHarness();
+const { run, writeRuns, writeSnapshot } = auditHarness({ repository: false });
 
 test.each([
   ["called a tool", { tools: ["bash"] }, "the judge called bash"],

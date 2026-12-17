@@ -3,7 +3,8 @@
 // Dispatch actor the runner wrote as.
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { field, isStrings } from "../owner-proxy/graph/json.ts";
+import { field, isStrings, stringField } from "../owner-proxy/graph/json.ts";
+import { actorKey } from "./events.ts";
 import { type Findings, message } from "./findings.ts";
 import type { Log } from "./records.ts";
 import { inside } from "./window.ts";
@@ -136,7 +137,7 @@ export async function checkJudgeRuns(
 }
 
 /**
- * The Dispatch actors (`<kind> <id>`) the runner wrote as through the window, from its
+ * The Dispatch actors (`actorKey`) the runner wrote as through the window, from its
  * `wakes.jsonl`: each wake from the last one that began at or before `since` to `until`, since a
  * wake that began before the window still writes in it. A wake of that span that names no actor,
  * a line that is no wake record, or no wake at all leaves the runner's writes unattributed.
@@ -172,10 +173,9 @@ export async function runnerActors(
       findings.unknown.push(`${file} line ${i + 1} is no wake record, ${unattributed}`);
       continue;
     }
-    const kind = field(field(raw, "dispatch_actor"), "kind");
-    const id = field(field(raw, "dispatch_actor"), "id");
-    const named = typeof kind === "string" && kind !== "" && typeof id === "string" && id !== "";
-    wakes.push({ line: i + 1, at, ms, actor: named ? `${kind} ${id}` : null });
+    const actor = field(raw, "dispatch_actor");
+    const named = stringField(actor, "kind") !== "" && stringField(actor, "id") !== "";
+    wakes.push({ line: i + 1, at, ms, actor: named ? actorKey(actor) : null });
   }
   let first = Number.NEGATIVE_INFINITY;
   for (const wake of wakes) if (wake.ms <= since.getTime() && wake.ms > first) first = wake.ms;

@@ -24,8 +24,8 @@ export const GRAPH_JUDGE_LIMIT_MS = 20 * 60 * 1000;
 /**
  * After this many retries of one judgement, the item is listed again only when its record changed
  * or `GRAPH_RETRY_BACKOFF_MS` has passed since its last entry: a judge that cannot settle an item
- * settles it no sooner by being asked every wake, and each judgement costs a model call and two
- * entries in the day's record.
+ * settles it no sooner by being asked every wake, and each judgement costs a model call and an
+ * entry in the day's record.
  */
 const GRAPH_RETRY_STREAK = 3;
 const GRAPH_RETRY_BACKOFF_MS = 6 * 60 * 60 * 1000;
@@ -74,14 +74,12 @@ export function listGraphWork(input: {
   for (const entry of input.entries) {
     if (entry.state === "retry") retries.set(entry.id, (retries.get(entry.id) ?? 0) + 1);
   }
-  const retried = (entry: GraphEntry | null) => (entry === null ? 0 : (retries.get(entry.id) ?? 0));
+  const streaked = (entry: GraphEntry | null) =>
+    entry !== null && (retries.get(entry.id) ?? 0) >= GRAPH_RETRY_STREAK;
   const rank = (c: { reason: GraphWorkItem["reason"]; entry: GraphEntry | null }) =>
-    c.reason === "resume" && retried(c.entry) >= GRAPH_RETRY_STREAK
-      ? ORDER.new + 1
-      : ORDER[c.reason];
-  /** A judgement that keeps retrying waits for a changed record or the back-off. */
+    c.reason === "resume" && streaked(c.entry) ? ORDER.new + 1 : ORDER[c.reason];
   const heldBack = (entry: GraphEntry, item: GraphOpenItem) =>
-    retried(entry) >= GRAPH_RETRY_STREAK &&
+    streaked(entry) &&
     item.sha256 === entry.revision &&
     now.getTime() - Date.parse(entry.at) < GRAPH_RETRY_BACKOFF_MS;
 
