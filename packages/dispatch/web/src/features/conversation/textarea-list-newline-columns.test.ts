@@ -287,9 +287,9 @@ for (const [before, after, caret, items] of [
 
 // GFM reads `[\t]` as a task's box only where its tab takes one column, so a wider number that
 // moves a later line opening an item's words with one would make words a task or a task words.
-// R2 keeps the box's bytes: where the box was words, a backslash before it keeps them words, as the
-// editor escapes them; a `[ ]` box, and a `[\t]` box whose line keeps its column, move as they
-// stand. GFM reads the items after the key and after `Zed` typed at its caret.
+// The key keeps the box's bytes: where the box was words, a backslash before it keeps them words,
+// as the editor escapes them; a `[ ]` box, and a `[\t]` box whose line keeps its column, move as
+// they stand. GFM reads the items after the key and after `Zed` typed at its caret.
 for (const [before, at, after, caret, items, typed] of [
   [
     "9. a\n   - [\t] b",
@@ -364,7 +364,7 @@ for (const [before, at, after, caret, items, typed] of [
 }
 
 // Where the move would make a `[\t]` task's box words, no form keeps the task with the box's bytes,
-// which R2 keeps, so the key changes nothing.
+// which the key keeps, so the key changes nothing.
 for (const [before, at] of [
   ["99. a\n    - [\t] b", 0],
   ["99. a\n    - [\t] b", 5],

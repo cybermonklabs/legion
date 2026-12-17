@@ -176,9 +176,9 @@ for (const [before, at, after] of [
 // A split at the start of an item on a definition's first line moves that item to the
 // definition's four columns, and the item's later lines keep theirs, so a number that gains a
 // digit moves them by that digit alone. GFM reads `[\t]` as a task's box only where its tab takes
-// one column, and R2 keeps the box's bytes: where the move makes words a task's box, a backslash
-// before it keeps them words, as the editor escapes them; a `[\t]` task whose tab keeps its width
-// at the new column stays a task.
+// one column, and the key keeps the box's bytes: where the move makes words a task's box, a
+// backslash before it keeps them words, as the editor escapes them; a `[\t]` task whose tab keeps
+// its width at the new column stays a task.
 for (const [before, at, after] of [
   ["[^1]: - [\t] a", 0, "[^1]: - \n    - |\\[\t] a"],
   ["[^1]: - [\t] a", 8, "[^1]: - \n    - |\\[\t] a"],
@@ -196,7 +196,7 @@ for (const [before, at, after] of [
 }
 
 // Where that move would make a `[\t]` task's box words, no form keeps the task with the box's
-// bytes, which R2 keeps, so the key changes nothing.
+// bytes, which the key keeps, so the key changes nothing.
 for (const [before, at] of [
   ["- P\n  [^1]: - [\t] a", 4],
   ["- P\n\n  [^1]: - [\t] a", 5],

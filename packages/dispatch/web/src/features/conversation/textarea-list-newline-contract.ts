@@ -113,7 +113,7 @@ export interface FormReading {
  *  intent puts none, the marker the key writes stands elsewhere than its `lead`, or the line a
  *  removal leaves stands outside the removed item's holder. `keptTabBox` marks a check-1 failure
  *  of a task whose `[\t]` box keeps its bytes on a line the form moves to a column where GFM reads
- *  it as words: R2 keeps those bytes, so no form can keep that task. */
+ *  it as words: the key keeps a moved box's bytes, so no form can keep that task. */
 export interface Failure {
   readonly check: number;
   readonly reason: string;

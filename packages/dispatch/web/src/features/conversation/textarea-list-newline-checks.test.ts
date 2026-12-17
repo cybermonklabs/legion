@@ -698,8 +698,8 @@ test("the newline contract throws where the word typed at the caret takes in the
 // moves a later line opening an item's words with one makes words a task, or a task words. Check 1
 // compares every item's task state. A plan that moves words a task's box as they stand, with no
 // backslash before them, fails, and with no other form the contract throws, naming it; a task's
-// box that R2 keeps as it stands and the move makes words fails in every form as `keptTabBox`, and
-// the key changes nothing.
+// box that the key keeps as it stands and the move makes words fails in every form as
+// `keptTabBox`, and the key changes nothing.
 const TAB_BOX_MOVES = {
   task: {
     edits: [

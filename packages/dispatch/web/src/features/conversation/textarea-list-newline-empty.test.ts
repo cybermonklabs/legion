@@ -628,9 +628,10 @@ for (const [before, carets] of [
 // Right after an HTML block of kinds 1 to 5 that stays open there, a script, pre, style or
 // textarea tag, a comment, a processing instruction, a declaration or CDATA, only the empty item's
 // marker ends the block: the blank lines or the line the key would leave there would join it. So
-// the key changes nothing there (X1), also where it would lift the item out of a sublist: at the
-// top level, in an item, in an item's quote and in a definition, for a bullet, a number and a
-// task, also at the list's end. A quote's `>` on a later line of the block ends no declaration.
+// the key changes nothing there, as a change on an empty item alters no block it does not move,
+// also where it would lift the item out of a sublist: at the top level, in an item, in an item's
+// quote and in a definition, for a bullet, a number and a task, also at the list's end. A quote's
+// `>` on a later line of the block ends no declaration.
 for (const [before, carets] of [
   ["- y\n  <!--\n- \n- x", [11, 13]],
   ["- y\n  <pre>\n- \n- x", [12]],
