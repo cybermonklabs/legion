@@ -23,10 +23,17 @@
  *  (`record.ts`), and only then closes what it opened. A run that met any error throws
  *  `WitnessError` after the record is attached, so no error reads as a loss or as no loss.
  *
+ *  A rollback run (`rollBack`) stops b before it seeds, so the case runs on a alone, and once a
+ *  has been read stops a and starts b, the previous release, on the same database, and reads
+ *  what this release stored through b's API, a room observer on b and b's log, with no page or
+ *  reader on b. The run's end starts the stack's processes again as it was given them.
+ *
  *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
  *  has, and adds no hook of its own. */
 
 import { execFile } from "node:child_process";
+import { open, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -36,16 +43,15 @@ import { Y } from "@legion/proof-editor/sync-wire";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import type { Actor } from "../../web/src/api/types";
-import { baseUrl, createIssue, createProject, e2eAgentToken } from "../api";
+import { createIssue, createProject, e2eAgentToken, getArtifactBlocks } from "../api";
+import { stackValue } from "../harness-ports";
 import {
-  apiPinCookie,
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
-  pagePinCookie,
   webDistOf,
 } from "../harness-processes";
-import { startProcess, stopProcess } from "../process-control";
+import { restoreProcesses, startProcess, stopProcess } from "../process-control";
 import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { placeOf, surfaceBlocks } from "./blocks";
@@ -67,7 +73,7 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
-import { rollbackFindings } from "./rollback";
+import { type BlocksRead, reportedLines, rollbackFindings } from "./rollback";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import {
   orderHow,
@@ -164,9 +170,14 @@ interface Driving {
   /** Probes explicitly closed before stopping their process: keep their earlier evidence, not
    *  their intentional shutdown as an observer failure. */
   readonly retiredProbes: Set<DispatchProcess>;
-  aStopped: boolean;
+  /** Whether the run stopped a process of the stack, which its end starts again. */
+  stopped: boolean;
   readonly deadline: number;
+  /** The processes the run observes and reads: a alone in a rollback run, which stops b first. */
   readonly processes: readonly DispatchProcess[];
+  /** The value of each cookie of a context the run closed before its end, which the record must
+   *  not hold either and which a closed context no longer answers. */
+  readonly credentials: string[];
   readonly contexts: BrowserContext[];
   readonly probes: Map<DispatchProcess, RoomProbe>;
   readonly pages: Map<"A" | "B", DocumentPage>;
@@ -692,9 +703,11 @@ async function markdownSurface(
   return { name, process: target, tree: await markdownTree(markdown, remaining(driving, 60_000)) };
 }
 
-/** Checks the run names a case, topology, order and steps that fit, and records them. */
+/** Checks the run names a case, topology, order and steps that fit, and records them with what
+ *  each process of the topology serves: a rollback run reads b's before it stops b. */
 async function prepare(driving: Driving): Promise<void> {
   const { record, run } = driving;
+  const served: readonly DispatchProcess[] = run.topology.processes === 2 ? ["a", "b"] : ["a"];
   if (run.topology.processes !== harnessProcessCount) {
     const named = run.topology.processes;
     throw new Error(
@@ -720,7 +733,7 @@ async function prepare(driving: Driving): Promise<void> {
     }
   }
   const builds: WitnessRecord["topology"]["builds"] = {};
-  for (const target of driving.processes) {
+  for (const target of served) {
     const webDist = webDistOf(target);
     let entry: string | null;
     try {
@@ -750,7 +763,7 @@ async function prepare(driving: Driving): Promise<void> {
   }
   const source = await sourceCommit();
   const serving: WitnessRecord["commits"]["processes"] = {};
-  for (const target of driving.processes) serving[target] = await servingBuild(target);
+  for (const target of served) serving[target] = await servingBuild(target);
   record.commits = {
     harness: process.env.DISPATCH_E2E_WITNESS_HARNESS_COMMIT || source,
     processes: serving,
@@ -1081,22 +1094,87 @@ async function observe(driving: Driving): Promise<void> {
   );
 }
 
-/** Reads the carried document with only the previous release serving. The proxy routes around
- *  a stopped a, including pins that used to name a; explicit b pins also keep every reloaded page
- *  on b after a restarts in runWitness's finally. No process-local hook is called on stopped a. */
-async function rollBack(driving: Driving): Promise<void> {
-  if (driving.run.topology.processes !== 2) throw new Error("rollback needs two processes");
+/** The log file run-server.sh copies `target`'s output into, `dispatch-<target>.log` under the
+ *  stack's `DISPATCH_E2E_SERVER_LOG_DIR`, which harness-pool.ts names in witness mode. */
+function serverLogOf(target: DispatchProcess): string {
+  const directory = stackValue(process.env, "DISPATCH_E2E_SERVER_LOG_DIR");
+  if (!directory) {
+    throw new Error(
+      `a rollback reads ${target}'s log, and the stack names no DISPATCH_E2E_SERVER_LOG_DIR ` +
+        "(e2e/harness-pool.ts names one in witness mode)"
+    );
+  }
+  return join(directory, `dispatch-${target}.log`);
+}
+
+/** How many bytes the file at `path` holds: none where its process has not written it yet. */
+async function byteLength(path: string): Promise<number> {
+  try {
+    return (await stat(path)).size;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
+
+/** Each line of the file at `path` past its first `offset` bytes. */
+async function linesSince(path: string, offset: number): Promise<string[]> {
+  const file = await open(path);
+  try {
+    const { size } = await file.stat();
+    if (size < offset) {
+      throw new Error(`${path} holds ${size} bytes, fewer than the ${offset} it held before`);
+    }
+    const bytes = Buffer.alloc(size - offset);
+    await file.read(bytes, 0, bytes.length, offset);
+    return bytes
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => line !== "");
+  } finally {
+    await file.close();
+  }
+}
+
+/** The document's blocks as `target` answers them, pinned to it as `readText` pins its read, or
+ *  the refusal it answered. */
+async function readBlocks(artifactId: string, target: DispatchProcess): Promise<BlocksRead> {
+  try {
+    return { blocks: await getArtifactBlocks(artifactId, { as: "agent", process: target }) };
+  } catch (error) {
+    return { refused: describe(error) };
+  }
+}
+
+/** Closes `contexts`, keeping first the value of each cookie each holds (`Driving.credentials`). */
+async function closeContexts(driving: Driving, contexts: readonly BrowserContext[]): Promise<void> {
+  for (const context of contexts) {
+    const cookies = await context.cookies().catch(() => []);
+    driving.credentials.push(...cookies.map((cookie) => cookie.value));
+    await context.close();
+  }
+}
+
+/** Reads what this release stored with only the previous release's server serving it, and no
+ *  page or reader on that server: closes a's observer, every reader and every writer page, stops
+ *  a and reads the stored state, then starts b on the same database, attaches a room observer to
+ *  it, waits one schema-admission re-check of b's own, and reads b's live Markdown, newest version
+ *  and blocks, the stored state again, and each line b wrote to `log` since it started. A page
+ *  left open would reconnect to b once b serves, since the proxy routes a pin around a stopped
+ *  process. */
+async function rollBack(driving: Driving, log: string): Promise<void> {
   const probe = driving.probes.get("a");
-  if (probe?.failure() !== undefined)
-    throw new Error(`the observer on a failed: ${probe.failure()}`);
-  await probe?.close();
+  if (probe === undefined) throw new Error("rollback has no observer on a");
+  const failed = probe.failure();
+  if (failed !== undefined) throw new Error(`the observer on a failed: ${failed}`);
   driving.retiredProbes.add("a");
-  await Promise.all(driving.readers.map((reader) => reader.context.close()));
-  driving.aStopped = true;
+  await closeContexts(driving, [
+    probe.context,
+    ...driving.readers.map((reader) => reader.context),
+    ...[...driving.pages.values()].map((page) => page.context),
+  ]);
   await stopProcess("a");
-  const room = driving.probes.get("b");
-  if (room === undefined) throw new Error("rollback has no observer on b");
-  note(driving, "stopped a; only the previous release on b serves");
+  note(driving, "closed every page, reader and observer and stopped a");
   const before = await readStored(driving.artifactId);
   const fixture = expectationOf(before.tree);
   before.doc.destroy();
@@ -1105,59 +1183,35 @@ async function rollBack(driving: Driving): Promise<void> {
     ...fixture,
     marks: fixture.marks.filter(({ mark }) => mark !== "proofAuthored"),
   };
-  const framesAt = new Map<string, number>();
-  const connections = new Map<string, string | undefined>();
-  const pages: Partial<Record<Writer, PageRead>> = {};
-  const began = Date.now();
-  for (const [writer, page] of driving.pages) {
-    await page.context.addCookies([
-      { name: pagePinCookie, url: baseUrl, value: "b" },
-      { name: apiPinCookie, url: baseUrl, value: "b" },
-    ]);
-    const replaced = page.wire.current();
-    framesAt.set(writer, page.wire.frames.length);
-    connections.set(writer, replaced);
-    page.wire.markReload();
-    page.wire.expectNavigation();
-    await page.page.reload();
-    pages[writer] = { ...(await readPage(driving, page, replaced)), process: "b" };
-  }
-  // Rollback must also survive the previous server's periodic schema-admission re-check.
+  const offset = await byteLength(log);
+  await startProcess("b");
+  note(driving, "started b, the previous release, alone", { log, offset });
+  const room = await openRoomProbe(driving.browser, "b", driving.artifactId, "alice");
+  driving.probes.set("b", room);
+  await expect
+    .poll(() => room.synced() || room.failure() !== undefined || room.closes.length > 0, {
+      message: "the room observer on b authenticated and took the room's state",
+      timeout: remaining(driving, 30_000),
+    })
+    .toBe(true);
+  const unsynced = room.failure() ?? (room.synced() ? undefined : "its socket closed unsynced");
+  if (unsynced !== undefined) throw new Error(`the observer on b failed: ${unsynced}`);
+  // The stored document must also survive the previous server's periodic schema-admission
+  // re-check.
   await sleep(RECHECK_MS);
-  await settle(driving, "the rollback reload", ["b"]);
+  await settle(driving, "the rollback", ["b"]);
   const markdown = {
     live: await readText(driving.artifactId, "b"),
     newest: await newestVersion(driving.artifactId, "b"),
   };
-  const reader = await freshReader(driving, "b");
-  await settle(driving, "the rollback reader", ["b"]);
+  const blocks = await readBlocks(driving.artifactId, "b");
   const after = await readStored(driving.artifactId);
   after.doc.destroy();
-  const frames = [
-    ...[...driving.pages].flatMap(([writer, page]) =>
-      page.wire.frames
-        .slice(framesAt.get(writer) ?? 0)
-        .filter((entry) => entry.connection !== connections.get(writer))
-    ),
-    ...driving.readers.flatMap((reader) => reader.wire.frames.filter((entry) => entry.at >= began)),
-  ];
-  const closes = [
-    ...[...driving.pages].flatMap(([writer, page]) =>
-      page.wire.closes.filter(
-        (close) => close.at >= began && close.connection !== connections.get(writer)
-      )
-    ),
-    ...room.closes.filter((close) => close.at >= began),
-    ...driving.readers.flatMap((reader) => reader.wire.closes.filter((close) => close.at >= began)),
-  ];
-  const evidence = { after: after.state, before: before.state, closes, frames };
+  const lines = await linesSince(log, offset);
+  const closes = [...room.closes];
   const surfaces: SurfaceRead[] = [
     { name: "rollback:room:b", process: "b", tree: room.tree() },
     { name: "rollback:stored", tree: after.tree },
-    ...Object.entries(pages).flatMap(([writer, read]) =>
-      read === undefined ? [] : [pageSurface(`rollback:${writer}`, read)]
-    ),
-    pageSurface("rollback:reader", reader),
     await markdownSurface(
       driving,
       "rollback:live",
@@ -1174,20 +1228,37 @@ async function rollBack(driving: Driving): Promise<void> {
     ),
   ];
   driving.record.rollback = {
-    ...evidence,
-    findings: rollbackFindings(evidence),
+    after: after.state,
+    before: before.state,
+    blocks,
+    closes,
+    findings: rollbackFindings({
+      after: after.state,
+      before: before.state,
+      blocks,
+      closes,
+      log: lines,
+      markdown: markdown.live.markdown,
+      tree: before.tree,
+    }),
     judgement: judge({ added: [], deleted: [], fixture: wanted, surfaces }),
+    log: { lines: reportedLines(lines), offset },
     markdown,
-    pages,
-    reader,
     stored: storedForRecord(after),
   };
-  note(driving, "read the stored document and every surface with only b serving");
+  note(driving, "read the stored document, b's room, Markdown, blocks and log with only b serving");
 }
 
 /** Drives the run, filling `driving.record` as it observes. */
 async function drive(driving: Driving): Promise<void> {
   await prepare(driving);
+  const log = driving.run.rollback ? serverLogOf("b") : undefined;
+  if (log !== undefined) {
+    if (driving.run.topology.processes !== 2) throw new Error("rollback needs two processes");
+    driving.stopped = true;
+    await stopProcess("b");
+    note(driving, "stopped b, so the case runs on a alone");
+  }
   await seedAndOpen(driving);
   if (driving.run.case.expected === "not producible") {
     const source = driving.record.commits.source;
@@ -1219,7 +1290,7 @@ async function drive(driving: Driving): Promise<void> {
   recordMerge(driving, baseline);
   await sequenceSteps(driving, "after");
   await observe(driving);
-  if (driving.run.rollback) await rollBack(driving);
+  if (log !== undefined) await rollBack(driving, log);
 }
 
 /** Everything the run's wires, readers and observers logged, into the record, with each malformed
@@ -1296,6 +1367,7 @@ export async function runWitness(
     artifactId: "",
     browser,
     contexts: [],
+    credentials: [],
     // The record is written and attached in the time the row keeps after this deadline.
     deadline: (rowStartedAt ?? startedAt) + budget - 20_000,
     gate: undefined,
@@ -1303,14 +1375,14 @@ export async function runWitness(
     issueKey: "",
     pages: new Map(),
     probes: new Map(),
-    processes: run.topology.processes === 2 ? ["a", "b"] : ["a"],
+    processes: run.topology.processes === 2 && !run.rollback ? ["a", "b"] : ["a"],
     readers: [],
-    aStopped: false,
     record,
     retiredProbes: new Set(),
     run,
     seed: undefined,
     seededAt: startedAt,
+    stopped: false,
   };
   try {
     try {
@@ -1321,7 +1393,7 @@ export async function runWitness(
       await driving.gate?.close();
     }
     await collectLogs(driving);
-    const credentials = [e2eAgentToken];
+    const credentials = [e2eAgentToken, ...driving.credentials];
     const probeContexts = [...driving.probes.values()].map((probe) => probe.context);
     const signedIn = [...driving.contexts, ...probeContexts];
     for (const context of signedIn) {
@@ -1337,6 +1409,6 @@ export async function runWitness(
       ...driving.contexts.map((context) => context.close()),
       ...[...driving.probes.values()].map((probe) => probe.close()),
     ]);
-    if (driving.aStopped) await startProcess("a");
+    if (driving.stopped) await restoreProcesses();
   }
 }

@@ -1,26 +1,269 @@
-/** The three rollback observations, over the record's raw evidence. SyncStep2 carries historical
- *  delete ranges as part of the state transfer; an outgoing update frame is a new page edit. */
+/** What a rollback reads once a has stopped and b, the previous release, serves the document
+ *  alone, and each way that read fails what a rollback must hold (`rollbackFindings`): no schema
+ *  or admission close of the room observer on b, an unchanged stored state vector, every block of
+ *  the stored tree read back from b's blocks, and no line of b's log that reports a refusal, a
+ *  deletion or a repair of a document. */
+import type { ArtifactBlock } from "@legion/contracts";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import { DOCUMENT_CLOSE_CODES, type WireClose, type WireFrame } from "./doc-wire";
+import { DOCUMENT_CLOSE_CODES, type WireClose } from "./doc-wire";
+
+/** b's answer to `GET /api/v1/artifacts/{id}/blocks`: its blocks, or the refusal it answered. */
+export type BlocksRead =
+  | { readonly blocks: readonly ArtifactBlock[] }
+  | { readonly refused: string };
+
+/** b's log over the rollback: its length in bytes before b started, and each line b wrote since
+ *  then that reports a refusal, a deletion or a repair (`reportedLines`). */
+export interface ServerLogRead {
+  readonly offset: number;
+  readonly lines: readonly string[];
+}
 
 export interface RollbackEvidence {
+  /** The stored state as one base64 Yjs update, read before b started and after b's reads. */
   readonly before: string;
   readonly after: string;
+  /** The stored tree read before b started. */
+  readonly tree: DocumentJSON;
+  /** Each close of the room observer on b. */
   readonly closes: readonly WireClose[];
-  readonly frames: readonly WireFrame[];
+  readonly blocks: BlocksRead;
+  /** b's live Markdown, whose bytes the blocks' `from` and `to` count, where b answered it. */
+  readonly markdown: string | undefined;
+  /** Every line b wrote to its log since it started. */
+  readonly log: readonly string[];
 }
 
 /** The stored state vector, not the update bytes or the stored head: re-encoding an unchanged
- *  state can change update bytes, and a deletion-only repair need not advance this vector (the
- *  outgoing-delete observation catches it). */
+ *  state can change update bytes. A change that only deletes need not advance it; the blocks read
+ *  and the judgement of the surfaces read what such a change removed. */
 export function storedVector(state: string): string {
   const vector = Y.encodeStateVectorFromUpdate(new Uint8Array(Buffer.from(state, "base64")));
   return JSON.stringify([...Y.decodeStateVector(vector)].sort(([a], [b]) => a - b));
 }
 
-/** Each violation of rollback's three observations: no schema/admission refusal, no outgoing
- *  update frame with deletes, and an unchanged stored state vector across the reload. */
+/** The messages b logs where it refuses a document's socket or settlement for the schema or for
+ *  its admission, refuses a socket, a write or a room's update for a document's delete, removal or
+ *  retirement, or finds or replaces a document's stored history, each as the server's text log
+ *  writes its `msg`: from packages/envoy/internal/dispatch/docs, socket_admission.go,
+ *  schema_admission.go, websocket.go and settlement.go (schema and admission), deleted_socket.go,
+ *  service.go, settlement.go and retire.go (deletion), and upload_rebuild.go, room_catch_up.go,
+ *  service.go and livewrite.go (stored history). */
+const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[] = [
+  [
+    "a schema or admission refusal",
+    [
+      "dispatch: refuse a document socket outside Proof schema",
+      "dispatch: refuse a document socket holding an element this build cannot read",
+      "dispatch: close a document socket whose admission a schema switch overtook",
+      "dispatch: closed the document sockets of a schema this process no longer serves",
+      "dispatch: close a writable document socket the live server processes no longer admit",
+      "dispatch: refuse a document socket: read the live server processes",
+      "dispatch: loaded document outside Proof schema",
+      "dispatch: loaded document holding an element this build cannot read",
+      "dispatch: settle document outside Proof schema",
+      "dispatch: settle document holding an element this build cannot read",
+    ],
+  ],
+  [
+    "a deletion",
+    [
+      "dispatch: refuse a document socket whose page read the document before a delete",
+      "dispatch: refuse a document socket whose room is behind the document's deletes",
+      "dispatch: close the editor room of a removed document",
+      "dispatch: close the editor room of a deleted document",
+      "dispatch: document settlement ended on a room update its document's delete refused",
+      "dispatch: refuse a write into a retired document",
+    ],
+  ],
+  [
+    "a repair of the stored history",
+    [
+      "dispatch: refused a browser's update carrying the history its document's rebuild replaced",
+      "dispatch: close a document room whose stored history was replaced",
+      "dispatch: closed a document room whose stored history was replaced",
+      "dispatch: close a document room its settlement found on a replaced stored history",
+      "dispatch: closed a document room its settlement found on a replaced stored history",
+      "dispatch: left open a document room its settlement found on a replaced stored history",
+      "dispatch: skip shutdown document settlement from a room whose stored history was replaced",
+      "dispatch: document settlement wrote nothing into a replaced room",
+      "dispatch: closed a document room whose browser's update was stored on a history replaced under it",
+      "dispatch: refuse a write on a document room closing on a replaced stored history",
+    ],
+  ],
+];
+
+/** What `line` of b's log reports (`REPORTED`), or undefined where it reports none of it. */
+function reportOf(line: string): string | undefined {
+  for (const [kind, messages] of REPORTED) {
+    if (messages.some((message) => line.includes(`msg="${message}`))) return kind;
+  }
+  return undefined;
+}
+
+/** Each of `lines` that reports a refusal, a deletion or a repair of a document. */
+export function reportedLines(lines: readonly string[]): string[] {
+  return lines.filter((line) => reportOf(line) !== undefined);
+}
+
+/** The types whose children are a text block's inline content even where it holds no text. */
+const TEXT_BLOCKS: Readonly<Partial<Record<string, true>>> = {
+  code_block: true,
+  heading: true,
+  paragraph: true,
+};
+
+/** The rows and cells of a table: b lists each in its table's block (`table`), not on its own. */
+const TABLE_ROWS: Readonly<Partial<Record<string, true>>> = {
+  table_header_row: true,
+  table_row: true,
+};
+const TABLE_CELLS: Readonly<Partial<Record<string, true>>> = {
+  table_cell: true,
+  table_header: true,
+};
+
+function isTextBlock(node: DocumentJSON): boolean {
+  return (
+    Object.hasOwn(TEXT_BLOCKS, node.type) ||
+    (node.content ?? []).some(({ type }) => type === "text")
+  );
+}
+
+function blockIdOf(node: DocumentJSON): string | undefined {
+  const id = node.attrs?.blockId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+/** The text `node` holds, every text block inside it read in turn. */
+function textOf(node: DocumentJSON): string {
+  if (node.type === "text") return node.text ?? "";
+  return (node.content ?? []).map(textOf).join("");
+}
+
+const NAMED_REFERENCES: Readonly<Record<string, string>> = {
+  amp: "&",
+  gt: ">",
+  lt: "<",
+  quot: '"',
+};
+
+/** `markdown` with each character reference read as the character it stands for. */
+function decodedReferences(markdown: string): string {
+  return markdown.replace(
+    /&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|gt|lt|quot));/gu,
+    (reference, decimal?: string, hex?: string, named?: string) => {
+      if (named !== undefined) return NAMED_REFERENCES[named] ?? reference;
+      const code = decimal === undefined ? Number.parseInt(hex ?? "", 16) : Number(decimal);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : reference;
+    }
+  );
+}
+
+/** The letters and digits of `text`, in order: what a block's text and its Markdown share, the
+ *  Markdown's markers, marks and escapes holding none. */
+function lettersOf(text: string): string {
+  return text.replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** Whether a cell's opening words as b lists them, the first 40 characters and `…` where it
+ *  holds more (`openingWords`, pmdoc), hold the letters and digits of `stored`. */
+function opensAs(stored: string, opening: string): boolean {
+  const kept = lettersOf(stored);
+  const shown = lettersOf(opening);
+  return opening.endsWith("…") ? kept.startsWith(shown) : kept === shown;
+}
+
+function misread(name: string, shown: string, stored: string): string {
+  return `${name} reads ${JSON.stringify(shown)} on b, not ${JSON.stringify(stored)}`;
+}
+
+/** Each block of `tree` that b's blocks do not read back. A block b lists by its id must cover
+ *  Markdown holding the same letters and digits as its stored text, where it is a text block; a
+ *  table's rows and cells b lists in that table's block, each cell with its opening words; and a
+ *  task item, which b lists not at all, must hold its box before its first block's Markdown. */
+export function blockFindings(
+  tree: DocumentJSON,
+  read: BlocksRead,
+  markdown: string | undefined
+): string[] {
+  if ("refused" in read) return [`b refused its blocks read: ${read.refused}`];
+  if (markdown === undefined) {
+    return ["b answered no live Markdown to read its blocks' text against"];
+  }
+  const bytes = Buffer.from(markdown, "utf8");
+  const listed = new Map(read.blocks.map((block) => [block.id, block]));
+  const rows = new Set<string>();
+  const cells = new Map<string, string>();
+  for (const block of read.blocks) {
+    for (const row of block.table?.rows ?? []) {
+      rows.add(row.id);
+      for (const cell of row.cells ?? []) cells.set(cell.id, cell.text);
+    }
+  }
+  const findingOf = (node: DocumentJSON, id: string): string | undefined => {
+    const name = `${node.type} ${id}`;
+    if (Object.hasOwn(TABLE_ROWS, node.type)) {
+      return rows.has(id) ? undefined : `${name} is in no table of b's blocks`;
+    }
+    if (Object.hasOwn(TABLE_CELLS, node.type)) {
+      const opening = cells.get(id);
+      if (opening === undefined) return `${name} is in no table of b's blocks`;
+      return opensAs(textOf(node), opening) ? undefined : misread(name, opening, textOf(node));
+    }
+    if (node.type === "list_item") {
+      const box = boxFinding(node, listed, bytes);
+      return box === undefined ? undefined : `${name} ${box}`;
+    }
+    const block = listed.get(id);
+    if (block === undefined) return `${name} is not among b's blocks`;
+    if (!isTextBlock(node)) return undefined;
+    const span = bytes.subarray(block.from, block.to).toString("utf8");
+    const same = lettersOf(decodedReferences(span)) === lettersOf(textOf(node));
+    return same ? undefined : misread(name, span, textOf(node));
+  };
+  const findings: string[] = [];
+  const visit = (node: DocumentJSON): void => {
+    const id = blockIdOf(node);
+    const finding = id === undefined ? undefined : findingOf(node, id);
+    if (finding !== undefined) findings.push(finding);
+    // A cell's paragraph b lists nowhere: the cell's opening words stand for its text.
+    if (Object.hasOwn(TABLE_CELLS, node.type) || isTextBlock(node)) return;
+    for (const child of node.content ?? []) visit(child);
+  };
+  for (const child of tree.content ?? []) visit(child);
+  return findings;
+}
+
+/** Why the task item `item` does not read back its box from b's Markdown, or undefined where it
+ *  does or holds none: the box is written just before the Markdown of the item's first block,
+ *  unless that block is an empty paragraph, which leaves the item plain. An item whose first block
+ *  b does not list is named for that block. */
+function boxFinding(
+  item: DocumentJSON,
+  listed: ReadonlyMap<string, ArtifactBlock>,
+  bytes: Buffer
+): string | undefined {
+  const checked = item.attrs?.checked;
+  const first = item.content?.[0];
+  if (typeof checked !== "boolean" || first === undefined) return undefined;
+  if (first.type === "paragraph" && (first.content ?? []).length === 0) return undefined;
+  const firstId = blockIdOf(first);
+  const block = firstId === undefined ? undefined : listed.get(firstId);
+  if (block === undefined) return undefined;
+  const before = bytes.subarray(0, block.from).toString("utf8");
+  const box = /\[( |x)\] $/u.exec(before.slice(before.lastIndexOf("\n") + 1))?.[1];
+  if (box === undefined) return `holds no box on b, not checked=${checked}`;
+  return (box === "x") === checked
+    ? undefined
+    : `reads checked=${box === "x"} on b, not checked=${checked}`;
+}
+
+/** Each violation of rollback's observations: a schema or admission close of the room observer on
+ *  b, a changed stored state vector, a stored block b's blocks do not read back (`blockFindings`),
+ *  and each line of b's log that reports a refusal, a deletion or a repair (`REPORTED`). */
 export function rollbackFindings(evidence: RollbackEvidence): string[] {
   const findings: string[] = [];
   for (const close of evidence.closes) {
@@ -30,19 +273,13 @@ export function rollbackFindings(evidence: RollbackEvidence): string[] {
       );
     }
   }
-  for (const entry of evidence.frames) {
-    const { frame } = entry;
-    if (
-      entry.direction === "out" &&
-      frame.kind === "sync" &&
-      frame.step === "update" &&
-      frame.payload.deletes.length > 0
-    ) {
-      findings.push(`${entry.page}: outgoing update at ${entry.at} has non-empty deletes`);
-    }
-  }
   if (storedVector(evidence.before) !== storedVector(evidence.after)) {
-    findings.push("the stored state vector changed across the rollback reload");
+    findings.push("the stored state vector changed across the rollback");
+  }
+  findings.push(...blockFindings(evidence.tree, evidence.blocks, evidence.markdown));
+  for (const line of evidence.log) {
+    const kind = reportOf(line);
+    if (kind !== undefined) findings.push(`b's log reports ${kind}: ${line}`);
   }
   return findings;
 }

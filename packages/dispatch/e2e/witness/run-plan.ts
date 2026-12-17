@@ -62,7 +62,9 @@ export interface PreparedRun {
   readonly after: readonly PreparedStep[];
 }
 
-/** The placements a two-process run puts a case's writers in:
+/** The placements a two-process run puts a case's writers in. Each page is this release's: in a
+ *  cross-build run, where b serves the previous release's server, a page may only reach b's
+ *  server, and only the last two placements run.
  *
  *  - `default`: page A on a, page B on b, the API on a (one process holds them all);
  *  - `replacer-b`: the page whose held step is the structural edit (the case's first held step: a
@@ -71,21 +73,21 @@ export interface PreparedRun {
  *    API write;
  *  - `old-page-new-server`: the replacing page's assets from b with its socket and API on a;
  *    the typist's assets from a with its socket and API on b, so the rooms stay separate for
- *    `both-local`. In a cross-build run the previous release's page replaces on this server;
- *  - `all-on-a`: every page and the API on a, b serving only its room, in a cross-build run: a
- *    typist of this release beside a replacing page and an API of this release;
- *  - `a-on-b`: page A on b and every other writer on a, in a cross-build run, for a case whose
- *    page A types beside another writer's structural edit: page A of the previous release beside
- *    this release's other writers. */
+ *    `both-local`;
+ *  - `typist-on-b`: every page's assets from a; each typist's socket and API requests on b, the
+ *    replacing page's and the API's on a, so b's server applies and relays the carry's frames;
+ *  - `all-on-a`: every page and the API on a, the placement of a rollback row, which runs the case
+ *    on this release alone before the previous release's server reads what it stored
+ *    (`run.ts`, `rollBack`). */
 export const topologyNames = [
   "default",
   "replacer-b",
   "api-b",
   "old-page-new-server",
+  "typist-on-b",
   "all-on-a",
-  "a-on-b",
 ] as const;
-export type TopologyName = (typeof topologyNames)[number] | "api-retype-on-a";
+export type TopologyName = (typeof topologyNames)[number];
 
 /** Each writer's process, and where each page writer's page comes from. */
 export interface Topology {
@@ -135,42 +137,37 @@ export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
 /** The topologies `witnessCase` runs in on `processes` processes: `default` always; on two, for a
  *  case that names where its text stands (`placement`, a case of the structural edits or one of
  *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
- *  and `api-b` where the API writes; and where b serves the previous release (`crossBuild`),
- *  `all-on-a`, except in `order` both-local, whose two rooms need the pages on two processes, and
- *  `a-on-b` where page A types beside another writer's structural edit. */
+ *  and `api-b` where the API writes. Where b serves the previous release (`crossBuild`), only
+ *  `typist-on-b`, for such a case with a page that types beside the structural edit. */
 export function topologiesOf(
   witnessCase: WitnessCase,
   processes: 1 | 2,
-  crossBuild = false,
-  order?: OrderId
+  crossBuild = false
 ): TopologyName[] {
+  if (crossBuild) {
+    return processes === 2 &&
+      witnessCase.placement !== undefined &&
+      typistsOf(witnessCase).length > 0
+      ? ["typist-on-b"]
+      : [];
+  }
   if (processes === 1 || witnessCase.placement === undefined) return ["default"];
   const replacer = replacingPageOf(witnessCase);
   const api = witnessCase.steps.some((step) => step.writer === "api");
-  const typistA = typistsOf(witnessCase).includes("A");
   return [
     "default",
     ...(replacer === "A" || replacer === "B"
       ? (["replacer-b", "old-page-new-server"] as const)
       : []),
     ...(api ? (["api-b"] as const) : []),
-    ...(crossBuild && order !== "both-local" ? (["all-on-a"] as const) : []),
-    ...(crossBuild && typistA ? (["a-on-b"] as const) : []),
   ];
 }
 
-/** The API-retype family needs this release's server to keep IDs as well as its page to carry.
- *  Its rollback starts both writers on a. Other rollbacks put the replacing writer on b and the
- *  typist on a. These source placements are recorded separately from the row name `rollback`. */
-export function rollbackTopologyOf(witnessCase: WitnessCase): TopologyName {
-  const retype = witnessCase.steps.some(
-    ({ edit, writer }) =>
-      writer === "api" &&
-      (edit.kind === "document-replaced" || edit.kind === "list-retyped-in-turn")
-  );
-  if (retype) return "api-retype-on-a";
-  const replacer = replacerOf(witnessCase);
-  return replacer === "A" || replacer === "B" ? "replacer-b" : "api-b";
+/** Whether `witnessCase` in `order` has a rollback row in a cross-build run: a case that names
+ *  where its text stands, in every order but `both-local`, whose two rooms need pages on two
+ *  processes while a rollback row runs every page on a. */
+export function rollsBack(witnessCase: WitnessCase, order: OrderId): boolean {
+  return witnessCase.placement !== undefined && order !== "both-local";
 }
 
 /** Where `name` puts each writer on `processes` processes (`topologyNames`). */
@@ -187,11 +184,18 @@ function placedWriters(
   if (name === "default") {
     return { pages: { A: "a", B: "b" }, writers: { A: "a", B: "b", api: "a" } };
   }
-  if (name === "api-retype-on-a" || name === "all-on-a") {
+  if (name === "all-on-a") {
     return { pages: { A: "a", B: "a" }, writers: { A: "a", B: "a", api: "a" } };
   }
-  if (name === "a-on-b") {
-    return { pages: { A: "b", B: "a" }, writers: { A: "b", B: "a", api: "a" } };
+  if (name === "typist-on-b") {
+    const typists = typistsOf(witnessCase);
+    if (typists.length === 0) {
+      throw new Error(
+        `no page of ${witnessCase.id} types beside its edit, so it runs in no ${name}`
+      );
+    }
+    const on = (page: "A" | "B") => (typists.includes(page) ? "b" : "a");
+    return { pages: { A: "a", B: "a" }, writers: { A: on("A"), B: on("B"), api: "a" } };
   }
   if (name === "api-b") {
     if (!witnessCase.steps.some((step) => step.writer === "api")) {
@@ -238,8 +242,8 @@ export function pageProcessOf(topology: Topology, writer: "A" | "B"): DispatchPr
 }
 
 /** One run: a case, its topology, one of its orders, and each of its steps prepared; what its row
- *  expects of it, for the record; and whether it rolls the stack back to process b once its run is
- *  read (`rollBack`, `run.ts`). */
+ *  expects of it, for the record; and whether the previous release's server reads what the run
+ *  stored once the run is read (`rollBack`, `run.ts`). */
 export interface WitnessRun extends PreparedRun {
   readonly case: WitnessCase;
   readonly topology: Topology;

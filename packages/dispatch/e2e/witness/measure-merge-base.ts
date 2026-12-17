@@ -205,7 +205,7 @@ export function measuredDuplicates(record: WitnessRecord): string[] {
 }
 
 /** Every recorded tree of `record`: the stored final one, each page's before and after its
- *  reload, each reader's, and after a rollback the stored one and each page's then. */
+ *  reload, each reader's, and after a rollback the stored one, which b's reads left. */
 function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
   const trees: [string, DocumentJSON][] = [];
   if (record.stored.final !== null) trees.push(["stored", record.stored.final.tree]);
@@ -218,9 +218,6 @@ function recordedTrees(record: WitnessRecord): [string, DocumentJSON][] {
     ),
     ...Object.entries(record.reloaded.readers).map(
       ([name, read]) => [`reader:${name}`, read] as const
-    ),
-    ...Object.entries(record.rollback?.pages ?? {}).map(
-      ([name, read]) => [`rollback:page:${name}`, read] as const
     ),
   ];
   for (const [name, read] of reads) if (read?.tree) trees.push([name, read.tree]);

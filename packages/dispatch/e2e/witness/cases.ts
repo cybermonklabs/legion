@@ -342,19 +342,9 @@ export interface WitnessCase {
    *  order, the same in every topology, as measured at the merge base. A merge-base run asserts
    *  it, and the measurer writes no result of its own for the orders it names. */
   readonly atMergeBase?: Readonly<Partial<Record<OrderId, MeasuredResult>>>;
-  /** What each order gives where the named typist's page alone runs the previous release and so
-   *  carries nothing (decision D1), as measured. Such a row asserts it in place of the loss of
-   *  that typist's words alone. */
-  readonly whenOld?: Readonly<
-    Partial<Record<"A" | "B", Readonly<Partial<Record<OrderId, MeasuredResult>>>>>
-  >;
   /** Where set, why this release leaves the case as `main` gives it: every row asserts `main`'s
    *  measured result (`atMergeBase`). */
   readonly keepsMainResult?: string;
-  /** For a case of the API's move: what each order leaves when the API writes on a process of the
-   *  previous release, whose move rewrites the items in place as `main`'s does (R5's fourth
-   *  limit), and whether that server refuses the move. */
-  readonly previousApi?: Readonly<Partial<Record<OrderId, PreviousApiResult>>>;
 }
 
 /** What `main` does with the edits `WitnessCase.asAtMain` names. */
@@ -376,13 +366,6 @@ export interface MeasuredResult {
   readonly duplicated?: readonly string[];
   readonly placement: PlacementExpectation;
   /** Whether the server refuses the API's write, as `ResultAtMain.refused` says. */
-  readonly refused?: true;
-}
-
-/** A previous-release API move's result: the document on every surface, after the server's
- *  refusal where it refuses the move. */
-export interface PreviousApiResult {
-  readonly placement: PlacementExpectation;
   readonly refused?: true;
 }
 
@@ -1147,24 +1130,6 @@ function inIntroDocument(placement: PlacementExpectation): PlacementExpectation 
   return { ...placement, document: ["Intro", placement.list] };
 }
 
-/** What a typist page of the previous release gets beside this release's API move of item 2,
- *  measured on the cross-build run: the server's move pastes the item it cut, so the old page's
- *  edit to the item it cut is gone, and the list reads as the move leaves it. */
-const beforeThisMove: Readonly<Record<"typed" | "deleted", MeasuredResult>> = {
-  deleted: {
-    lost: [],
-    placement: inIntroDocument({
-      item: "KFIRST",
-      list: movedDown("KTARGET"),
-      words: [placed("KFIRST")],
-    }),
-  },
-  typed: {
-    lost: [`word ${KEPT}`],
-    placement: inIntroDocument(itemTwo(movedDown, untouchedTarget)),
-  },
-};
-
 /** One list case, held in each order to its entry of `placement`. */
 function listCase(
   id: string,
@@ -1556,9 +1521,8 @@ function itemOf(
 
 /** R7 in a whole-list move: page B's deliberate `step` on list A, `moved` before it and `kept`
  *  as the step leaves it, while the API moves the list. `main` undoes the step, so list A reads
- *  `moved` after list B, and so does a page B of the previous release, which carries nothing
- *  (D1). Elsewhere the step holds: the item `target` of list A stands in R7's document, unless
- *  the case says why this release keeps `main`'s result. */
+ *  `moved` after list B. Elsewhere the step holds: the item `target` of list A stands in R7's
+ *  document, unless the case says why this release keeps `main`'s result. */
 function wholeListDeliberate(spec: {
   readonly id: string;
   readonly seed: Seed;
@@ -1585,7 +1549,6 @@ function wholeListDeliberate(spec: {
         : atMain.placement,
     seed: spec.seed,
     steps: [apiMoveLongerList, spec.step],
-    whenOld: { B: atMain },
   });
 }
 
@@ -1797,7 +1760,7 @@ const apiDeleteLastItem: WitnessStep = {
 /** One list variant: its seed (`witness-K-bullet` unless named), its held steps and the steps
  *  before and after them, the orders it runs in (the API's where it writes and the pages'
  *  otherwise, unless named), held in each to `placement`, on line 5 of the table unless named,
- *  and to `atMergeBase` and `whenOld` where named. */
+ *  and to `atMergeBase` where named. */
 function listScenario(spec: {
   readonly id: string;
   readonly seed?: Seed;
@@ -1811,14 +1774,12 @@ function listScenario(spec: {
   readonly alone: WriterPlacements;
   readonly asAtMain?: WitnessCase["asAtMain"];
   readonly atMergeBase?: MeasuredResult;
-  readonly whenOld?: Partial<Record<"A" | "B", MeasuredResult>>;
   readonly keepsMainResult?: string;
-  readonly previousApi?: WitnessCase["previousApi"];
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
   const seed = spec.seed ?? bulletSeed;
-  const { atMergeBase, whenOld } = spec;
+  const { atMergeBase } = spec;
   return {
     alone: spec.alone,
     case: {
@@ -1827,16 +1788,6 @@ function listScenario(spec: {
       ...(spec.asAtMain === undefined ? {} : { asAtMain: spec.asAtMain }),
       ...(spec.keepsMainResult === undefined ? {} : { keepsMainResult: spec.keepsMainResult }),
       ...(atMergeBase === undefined ? {} : { atMergeBase: inEveryOrder(orders, atMergeBase) }),
-      ...(whenOld === undefined
-        ? {}
-        : {
-            whenOld: Object.fromEntries(
-              Object.entries(whenOld).map(([typist, result]) => [
-                typist,
-                inEveryOrder(orders, result),
-              ])
-            ),
-          }),
       className: "list-kind-and-tab",
       expected: "no loss",
       fixture: seed.fixture,
@@ -1844,7 +1795,6 @@ function listScenario(spec: {
       line: spec.line ?? 5,
       orders,
       placement: inEveryOrder(orders, spec.placement),
-      ...(spec.previousApi === undefined ? {} : { previousApi: spec.previousApi }),
       seed: seed.name,
       steps: spec.steps,
       uses: spec.uses ?? [],
@@ -1881,20 +1831,12 @@ function deleteUndoScenarios(
   ];
 }
 
-/** `placement` as the previous-release API result of both API orders. */
-function inBothApiOrders(placement: PlacementExpectation): WitnessCase["previousApi"] {
-  return { "api-while-held": { placement }, "page-before-api": { placement } };
-}
-
 /** R7: the other page's delete of a word or of the item, and its toggle of the item's box, hold
- *  in the item `move` writes, which `shape` places. `previous` gives each variant's result where
- *  a previous-release API makes the move. */
+ *  in the item `move` writes, which `shape` places. */
 function deliberateScenarios(
   id: string,
   move: WitnessStep,
-  shape: (target: string, boxes?: Boxes) => ListShape,
-  previous?: Readonly<Record<"word" | "item" | "toggle", WitnessCase["previousApi"]>>,
-  oldDelete?: MeasuredResult
+  shape: (target: string, boxes?: Boxes) => ListShape
 ): Scenario[] {
   return [
     listScenario({
@@ -1904,7 +1846,6 @@ function deliberateScenarios(
       },
       id: `${id}-delete-word`,
       placement: itemTwo(shape, untouchedTarget),
-      previousApi: previous?.word,
       seed: dropSeed,
       steps: [move, cutDropWord],
     }),
@@ -1912,9 +1853,7 @@ function deliberateScenarios(
       alone: { [move.writer]: itemTwo(shape, untouchedTarget), B: withoutItemTwo() },
       id: `${id}-delete-item`,
       placement: withoutItemTwo(),
-      previousApi: previous?.item,
       steps: [move, deleteTargetItem],
-      ...(oldDelete === undefined ? {} : { whenOld: { B: oldDelete } }),
     }),
     listScenario({
       alone: {
@@ -1926,7 +1865,6 @@ function deliberateScenarios(
         (target) => shape(target, { others: true, target: true }),
         untouchedTarget
       ),
-      previousApi: previous?.toggle,
       seed: taskSeed(false, false),
       steps: [move, toggleTargetBox],
     }),
@@ -2023,28 +1961,7 @@ const listScenarios: readonly Scenario[] = [
     uses: ["witness-K-ordered-rewritten"],
   }),
   ...deliberateScenarios("K-tab", tabTarget, nestedList),
-  // The previous release's move rewrites item 2 as KLAST and the last item as KTARGET in place, as
-  // main's does, so the page's cut, delete and toggle meet KLAST's element: KDROP comes back; the
-  // delete takes KLAST, or, with the page's delete applied first, that server refuses the move;
-  // and the toggle lands on KLAST, already checked.
-  ...deliberateScenarios(
-    "K-api-move",
-    apiMoveTarget,
-    movedDown,
-    {
-      item: {
-        "api-while-held": { placement: itemTwo(withoutLast, untouchedTarget) },
-        "page-before-api": { placement: withoutItemTwo(), refused: true },
-      },
-      toggle: inBothApiOrders(
-        itemTwo((target) => movedDown(target, tasksOf(false)), untouchedTarget)
-      ),
-      word: inBothApiOrders(
-        itemTwo(movedDown, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
-      ),
-    },
-    beforeThisMove.deleted
-  ),
+  ...deliberateScenarios("K-api-move", apiMoveTarget, movedDown),
   listScenario({
     after: [undoTyping],
     alone: { A: itemTwo(nestedList, untouchedTarget), B: itemTwo(bulletList, untouchedTarget) },
@@ -2082,20 +1999,6 @@ const listScenarios: readonly Scenario[] = [
       },
       id,
       placement: itemTwo(shape, typedTarget),
-      // The previous release's move rewrites item 2 as KLAST in place, so KEPT stays in it.
-      ...(move.writer === "api"
-        ? {
-            previousApi: inBothApiOrders({
-              item: "KTARGET",
-              list: {
-                items: [item("KFIRST"), item("KLASTKEPT"), item("KTARGET")],
-                type: "bullet_list",
-              },
-              words: untouchedTarget,
-            }),
-            whenOld: { B: beforeThisMove.typed },
-          }
-        : {}),
       steps: [move, typeKeptInTarget],
     })
   ),
@@ -2133,20 +2036,6 @@ const listScenarios: readonly Scenario[] = [
                   words: strongItem.words,
                 }),
                 others: [{ item: "KKEPTLAST", words: [placed("KKEPTLAST")] }],
-              },
-            },
-            previousApi: inBothApiOrders({
-              item: "KTARGET",
-              list: {
-                items: [item("KFIRST"), item("KKEPTLAST"), item(strongItem.text)],
-                type: "bullet_list",
-              },
-              words: strongItem.words,
-            }),
-            whenOld: {
-              B: {
-                lost: [`word ${KEPT}`],
-                placement: inIntroDocument(itemTwo(movedDown, strongItem.words, strongItem.text)),
               },
             },
           }
@@ -2256,25 +2145,15 @@ const listScenarios: readonly Scenario[] = [
     ),
     seed: dropSeed,
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
-    // Page A of the previous release carries nothing: KEPT goes with the element B's Tab replaces,
-    // and KAPI as at main.
-    whenOld: {
-      A: {
-        lost: ["word KAPI", `word ${KEPT}`],
-        placement: inIntroDocument(
-          itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
-        ),
-      },
-    },
   }),
   // The API moves a whole list past a shorter one while page B types into one of its items and
   // checks another's box and page A types into a third. With a paragraph between the lists, both
   // servers write the moved list again, each item with its block id, and the carry keeps every
-  // edit in its own item, which main loses; a page of the previous release carries nothing (D1).
-  // With the lists side by side, the rewrite keeps the moved list's element and writes the other
-  // list's items into it: B's word and box stay in the kept items, which then read BFIRST and
-  // BSECOND, as at main, and ATHIRD, written again with its block id, takes A's word back, which
-  // main loses. Each document is the one measured at the head and at the merge base.
+  // edit in its own item, which main loses. With the lists side by side, the rewrite keeps the
+  // moved list's element and writes the other list's items into it: B's word and box stay in the
+  // kept items, which then read BFIRST and BSECOND, as at main, and ATHIRD, written again with its
+  // block id, takes A's word back, which main loses. Each document is the one measured at the head
+  // and at the merge base.
   listScenario({
     alone: listMoveAlone,
     atMergeBase: {
@@ -2285,17 +2164,6 @@ const listScenarios: readonly Scenario[] = [
     placement: athird(listBAfterMiddle, "AFIRSTKEPT", item("ASECOND", true), true),
     seed: twoListsSeed,
     steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
-    whenOld: {
-      // Page A of the previous release carries nothing, so its KNEW goes with ATHIRD's element.
-      A: {
-        lost: ["word KNEW"],
-        placement: athird(listBAfterMiddle, "AFIRSTKEPT", item("ASECOND", true), false),
-      },
-      B: {
-        lost: [ASECOND_CHECKED, `word ${KEPT}`],
-        placement: athird(listBAfterMiddle, "AFIRST", item("ASECOND", false), true),
-      },
-    },
   }),
   listScenario({
     alone: listMoveAlone,
@@ -2311,13 +2179,6 @@ const listScenarios: readonly Scenario[] = [
     placement: athird(keptListB, "AFIRST", item("ASECOND", false), true),
     seed: adjacentListsSeed,
     steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
-    // Page A of the previous release carries nothing, so its KNEW goes too: main's result.
-    whenOld: {
-      A: {
-        lost: [ASECOND_CHECKED, BSECOND_UNCHECKED, "word KNEW"],
-        placement: athird(keptListB, "AFIRST", item("ASECOND", false), false),
-      },
-    },
   }),
   // R7 in the same move: page B deletes ASECOND, ATHIRD, or ADROP, a word of ASECOND, while the
   // API moves list A. Page B's check of ASECOND's box is K-api-move-list's own step.

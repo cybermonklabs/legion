@@ -3,7 +3,11 @@
  *  reloaded writers and fresh readers measure what survived on each process. The deliberate-delete
  *  report rows (`witness c-report:<name>`) also read the real RUM SDK's actions from the proxy's
  *  receiver. The file runs only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or
- *  witness mode (e2e/playwright.config.ts), which CI's multiprocess-witness job does. */
+ *  witness mode (e2e/playwright.config.ts), which CI's multiprocess-witness job does. Where b
+ *  serves the previous release (`crossBuildRun`), it registers only the case rows that put each
+ *  typing page's socket on b (`typist-on-b`) and the rollback rows, which run every writer on this
+ *  release and let the previous release's server read what they stored: no page of the previous
+ *  release runs. */
 
 import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";
@@ -30,7 +34,7 @@ import {
   trackingTitles,
 } from "./witness/report-rows";
 import { witnessMode, witnessRow, witnessTimeout } from "./witness/rows";
-import { topologiesOf } from "./witness/run-plan";
+import { rollsBack, topologiesOf } from "./witness/run-plan";
 import { runStackControl } from "./witness/stack-controls";
 
 // The database reset is the automatic test fixture. The proxy's socket log is not in that
@@ -41,7 +45,7 @@ test.beforeEach(async () => {
   expect(answer.status).toBe(204);
 });
 
-for (const control of realStackControls) {
+for (const control of crossBuildRun ? [] : realStackControls) {
   // SLOW(>=2s): observers and editor writes on two processes, held storage and fresh readers.
   test(`witness control:${control.id}`, async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
@@ -59,7 +63,8 @@ const caseRuns: readonly CaseOrder[] = witnessMode
     )
   : twoProcessCiCases;
 
-for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
+const controls = witnessMode ? witnessControls : twoProcessCiControls;
+for (const control of crossBuildRun ? [] : controls) {
   // SLOW(>=2s): fresh producer trials and a real write, re-check and reloads on two processes.
   test(witnessTitle(control, "alone", 2), async ({ browser }, testInfo) => {
     test.setTimeout(witnessTimeout);
@@ -70,8 +75,10 @@ for (const control of witnessMode ? witnessControls : twoProcessCiControls) {
 
 for (const { case: witnessCase, order } of caseRuns) {
   const variants = witnessMode
-    ? topologiesOf(witnessCase, 2, crossBuildRun, order)
-    : (["default"] as const);
+    ? topologiesOf(witnessCase, 2, crossBuildRun)
+    : crossBuildRun
+      ? []
+      : (["default"] as const);
   for (const variant of variants) {
     // SLOW(>=2s): pinned writers, proven append order, storage lock, schema re-check and reloads.
     test(witnessTitle(witnessCase, order, 2, variant), async ({ browser }, testInfo) => {
@@ -84,8 +91,8 @@ for (const { case: witnessCase, order } of caseRuns) {
       await witnessRow({ browser, testInfo }, witnessCase, order, 2, variant);
     });
   }
-  if (witnessMode && crossBuildRun && witnessCase.placement !== undefined) {
-    // SLOW(>=2s): carry, stop a, reload on the previous release, read each surface, then restart a.
+  if (witnessMode && crossBuildRun && rollsBack(witnessCase, order)) {
+    // SLOW(>=2s): run on this release alone, stop a, start the previous release on b, read it.
     test(witnessTitle(witnessCase, order, 2, "rollback"), async ({ browser }, testInfo) => {
       test.setTimeout(witnessTimeout + 60_000);
       await witnessRow({ browser, testInfo }, witnessCase, order, 2, "rollback");
@@ -98,7 +105,8 @@ for (const { case: witnessCase, order } of caseRuns) {
 // that reports twice more with tracking off: with the SDK's consent taken away, and with no
 // signed-in user (`reportTrackings`). A run the harness serves no RUM fixture to skips each row,
 // naming why (`reportRestriction`).
-for (const run of witnessMode ? reportRuns : reportCiRuns) {
+const runs = witnessMode ? reportRuns : reportCiRuns;
+for (const run of crossBuildRun ? [] : runs) {
   const trackings: readonly Tracking[] =
     witnessMode && run.report !== undefined ? reportTrackings : ["on"];
   for (const tracking of trackings) {

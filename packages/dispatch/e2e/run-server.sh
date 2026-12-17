@@ -79,7 +79,8 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # also serve their origin under a second host name, http://localhost:<DISPATCH_E2E_PORT>
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
-# dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+# dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values and a
+# witness rollback row reads for the previous release's refusals, deletions and repairs.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT

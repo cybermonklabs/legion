@@ -9,13 +9,13 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
 import { carriedIdFailures, keptRetypeIdFailures } from "./control-ids";
-import { crossBuildRun, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
+import { mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
 import { type PlacementExpectation, placementOf } from "./placement";
 import type { PageRead, WitnessRecord } from "./record";
 import { runWitness } from "./run";
-import { type PreparedRun, rollbackTopologyOf, type TopologyName, topologyOf } from "./run-plan";
+import { type PreparedRun, type TopologyName, topologyOf } from "./run-plan";
 import { markdownTree } from "./surfaces";
 
 export const witnessMode = process.env.DISPATCH_E2E_WITNESS === "1" || mergeBaseMode;
@@ -100,7 +100,7 @@ export async function witnessRow(
   around: (prepared: PreparedRun) => PreparedRun = (prepared) => prepared
 ): Promise<WitnessRecord> {
   const rowStartedAt = Date.now();
-  const name = variant === "rollback" ? rollbackTopologyOf(witnessCase) : variant;
+  const name = variant === "rollback" ? "all-on-a" : variant;
   const prepared = await prepareSteps(
     fixtures,
     witnessCase,
@@ -112,7 +112,6 @@ export async function witnessRow(
   const topology = topologyOf(actual, processes, name);
   const expectation = rowExpectation({
     case: actual,
-    crossBuild: crossBuildRun,
     mergeBase: mergeBaseMode,
     order,
     topology,
@@ -134,11 +133,7 @@ export async function witnessRow(
     const rollback = record.rollback;
     expect(rollback, "the record has no rollback observations").toBeDefined();
     expect(rollback?.findings).toEqual([]);
-    // A previous-release API's move keeps main's document through the rollback, which the
-    // placement below reads on b; the judge counts what that move misplaces as lost.
-    if (expectation.class !== "placed as at main" && expectation.class !== "refused as at main") {
-      expect(rollback?.judgement.verdict, JSON.stringify(rollback?.judgement)).toBe("no loss");
-    }
+    expect(rollback?.judgement.verdict, JSON.stringify(rollback?.judgement)).toBe("no loss");
     if (rollback !== undefined && rollback.judgement.verdict !== "not producible") {
       expect(rollback.judgement.duplicated).toEqual([]);
     }
@@ -155,7 +150,7 @@ export async function witnessRow(
         ...record,
         live: { pages: {} },
         markdown: { b: rollback.markdown },
-        reloaded: { pages: rollback.pages, readers: { b: rollback.reader } },
+        reloaded: { pages: {}, readers: {} },
         stored: { ...record.stored, final: rollback.stored },
       },
       rowStartedAt + budget

@@ -1,15 +1,15 @@
-/** Row assertions for this release, compatibility limits, and merge-base controls.
+/** Row assertions for this release and for the merge-base controls.
  *
- *  A page runs the previous release when its assets come from b and DISPATCH_E2E_BINARY_B is
- *  set, even if its socket goes to a. An API write is previous-release when it writes on b.
- *  New pages carry beside either release, except an old API retype that mints fresh IDs (R4).
- *  Old typists carry nothing (D1). A new page promoter removes matching duplicate runs (R2);
- *  an API beside an old page, with no new page promoter, leaves AA1 and AA2 (D6).
+ *  Every row's writers run this release. In a cross-build run (`DISPATCH_E2E_BINARY_B` on two
+ *  processes) the previous release's server serves only a rollback row's read, once the run on
+ *  this release is over, so no row asserts what a page or a write of the previous release does.
+ *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
  *  skip list; a case's `atMergeBase` keeps main's result measured for a case it did not record,
  *  or one that names more than the measurer reads.
- *  Unmeasured compatibility variants assert typed-word loss and record the rest.
+ *  The marker-only producer's page-before-api row at the merge base asserts typed-word loss and
+ *  records the rest.
  *  Merge-base mode asserts recorded and measured losses, doubled headers, deliberate deletes and
  *  the typed-word loss of the marker-only producer's page-before-api rows; every other row
  *  records and passes.
@@ -20,15 +20,7 @@ import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCas
 import { type Judgement, netChange } from "./judge";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
-import {
-  pageProcessOf,
-  rollbackTopologyOf,
-  type Topology,
-  type TopologyName,
-  topologyOf,
-  typistOf,
-  typistsOf,
-} from "./run-plan";
+import { type Topology, type TopologyName, topologyOf, typistOf } from "./run-plan";
 
 /** What `main` did in one case and order on one process count, as the witness child recorded it:
  *  the words it lost on every surface the record judged, or the header cells both promotions
@@ -193,17 +185,11 @@ export const doubledHeader: PlacementExpectation = {
  *    (`WitnessCase.keepsMainResult`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
- *  - `typed-word loss asserted; rest recorded`: a limit with no main record (an unmeasured
- *    compatibility variant, or the marker-only producer's page-before-api row at merge base)
- *    asserts only that the typist's net added words are absent; its other observations have no
- *    main oracle;
- *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`), else
- *    `main`'s result measured at the merge base: exactly its losses on every surface, and its
- *    placement;
- *  - `placed as at main`: R5's fourth limit, the API's move on a process of the previous release:
- *    the document `main` gives on every surface, measured at the merge base, with the losses the
- *    judge read there, else the list the case names (`WitnessCase.previousApi`);
- *  - `refused as at main`: the same, where that server refuses the move, as `main`'s does;
+ *  - `typed-word loss asserted; rest recorded`: the marker-only producer's page-before-api row at
+ *    the merge base, which has no main record, asserts only that the typist's net added words are
+ *    absent; its other observations have no main oracle;
+ *  - `lost to a limit`: that row where `main`'s result is measured at the merge base: exactly its
+ *    losses on every surface, and its placement;
  *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
 export type RowClass =
@@ -214,8 +200,6 @@ export type RowClass =
   | "deletion control"
   | "typed-word loss asserted; rest recorded"
   | "lost to a limit"
-  | "placed as at main"
-  | "refused as at main"
   | "recorded only"
   | "not producible";
 
@@ -229,8 +213,7 @@ export interface RowExpectation {
   readonly lost?: readonly string[];
   /** The losses every surface shows beyond `lost`'s words, each `<kind> <what>` as the judge
    *  names it: for `preserved`, those the spec leaves as `main` gives them
-   *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`,
-   *  `WitnessCase.whenOld`). */
+   *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`). */
   readonly namedLosses?: readonly string[];
   /** For a measured result: each duplicate the judge reads on every surface, as
    *  `MeasuredResult.duplicated` names it; no other duplicate stands. */
@@ -245,8 +228,6 @@ export interface RowPlace {
   readonly case: WitnessCase;
   readonly order: OrderId;
   readonly topology: Topology;
-  /** Whether process b serves the previous release's server and dashboard. */
-  readonly crossBuild: boolean;
   /** Whether the run serves a server and dashboard built at the merge base. */
   readonly mergeBase: boolean;
 }
@@ -410,79 +391,27 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       why: "the witness child recorded no loss of this case and order at main",
     };
   }
-  const previous = (writer: "A" | "B") => row.crossBuild && pageProcessOf(topology, writer) === "b";
   if (promoters.length >= 2) {
-    const current = promoters.filter((writer) => writer !== "api" && !previous(writer));
-    if (current.length > 0) {
-      const why = "R2: a page of this release promotes, so one copy of each matching run stays";
-      return { class: "one copy", why, ...placed(placement) };
-    }
-    const why =
-      "decision D6: the API promotes beside a page of the previous release, and no page of " +
-      "this release promotes, so AA1 stays as at main";
-    return { class: "doubled header", placement: doubledHeader, why };
+    const why = "R2: a page of this release promotes, so one copy of each matching run stays";
+    return { class: "one copy", why, ...placed(placement) };
   }
   if (deletes) {
     const why = "a deletion control: the delete it names";
     return { class: "deletion control", why, ...placed(placement) };
   }
-  // An old typist's result is the one the case names for it (`whenOld`); else a case that names
-  // main's result for its edits (`asAtMain`) holds it in every topology, since an edit the rewrite
-  // keeps in place needs no carry, so an old typist loses nothing more there.
-  const oldTypists = row.crossBuild && structural ? typistsOf(witnessCase).filter(previous) : [];
-  if (oldTypists.length > 0) {
-    const why = "decision D1: a typist's page runs the previous release, so it carries nothing";
-    const [only, ...more] = oldTypists;
-    const named =
-      only === undefined || more.length > 0 ? undefined : witnessCase.whenOld?.[only]?.[order];
-    if (named !== undefined) return { class: "lost to a limit", why, ...asMeasured(named) };
-    if (witnessCase.asAtMain?.[order] === undefined) return limit(why, oldTypists);
-  }
-  const apiPrevious = row.crossBuild && topology.writers.api === "b";
-  if (structural && retypedByApi && apiPrevious) {
-    return limit(
-      "R4's limit: a process of the previous release gives the replaced list's items fresh ids, " +
-        "so the typist's page finds no target"
-    );
-  }
-  const previousApi = apiPrevious ? witnessCase.previousApi?.[order] : undefined;
-  if (structural && previousApi !== undefined) {
-    // Main's result measured at the merge base names the whole document and the judge's losses;
-    // the case's own result names the list.
-    const refused = previousApi.refused ?? measured?.refused;
-    return {
-      class: refused ? "refused as at main" : "placed as at main",
-      placement: measured?.placement ?? previousApi.placement,
-      why:
-        "R5's fourth limit: a process of the previous release makes the API's move by " +
-        "rewriting the items in place, as main's does",
-      ...(measured === undefined ? {} : { namedLosses: measured.lost }),
-      ...(measured?.duplicated === undefined ? {} : { duplicated: measured.duplicated }),
-      ...(refused ? { refused: true as const } : {}),
-    };
-  }
   const atMain = witnessCase.asAtMain?.[order];
   return {
     class: "preserved",
-    why: preservedWhy(row),
+    why: preservedWhy(witnessCase),
     ...placed(placement),
     ...(atMain === undefined ? {} : { namedLosses: atMain.lost }),
   };
 }
 
 /** Which line of the table a carried row stands on. */
-function preservedWhy({ case: witnessCase, crossBuild, topology }: RowPlace): string {
+function preservedWhy(witnessCase: WitnessCase): string {
   if (witnessCase.placement === undefined || witnessCase.line === 6) {
     return "no loss, less what the steps delete on purpose";
-  }
-  const replacer = witnessCase.steps[0]?.writer;
-  const page = replacer === "A" || replacer === "B" ? replacer : undefined;
-  const process = replacer === undefined ? undefined : topology.writers[replacer];
-  if (crossBuild && process === "b") {
-    return "carried: the replacing writer runs on a process of the previous release";
-  }
-  if (crossBuild && page !== undefined && pageProcessOf(topology, page) === "b") {
-    return "carried: the replacing page runs the previous release, whose copy keeps the block ids";
   }
   return "carried: every writer runs this release";
 }
@@ -497,10 +426,6 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   }
   if (read.verdict === "not producible") return ["no content judgement"];
   if (read.surfaces.length === 0) return ["no surface was judged"];
-  // `main`'s document is the assertion, read by placement; the judge counts what it moves as lost,
-  // which a measured result names.
-  const asAtMain = want.class === "placed as at main" || want.class === "refused as at main";
-  if (asAtMain && want.namedLosses === undefined) return [];
   const lost = read.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`).sort();
   const deleted = want.placement?.deleted ?? [];
   const words = want.class === "lost as at main" ? (want.lost ?? []) : deleted;
@@ -539,7 +464,7 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
     failures.push(`duplicated: ${JSON.stringify(read.duplicated)}`);
   }
   // A measured result's placement says which words stand, a deleted one that comes back included.
-  if (want.class !== "lost as at main" && want.class !== "lost to a limit" && !asAtMain) {
+  if (want.class !== "lost as at main" && want.class !== "lost to a limit") {
     for (const extra of read.extra) {
       if (extra.kind === "deleted word") {
         failures.push(`${extra.surface} kept deliberately deleted word ${extra.text}`);
@@ -567,10 +492,9 @@ export function witnessTitle(
   const base = `witness ${witnessCase.id}${witnessCase.control === undefined ? ` ${order}` : ""}`;
   const suffix = variant === "default" ? "" : ` @${variant}`;
   if (!mergeBaseMode) return `${base}${suffix}`;
-  const name = variant === "rollback" ? rollbackTopologyOf(witnessCase) : variant;
+  const name = variant === "rollback" ? "all-on-a" : variant;
   const expected = rowExpectation({
     case: witnessCase,
-    crossBuild: crossBuildRun,
     mergeBase: true,
     order,
     topology: topologyOf(witnessCase, processes, name),

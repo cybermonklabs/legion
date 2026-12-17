@@ -41,7 +41,6 @@
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
 import { baseUrl } from "../api";
 import {
-  binaryB,
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
@@ -106,13 +105,11 @@ const SIGNED_OUT_TAB = "c-report-other-tab";
 /** Why this run cannot hold the report check, or undefined where it can. The harness serves the
  *  RUM fixture only to two processes of this tree's server under dev sign-in
  *  (`DISPATCH_E2E_RUM_FIXTURE`, `e2e/harness-listeners.ts`), and the check measures this tree's
- *  reporter, so a page of another web dist on B or a merge-base build has none to measure. */
+ *  reporter, so a page of another web dist on B or a merge-base build has none to measure; a
+ *  cross-build run registers no report row. */
 export const reportRestriction: string | undefined = (() => {
   if (harnessProcessCount !== 2) return "requires DISPATCH_E2E_PROCESSES=2: the proxy receives RUM";
   if (harnessSignIn !== "dev") return "the harness serves no RUM fixture under OIDC sign-in";
-  if (binaryB !== undefined) {
-    return "the harness serves no RUM fixture to a release's server (DISPATCH_E2E_BINARY_B)";
-  }
   if (webDistOf("a") !== webDistOf("b")) {
     return "B serves another web dist (DISPATCH_E2E_WEB_DIST_B), not the reporter checked";
   }

@@ -26,7 +26,7 @@ import type { OrderId, StepEdit, WitnessCase, Writer } from "./cases";
 import type { WireAdmission, WireClose, WireFrame, WireNavigation } from "./doc-wire";
 import type { RowExpectation } from "./expectations";
 import type { Judgement } from "./judge";
-import type { RollbackEvidence } from "./rollback";
+import type { BlocksRead, ServerLogRead } from "./rollback";
 import type { ElementChange, StoredState } from "./shadow";
 import { draggedTableShape, type TableShapeChange } from "./step-edits";
 import type { GateEvent } from "./store-gate";
@@ -185,18 +185,24 @@ export interface WitnessRecord {
   };
   /** The classification used by the row; merge-base titles print this class too. */
   expectation?: RowExpectation;
-  /** Evidence collected with a stopped and both pages reloaded on b. */
-  rollback?: RollbackEvidence & {
+  /** What a rollback read with a stopped and b, the previous release, serving alone, with no
+   *  page or reader on b (`rollBack`, `run.ts`): the stored state before b started and after its
+   *  reads, each close of the room observer on b, b's live Markdown, newest version and blocks,
+   *  its log over the rollback, what the reads violate (`rollbackFindings`) and their judgement. */
+  rollback?: {
+    readonly before: string;
+    readonly after: string;
     readonly stored: StoredState;
-    readonly pages: Partial<Record<Writer, PageRead>>;
+    readonly closes: readonly WireClose[];
     readonly markdown: MarkdownRead;
-    readonly reader: PageRead;
-    readonly judgement: Judgement;
+    readonly blocks: BlocksRead;
+    readonly log: ServerLogRead;
     readonly findings: readonly string[];
+    readonly judgement: Judgement;
   };
   topology: {
     readonly name?: string;
-    /** The placement before stopping a, including the API-retype rollback exception. */
+    /** A rollback row's placement of its case before a stopped (`all-on-a`, `run-plan.ts`). */
     readonly placement?: string;
     readonly pages?: Partial<Record<"A" | "B", DispatchProcess>>;
     readonly processes: 1 | 2;

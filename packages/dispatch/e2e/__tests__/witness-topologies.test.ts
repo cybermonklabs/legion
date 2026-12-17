@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { Y } from "@legion/proof-editor/sync-wire";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
@@ -10,7 +9,6 @@ import {
   witnessCases,
   witnessControls,
 } from "../witness/cases";
-import { DOCUMENT_CLOSE_CODES, summariseUpdate, type WireFrame } from "../witness/doc-wire";
 import {
   mainResults,
   type RowExpectation,
@@ -22,8 +20,7 @@ import { measuredAtMergeBase } from "../witness/merge-base-results";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
-import { rollbackFindings } from "../witness/rollback";
-import { rollbackTopologyOf, topologiesOf, topologyOf } from "../witness/run-plan";
+import { rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
 
 function named(id: string): WitnessCase {
   const entry = witnessCases.find((candidate) => candidate.id === id);
@@ -86,16 +83,10 @@ function judged(witnessCase: WitnessCase, tree: DocumentJSON) {
   });
 }
 
-function plan(
-  id: string,
-  order: OrderId,
-  variant: Parameters<typeof topologyOf>[2],
-  crossBuild = true
-) {
+function plan(id: string, order: OrderId, variant: Parameters<typeof topologyOf>[2]) {
   const witnessCase = named(id);
   return {
     case: witnessCase,
-    crossBuild,
     mergeBase: false,
     order,
     topology: topologyOf(witnessCase, 2, variant),
@@ -133,60 +124,44 @@ test("default and each variant place page assets, sockets and API writes on thei
   expect(() => topologyOf(pageCase, 1, "replacer-b")).toThrow("needs two processes");
   expect(() => topologyOf(pageCase, 2, "api-b")).toThrow("makes no API write");
   expect(topologiesOf(named("K-markdown-replace"), 2)).toEqual(["default", "api-b"]);
-  expect(rollbackTopologyOf(pageCase)).toBe("replacer-b");
-  const rollback = rollbackTopologyOf(named("K-markdown-replace"));
-  expect(rollback).toBe("api-retype-on-a");
-  expect(topologyOf(named("K-markdown-replace"), 2, rollback)).toMatchObject({
-    pages: { B: "a" },
-    writers: { api: "a", B: "a" },
-  });
+  // A rollback row runs every writer and the API on a, before the previous release reads it.
+  for (const witnessCase of [pageCase, named("K-markdown-replace")]) {
+    const topology = topologyOf(witnessCase, 2, "all-on-a");
+    expect(Object.values(topology.writers).every((process) => process === "a")).toBe(true);
+    expect(Object.values(topology.pages).every((process) => process === "a")).toBe(true);
+  }
 });
 
-test("a cross-build run adds every writer on a, and page A alone on the previous release beside a whole list's move", () => {
-  const pageCase = named("K-tab");
-  expect(topologiesOf(pageCase, 2)).not.toContain("all-on-a");
-  expect(topologiesOf(pageCase, 2, true)).toEqual([
-    "default",
-    "replacer-b",
-    "old-page-new-server",
-    "all-on-a",
-  ]);
-  // both-local's two rooms need the pages on two processes.
-  expect(topologiesOf(pageCase, 2, true, "both-local")).not.toContain("all-on-a");
-  expect(topologyOf(pageCase, 2, "all-on-a")).toMatchObject({
+test("a cross-build run puts each typing page's socket on b, every page's assets and the rest on a, and holds the row to its this-release result", () => {
+  const tab = named("K-tab");
+  expect(topologiesOf(tab, 2, true)).toEqual(["typist-on-b"]);
+  expect(topologyOf(tab, 2, "typist-on-b")).toMatchObject({
     pages: { A: "a", B: "a" },
-    writers: { A: "a", B: "a" },
+    writers: { A: "a", B: "b" },
   });
-  // Every writer runs this release, so the typed word is carried as on one build.
-  expect(rowExpectation(plan("K-tab", "a-first", "all-on-a")).class).toBe("preserved");
-  expect(rowExpectation(plan("K-api-move", "api-while-held", "all-on-a")).class).toBe("preserved");
-  const listMove = named("K-api-move-list");
-  expect(topologiesOf(listMove, 2, true)).toEqual(["default", "api-b", "all-on-a", "a-on-b"]);
-  // A case that names main's result for its edits still holds an old page A to its own result.
-  const adjacent = rowExpectation(plan("K-api-move-list-adjacent", "api-while-held", "a-on-b"));
-  expect(adjacent).toMatchObject({ class: "lost to a limit" });
-  expect(adjacent.namedLosses).toContain("word KNEW");
-  const apiWord = rowExpectation(plan("K-tab-api-word", "page-before-api", "a-on-b"));
-  expect(apiWord).toMatchObject({
-    class: "lost to a limit",
-    namedLosses: ["word KAPI", "word KEPT"],
+  // Both promoters are pages: the second's socket goes to b.
+  expect(topologyOf(named("T-two-header-deletes"), 2, "typist-on-b")).toMatchObject({
+    pages: { A: "a", B: "a" },
+    writers: { A: "a", B: "b" },
   });
-  expect(rowExpectation(plan("K-api-move-list-adjacent", "api-while-held", "default")).class).toBe(
-    "preserved"
-  );
-  expect(topologiesOf(named("K-api-move-list-delete-third"), 2, true)).not.toContain("a-on-b");
-  expect(topologyOf(listMove, 2, "a-on-b")).toMatchObject({
-    pages: { A: "b", B: "a" },
-    writers: { A: "b", api: "a", B: "a" },
+  expect(topologyOf(named("K-api-move-list"), 2, "typist-on-b")).toMatchObject({
+    pages: { A: "a", B: "a" },
+    writers: { A: "b", api: "a", B: "b" },
   });
-  // Page A of the previous release loses its own KNEW; page B's KEPT and box are carried.
-  const oldA = rowExpectation(plan("K-api-move-list", "api-while-held", "a-on-b"));
-  expect(oldA).toMatchObject({ class: "lost to a limit", namedLosses: ["word KNEW"] });
-  expect(oldA.placement).toEqual(listMove.whenOld?.A?.["api-while-held"]?.placement);
+  // With the API as one promoter, the promoting page is the typist: its socket goes to b.
+  expect(topologyOf(named("T-two-header-deletes-api"), 2, "typist-on-b")).toMatchObject({
+    pages: { B: "a" },
+    writers: { api: "a", B: "b" },
+  });
+  expect(rowExpectation(plan("K-tab", "a-first", "typist-on-b")).class).toBe("preserved");
+  const alone = { ...tab, after: [], before: [], steps: tab.steps.filter((s) => s.writer === "A") };
+  expect(topologiesOf(alone, 2, true)).toEqual([]);
+  expect(() => topologyOf(alone, 2, "typist-on-b")).toThrow("types beside its edit");
+  expect(topologiesOf(tab, 1, true)).toEqual([]);
 });
 
 test("table line 1: this-release writers carry KEPT and a row refuses its loss", () => {
-  const row = plan("K-tab", "a-first", "default", false);
+  const row = plan("K-tab", "a-first", "default");
   const wanted = rowExpectation(row);
   expect(wanted.class).toBe("preserved");
   const tree = typed(fixture("witness-K-nested").pm_json);
@@ -196,7 +171,7 @@ test("table line 1: this-release writers carry KEPT and a row refuses its loss",
   expect(resultFailures(wanted, lost)).not.toEqual([]);
 });
 
-test("table line 2: the old replacing page on a new server keeps IDs and the new typist carries", () => {
+test("table line 2: a replacing page whose assets come from b and whose socket goes to a keeps IDs, and the typist carries", () => {
   const row = plan("K-tab", "b-first", "old-page-new-server");
   const wanted = rowExpectation(row);
   expect(wanted.class).toBe("preserved");
@@ -206,48 +181,26 @@ test("table line 2: the old replacing page on a new server keeps IDs and the new
   expect(misplaced(typed(fixture("witness-K-bullet").pm_json), wanted)).not.toEqual([]);
 });
 
-test("table line 3: an old page's move is carried, but R4's API retype loses exactly main's KEPT", () => {
+test("table line 3: a replacing page on b and the API's retype on b, both of this release, carry KEPT", () => {
   expect(rowExpectation(plan("K-tab", "a-first", "replacer-b")).class).toBe("preserved");
   const row = plan("K-markdown-replace", "api-while-held", "api-b");
   const wanted = rowExpectation(row);
-  expect(wanted.class).toBe("lost as at main");
-  const tree = fixture("witness-K-bullet").pm_json;
-  expect(resultFailures(wanted, judged(row.case, tree))).toEqual([]);
-  expect(resultFailures(wanted, judged(row.case, typed(tree)))).not.toEqual([]);
+  expect(wanted.class).toBe("preserved");
+  const tree = fixture("witness-K-ordered").pm_json;
+  expect(resultFailures(wanted, judged(row.case, typed(tree)))).toEqual([]);
+  expect(resultFailures(wanted, judged(row.case, tree))).not.toEqual([]);
 });
 
-test("table line 4: the old typist loses recorded KEPT, not an arbitrary additional word", () => {
-  const row = plan("K-tab", "a-first", "default");
-  const wanted = rowExpectation(row);
-  expect(wanted.class).toBe("lost as at main");
-  const tree = fixture("witness-K-nested").pm_json;
-  expect(resultFailures(wanted, judged(row.case, tree))).toEqual([]);
-  expect(resultFailures(wanted, judged(row.case, { type: "doc", content: [] }))).not.toEqual([]);
-  // A variant the witness child recorded nothing of is held to main's result measured at the
-  // merge base: KEPT lost, and the item where main leaves it.
-  const variant = plan("K-tab-strong", "a-first", "default");
-  const measured = rowExpectation(variant);
-  expect(measured).toMatchObject({ class: "lost to a limit", namedLosses: ["word KEPT"] });
-  const old = fixture("witness-K-strong-run-nested").pm_json;
-  expect(resultFailures(measured, judged(variant.case, old))).toEqual([]);
-  expect(misplaced(old, measured)).toEqual([]);
-  expect(resultFailures(measured, judged(variant.case, typed(old)))).not.toEqual([]);
-  expect(misplaced(fixture("witness-K-strong-run").pm_json, measured)).not.toEqual([]);
-});
-
-test("table line 4: an old page's Undo of its own delete is no typed text, so the item it keeps, as main does, fails no row", () => {
-  const row = plan("K-undo-delete-tab", "a-first", "default");
-  const wanted = rowExpectation(row);
-  expect(wanted).toMatchObject({ class: "lost to a limit", namedLosses: [] });
-  const kept = fixture("witness-K-nested").pm_json;
-  expect(resultFailures(wanted, judged(row.case, kept))).toEqual([]);
-  expect(misplaced(kept, wanted)).toEqual([]);
-});
-
-test("a limit with neither a main record nor a measured result refuses to assert nothing", () => {
+test("a merge-base limit with neither a main record nor a measured result refuses to assert nothing", () => {
+  const markers = named("K-markdown-markers");
   const unmeasured = {
-    ...plan("K-undo-delete-tab", "a-first", "default"),
-    case: { ...named("K-undo-delete-tab"), id: "K-undo-delete-tab-unmeasured" },
+    ...plan(markers.id, "page-before-api", "default"),
+    case: {
+      ...markers,
+      id: "K-markdown-markers-unmeasured",
+      steps: markers.steps.map((step) => ({ ...step, adds: [] })),
+    },
+    mergeBase: true,
   };
   expect(() => rowExpectation(unmeasured)).toThrow("the row would assert nothing");
 });
@@ -309,19 +262,16 @@ test("side by side lists: the page's word and box stay in the kept items as at m
     "ASECOND",
   ]);
   const unkept = afterListMove(seed, { ATHIRD: "ATHIRDKNEW" }, ["BSECOND"]);
-  // Beside a page of the previous release too: the kept items need no carry.
   for (const order of ["api-while-held", "page-before-api"] as const) {
-    for (const crossBuild of [false, true]) {
-      const row = plan("K-api-move-list-adjacent", order, "default", crossBuild);
-      const wanted = rowExpectation(row);
-      expect(wanted.class).toBe("preserved");
-      expect(resultFailures(wanted, judged(row.case, atHead))).toEqual([]);
-      expect(misplaced(atHead, wanted)).toEqual([]);
-      expect(resultFailures(wanted, judged(row.case, inOwnItems))).not.toEqual([]);
-      expect(misplaced(inOwnItems, wanted)).not.toEqual([]);
-      // List B is outside the target's list: only the whole document holds its word.
-      expect(misplaced(unkept, wanted).map(({ kind }) => kind)).toEqual(["document shape"]);
-    }
+    const row = plan("K-api-move-list-adjacent", order, "default");
+    const wanted = rowExpectation(row);
+    expect(wanted.class).toBe("preserved");
+    expect(resultFailures(wanted, judged(row.case, atHead))).toEqual([]);
+    expect(misplaced(atHead, wanted)).toEqual([]);
+    expect(resultFailures(wanted, judged(row.case, inOwnItems))).not.toEqual([]);
+    expect(misplaced(inOwnItems, wanted)).not.toEqual([]);
+    // List B is outside the target's list: only the whole document holds its word.
+    expect(misplaced(unkept, wanted).map(({ kind }) => kind)).toEqual(["document shape"]);
   }
 });
 
@@ -346,12 +296,8 @@ test("merge base: each whole-list row asserts main's measured document and losse
   ] as const;
   for (const [id, atMain, atHead] of rows) {
     for (const order of ["api-while-held", "page-before-api"] as const) {
-      for (const [variant, crossBuild] of [
-        ["default", false],
-        ["default", true],
-        ["api-b", true],
-      ] as const) {
-        const row = { ...plan(id, order, variant, crossBuild), mergeBase: true };
+      for (const variant of ["default", "api-b"] as const) {
+        const row = { ...plan(id, order, variant), mergeBase: true };
         const wanted = rowExpectation(row);
         expect(wanted.class, `${id} ${order} ${variant}`).toBe("lost as at main");
         expect(resultFailures(wanted, judged(row.case, atMain))).toEqual([]);
@@ -363,33 +309,18 @@ test("merge base: each whole-list row asserts main's measured document and losse
   }
 });
 
-test("D1 with two typists: the previous release's page loses its own edits, the other page's word is carried, and the case is preserved where no typist is old", () => {
+test("two typists beside a whole list's move: page B's word and box and page A's word are carried in their own items", () => {
   const seed = "witness-K-two-lists";
-  const oldB = afterListMove(seed, { ATHIRD: "ATHIRDKNEW" }, []);
+  const lostB = afterListMove(seed, { ATHIRD: "ATHIRDKNEW" }, []);
   const carried = afterListMove(seed, { AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, ["ASECOND"]);
-  const atMain = afterListMove(seed, {}, []);
   for (const order of ["api-while-held", "page-before-api"] as const) {
-    const row = plan("K-api-move-list", order, "default");
-    const old = rowExpectation(row);
-    expect({ class: old.class, lost: old.namedLosses }).toEqual({
-      class: "lost to a limit",
-      lost: ["box checked=true of the item holding ASECOND", "word KEPT"],
-    });
-    expect(resultFailures(old, judged(row.case, oldB))).toEqual([]);
-    expect(misplaced(oldB, old)).toEqual([]);
-    expect(resultFailures(old, judged(row.case, atMain))).not.toEqual([]);
-    expect(misplaced(atMain, old)).not.toEqual([]);
-    expect(resultFailures(old, judged(row.case, carried))).not.toEqual([]);
-    for (const [variant, crossBuild] of [
-      ["api-b", true],
-      ["default", false],
-    ] as const) {
-      const current = plan("K-api-move-list", order, variant, crossBuild);
-      const wanted = rowExpectation(current);
-      expect(wanted.class, `${variant} ${crossBuild}`).toBe("preserved");
-      expect(resultFailures(wanted, judged(current.case, carried))).toEqual([]);
+    for (const variant of ["default", "api-b"] as const) {
+      const row = plan("K-api-move-list", order, variant);
+      const wanted = rowExpectation(row);
+      expect(wanted.class, variant).toBe("preserved");
+      expect(resultFailures(wanted, judged(row.case, carried))).toEqual([]);
       expect(misplaced(carried, wanted)).toEqual([]);
-      expect(misplaced(oldB, wanted)).not.toEqual([]);
+      expect(misplaced(lostB, wanted)).not.toEqual([]);
     }
   }
 });
@@ -409,7 +340,7 @@ function withoutItem(tree: DocumentJSON, text: string): DocumentJSON {
   };
 }
 
-test("R7 in a whole-list move: the deleted ASECOND comes back as at main everywhere; the other deletes hold where page B runs this release", () => {
+test("R7 in a whole-list move: the deleted ASECOND comes back as at main everywhere; the other deletes hold", () => {
   const twoLists = afterListMove("witness-K-two-lists", {}, []);
   const drop = afterListMove("witness-K-two-lists-drop", {}, []);
   const rows = [
@@ -420,15 +351,14 @@ test("R7 in a whole-list move: the deleted ASECOND comes back as at main everywh
   for (const [name, atMain, held] of rows) {
     const id = `K-api-move-list-delete-${name}`;
     for (const order of ["api-while-held", "page-before-api"] as const) {
-      for (const [variant, crossBuild, mergeBase, wantedClass] of [
-        ["default", false, false, name === "second" ? "lost as at main" : "preserved"],
-        ["api-b", true, false, name === "second" ? "lost as at main" : "preserved"],
-        ["default", true, false, name === "second" ? "lost as at main" : "lost to a limit"],
-        ["default", false, true, "lost as at main"],
+      for (const [variant, mergeBase, wantedClass] of [
+        ["default", false, name === "second" ? "lost as at main" : "preserved"],
+        ["api-b", false, name === "second" ? "lost as at main" : "preserved"],
+        ["default", true, "lost as at main"],
       ] as const) {
-        const row = { ...plan(id, order, variant, crossBuild), mergeBase };
+        const row = { ...plan(id, order, variant), mergeBase };
         const wanted = rowExpectation(row);
-        const where = `${id} ${order} ${variant} ${crossBuild} ${mergeBase}`;
+        const where = `${id} ${order} ${variant} ${mergeBase}`;
         expect(wanted.class, where).toBe(wantedClass);
         const [passes, fails] = wantedClass === "preserved" ? [held, atMain] : [atMain, held];
         expect(resultFailures(wanted, judged(row.case, passes)), where).toEqual([]);
@@ -446,7 +376,7 @@ test("a deleted task item takes its box with it: the judge reads R7's document a
     ["second", "ASECOND"],
     ["third", "ATHIRD"],
   ] as const) {
-    const row = plan(`K-api-move-list-delete-${name}`, "api-while-held", "default", false);
+    const row = plan(`K-api-move-list-delete-${name}`, "api-while-held", "default");
     const kept = judged(row.case, removed(text));
     const back = judged(row.case, moved);
     expect({ extra: kept.extra, lost: kept.lost, verdict: kept.verdict }).toEqual({
@@ -461,7 +391,7 @@ test("a deleted task item takes its box with it: the judge reads R7's document a
   }
 });
 
-test("the API's move of a paragraph replaces nothing, so beside an old typist it holds main's document, not D1's loss", () => {
+test("the API's move of a paragraph replaces nothing, so every row holds main's document", () => {
   const seed = JSON.stringify(fixture("witness-P-paragraphs").pm_json);
   const atMain: DocumentJSON = JSON.parse(
     seed.replace('"PTARGET"', '"__"').replace('"PLAST"', '"PTARGET"').replace('"__"', '"PLASTKEPT"')
@@ -480,33 +410,7 @@ test("the API's move of a paragraph replaces nothing, so beside an old typist it
   }
 });
 
-test("R5's fourth limit: a previous-release API's move is held to main's document, and to main's refusal where main refuses it", () => {
-  const row = plan("K-api-move", "api-while-held", "api-b");
-  const wanted = rowExpectation(row);
-  expect(wanted.class).toBe("placed as at main");
-  // main's move rewrites item 2 as KLAST and the last item as KTARGET; the typing stays in item 2.
-  const atMain = (tree: DocumentJSON): DocumentJSON => {
-    const text = { KLAST: "KTARGET", KTARGET: "KLASTKEPT" }[tree.text ?? ""];
-    return {
-      ...tree,
-      ...(text === undefined ? {} : { text }),
-      ...(tree.content === undefined ? {} : { content: tree.content.map(atMain) }),
-    };
-  };
-  const seed = fixture("witness-K-bullet").pm_json;
-  expect(misplaced(atMain(seed), wanted)).toEqual([]);
-  expect(misplaced(typed(seed), wanted)).not.toEqual([]);
-  const deleteItem = named("K-api-move-delete-item");
-  for (const variant of ["api-b", rollbackTopologyOf(deleteItem)] as const) {
-    const refused = rowExpectation(plan(deleteItem.id, "page-before-api", variant));
-    expect(refused.class, variant).toBe("refused as at main");
-  }
-  expect(rowExpectation(plan("K-api-move", "api-while-held", "api-b", false)).class).toBe(
-    "preserved"
-  );
-});
-
-test("table line 5: a new promoter dedupes matching runs beside the old page or the API", () => {
+test("table line 5: a page promoter of this release dedupes matching runs beside another page or the API", () => {
   const rows = [
     ["T-two-header-deletes", "a-first"],
     ["T-two-header-deletes-api", "api-while-held"],
@@ -519,15 +423,6 @@ test("table line 5: a new promoter dedupes matching runs beside the old page or 
     expect(misplaced(promoted(), wanted)).toEqual([]);
     expect(misplaced(promoted(true), wanted)).not.toEqual([]);
   }
-});
-
-test("table line 6: only the API and an old page promote, so AA1 and AA2 stay", () => {
-  const row = plan("T-two-header-deletes-api", "api-while-held", "default");
-  const wanted = rowExpectation(row);
-  expect(wanted.class).toBe("doubled header");
-  expect(resultFailures(wanted, judged(row.case, promoted(true)))).toEqual([]);
-  expect(misplaced(promoted(true), wanted)).toEqual([]);
-  expect(misplaced(promoted(), wanted)).not.toEqual([]);
 });
 
 test("merge-base mode separates recorded loss, doubled headers, deliberate deletes, typed-word loss and recorded-only rows", () => {
@@ -584,10 +479,9 @@ test("at the merge base no row of a case that names its placement is only record
     .flatMap((entry) =>
       ([1, 2] as const).flatMap((processes) =>
         ordersOf(entry, processes).flatMap((order) =>
-          topologiesOf(entry, processes, processes === 2, order).flatMap((topology) => {
+          topologiesOf(entry, processes).flatMap((topology) => {
             const expected = rowExpectation({
               case: entry,
-              crossBuild: processes === 2,
               mergeBase: true,
               order,
               topology: topologyOf(entry, processes, topology),
@@ -602,44 +496,32 @@ test("at the merge base no row of a case that names its placement is only record
   expect(recorded).toEqual([]);
 });
 
-test("the marker-only producer's page-before-api rows carry KEPT on current pages and lose it under D1 and R4", () => {
+test("the marker-only producer's page-before-api rows carry KEPT in every topology", () => {
   const markers = named("K-markdown-markers");
   const base = fixture("witness-K-bullet").pm_json;
-  const current = rowExpectation(plan(markers.id, "page-before-api", "default", false));
-  expect(current.class).toBe("preserved");
-  expect(resultFailures(current, judged(markers, typed(base)))).toEqual([]);
-  expect(resultFailures(current, judged(markers, base))).not.toEqual([]);
-  expect(misplaced(typed(base), current)).toEqual([]);
-  expect(misplaced(base, current)).not.toEqual([]);
   expect(topologiesOf(markers, 2)).toEqual(["default", "api-b"]);
-  const limits = [
-    ["default", "decision D1"],
-    ["api-b", "R4's limit"],
-  ] as const;
-  for (const [variant, why] of limits) {
-    const limit = rowExpectation(plan(markers.id, "page-before-api", variant));
-    expect(limit).toMatchObject({ class: "lost to a limit", namedLosses: ["word KEPT"] });
-    expect(limit.why).toStartWith(why);
-    expect(resultFailures(limit, judged(markers, base))).toEqual([]);
-    expect(misplaced(base, limit)).toEqual([]);
-    expect(resultFailures(limit, judged(markers, typed(base)))).not.toEqual([]);
+  for (const variant of topologiesOf(markers, 2)) {
+    const current = rowExpectation(plan(markers.id, "page-before-api", variant));
+    expect(current.class, variant).toBe("preserved");
+    expect(resultFailures(current, judged(markers, typed(base)))).toEqual([]);
+    expect(resultFailures(current, judged(markers, base))).not.toEqual([]);
+    expect(misplaced(typed(base), current)).toEqual([]);
+    expect(misplaced(base, current)).not.toEqual([]);
   }
 });
 
 test("the fixture producer has the same classification in both orders", () => {
   const replace = named("K-markdown-replace");
   for (const variant of topologiesOf(replace, 2)) {
-    for (const crossBuild of [false, true]) {
-      for (const mergeBase of [false, true]) {
-        const [held, before] = (["api-while-held", "page-before-api"] as const).map((order) => {
-          const { why: _why, ...expectation } = rowExpectation({
-            ...plan(replace.id, order, variant, crossBuild),
-            mergeBase,
-          });
-          return { crossBuild, mergeBase, variant, ...expectation };
+    for (const mergeBase of [false, true]) {
+      const [held, before] = (["api-while-held", "page-before-api"] as const).map((order) => {
+        const { why: _why, ...expectation } = rowExpectation({
+          ...plan(replace.id, order, variant),
+          mergeBase,
         });
-        expect(before).toEqual(held);
-      }
+        return { mergeBase, variant, ...expectation };
+      });
+      expect(before).toEqual(held);
     }
   }
 });
@@ -663,69 +545,6 @@ test("variant reports and record files do not collide, and default names stay un
   expect(docs[0]?.text).toContain("two processes @old-page-new-server");
 });
 
-function frame(update: Uint8Array): WireFrame {
-  return {
-    at: 1,
-    bytes: "",
-    connection: "B#2",
-    direction: "out",
-    page: "B",
-    phase: "reload",
-    frame: { kind: "sync", document: "document", step: "update", payload: summariseUpdate(update) },
-  };
-}
-
-function rollbackDoc() {
-  const doc = new Y.Doc();
-  doc.getText("text").insert(0, "KEPT");
-  const state = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
-  return { doc, evidence: { before: state, after: state, frames: [], closes: [] } };
-}
-
-test("rollback observation 1: a schema close fails even when the stored state is unchanged", () => {
-  const { doc, evidence } = rollbackDoc();
-  try {
-    expect(rollbackFindings(evidence)).toEqual([]);
-    const code = Number(Object.keys(DOCUMENT_CLOSE_CODES)[0]);
-    expect(
-      rollbackFindings({
-        ...evidence,
-        closes: [{ at: 1, by: "server", code, connection: "B#2", page: "B", unsent: 0 }],
-      })
-    ).toHaveLength(1);
-  } finally {
-    doc.destroy();
-  }
-});
-
-test("rollback observation 2: a deletion-only page update fails despite an unchanged state vector", () => {
-  const { doc, evidence } = rollbackDoc();
-  try {
-    const vector = Y.encodeStateVector(doc);
-    doc.getText("text").delete(0, 1);
-    const update = Y.encodeStateAsUpdate(doc, vector);
-    const after = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
-    expect(rollbackFindings({ ...evidence, after, frames: [frame(update)] })).toEqual([
-      "B: outgoing update at 1 has non-empty deletes",
-    ]);
-  } finally {
-    doc.destroy();
-  }
-});
-
-test("rollback observation 3: a stored state-vector advance fails even without a delete frame", () => {
-  const { doc, evidence } = rollbackDoc();
-  try {
-    doc.getText("text").insert(4, "!");
-    const after = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
-    expect(rollbackFindings({ ...evidence, after })).toEqual([
-      "the stored state vector changed across the rollback reload",
-    ]);
-  } finally {
-    doc.destroy();
-  }
-});
-
 test("the witness inventory runs every structural order in its applicable topologies", () => {
   const one = witnessCases.reduce((sum, entry) => sum + ordersOf(entry, 1).length, 0);
   const two = witnessCases.reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
@@ -733,15 +552,28 @@ test("the witness inventory runs every structural order in its applicable topolo
     (sum, entry) => sum + ordersOf(entry, 2).length * (topologiesOf(entry, 2).length - 1),
     0
   );
-  const rollback = witnessCases
-    .filter((entry) => entry.placement !== undefined)
-    .reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
-  expect({ controls: witnessControls.length, one, two, variants, rollback }).toEqual({
+  const typistOnB = witnessCases.reduce(
+    (sum, entry) => sum + ordersOf(entry, 2).length * topologiesOf(entry, 2, true).length,
+    0
+  );
+  const rollback = witnessCases.reduce(
+    (sum, entry) => sum + ordersOf(entry, 2).filter((order) => rollsBack(entry, order)).length,
+    0
+  );
+  expect({
+    controls: witnessControls.length,
+    one,
+    two,
+    variants,
+    typistOnB,
+    rollback,
+  }).toEqual({
     controls: 299,
     one: 257,
     two: 344,
     variants: 262,
-    rollback: 154,
+    typistOnB: 154,
+    rollback: 122,
   });
 });
 

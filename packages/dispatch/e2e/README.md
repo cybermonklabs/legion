@@ -918,7 +918,7 @@ A later check uses it in one of three ways:
   Set `DISPATCH_E2E_BINARY_B=<previous>/envoy-dispatch` and
   `DISPATCH_E2E_WEB_DIST_B=<previous>/web`, both absolute paths, with
   `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1`.
-  The same named placements run, plus the rollback rows below.
+  Only `@typist-on-b` and the rollback rows run (below): every page is this release's, loaded from Dispatch A.
   Each record names the commits, web dists and dashboard entries the two processes serve, and
   separately records each page's assets process and socket/API process.
 
@@ -1066,7 +1066,7 @@ Intro inside B1's cell, a cell of two paragraphs, the new cell anywhere else or 
 The record names that change of the table's shape in the drag's producer entry (`tableShape`): each row's cell count before and after, the new cell, B1's cell and each padded cell.
 It is no part of the judgement, which counts words, marks and box states as for every case, never cells.
 
-### Named placements and release limits
+### Named placements
 
 `default` keeps the existing titles and placements.
 In witness mode, the two-process file also runs each structural case and each order in every placement that applies:
@@ -1076,56 +1076,47 @@ In witness mode, the two-process file also runs each structural case and each or
 | `@replacer-b` | Replacing page b, other page a | Replacing page b, other page a; API a |
 | `@api-b` | Pages a | API b, pages a; only cases with an API structural edit or delete |
 | `@old-page-new-server` | Replacing page b, typist a | Replacing page a, typist b; API a |
-| `@all-on-a` | Pages a | Pages a, API a; b serves only its room; cross-build only, in every order but `both-local`, whose two rooms need the pages on two processes |
-| `@a-on-b` | Page A b, page B a | Page A b, page B a, API a; cross-build only, for the API's move of a whole list beside page A's typing |
+| `@typist-on-b` | Pages a | Each page that types, deletes or toggles beside the structural edit b; replacing page and API a; cross-build only |
 
-The last placement splits `pagePinCookie` from `apiPinCookie`, including in producer trials.
+`@old-page-new-server` and `@typist-on-b` split `pagePinCookie` from `apiPinCookie`, including in producer trials.
 The raw observer used to prove a writer's release follows its socket, not its assets.
 Keeping those sockets on different processes lets `both-local` prove the same two-room schedule.
 The replacing writer normally makes the first held step: its delete, move, retype or promotion.
-For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter.
-Either new page promoter can remove duplicates.
+For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter, and `@typist-on-b` puts the page promoter on b.
+Either page promoter can remove duplicates.
 Single-writer controls keep their default placement and run on one process and on two.
 
-With `DISPATCH_E2E_BINARY_B` set, a page whose assets come from b is a previous-release page, even when its socket goes to a.
-An API write on b is a previous-release write.
-A new typist carries beside either release's page or server, except an API list-type replace or an API move on the previous server.
-That server mints fresh IDs for a list-type replace, so the new page finds no target (R4's limit).
-Its move rewrites the moved item and the items it passes in place, as `main`'s does, so no element is replaced and nothing is carried (R5's fourth limit, R3 and R7 of the API's move).
-Those rows, `@api-b` and `@rollback` of the `K-api-move` family, are `placed as at main`: each surface must hold `main`'s whole document and the judge's losses, as `witness/merge-base-results.ts` measured them at the merge base, else the list the case names in `previousApi`.
-`K-api-move-delete-item page-before-api` there is `refused as at main`: the previous server refuses the move with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, and the row requires that refusal and then `main`'s `KFIRST`, `KLAST`.
-An old typist carries nothing (D1).
-Where a case names the result D1 gives (`whenOld` in `witness/cases.ts`), the row asserts exactly its losses and its whole document (`lost to a limit`):
-in `K-api-move-list` beside an old page B, B's `KEPT` and box are lost and page A's `KNEW` is carried, and beside an old page A (`@a-on-b`) the reverse;
-in `K-api-move-list-delete-third` and `-delete-word`, an old page B's delete comes back, as at `main`;
-in `K-api-move`, `K-api-move-strong` and `K-api-move-delete-item`, this release's server pastes the item it cut, so an old page B's edit to that item is gone.
-Every other old-typist row, and every API list-type replace on the previous server, asserts `main`'s result measured at the merge base (`lost to a limit`).
-Such a document may hold a word a step deleted on purpose: its placement, not the judge's deleted-word check, decides where each word stands.
-A new page promoter leaves one copy of matching runs (R2); only an API and an old page promoting leave `AA1` and `AA2` (D6).
-The marker-only producer's `page-before-api` rows follow the same limits:
-neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
+With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b` and `@rollback` rows.
+Every page is this release's, loaded from a, and no API write goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's limits for the API's writes are read from that release's code, not asserted by a row.
+A `@typist-on-b` row asserts the result its case asserts on one build, while b's server applies and relays the typing page's frames, the carry's among them.
 
 `mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
-Limit rows with such a record assert exactly those losses on every judged surface, and the placement measured at the merge base.
-A limit row with neither a record nor a measured result asserts that the typist's net added words are absent (`typed-word loss asserted; rest recorded`), and a row that would assert nothing so fails before it runs.
-An after step that acts on the carried text, such as `K-tab-undo`'s Undo of `KEPT`, finds nothing when the limit loses that text, so the record keeps it with why (`notMade`) and the run is judged without it.
+A merge-base row with such a record asserts exactly those losses on every judged surface, and the placement measured at the merge base.
+A merge-base limit row with neither a record nor a measured result asserts that the typist's net added words are absent (`typed-word loss asserted; rest recorded`), and a row that would assert nothing so fails before it runs.
+An after step that acts on the carried text, such as `K-tab-undo`'s Undo of `KEPT`, finds nothing where `main` loses that text, so the record keeps it with why (`notMade`) and the run is judged without it.
 Deliberate-deletion controls still assert the same delete.
 
 ### Rollback
 
 A cross-build collection adds `witness <id> <order> @rollback` for every structural case/order.
-The replacing writer starts on b and the typist on a (`replacer-b`, or `api-b` for API deletes and moves).
-API-retype cases instead start the API and typist on a (`api-retype-on-a`):
-rollback must read the shape this release wrote, including its kept IDs, not R4's old-server limit.
-Each record's `topology.placement` names that source placement and its writer/page pins.
-The row first reads its concurrent result, closes a's raw observer, stops a, reloads the writer pages with both pins on b, and reads storage, live and version Markdown, each page and a fresh reader on b.
+The row reads what this release stored with the previous release's server alone: no page of the previous release loads, and no page or reader connects to b.
+It stops b before it seeds and runs its case on a alone, every page and the API on a (`all-on-a`), which each record's `topology.placement` names.
+Once it has read a's result, it closes a's raw observer, every reader and every writer page, stops a, and reads the stored state.
+It then takes the length in bytes of b's log, starts b on the same database, attaches a raw room observer to b, waits one schema-admission re-check of b's own, and waits for b to settle.
+It reads b's live Markdown, newest version and blocks (`GET /api/v1/artifacts/{id}/blocks`), each pinned to b, then the stored state again and each line b wrote to its log since it started.
 The stopped process's intentional observer shutdown is not a probe error.
-No process-local hook runs against stopped a.
-A restarts in the driver's `finally` before the next row, including when an assertion fails.
+No process-local hook runs against a stopped process.
+The driver's `finally` starts both processes again before the next row (`restoreProcesses`), including when an assertion fails or the row stops between stopping b and starting it.
 
-The rollback judgement requires every stored word, formatting mark and checked state still present, with placement checked again for carried rows.
-Its evidence also requires no schema or admission close, no outgoing `update` frame with non-empty deletes, and an unchanged stored state vector across reload.
-Historical deletes in `SyncStep2` state transfer are not a new page update.
+The rollback judgement requires every stored word, formatting mark and checked state still present on b's room observer, in the stored document and in b's live and version Markdown, with placement checked again for carried rows.
+Its findings must be empty.
+The observer on b must meet no schema or admission close, and the stored state vector must not change across the rollback.
+Every block of the stored tree read before b started must read back from b's blocks.
+A block b lists by its id must cover, in b's live Markdown, the letters and digits of its stored text where it is a text block.
+A table's rows and cells must be in that table's block, each cell with its opening words, and a task item must hold its box just before its first block.
+The blocks read gives findings only, not a judged surface: its ranges index the live Markdown the judgement already reads.
+No line b logged since it started may report a schema or admission refusal, a deletion, or a repair of a document's stored history; `witness/rollback.ts` lists those messages as `packages/envoy/internal/dispatch/docs` logs them.
+b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
 Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 
 ### Merge-base controls and ordinary edits
@@ -1167,11 +1158,11 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=
 
 Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 1,189 across builds: the latter adds 154 rollback rows and 128 rows of `@all-on-a` and `@a-on-b`.
+The preservation witness inventory is 558 rows on one process, 907 on two of one build, and 276 across builds: 154 rows of `@typist-on-b` and 122 rollback rows, one for each structural case and order but `both-local`, whose two rooms need pages on two processes.
 Two-process variants add 262 rows to the 643 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines fourteen reporter rows in witness mode, described below.
-They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.
+A cross-build collection registers none of them, and they skip with an explicit restriction in a merge-base collection; they do not change the preservation inventory's orders or topologies.
 
 Every ordinary control asserts no loss and that deliberately deleted words stay gone.
 Move controls also assert the item's order/nesting through placement.
