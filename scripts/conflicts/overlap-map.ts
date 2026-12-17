@@ -1,0 +1,368 @@
+#!/usr/bin/env bun
+/**
+ * overlap-map.ts: the merge window's conflicts between the open pull requests of a set of agent
+ * sessions, with the session that owns each pull request.
+ *
+ * The conflicts and the order come from the merge window's own computation, not from this
+ * script: `--window` is the JSON a local run of the window's conflict worker writes for every
+ * open pull request (each pull request's holders: the open pull requests ranked above it whose
+ * landing it conflicts with, and the files of each conflict). This script adds what the window
+ * lacks: the session that owns each pull request, and one message per new overlap.
+ *
+ * A pull request belongs to the session whose `Omp-Session:` trailer its newest commits carry,
+ * when that session is in `--sessions` (the JSON rows Envoy's session list prints) and runs on
+ * `--machine`.
+ *
+ * Output: a Markdown map (`--out-md`) and a JSON record (`--out-json`). With `--sent`, a JSONL
+ * file of pairs already told to their sessions, the record also holds one message per session
+ * for its pairs with another session's pull request that are not in that file; the caller sends
+ * them and appends each pair it sent.
+ */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+interface Session {
+  session_id: string;
+  title?: string;
+  host?: string;
+}
+
+interface WindowPr {
+  number: number;
+  head: string;
+  draft: boolean;
+  in_queue: boolean;
+  rank: {
+    known: boolean;
+    issue: string | null;
+    priority: string | null;
+    board_rank: number | null;
+  };
+  conflicts_with_main: boolean | null;
+  main_files: string[];
+  holders: { number: number; head: string; files: string[] }[] | null;
+  unknown: string | null;
+}
+
+interface WindowMap {
+  generated_at: string;
+  worker: { command: string; legion_commit: string; method_version: string };
+  repos: Record<string, { main: string; status: string; prs: WindowPr[] }>;
+}
+
+interface PrNode {
+  number: number;
+  url: string;
+  title: string;
+  headRefOid: string;
+  commits: { nodes: { commit: { message: string } }[] };
+}
+
+interface Pair {
+  repo: string;
+  /** The holder: ranked above, so it merges first. */
+  first: number;
+  /** The held pull request: it merges main after the first merges. */
+  held: number;
+  files: string[];
+}
+
+const TRAILER = /^Omp-Session:\s*([0-9a-f-]{36})\s*$/gm;
+/** A window map older than this is stale: the map says so and no message goes out. */
+const STALE_MINUTES = 90;
+
+async function gh(args: string[]): Promise<string> {
+  const proc = Bun.spawn(["gh", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) throw new Error(`gh ${args[0]} ${args[1]} failed (${code}): ${stderr.trim()}`);
+  return stdout;
+}
+
+const PR_QUERY = `
+query($owner:String!, $name:String!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    pullRequests(states:OPEN, first:50, after:$after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number url title headRefOid commits(last:5) { nodes { commit { message } } } }
+    }
+  }
+}`;
+
+async function openPullRequests(repo: string): Promise<PrNode[]> {
+  const [owner, name] = repo.split("/");
+  const out: PrNode[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const args = ["api", "graphql", "-f", `query=${PR_QUERY}`, "-f", `owner=${owner}`];
+    args.push("-f", `name=${name}`);
+    if (after) args.push("-f", `after=${after}`);
+    const page = JSON.parse(await gh(args)).data.repository.pullRequests;
+    out.push(...page.nodes);
+    if (!page.pageInfo.hasNextPage) return out;
+    after = page.pageInfo.endCursor;
+  }
+}
+
+/** The session that owns a pull request: the newest commit's trailer naming a known session. */
+function owner(node: PrNode, known: Map<string, string>): string | null {
+  for (const { commit } of [...node.commits.nodes].reverse()) {
+    for (const match of commit.message.matchAll(TRAILER)) {
+      if (known.has(match[1])) return match[1];
+    }
+  }
+  return null;
+}
+
+function listFiles(files: string[], max = 4): string {
+  const shown = files.slice(0, max).map((f) => `\`${f}\``);
+  return files.length > max
+    ? `${shown.join(", ")} and ${files.length - max} more`
+    : shown.join(", ");
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      window: { type: "string" },
+      sessions: { type: "string" },
+      machine: { type: "string" },
+      sent: { type: "string" },
+      "map-ref": { type: "string" },
+      "out-md": { type: "string" },
+      "out-json": { type: "string" },
+    },
+  });
+  if (!values.window || !values.sessions || !values.machine) {
+    console.error(
+      "usage: overlap-map.ts --window FILE --sessions FILE --machine HOST\n" +
+        "  [--sent FILE] [--map-ref REF] [--out-md FILE] [--out-json FILE]"
+    );
+    process.exit(2);
+  }
+  const readAt = new Date();
+  const window: WindowMap = JSON.parse(readFileSync(values.window, "utf8"));
+  const ageMinutes = (readAt.getTime() - Date.parse(window.generated_at)) / 60_000;
+  const stale = !(ageMinutes <= STALE_MINUTES);
+
+  const names = new Map<string, string>();
+  for (const s of JSON.parse(readFileSync(values.sessions, "utf8")) as Session[]) {
+    if (s.host !== values.machine) continue;
+    const word = s.title?.match(/([A-Z0-9][A-Za-z0-9-]*):/)?.[1] ?? "untitled";
+    names.set(s.session_id, `${word} (${s.session_id.slice(0, 8)})`);
+  }
+  if (names.size === 0) {
+    console.error(`no session in ${values.sessions} runs on ${values.machine}`);
+    process.exit(1);
+  }
+
+  // Owner and link of every open pull request of the window's repositories, by "repo#number".
+  const owners = new Map<string, string>();
+  const links = new Map<string, string>();
+  const unowned: Record<string, number> = {};
+  for (const repo of Object.keys(window.repos)) {
+    const nodes = await openPullRequests(repo);
+    if (nodes.length === 0) throw new Error(`GitHub listed no open pull request of ${repo}`);
+    unowned[repo] = 0;
+    for (const node of nodes) {
+      const key = `${repo}#${node.number}`;
+      links.set(key, `[${repo.split("/")[1]}#${node.number}](${node.url})`);
+      const session = owner(node, names);
+      if (session) owners.set(key, session);
+      else unowned[repo]++;
+    }
+  }
+  const sessionOf = (repo: string, n: number) => owners.get(`${repo}#${n}`);
+  const nameOf = (repo: string, n: number) => {
+    const s = sessionOf(repo, n);
+    return s ? (names.get(s) as string) : "no session on this machine";
+  };
+  const linkOf = (repo: string, n: number) => links.get(`${repo}#${n}`) ?? `${repo}#${n}`;
+
+  const pairs: Pair[] = [];
+  const outside: Pair[] = [];
+  const withMain: { repo: string; pr: WindowPr }[] = [];
+  const unknown: { repo: string; number: number; why: string }[] = [];
+  let mine = 0;
+  for (const [repo, r] of Object.entries(window.repos)) {
+    if (r.status !== "ok") continue;
+    for (const pr of r.prs) {
+      if (!sessionOf(repo, pr.number)) continue;
+      mine++;
+      if (pr.conflicts_with_main) withMain.push({ repo, pr });
+      if (pr.unknown !== null || pr.holders === null) {
+        unknown.push({ repo, number: pr.number, why: pr.unknown ?? "no holders read" });
+        continue;
+      }
+      for (const h of pr.holders) {
+        const pair = { repo, first: h.number, held: pr.number, files: h.files };
+        (sessionOf(repo, h.number) ? pairs : outside).push(pair);
+      }
+    }
+  }
+
+  const messages: { session: string; pairs: string[]; text: string }[] = [];
+  if (values.sent && !stale) {
+    const sent = new Set(
+      existsSync(values.sent)
+        ? readFileSync(values.sent, "utf8")
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => JSON.parse(l).pair as string)
+        : []
+    );
+    const bySession = new Map<string, { pairs: string[]; lines: string[] }>();
+    for (const p of pairs) {
+      const a = sessionOf(p.repo, p.first) as string;
+      const b = sessionOf(p.repo, p.held) as string;
+      const key = `${p.repo}#${Math.min(p.first, p.held)}-${Math.max(p.first, p.held)}`;
+      if (a === b || sent.has(key)) continue;
+      for (const [session, mineN, otherN] of [
+        [a, p.first, p.held],
+        [b, p.held, p.first],
+      ] as const) {
+        const entry = bySession.get(session) ?? { pairs: [], lines: [] };
+        entry.pairs.push(key);
+        entry.lines.push(
+          `- Your ${p.repo}#${mineN} and ${p.repo}#${otherN} of ${nameOf(p.repo, otherN)}: ` +
+            `the merge window finds a conflict in ${p.files.length} file(s): ` +
+            `${listFiles(p.files).replaceAll("`", "")}. ` +
+            `Order: #${p.first} merges first (higher delivery rank), then #${p.held} merges main.`
+        );
+        bySession.set(session, entry);
+      }
+    }
+    const where = values["map-ref"] ? ` The whole map: ${values["map-ref"]}.` : "";
+    for (const [session, entry] of bySession) {
+      messages.push({
+        session,
+        pairs: entry.pairs,
+        text:
+          `New pull request overlap, from the hourly overlap map of INFRA-9230 ` +
+          `(the merge window's conflict worker, run at ${window.generated_at.slice(0, 16)}Z):\n` +
+          `${entry.lines.join("\n")}\n` +
+          `You get one message per overlap, and no second one for the same pair. ` +
+          `No reply is necessary.${where}`,
+      });
+    }
+  }
+
+  const md: string[] = [];
+  md.push(`# Overlap map, ${readAt.toISOString().slice(0, 16).replace("T", " ")}Z`, "");
+  md.push(
+    `The conflicts and the order are the merge window's: its conflict worker ` +
+      `(\`mergewindow/conflicts\` at legion ${window.worker.legion_commit.slice(0, 12)}, ` +
+      `method ${window.worker.method_version}), run on every open pull request at ` +
+      `${window.generated_at}. A pull request's holder is an open pull request ranked above it ` +
+      `whose landing it conflicts with: the holder merges first, then the held one merges main. ` +
+      `The session of a pull request is the \`Omp-Session\` trailer of its newest commits.`,
+    ""
+  );
+  if (stale) {
+    md.push(
+      `**The window's answers are ${Math.round(ageMinutes)} minutes old, more than ` +
+        `${STALE_MINUTES}: this map is stale, and no message went out.**`,
+      ""
+    );
+  }
+  for (const [repo, r] of Object.entries(window.repos)) {
+    if (r.status !== "ok") md.push(`- ${repo}: ${r.status}. No pair of it is in this map.`);
+  }
+  md.push(
+    `Open pull requests of the sessions on ${values.machine}: ${mine}. ` +
+      `Open pull requests of other sessions, or with no trailer: ` +
+      `${Object.entries(unowned)
+        .map(([r, n]) => `${r} ${n}`)
+        .join(", ")}.`,
+    ""
+  );
+
+  md.push(`## Conflicts between the sessions' pull requests: ${pairs.length}`, "");
+  if (pairs.length) {
+    md.push(
+      "| Merges first | Then merges main | Sessions | Files of the conflict |",
+      "| --- | --- | --- | --- |"
+    );
+    for (const p of pairs) {
+      md.push(
+        `| ${linkOf(p.repo, p.first)} | ${linkOf(p.repo, p.held)} | ` +
+          `${nameOf(p.repo, p.first)}, ${nameOf(p.repo, p.held)} | ` +
+          `${p.files.length}: ${listFiles(p.files)} |`
+      );
+    }
+    md.push("");
+  }
+  md.push(`## Pull requests that conflict with main now: ${withMain.length}`, "");
+  if (withMain.length) {
+    md.push("| Pull request | Session | Files |", "| --- | --- | --- |");
+    for (const { repo, pr } of withMain) {
+      md.push(
+        `| ${linkOf(repo, pr.number)} | ${nameOf(repo, pr.number)} | ` +
+          `${pr.main_files.length}: ${listFiles(pr.main_files)} |`
+      );
+    }
+    md.push("");
+  }
+  md.push(`## Held behind a pull request of no session on this machine: ${outside.length}`, "");
+  if (outside.length) {
+    md.push("| Merges first | Then merges main | Session | Files |", "| --- | --- | --- | --- |");
+    for (const p of outside) {
+      md.push(
+        `| ${linkOf(p.repo, p.first)} | ${linkOf(p.repo, p.held)} | ` +
+          `${nameOf(p.repo, p.held)} | ${p.files.length}: ${listFiles(p.files, 3)} |`
+      );
+    }
+    md.push("");
+  }
+  if (unknown.length) {
+    md.push(`## Not judged by the worker: ${unknown.length}`, "");
+    for (const u of unknown) {
+      md.push(`- ${linkOf(u.repo, u.number)} (${nameOf(u.repo, u.number)}): ${u.why}`);
+    }
+    md.push("");
+  }
+  md.push(`## The sessions' open pull requests: ${mine}`, "");
+  md.push(
+    "| Session | Pull requests (issue; q = in the merge queue, d = draft) |",
+    "| --- | --- |"
+  );
+  const rows = new Map<string, string[]>();
+  for (const [repo, r] of Object.entries(window.repos)) {
+    for (const pr of r.prs) {
+      const s = sessionOf(repo, pr.number);
+      if (!s) continue;
+      const flags = `${pr.in_queue ? "q" : ""}${pr.draft ? "d" : ""}`;
+      const cell = `${linkOf(repo, pr.number)} (${pr.rank.issue ?? "no issue"}${flags ? `; ${flags}` : ""})`;
+      rows.set(s, [...(rows.get(s) ?? []), cell]);
+    }
+  }
+  for (const [s, cells] of [...rows].sort((x, y) => y[1].length - x[1].length)) {
+    md.push(`| ${names.get(s)} | ${cells.join(", ")} |`);
+  }
+  md.push("");
+
+  const record = {
+    read_at: readAt.toISOString(),
+    window_generated_at: window.generated_at,
+    stale,
+    machine: values.machine,
+    owners: Object.fromEntries(owners),
+    unowned,
+    pairs,
+    outside,
+    unknown,
+    messages,
+  };
+  if (values["out-json"]) writeFileSync(values["out-json"], `${JSON.stringify(record, null, 2)}\n`);
+  if (values["out-md"]) writeFileSync(values["out-md"], `${md.join("\n")}\n`);
+  else console.log(md.join("\n"));
+  console.error(
+    `${mine} pull requests of the machine's sessions, ${pairs.length} conflicts between them, ` +
+      `${outside.length} behind other pull requests, ${messages.length} messages${stale ? " (stale)" : ""}`
+  );
+}
+
+await main();
