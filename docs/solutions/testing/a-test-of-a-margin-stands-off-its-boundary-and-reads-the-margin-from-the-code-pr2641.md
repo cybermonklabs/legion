@@ -40,8 +40,8 @@ three ways such a test passes while proving nothing.
 - **Assert a stored value's shape only where a second reader parses it; inside one package assert
   the behaviour.** A test that pins a marker's JSON and its timestamp stops holding what the marker
   is *for* — that the next pass does or does not read the whole source. Drive that through a fake
-  that counts the reads instead. Pin the stored form where two builds read it, which is the
-  cross-build case, and nowhere else.
+  that counts the reads instead. Pin the stored form where two server builds read it, which is the
+  two-build case, and nowhere else.
 
 ## Evidence
 
