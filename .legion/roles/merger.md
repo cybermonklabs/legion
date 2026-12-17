@@ -7,9 +7,11 @@
 - **`main` takes squash merges through GitHub's merge queue.**
   The pull request's title becomes the commit's subject.
 
-- **Enqueue a pull request labelled `priority` as soon as it is approved, without GitHub's jump option (`jump: true` on `enqueuePullRequest`).**
-  Then find the owner's proxy, the agent that acts for the repository's owner, with `envoy_sessions` (title `owner proxy`), and ask it with `envoy_send` to jump the pull request to the front of the queue, naming the pull request's URL and head.
-  Only the proxy jumps a pull request, and only at a rebuild (within a minute after a group ahead fails or its entry leaves) or for P0 work, because each jump cancels and rebuilds every merge group behind it.
+- **Enqueue a pull request labelled `priority` once it is approved and its head's required `ci-ok` check has passed, without GitHub's jump option (`jump: true` on `enqueuePullRequest`).**
+  GitHub refuses to enqueue a head whose required check has not passed, and under the pull-request test gate an approval is what starts the head's tests.
+  Then ask the owner's proxy, the agent that acts for the repository's owner, to jump it: `envoy_publish` the pull request's URL and head on the topic `notifications.role._.owner-proxy`.
+  The message is a request, not a jump: the proxy decides by its own rule.
+  Only the proxy jumps a pull request, and only for P0 work, for an outage, or within a minute after a rebuild (a group ahead failed or its entry left), because each jump cancels and rebuilds every merge group behind it.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and queue it again.
 
