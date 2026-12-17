@@ -74,12 +74,13 @@ func (s *server) tellPagesOfTheLiveBuild(ctx context.Context) (time.Duration, er
 	return max(retiresIn, 0), nil
 }
 
-// openedSocketRetired is the build watch's step for a socket just added to the set, read from the
+// tellOrRetireOpened is the build watch's step for a socket just added to the set, read from the
 // registry after the add, so a pass of the watch that ran before the add cannot leave it untold or
-// open past its build's retirement: it tells the socket's page of the one live build, or answers
-// true where the page's build is retired, for the open path to close it unserved. A read that
-// fails tells nothing and retires nothing; the watch's next pass covers the socket.
-func (s *server) openedSocketRetired(ctx context.Context, socket *liveSocket) bool {
+// open past its build's retirement: it tells the socket's page of the one live build, or closes
+// the socket unserved with 4002 where the page's build is retired and answers true, for the open
+// path to serve it no further. A read that fails tells nothing and retires nothing; the watch's
+// next pass covers the socket.
+func (s *server) tellOrRetireOpened(ctx context.Context, socket *liveSocket) (closed bool) {
 	live, retiresIn, ok, err := s.oneLiveBuild(ctx)
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read the live dashboard builds", "error", err)
@@ -91,6 +92,7 @@ func (s *server) openedSocketRetired(ctx context.Context, socket *liveSocket) bo
 	tell, retire := pageVerdict(socket.build, live, retiresIn)
 	if retire {
 		s.logRetiredSocket(live, socket.build)
+		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
 		return true
 	}
 	if tell {

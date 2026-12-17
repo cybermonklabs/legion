@@ -44,7 +44,7 @@ import (
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
-//     (contracts.LiveSocketWebBuildParam) is retired (openedSocketRetired), and while it is open,
+//     (contracts.LiveSocketWebBuildParam) is retired (tellOrRetireOpened), and while it is open,
 //     when the build watch finds the page's build retired (tellPagesOfTheLiveBuild): the page stops
 //     reconnecting and offers Reload, which a socket refused before the upgrade could not tell it.
 //     Before then, once the fleet serves one build that is not the page's, the socket sends the page
@@ -368,7 +368,7 @@ func (socket *liveSocket) close(code int, reason string) {
 // closeUnserved ends a socket Dispatch accepted and does not serve, closing it with code and reason
 // as it opens: with 1012 once Dispatch's shutdown is already waiting for the open sockets
 // (liveSocketSet.wait), as every open socket closes at shutdown, so the page reconnects to a server
-// that is not stopping; and with 4002 for a page of a retired build (openedSocketRetired). It reads off
+// that is not stopping; and with 4002 for a page of a retired build (tellOrRetireOpened). It reads off
 // whatever the page sent until the page's close arrives or liveSocketCloseWait passes, so the
 // connection ends with a FIN behind the close frame rather than a reset that can overtake it.
 func (socket *liveSocket) closeUnserved(code int, reason string) {
@@ -540,8 +540,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	// build watch that runs before then - the roll's last old process leaving, or the build
 	// retiring - cannot pass it by: it is told of the one live build the fleet serves, or closed
 	// unserved where its build is retired. The watch's timer for the retirement closes it later.
-	if build != s.deps.DashboardEntry && namesEntryChunk(build) && s.openedSocketRetired(r.Context(), socket) {
-		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+	if build != s.deps.DashboardEntry && namesEntryChunk(build) && s.tellOrRetireOpened(r.Context(), socket) {
 		return
 	}
 	defer conn.Close()
