@@ -92,7 +92,7 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-zsh",
-	"Run docker/setup-buildx-action",
+	"Make the image builds' builder",
 	"Set up Bazel and bazel-diff",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Run actions/checkout",

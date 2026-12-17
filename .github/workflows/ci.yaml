@@ -890,15 +890,18 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
-      # GitHub provenance staged into a predicate.
-      - if: steps.restores.outputs.empty != 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
-          cleanup: false
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      # GitHub provenance staged into a predicate. These are the options docker/setup-buildx-action
+      # gave `docker buildx create`, without its boot: the first build that uses the builder boots
+      # it, so a leg that builds no image does not wait for BuildKit's image, which the background
+      # pulls below fetch first.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-images-pulled-in-the-background
+      - name: Make the image builds' builder
+        if: steps.restores.outputs.empty != 'true'
+        run: >-
+          docker buildx create --use --name legion-ci --driver docker-container
+          --driver-opt provenance-add-gha=false
+          --driver-opt image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          --buildkitd-flags '--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host'
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
       # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
       # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
@@ -922,6 +925,8 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage
+          images: |
+            ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - *validate
       - *prepare
       - *service
