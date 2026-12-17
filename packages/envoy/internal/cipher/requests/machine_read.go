@@ -1060,10 +1060,11 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET) and which release's Azure gate
 // compares too, the type tag its minters count their attempts under, the stored value as the
 // line-ending rule spends it, the scope in effect of the GitHub profile the name is served as
-// (gitHubScope), and, from the policy snapshot the release was checked against, the tier and the
-// Google OAuth scopes (the profile's google block, else its source's scopes tag). Create's check
-// builds its request here too and sets Check on it (checkMint), which is the whole worth of the
-// check: it asks GitHub about the same profile, with the same scope, as the release it stands for.
+// (gitHubScope), and, from the policy snapshot the release was checked against, the tier, the
+// owner and the Google OAuth scopes (the profile's google block, else its source's scopes tag).
+// Create's check builds its request here too and sets Check on it (checkMint), which is the whole
+// worth of the check: it asks GitHub about the same profile, with the same scope, as the release
+// it stands for.
 func mintRequest(name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope) secrets.MintRequest {
 	return secrets.MintRequest{
 		Name:         name,
@@ -1071,6 +1072,7 @@ func mintRequest(name, secretType string, served policy.Secret, value string, sc
 		Type:         secretType,
 		HumanTier:    served.Tier == policy.TierHuman,
 		Value:        value,
+		Owner:        served.Owner,
 		GoogleScopes: served.ScopeURLs(),
 		GitHub:       scope,
 	}

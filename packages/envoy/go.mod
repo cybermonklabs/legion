@@ -202,10 +202,19 @@ require (
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
 //   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+// - Doc.SetJudgedOrigins applies only the origins it selects through a rollback journal and the
+//   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
+//   parent, so a room judges a page's update by what it inserts
+//   (internal/dispatch/docs/page_update_check.go). Doc.SetGuardedParking keeps a judged apply's
+//   parked structs out of every state encode until a later commit supplies their predecessors;
+//   the landing is judged in its own transaction, reports what it dropped through
+//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
+//   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
+//   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.18
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
@@ -213,3 +222,13 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17
 // (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// The nats-server built at this module's pin, here, with `GOWORK=off go build
+// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
+// scripts and the load test's stack), the natslive tests of infra/gcp and the command
+// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
+// require above names and the checksums of go.sum, and no list of versions from the module proxy
+// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
+// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
+// dropping a checksum the command's own imports need beyond the server package's.
+tool github.com/nats-io/nats-server/v2

@@ -225,8 +225,9 @@ const (
 	// holds an entry that is no scope name — a whole https://www.googleapis.com/auth/… URL
 	// included (ParseScopes).
 	ReasonScopesMalformed = "scopes-malformed"
-	// ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag
-	// (TagRules). No other minter reads it, so the tag would narrow nothing while saying it had.
+	// ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+	// nor a google-login one a person owns (TagRules). No minter reads the tag there, so it would
+	// narrow nothing while saying it had.
 	ReasonScopesType = "scopes-type"
 	// ReasonProjectMalformed: the dispatch-project tag is not one Dispatch project key
 	// (ParseProject): another case, white space, an empty value or the word none. A tag the
