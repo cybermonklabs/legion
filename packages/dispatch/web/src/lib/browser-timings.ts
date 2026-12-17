@@ -5,7 +5,6 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { issueTabForRoute, parseIssuePath } from "../features/refs/page-routes";
 import {
   BrowserDraws,
   boundedDraw,
@@ -24,7 +23,6 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
-import { type FirstLoadTrigger, startFirstLoad } from "./first-load";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -102,7 +100,6 @@ export function observeBrowserTimings(): void {
   window.addEventListener("click", trackRoutePress, true);
   window.addEventListener("keydown", trackRoutePress, true);
   window.addEventListener("popstate", (event) => {
-    latestPress = event.timeStamp;
     if (rumTracking()) navigationPress = { at: event.timeStamp, path: location.pathname };
   });
   if (typeof PerformanceObserver === "undefined" || !PerformanceObserver.supportedEntryTypes)
@@ -124,9 +121,7 @@ function acceptPresses(entries: PerformanceEntry[]): void {
 }
 
 function trackRoutePress(event: Event): void {
-  if (!event.isTrusted) return;
-  latestPress = event.timeStamp;
-  if (!rumTracking()) return;
+  if (!rumTracking() || !event.isTrusted) return;
   if (
     event instanceof MouseEvent &&
     (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
@@ -169,21 +164,6 @@ export function takeRoutePress(): () => void {
     if (press === undefined) return;
     holdRoutePress({ at: press.at, path: location.pathname });
   };
-}
-
-/** The first load the page's current visit started (`startFirstLoad`), until a visit of another
- *  address stops it; a route that replaces its own address keeps it, as one navigation. */
-let stopFirstLoad: (() => void) | undefined;
-let firstLoadPath: string | undefined;
-/** The `timeStamp` of the page's latest trusted press or history move, whatever RUM tracks. */
-let latestPress: number | undefined;
-
-/** Where a view's first load starts: the page's latest press or history move, else, before any,
- *  its navigation. */
-export function firstLoadTrigger(): FirstLoadTrigger {
-  return latestPress === undefined
-    ? { kind: "navigation" }
-    : { kind: "press", timeStamp: latestPress };
 }
 
 function stillHere(route: RouteVisit, visibility: DrawVisibility = "visible"): boolean {
@@ -294,19 +274,6 @@ export function startBrowserVisit(
   issueKey: string | undefined,
   replaced = false
 ): void {
-  if (firstLoadPath !== path && !(replaced && stopFirstLoad !== undefined)) {
-    stopFirstLoad?.();
-    stopFirstLoad = undefined;
-    const issue = screen === "issue" ? parseIssuePath(path) : undefined;
-    if (issue !== undefined) {
-      const tab = issueTabForRoute(issue, undefined);
-      stopFirstLoad = startFirstLoad(
-        { issueKey: issue.key, kind: "issue", tab },
-        firstLoadTrigger()
-      );
-    }
-  }
-  firstLoadPath = path;
   if (!rumTracking() || visit?.path === path) return;
   const start = visitStart(path, visit, replaced);
   firstVisit = false;

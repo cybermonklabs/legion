@@ -4,6 +4,7 @@ import {
   type ComponentProps,
   type ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,6 +18,7 @@ import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -308,6 +310,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
+  // the record reads its first screen from the active tab panel, which the new outline page does
+  // not draw. A change of tab or issue stops the record before and starts the next; an address
+  // replaced on the same tab keeps it.
+  useEffect(
+    () =>
+      startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, firstLoadTrigger()),
+    [route.key, activeTab]
+  );
   // Keep the margin's opening reads with the document while this page still waits to mount it:
   // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
   // error or an item landing has no document to wait for.

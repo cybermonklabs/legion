@@ -5,7 +5,7 @@
  * 2 when no record matched. A group with fewer views than `--min-views` prints `UNKNOWN`, never a
  * pass. `total_bytes` alone decides each byte bound; `refetch_bytes`' share is printed beside it.
  */
-import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS } from "../../web/src/lib/first-load";
+import { FIRST_LOAD_BYTES_BOUND, FIRST_SCREEN_BOUND_MS } from "../../web/src/lib/timing-contract";
 
 /** One group as RUM aggregates it: its records' count, `total_bytes` quantiles and maximum, the
  *  sums of `total_bytes` and `refetch_bytes`, how many passed the byte bound, how many drew no

@@ -27,9 +27,8 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { firstLoadTrigger } from "../../lib/browser-timings";
 import { copyText } from "../../lib/clipboard";
-import { startFirstLoad } from "../../lib/first-load";
+import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import {
   cardHoverBorder,
   selectedCardBorder,

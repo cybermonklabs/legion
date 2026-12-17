@@ -41,6 +41,10 @@ export const NAMED_PRESS_NAMES = [
   TIMING_MARK.liveSend,
 ] as const;
 export const PRESS_LIMIT_MS = 15_000;
+/** The most bytes one view's first load may receive (`dispatch.first-load`'s `total_bytes`). */
+export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
+/** The latest a view's first screen may be drawn, from its navigation or its press. */
+export const FIRST_SCREEN_BOUND_MS = 2_500;
 
 export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } as const;
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
