@@ -39,6 +39,22 @@
 #                                                       the architect's todo
 #                 child-todo-parked                     the architect's todo on a child alice parked in
 #                                                       backlog: refused; alice's todo
+#               then, under a root in work, the child's implementer `ses-implementer` on its own
+#               broker token too, and the daemon on its own (mint_daemon_token):
+#                 child-work-architect                  the architect's in_progress (v1) and testing
+#                                                       (v2) on a triage child: 403
+#                                                       STATUS_WRITE_NOT_PERMITTED naming the status,
+#                                                       the child as it was; the daemon's in_progress
+#                 child-work-implementer                the same rows from the implementer
+#                 child-reopen                          the architect's in_progress (v1) and the
+#                                                       implementer's needs_review (v2) on a child
+#                                                       alice closed: 403 STATUS_WRITE_NOT_PERMITTED,
+#                                                       no reopen; alice's reopen
+#                 child-daemon-named                    the shared bearer naming legion-daemon:<project>
+#                                                       moves a child to in_progress; in a project whose
+#                                                       proven_sessions alice turned on it is refused
+#                                                       403 STATUS_WRITE_NOT_PERMITTED (person), and
+#                                                       that project's daemon token makes the move
 #   spec        c-spec: for the child's `spec.md` and `verification.md`, each in its own fixture
 #               built before the tree is marked, on /api/v1 and /api/v2:
 #                 v1-{spec,verification}-upload                dispatch artifact --force with doc-read token
@@ -333,6 +349,7 @@ readonly origin="$base"
 token="e2e-token"
 session="ses-other"
 readonly architect_session="ses-architect"
+readonly implementer_session="ses-implementer"
 readonly dev_login="alice"
 readonly settle_wait=60
 # The stack's database, the one with-harness.sh hands the server. The sections that use it (close
@@ -948,6 +965,123 @@ close_rule_rights() {
       row_pass "$row"
     fi
   fi
+
+  mint_session_token impl "$implementer_session"
+  mint_daemon_token "$project"
+  close_rule_work architect
+  close_rule_work impl
+  close_rule_reopen
+  close_rule_daemon_named
+}
+
+# refusal_says ROW TEXT: the last answer's message holds TEXT. Returns 0, or 1 after recording
+# row_fail.
+refusal_says() {
+  local row="$1" msg
+  msg="$(api_error)"
+  if [[ "$msg" != *"$2"* ]]; then
+    row_fail "$row" "$status" "$(api_code)" "the answer must say \"$2\": ${msg}"
+    return 1
+  fi
+}
+
+# work_child: a fresh labelled tree whose root alice puts in work, so a child in work keeps the
+# rule, and whose child has ses-implementer published as its implementer by the daemon's session on
+# the shared bearer, as mark_tree publishes the architect.
+work_child() {
+  make_tree 1
+  person_send PATCH "/api/v1/issues/${tree_root}" '{"status":"in_progress"}'
+  fixture_want_status 200 "alice starts ${tree_root}"
+  send PUT "/api/v1/issues/${tree_child}/role-holders" "$(jq -cn --arg d "legion-daemon:${project}" \
+    --arg s "$implementer_session" '{actor: {kind: "session", id: $d}, holders: [{role: "implementer", session: $s}]}')"
+  fixture_want_status 200 "publish ${implementer_session} as the implementer of ${tree_child}"
+}
+
+# close_rule_work WHO: the rows child-work-architect (WHO architect, the root's architect) and
+# child-work-implementer (WHO impl, the child's implementer), each on its broker token that proves
+# its session: its move of the child from triage to in_progress on /api/v1 and to testing on
+# /api/v2 is refused 403 STATUS_WRITE_NOT_PERMITTED naming the status, the child as it was, and the
+# daemon's own broker token makes the move.
+close_rule_work() {
+  local who="$1" row="child-work-architect" before
+  [[ "$who" == impl ]] && row="child-work-implementer"
+  work_child
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  request "broker:${who}" PATCH "/api/v1/issues/${tree_child}" '{"status":"in_progress"}'
+  refusal_says "$row" "does not move a child to in_progress" || return 0
+  kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child" || return 0
+  request "broker:${who}" PATCH "/api/v2/issues/${tree_child}" '{"status":"testing"}'
+  refusal_says "$row" "does not move a child to testing" || return 0
+  kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child" || return 0
+  request broker:daemon PATCH "/api/v1/issues/${tree_child}" '{"status":"in_progress"}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "in_progress"' || return 0
+  row_pass "$row"
+}
+
+# close_rule_reopen: the row child-reopen. alice closes the child; the architect's reopen to
+# in_progress on /api/v1 and the implementer's to needs_review on /api/v2, each on its broker token,
+# are refused 403 STATUS_WRITE_NOT_PERMITTED saying no agent session reopens a closed child, the
+# child as it was; alice reopens it.
+close_rule_reopen() {
+  local row="child-reopen" before
+  work_child
+  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"done"}'
+  fixture_want_status 200 "alice closes ${tree_child}"
+  read_issue_states "$tree_root" "$tree_child"
+  before="$issue_states"
+  request broker:architect PATCH "/api/v1/issues/${tree_child}" '{"status":"in_progress"}'
+  refusal_says "$row" "does not reopen a closed child" || return 0
+  kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child" || return 0
+  request broker:impl PATCH "/api/v2/issues/${tree_child}" '{"status":"needs_review"}'
+  refusal_says "$row" "does not reopen a closed child" || return 0
+  kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED "" "$before" "$tree_root" "$tree_child" || return 0
+  person_send PATCH "/api/v1/issues/${tree_child}" '{"status":"todo"}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "todo"' || return 0
+  row_pass "$row"
+}
+
+# close_rule_daemon_named: the row child-daemon-named. The shared bearer naming the daemon's
+# session legion-daemon:<project> moves a child of $project, whose proven_sessions is off, to
+# in_progress. On a labelled tree of a project of its own whose proven_sessions alice turned on, the
+# same request naming that project's daemon is refused 403 STATUS_WRITE_NOT_PERMITTED under a
+# challenge for person, the child as it was, and that daemon's own broker token makes the move. It
+# mints the side project's daemon token in place of $project's, so it runs last.
+close_rule_daemon_named() {
+  local row="child-daemon-named" before side_root side_child
+  work_child
+  send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --arg d "legion-daemon:${project}" \
+    '{status: "in_progress", actor: {kind: "session", id: $d}}')"
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${tree_child}" '.status == "in_progress"' || return 0
+
+  make_project D
+  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$side_project" \
+    '{project: $p, title: "WR proven-sessions root", labels: ["legion"], force: true}')"
+  fixture_want_status 201 "create a labelled root in ${side_project}"
+  side_root="$(jq -er '.key' "$work/body")" || fixture_fail "read the root key" "$(body)"
+  person_send PATCH "/api/v1/issues/${side_root}" '{"status":"in_progress"}'
+  fixture_want_status 200 "alice starts ${side_root}"
+  person_send POST "/api/v1/issues" "$(jq -cn --arg p "$side_project" --arg parent "$side_root" \
+    '{project: $p, title: "WR proven-sessions child", parent: $parent, force: true}')"
+  fixture_want_status 201 "create a child of ${side_root}"
+  side_child="$(jq -er '.key' "$work/body")" || fixture_fail "read the child key" "$(body)"
+  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  fixture_want_status 200 "turn proven_sessions on in ${side_project}"
+
+  read_issue_states "$side_root" "$side_child"
+  before="$issue_states"
+  send PATCH "/api/v1/issues/${side_child}" "$(jq -cn --arg d "legion-daemon:${side_project}" \
+    '{status: "in_progress", actor: {kind: "session", id: $d}}')"
+  refusal_says "$row" "does not move a child to in_progress" || return 0
+  kept_unchanged "$row" STATUS_WRITE_NOT_PERMITTED person "$before" "$side_root" "$side_child" || return 0
+  mint_daemon_token "$side_project"
+  request broker:daemon PATCH "/api/v1/issues/${side_child}" '{"status":"in_progress"}'
+  kept_admitted "$row" 200 || return 0
+  kept_holds "$row" "/api/v1/issues/${side_child}" '.status == "in_progress"' || return 0
+  row_pass "$row"
 }
 
 # --- section: close ------------------------------------------------------------------------------
