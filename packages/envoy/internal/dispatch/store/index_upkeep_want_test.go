@@ -120,7 +120,7 @@ func TestTheCleanHorizonIsTheLeastHorizonOfTheTablesGraphs(t *testing.T) {
 		}
 		if _, err := s.Pool.Exec(ctx, `insert into index_upkeep (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del,
 			baseline_at, rebuild_horizon, rebuild_filenode)
-			select $1, 'public.hz_t', c.oid, 0, 0, 0, 0, now(), $2::text::xid8, c.relfilenode from pg_class c where c.oid = $1::regclass
+			select $1::text, 'public.hz_t', c.oid, 0, 0, 0, 0, now(), $2::text::xid8, c.relfilenode from pg_class c where c.oid = $1::text::regclass
 			on conflict (index_name) do update set index_oid = excluded.index_oid, rebuild_horizon = excluded.rebuild_horizon,
 				rebuild_filenode = excluded.rebuild_filenode`, index, text); err != nil {
 			t.Fatal(err)
