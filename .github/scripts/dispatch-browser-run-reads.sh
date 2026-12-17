@@ -86,7 +86,8 @@
 # .github/scripts/dispatch-browser-run-reads.sh blobs-refused
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows" for the
 # `jobs` mode and at the step "Report a refused blob download as a refused read" for
-# `blobs-refused`, and its tests in ci.yaml's test job.
+# `blobs-refused`, and its tests as //.github/scripts:dispatch_browser_run_reads_test, in a test
+# leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -283,13 +284,13 @@ case "$mode" in
     # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
     # `<outer> / <caller> / <job>` under one outer caller.
     # A filter that required the name to start with `<caller> / ` would omit nested jobs:
-    # the merge job would find no shard or alone leg and fail ci-ok. So the caller is read as a
+    # the merge job would find no shard or alone leg and fail the run. So the caller is read as a
     # segment of the name, the text between two ` / `: the name's first segment, or its second under one outer
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
-    # The jobs API lists every job of the run, ci.yaml's own and an outer workflow's among them.
-    # The two callers' legs carry the same names after their caller segment
+    # The jobs API lists every job of the run, the calling workflow's own and an outer workflow's
+    # among them. Two callers' legs would carry the same names after their caller segment
     # (`dispatch-browser / shard-share (1)` and `dispatch-browser-pr / shard-share (1)`, under an
     # outer job's name or not), so the caller is read as a whole segment. A segment that merely
     # starts with the caller's id is another caller's,
@@ -308,9 +309,8 @@ case "$mode" in
     # readings, and its conclusion is null while it runs, so reading three selects it out. ci.yaml's
     # own jobs do not get a null leg - the
     # caller's segment drops them first, which is what keeps them out of reading three, since that
-    # reading selects on conclusion alone: `dispatch-multiprocess` and `broker-multiprocess` are
-    # named under no caller, and under an outer job's name their second segment is their own id,
-    # as in `<outer> / dispatch-multiprocess / dispatch-multiprocess`.
+    # reading selects on conclusion alone: such a job is named under no caller, and under an outer
+    # job's name its second segment is its own id, as in `<outer> / <own-job> / <own-job>`.
     #
     # The project part takes any name that holds no `)`, and the readings take one leg per
     # line, so a project named with a space, a digit or a capital is one leg here rather than

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The lint job's step "Dispatch reaches Envoy through public packages", as a script its Bazel
-# target runs (//.github/scripts:dispatch_boundary), in packages/envoy as the step ran.
+# The check "Dispatch reaches Envoy through public packages", as a script its Bazel target runs
+# (//.github/scripts:dispatch_boundary, in a test leg of ci.yaml), in packages/envoy.
 #
 # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
 # package imports only what its module note allows: golangci-lint, at the version
@@ -18,8 +18,7 @@
 # fetches the commit the run checked out with its first parent. It runs under the lock
 # .github/scripts/with-legion-base.sh holds for its fetch of the change base, since Bazel runs
 # both beside each other in one checkout and two fetches with a depth into one .git at once fail.
-# golangci-lint is installed into this run's own scratch directory, as the step installed it into
-# the job's $RUNNER_TEMP.
+# golangci-lint is installed into this run's own scratch directory.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail
