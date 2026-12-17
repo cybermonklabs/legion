@@ -678,7 +678,10 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
     await fetch(new URL(paths.references, baseUrlOf()), { headers: await userHeaders(SEED_READER) })
   ).json()) as { links?: unknown[]; linked_from?: unknown[]; members?: unknown[] };
   const graph = await sql(
-    "select from_kind || '>' || to_kind || '=' || count(*) from refs group by from_kind, to_kind order by 1"
+    `select from_kind || '>' || to_kind || '=' || count(*) from refs group by from_kind, to_kind
+     union all select 'block_refs=' || count(*) from block_refs
+     union all select 'comment_block_refs=' || count(*) from comment_block_refs
+     union all select 'document_blocks=' || count(*) from document_blocks`
   );
   console.log(
     `page-reads seed ${key}: ${measured.map(({ bytes, production, read }) => `${read}=${bytes}/${production}`).join(" ")}` +

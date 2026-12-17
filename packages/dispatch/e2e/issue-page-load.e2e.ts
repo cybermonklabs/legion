@@ -169,6 +169,19 @@ test("Row 1: each view's first load receives at most 2,000,000 bytes and draws i
       )
     );
   }
+  // The label picker's opening press, from a settled Dashboard: its reads are the press's
+  // (at most 100,000 bytes once `t-labels` owns it), its first screen the panel it stays on.
+  report(
+    await readFirstLoad(
+      {
+        ...planOf(browser, testInfo, "dashboard"),
+        press: (page) =>
+          page.getByRole("button", { exact: true, name: "Edit labels" }).first().click(),
+        view: "label-picker",
+      },
+      testInfo.outputDir
+    )
+  );
   for (const lanes of [false, true]) {
     report(
       await readFirstLoad(
