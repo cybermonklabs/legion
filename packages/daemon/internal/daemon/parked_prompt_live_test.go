@@ -235,11 +235,11 @@ func (f *parkedFixture) seed() {
 	ctx := context.Background()
 	f.board.show(f.key, "in_progress")
 	f.write("the root and its slot", func(tx pgx.Tx) error {
-		if err := f.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, f.records, record.Issue{
 			Key: f.key, Repo: liveRepo, DefaultBranch: f.base, GitHubRepo: liveRepo, Tree: f.key, Project: f.cfg.Project,
 			Title: f.title, Phase: phase.Accepting, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		return f.admit(ctx, tx, f.key)

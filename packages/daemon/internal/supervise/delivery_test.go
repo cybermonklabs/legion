@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -2069,9 +2071,11 @@ func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 	return h, gated, handle
 }
 
-// The wait for a phase task's prompt runs out after its frame was written, so the daemon reads the
-// prompt as lost to the transport; Oh My Pi admits it late and runs its turn. That turn's start
-// names no delivery, so it is matched to no prompt, and it ends before the prompt's result comes.
+// The connection closes under a phase task's prompt before its answer, so the daemon reads the
+// prompt as lost to the transport (a prompt whose wait ran out after its frame was written is
+// held, not lost: refused, keepHeldPrompt); Oh My Pi had the frame, admits it late and runs its
+// turn. That turn's start names no delivery, so it is matched to no prompt, and it ends before the
+// prompt's result comes.
 // The end sends the task again, and that send is still adopting the working copy when the result
 // says the first prompt ran a turn: the result confirms the task and retires it. The second send's
 // prompt is then not written: the result answered that send (sending.resulted), and a task a turn
@@ -2080,7 +2084,7 @@ func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t 
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
 
-	h.conn.FailPrompt(unansweredPrompt)
+	h.conn.FailPrompt(fmt.Errorf("worker-stream: %s %s: %w before it was answered", testToken, "prompt", stream.ErrClosed))
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
 	waitFor(t, "the first send's adoption", gated.entered)
 	gated.release <- struct{}{}
