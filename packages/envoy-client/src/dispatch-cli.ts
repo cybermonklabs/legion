@@ -11,6 +11,7 @@ import {
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
@@ -27,6 +28,7 @@ import {
   uploadedFile,
 } from "./dispatch-commands/stored-text";
 import { type DispatchToolName, dispatchCommands } from "./dispatch-commands/table";
+import { ENVOY_CREDENTIAL_COMMAND } from "./dispatch-envoy-credential-command";
 import {
   checkDispatchCall,
   dispatchServerUrls,
@@ -470,6 +472,17 @@ export async function runDispatchCli(
   // standard output is the command's alone.
   if (argv[0] === PROXY_COMMAND) {
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
+  }
+
+  // Nor `dispatch envoy-credential`: it reads the Envoy settings of a script, never Dispatch's
+  // host or session, and its standard output is the headers a caller feeds curl, so its own
+  // lines go to standard error and none to a session's ledger.
+  if (argv[0] === ENVOY_CREDENTIAL_COMMAND) {
+    return await envoyCredentialCommand(argv.slice(1), env, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      cwd: io.cwd,
+    });
   }
 
   // A CI job's call prints into its runner's log, a refusal of its argv included: a problem can

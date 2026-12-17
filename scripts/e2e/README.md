@@ -51,6 +51,34 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
+## [live-conversation.ts](docs/live-conversation.md)
+
+### [Focused Claude Code attachment proof](docs/live-conversation.md#focused-claude-code-attachment-proof)
+
+### [Native file and directory mentions](docs/live-conversation.md#native-file-and-directory-mentions)
+
+### [Claude Code live view Stop](docs/live-conversation.md#claude-code-live-view-stop)
+
+### [Claude Code commands from Dispatch](docs/live-conversation.md#claude-code-commands-from-dispatch)
+
+### [Event rows older than the replay](docs/live-conversation.md#event-rows-older-than-the-replay)
+
+### [A row the runtime copies onto a new branch](docs/live-conversation.md#a-row-the-runtime-copies-onto-a-new-branch)
+
+### [A row's sender from its delivery](docs/live-conversation.md#a-rows-sender-from-its-delivery)
+
+### [The order of a person's Send](docs/live-conversation.md#the-order-of-a-persons-send)
+
+### [Codex rows older than the replay](docs/live-conversation.md#codex-rows-older-than-the-replay)
+
+### [An older Codex host](docs/live-conversation.md#an-older-codex-host)
+
+## [lib/live-conversation-codex.ts](docs/lib/live-conversation-codex.md)
+
+## [lib/live-conversation-sender-origin.ts](docs/lib/live-conversation-sender-origin.md)
+
+## [lib/live-conversation-send-order.ts](docs/lib/live-conversation-send-order.md)
+
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
@@ -376,6 +404,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/live-socket.ts](docs/lib/live-socket.md)
 
 ## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 

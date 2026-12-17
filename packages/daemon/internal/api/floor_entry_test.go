@@ -8,11 +8,12 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// stable-delivery-id (20261215201949): the 83 entries main held below it when this list was
-// written, at main 7358cb8f. Every new entry takes the UTC second its script ran
-// (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
-// raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
-// floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
+// stable-delivery-id (20261215201949): every entry main held below it at main a12aec53, among
+// them state-read-credential (20261130025255), the floor's entry before it. Every new entry takes
+// the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts above
+// every merged one. A change that raises the floor (version.go's rule) adds here each merged entry
+// that then sorts below the new floor's entry, since a merged entry is never renamed
+// (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -39,6 +40,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
 	20261130013039, // reviewer-own-clone
+	20261130025255, // state-read-credential
 	20261130060630, // controller-notice-read
 	20261130065724, // architect-escalation
 	20261130090804, // stall-stopped
@@ -88,6 +90,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261209015059, // step-run-waits
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
+	20261211051455, // shown-claims-list
 	20261211120656, // retired-activity
 	20261211144214, // retired-owed-bridge
 	20261213110235, // review-assignment

@@ -34,7 +34,7 @@ func (startup *startupState) openLeasePool() {
 	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
 	//     starts as soon as the pass running when the change came ends. The check states settler
 	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
-	//     lease, and a pass at most a second after the one before it settles a mark whose
+	//     lease, and the pass the hub's wake after each LISTEN earns settles a mark whose
 	//     notification no process received (api/check_states.go). The three leased ones,
 	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
 	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
@@ -84,7 +84,7 @@ func (startup *startupState) openLeasePool() {
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
-	//     no lease and no record of its passes: at start and every minute, and on no event, since
+	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
