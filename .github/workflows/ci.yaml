@@ -213,24 +213,14 @@ jobs:
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
-      # The gate reads the pull request as GitHub gives it now, decides, and cancels what that
-      # decision replaces.
+      # Reads the pull request as GitHub gives it now, decides, cancels what that replaces.
       # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
-      - name: Read the pull request's head, labels and review
-        if: steps.route.outputs.route == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LABEL_RUN: ${{ github.event.label.name && 'yes' || '' }}
-        run: .github/scripts/ci-targets/pr-state.sh ${LABEL_RUN:+--head-runs} "$RUNNER_TEMP/ci-gate"
-      - name: Decide whether this run tests the pull request's head
+      - name: Gate this pull request's tests
         id: gate
         if: steps.route.outputs.route == 'pull_request'
-        run: .github/scripts/ci-targets/targets.py gate --route pull_request --event "$GITHUB_EVENT_PATH" --state "$RUNNER_TEMP/ci-gate/pr-state.json" --head-runs "$RUNNER_TEMP/ci-gate/head-runs.json" --out "$RUNNER_TEMP/ci-targets"
-      - name: Cancel the runs of this pull request that the decision replaces
-        if: steps.route.outputs.route == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/ci-targets/cancel-runs.sh "$RUNNER_TEMP/ci-gate" "$RUNNER_TEMP/ci-targets/gate.json"
+        run: .github/scripts/ci-targets/gate.sh
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this
