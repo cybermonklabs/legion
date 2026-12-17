@@ -402,9 +402,11 @@ class Routes(unittest.TestCase):
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
-        # The run's checks that the queue still holds its group succeed, as every step but the
-        # validator does here.
-        held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test")}
+        # The run's checks that the queue still holds its group, and a leg's checkout, selection
+        # download and Bazel setup, succeed, as every step but the validator does here.
+        held = {step: {"outcome": "success", "outputs": {}}
+                for step in ("held", "held-test", "checkout", "selection", "setup-bazel")}
+        held.update({step: {"outcome": "skipped", "outputs": {}} for step in ("graph-go", "graph-bazel")})
         steps = {validator["id"]: {"outputs": outputs}, "held": held["held"]}
         invocations = []
         for name, job in document["jobs"].items():
@@ -461,16 +463,17 @@ class Routes(unittest.TestCase):
         arm = ("test-arm64", 1, GRAPH_COMMAND)
         targets = ("targets", None, GRAPH_COMMAND)
         held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
+        checked = "steps.checkout.outcome == 'success' && steps.selection.outcome == 'success'"
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64' }}", "}}")],
              "named test-arm64 on a branch", [arm], []),
             ("the leg gate omits only merge groups",
-             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
-               f"${{{{ !cancelled() && matrix.leg == 1 && {held} && github.event_name != 'merge_group' }}}}")],
+             [(f"{checked} && matrix.leg == 1 && {held} && ",
+               f"{checked} && matrix.leg == 1 && {held} && github.event_name != 'merge_group' && ")],
              "merge group", [arm], []),
             ("the leg gate is removed",
-             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}", f"${{{{ !cancelled() && {held} }}}}")],
+             [(f"{checked} && matrix.leg == 1 && {held} && ", f"{checked} && {held} && ")],
              "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, MOST["test-arm64"] + 1)]),
             ("the targets gate is removed",
              [("        if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || "
@@ -546,8 +549,9 @@ class Routes(unittest.TestCase):
         tiny = {job: 1 for job in TEST_JOBS}
         self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
         held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
-        broken = mutate((f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
-                         f"${{{{ !cancelled() && matrix.leg == 3 && {held} }}}}"))
+        checked = "steps.checkout.outcome == 'success' && steps.selection.outcome == 'success'"
+        broken = mutate((f"{checked} && matrix.leg == 1 && {held} && ",
+                         f"{checked} && matrix.leg == 3 && {held} && "))
         self.assertEqual(self.graph_check_invocations(broken, case, tiny), [])
 
     def test_browser_widened_to_every_dispatch_is_caught(self):
@@ -1101,6 +1105,111 @@ class EmptyLegs(unittest.TestCase):
         ran = self.ran(document, "test-x86_64", 2, "true")
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
 
+    CHECKOUT_READERS = ("Keep the ordinary run's evidence", "Set up Go for the graph checks",
+                        "Set up Bazel for the graph checks",
+                        "Check the graph, its inputs, the image triggers and the Go test name lists")
+
+    def checkout_readers_run(self, document, job, checkout, selection=None, outcomes=None, empty="false"):
+        """Which of CHECKOUT_READERS run on leg 1 of the job in a merge group after a step failed,
+        with the leg's checkout step ended as given: failure, or skipped after a failed download, or
+        success with the tests failed later; or, with selection="failure", the checkout succeeded
+        and the selection's download failed, so every step after it skipped. outcomes overrides the
+        outcome of the steps it names; empty is restores' output where the checkout succeeded."""
+        case = next(case for case in CASES if case.name == "merge group")
+        steps = document["jobs"][job]["steps"]
+        later = "success" if checkout == "success" and selection is None else "skipped"
+        outputs = {step["id"]: {"outcome": later, "outputs": {}} for step in steps if "id" in step}
+        outputs["checkout"] = {"outcome": checkout, "outputs": {}}
+        if selection is not None:
+            outputs["selection"] = {"outcome": selection, "outputs": {}}
+        elif checkout == "success":
+            outputs["restores"] = {"outcome": "success", "outputs": {"empty": empty}}
+            outputs["ordinary"] = {"outcome": "failure", "outputs": {}}
+            for graph_setup in ("graph-go", "graph-bazel"):
+                outputs[graph_setup] = {"outcome": "skipped", "outputs": {}}
+        for name, outcome in (outcomes or {}).items():
+            outputs[name] = {"outcome": outcome, "outputs": {}}
+        evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1}, "steps": outputs}, failure=True)
+        return sorted(step["name"] for step in steps if step.get("name") in self.CHECKOUT_READERS
+                      and runs(step, evaluator, f"{job} {step['name']}"))
+
+    def test_after_a_failed_checkout_no_step_runs_a_script_it_would_have_written(self):
+        # Such a step fails too, and is no setup step, so the merge bot would read a leg whose
+        # download or checkout failed as the change's failure rather than restart it.
+        document = load(CI_TEXT)
+        graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
+        for job in TEST_JOBS:
+            for checkout in ("failure", "skipped"):
+                with self.subTest(job=job, checkout=checkout):
+                    self.assertEqual(self.checkout_readers_run(document, job, checkout), [])
+            with self.subTest(job=job, checkout="success"):
+                want = ["Keep the ordinary run's evidence"] + ([graph] if job == "test-arm64" else [])
+                self.assertEqual(self.checkout_readers_run(document, job, "success"), sorted(want))
+        # The control: with the checkout's and the selection's outcomes out of their conditions,
+        # they run after the checkout failed, the graph setup steps succeeding as they would.
+        broken = load(CI_TEXT)
+        for job in TEST_JOBS:
+            for step in broken["jobs"][job]["steps"]:
+                if step.get("name") in self.CHECKOUT_READERS:
+                    step["if"] = (str(step["if"]).replace("steps.checkout.outcome == 'success' && ", "")
+                                  .replace("steps.selection.outcome == 'success' && ", "")
+                                  .replace(" && steps.checkout.outcome == 'success'", ""))
+        ran = {"graph-go": "success", "graph-bazel": "success"}
+        self.assertEqual(self.checkout_readers_run(broken, "test-x86_64", "failure", outcomes=ran),
+                         ["Keep the ordinary run's evidence"])
+        self.assertEqual(self.checkout_readers_run(broken, "test-arm64", "failure", outcomes=ran),
+                         sorted(self.CHECKOUT_READERS))
+
+    def test_after_a_failed_selection_download_leg_1_runs_no_graph_check_nor_its_setup(self):
+        # The graph check reads the selection's ci-executed.json and is no setup step, so after a
+        # failed download it would fail and the merge bot would read the leg as the change's failure;
+        # and its setup steps would set up for a check that does not run.
+        graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
+        self.assertEqual(self.checkout_readers_run(load(CI_TEXT), "test-arm64", "success", selection="failure"),
+                         ["Keep the ordinary run's evidence"])
+        # The control: with the selection's outcome out of their conditions, the setup steps run and
+        # succeed, and so the graph check runs.
+        broken = load(CI_TEXT)
+        for step in broken["jobs"]["test-arm64"]["steps"]:
+            if step.get("name") in self.CHECKOUT_READERS:
+                step["if"] = str(step["if"]).replace("steps.selection.outcome == 'success' && ", "")
+        ran = self.checkout_readers_run(broken, "test-arm64", "success", selection="failure",
+                                        outcomes={"graph-go": "success", "graph-bazel": "success"})
+        self.assertIn(graph, ran)
+        self.assertIn("Set up Go for the graph checks", ran)
+
+    def test_after_a_failed_setup_step_leg_1_runs_no_graph_check(self):
+        # Without Bazel set up the graph check fails, and it is no setup step, so the merge bot
+        # would read the leg's setup failure as the change's.
+        graph = "Check the graph, its inputs, the image triggers and the Go test name lists"
+        cases = (
+            ("a leg with tests whose setup-go failed", "false",
+             {"setup-go": "failure", "setup-bazel": "skipped", "ordinary": "skipped"}),
+            ("a leg with tests whose Bazel setup failed", "false",
+             {"setup-bazel": "failure", "ordinary": "skipped"}),
+            ("an empty leg whose graph Go setup failed", "true",
+             {"setup-go": "skipped", "setup-bazel": "skipped", "graph-go": "failure", "graph-bazel": "skipped",
+              "ordinary": "skipped"}),
+            ("an empty leg whose graph Bazel setup failed", "true",
+             {"setup-go": "skipped", "setup-bazel": "skipped", "graph-go": "success", "graph-bazel": "failure",
+              "ordinary": "skipped"}),
+        )
+        bazel = " && (steps.setup-bazel.outcome == 'success' || steps.graph-bazel.outcome == 'success')"
+        broken = load(CI_TEXT)
+        step = next(step for step in broken["jobs"]["test-arm64"]["steps"] if step.get("name") == graph)
+        self.assertIn(bazel, str(step["if"]))
+        step["if"] = str(step["if"]).replace(bazel, "")
+        for label, empty, outcomes in cases:
+            with self.subTest(case=label):
+                self.assertNotIn(graph, self.checkout_readers_run(
+                    load(CI_TEXT), "test-arm64", "success", outcomes=outcomes, empty=empty))
+                # The control: without the Bazel clause, the graph check runs there.
+                self.assertIn(graph, self.checkout_readers_run(
+                    broken, "test-arm64", "success", outcomes=outcomes, empty=empty))
+        # After a failed graph Go setup, the graph Bazel setup does not run either.
+        self.assertNotIn("Set up Bazel for the graph checks", self.checkout_readers_run(
+            load(CI_TEXT), "test-arm64", "success", outcomes=cases[2][2], empty="true"))
+
     def test_a_variable_tool_installs_only_where_restores_says_a_test_declares_it(self):
         # ci-leg.sh restores writes <tool>=true where a test of the part declares the tool's
         # variable in env_inherit; each install of such a tool runs on that output alone.
@@ -1188,8 +1297,9 @@ class EmptyLegs(unittest.TestCase):
 
 
 class DailyPair(unittest.TestCase):
-    def spellings(self, document, case):
-        evaluator = Evaluator(case.context(document))
+    def spellings(self, document, case, checkout="success", failure=False):
+        steps = {"checkout": {"outcome": checkout, "outputs": {}}}
+        evaluator = Evaluator({**case.context(document), "steps": steps}, failure=failure)
         daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
                      if "ci-leg.sh daily" in str(step.get("run", "")))
         return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
@@ -1203,12 +1313,26 @@ class DailyPair(unittest.TestCase):
                 want = case.event == "schedule" or bool(case.inputs.get("daily-comparison"))
                 self.assertEqual(self.spellings(document, case), dict.fromkeys(
                     ("CI_DAILY_PAIR", "the daily step", "daily-report"), want))
-        broken = mutate(("        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
-                         "|| inputs.daily-comparison == true)",
-                         "        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"))
+        broken = mutate(("        if: always() && steps.checkout.outcome == 'success' && (github.event_name == 'schedule' "
+                         "&& github.ref == 'refs/heads/main' || inputs.daily-comparison == true)",
+                         "        if: always() && steps.checkout.outcome == 'success' && github.event_name == 'schedule' "
+                         "&& github.ref == 'refs/heads/main'"))
         case = next(case for case in CASES if case.name == "train with daily-comparison")
         self.assertEqual(self.spellings(broken, case),
                          {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
+
+    def test_after_a_failed_checkout_the_daily_step_does_not_run(self):
+        # It runs ci-leg.sh, which a failed checkout never wrote.
+        for name in ("train with daily-comparison", "schedule"):
+            case = next(case for case in CASES if case.name == name)
+            for checkout in ("failure", "skipped"):
+                with self.subTest(case=name, checkout=checkout):
+                    self.assertFalse(self.spellings(load(CI_TEXT), case, checkout, failure=True)["the daily step"])
+        # The control: with the checkout's outcome out of its condition, it runs after the failure.
+        broken = mutate(("        if: always() && steps.checkout.outcome == 'success' && (github.event_name",
+                         "        if: always() && (github.event_name"))
+        case = next(case for case in CASES if case.name == "train with daily-comparison")
+        self.assertTrue(self.spellings(broken, case, "failure", failure=True)["the daily step"])
 
 
 
