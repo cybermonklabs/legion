@@ -18,7 +18,7 @@
 #                   in runs.json, the newest attempt's (one read, `filter=latest`), with its
 #                   conclusion; and each other run of runs.json at that head with its gate decision,
 #                   read from the gate.json of its current attempt's ci-gate-<attempt> artifact
-#                   (one artifact each attempt, so a re-run keeps attempt 1's record), else null;
+#                   (never an earlier attempt's, which a re-run's gate replaces), else null;
 #                   or {"unread": true, "why": ...}.
 # Its API calls: two, and where it reads head-runs.json one more and, for each other run of the
 # head, its current attempt's ci-gate-<attempt> download (one call where it has none, two where it

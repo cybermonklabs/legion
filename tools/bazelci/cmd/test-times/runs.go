@@ -188,7 +188,7 @@ func (l leg) unreported(results map[string]bool) []string {
 }
 
 // gateDecision is the decision of the run's pull-request gate, from the newest attempt's
-// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py uploads one each attempt),
+// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py; GitHub keeps the newest attempt's),
 // or "" where the download holds no gate record: every route but a pull request's has none. A run
 // whose gate decided anything but `test` started no test job, whatever its selection's `started`
 // says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the same

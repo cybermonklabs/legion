@@ -27,8 +27,9 @@ as this check.
 
 On a pull request, the gate job (.github/scripts/ci-targets/gate.py) decides beside `targets`
 whether the run tests at all, so a selection's `started` names the jobs its route would start, and
-the gate's record, gate.json in the run's ci-gate-<attempt> artifact (one each attempt), says
-whether they did: the newest attempt's governs the legs that ran last, and a run whose gate decided
+the gate's record, gate.json in the run's ci-gate-<attempt> artifact (GitHub keeps the newest
+attempt's alone, deleting a re-run job's earlier artifacts), says whether they did: the newest
+attempt's governs the legs that ran last, and a run whose gate decided
 anything but `test` started no test job, so its inventory is empty, with the line that says why. A
 download without the ci-gate artifacts reads such a run by its selection alone, and each leg it
 owes is then missing; `gh run download <run> -p 'ci-gate-*'` adds the records.
