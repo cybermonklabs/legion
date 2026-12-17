@@ -780,7 +780,7 @@ func TestACascadeOfASeenIssueLeavesItsHiddenChildAlone(t *testing.T) {
 		t.Fatalf("%s is todo before the cascade, so no cascade could be seen to move it", fixture.seen.issue)
 	}
 	for _, body := range []map[string]any{dryRun, {"status": "todo", "include_children": true}} {
-		answered := dispatchRequest(t, handler, http.MethodPost, path, body, sightOutsider)
+		answered := dispatchRequest(t, handler, http.MethodPost, path, body, "")
 		if answered.Code != http.StatusOK || strings.Contains(answered.Body.String(), sightHidden) {
 			t.Errorf("POST %s %v as %s: %d %s, want 200 naming nothing of HIDDEN", path, body, sightOutsider, answered.Code, answered.Body.String())
 		}
@@ -808,7 +808,7 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 		return fixture.lookup(`select count(*)::text from check_results where issue_key = $1 or check_issue_key = $1`, fixture.hidden.issue)
 	}
 	before := results()
-	recorded := recordResult(t, handler, child, resultBody("k1", "pass", headCommit, nil))
+	recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/results", resultBody("k1", "pass", headCommit, nil), "")
 	if code, _ := refusalOf(t, recorded); recorded.Code != http.StatusBadRequest || code != apicode.UnknownCheck.Name() ||
 		strings.Contains(recorded.Body.String(), sightHidden) {
 		t.Errorf("a result on %s naming HIDDEN's check k1: %d %s, want 400 %s naming nothing of HIDDEN",
