@@ -243,6 +243,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
   A `meaning_vectors_owner_repairs` row the request added, whose key is an identity of its own, joins where its `kind` and `owner_id` name an own row's post as the trigger names it, the same kind and `<kind>/<uuid>` owner an `embedding_window_states` key takes (`identifierOwnOwnerRepair`).
   A `text_trees` row the request added joins where its key and tree are the ones its build computes for a text an own row holds (`identifierOwnTextTree`).
   A `search_coverage_counts` class a table's rows count moves only by the window's own inserts of that table less its deletes, its items alone (`identifierCoverageCountsOwn`).
+  An issue class moves only by its own `search_coverage_issues` rows' class moves, as the issue-class trigger writes them (`identifierIssueClassMove`).
   A `delivery_changes` row names no row, so it is judged on its own table: one insert of its kind for each change the session-group or settings triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`, `TestIdentifierMainControlRulesJoinTheRequestsOwnRows`).
 
 - `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`: the family of the same name each, the part of `main-control`'s entries named above.

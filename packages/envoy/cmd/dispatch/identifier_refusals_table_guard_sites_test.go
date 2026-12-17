@@ -2209,7 +2209,7 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		case rows[i].table == identifierDeliveryChangesTable:
 			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group or settings rows past the window's first seq")
 		case rows[i].table == identifierCoverageCountsTable:
-			problems = append(problems, rows[i].name+": is no class counter whose items alone moved by exactly the request's own inserts less its deletes of the class's table")
+			problems = append(problems, rows[i].name+": is no class counter whose items alone moved by exactly the request's own inserts less its deletes of the class's table, or for an issue class by its own search_coverage_issues rows' class moves")
 		case rows[i].table == identifierGraphTuplesTable:
 			problems = append(problems, rows[i].name+": is a graph tuple whose from node, or a to node the window created, is no own node and has no identifier of the request or its answer for its id, and whose from node is no own decision keep's block that an own event reached")
 		case len(identifierOwnerColumns[rows[i].table]) > 0:
@@ -2651,12 +2651,20 @@ var identifierCountedKinds = map[string]string{
 	"handoff":          "handoffs",
 }
 
+// identifierCoverageIssuesTable is the table whose rows hold each issue's coverage class, which
+// search_coverage_issue_classes moves the issue class counters by: for each row it changes, minus
+// one for its old class and plus one for its new, each only where that image has text
+// (20261124011834_search_coverage_counts.up.sql:269-290, trigger :507, at B b8d58194 and H).
+const identifierCoverageIssuesTable = "search_coverage_issues"
+
 // identifierCoverageCountsOwn marks each search_coverage_counts row whose change is exactly the
-// request's own: a class of identifierCountedKinds whose items alone moved, and by the own rows of
-// its table the window added less those it deleted. The opening settle waits until no delta row is
-// left and the closing one until the window's own are gone (r4AwaitDuePasses, r4SettleRules), so a
-// fold inside the window folds only its own; a recount, which replaces a class's count by the rows
-// committed (embedqueue/counts.go recountStatement at B), moves a true count by the same.
+// request's own: a class whose items alone moved, and by exactly what the request's own rows move
+// it by. A class of identifierCountedKinds moves by the own rows of its table the window added less
+// those it deleted; a class of the issue kind by the class moves of the own search_coverage_issues
+// rows (identifierIssueClassMove). The opening settle waits until no delta row is left and the
+// closing one until the window's own are gone (r4AwaitDuePasses, r4SettleRules), so a fold inside
+// the window folds only its own; a recount, which replaces a class's count by the rows committed
+// (embedqueue/counts.go recountStatement at B), moves a true count by the same.
 func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
 	items := func(image map[string]any) (int64, bool) {
 		if image == nil {
@@ -2669,32 +2677,61 @@ func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
 		if row.table != identifierCoverageCountsTable || row.after == nil {
 			continue
 		}
-		kind, _ := row.after["kind"].(string)
-		table, counted := identifierCountedKinds[kind]
-		if !counted || row.after["model"] != "" || row.after["matched"] != false || row.after["dead"] != false {
-			continue
-		}
 		if row.before != nil && slices.ContainsFunc(sortedMapKeys(row.before, row.after), func(column string) bool {
 			return column != "items" && !jsonEqualExact(row.before[column], row.after[column])
 		}) {
 			continue
 		}
+		var want int64
+		kind, _ := row.after["kind"].(string)
+		if table, counted := identifierCountedKinds[kind]; counted {
+			if row.after["model"] != "" || row.after["matched"] != false || row.after["dead"] != false {
+				continue
+			}
+			for j, other := range rows {
+				switch {
+				case !own[j] || other.table != table:
+				case other.before == nil && other.after != nil:
+					want++
+				case other.before != nil && other.after == nil:
+					want--
+				}
+			}
+		} else if kind == "issue" {
+			want = identifierIssueClassMove(row.after, rows, own)
+		} else {
+			continue
+		}
 		was, okWas := items(row.before)
 		now, okNow := items(row.after)
-		var want int64
-		for j, other := range rows {
-			switch {
-			case !own[j] || other.table != table:
-			case other.before == nil && other.after != nil:
-				want++
-			case other.before != nil && other.after == nil:
-				want--
-			}
-		}
 		if okWas && okNow && want != 0 && now-was == want {
 			own[i] = true
 		}
 	}
+}
+
+// identifierIssueClassMove is how far the own search_coverage_issues rows of rows move the issue
+// class of counter, a search_coverage_counts image: minus one for each such row's old image and plus
+// one for its new image that has text and stands in counter's (model, matched, dead), as
+// search_coverage_issue_classes writes its deltas (identifierCoverageIssuesTable).
+func identifierIssueClassMove(counter map[string]any, rows []identifierChangedRow, own []bool) int64 {
+	inClass := func(image map[string]any) bool {
+		return image != nil && image["has_text"] == true && jsonEqualExact(image["model"], counter["model"]) &&
+			jsonEqualExact(image["matched"], counter["matched"]) && jsonEqualExact(image["dead"], counter["dead"])
+	}
+	var move int64
+	for j, other := range rows {
+		if !own[j] || other.table != identifierCoverageIssuesTable {
+			continue
+		}
+		if inClass(other.before) {
+			move--
+		}
+		if inClass(other.after) {
+			move++
+		}
+	}
+	return move
 }
 
 // identifierJoinValues is each value a row holds in either image that names a resource
@@ -3743,6 +3780,27 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 		moved.Columns["after"].(map[string]any)["dead"] = true
 		failsOnly(t, "a counter whose other column moved", edits(t, map[string][]r4TableRow{"artifact_versions": {version(v1, "sess-a")}, "search_coverage_counts": {moved}}),
 			named("search_coverage_counts", counterKey))
+
+		create := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues",
+			Body:        body(t, map[string]any{"project_key": "IDRF", "title": "Coverage", "actor": map[string]string{"kind": "session", "id": "sess-a"}}),
+			ExtraTables: []string{"issues", "search_coverage_issues", "search_coverage_counts"}}
+		const issueCounterKey = "kind=issue,model=,matched=false,dead=false"
+		created := func(coverageKey string, from, to int) []string {
+			issueClass := func(items int) map[string]any {
+				return map[string]any{"kind": "issue", "model": "", "matched": false, "dead": false, "items": json.Number(strconv.Itoa(items))}
+			}
+			return judge(create, answer(t, map[string]any{"key": "IDRF-9"}), map[string][]r4TableRow{
+				"issues":                 {row("key=IDRF-9", nil, map[string]any{"key": "IDRF-9", "project_key": "IDRF", "title": "Coverage"})},
+				"search_coverage_issues": {row("key="+coverageKey, nil, map[string]any{"key": coverageKey, "has_text": true, "matched": false, "model": "", "dead": false})},
+				"search_coverage_counts": {row(issueCounterKey, issueClass(from), issueClass(to))},
+			})
+		}
+		if problems := created("IDRF-9", 2, 3); len(problems) != 0 {
+			t.Errorf("the issue class moved by the request's one own issue must pass: %v", problems)
+		}
+		failsOnly(t, "an issue class moved by a coverage row of another issue", created("IDRF-8", 2, 3),
+			named("search_coverage_issues", "key=IDRF-8"), named("search_coverage_counts", issueCounterKey))
+		failsOnly(t, "an issue class moved by two for one own issue", created("IDRF-9", 2, 4), named("search_coverage_counts", issueCounterKey))
 
 		settings := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/settings/delivery",
 			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}), ExtraTables: []string{"delivery_settings", "delivery_changes"}}
