@@ -1163,11 +1163,10 @@ func (c Claim) openRoundHoldsTask() bool {
 // carried (unsentNews), and a task no acknowledged prompt carried at all: no turn of the agent's
 // own is ever taken for one of these (askFirstNeverTakes).
 //
-// Four states hand the claim nothing and hold the task instead of dropping it: a claim holding a
+// Three states hand the claim nothing and hold the task instead of dropping it: a claim holding a
 // suspension (holdSuspension), a claim that has answered its open update round
-// (answeredOpenRound, opened by openPodUpdate), a claim whose launch waits its turn in the
-// wake pacing over the process this send would reach (launchWaits), and a claim whose plugin is
-// stale enough that this daemon refuses its every `legion` call (staleRefusesClaim). Starting
+// (answeredOpenRound, opened by openPodUpdate), and a claim whose launch waits its turn in the
+// wake pacing over the process this send would reach (launchWaits). Starting
 // the worker of an answered round on a task it is about to lose would waste both the turn and
 // the work, and so would starting the worker of a process the next turn replaces: that launch
 // lets the process go (launchNow), and the task it had just begun would be retired as served at
@@ -1179,17 +1178,6 @@ func (c Claim) openRoundHoldsTask() bool {
 // PodUpdateEnded releases the round's held task once the round is over (endPodUpdate), and the
 // wake's turn is where the launch takes the other back.
 //
-// The fourth is the same waste a wake earlier: a stale claim's relaunch is often not even
-// reserved yet — the refresh gate holds the lane to one minute of the pacing, so a fleet's
-// worth of claims wait sweeps for their credit (dispatch://INFRA-2712 R1, R2) — and through
-// all of it the daemon answers that claim's own routes 409 (internal/api's staleClaim). A task
-// sent there buys a model turn the worker can finish nothing in, and worse, it puts the claim
-// in a turn, which is exactly what postpones the relaunch it is waiting for (refreshPlugin's
-// holdStaleRelaunch). So the task waits, and it goes when the replacement process registers on
-// this daemon's contract and says it is ready, where every task held for a launch goes
-// (finishReady, table.go). Nothing else is needed to release it: the registration records the
-// daemon's own contract, which takes the claim out of the set this hold reads.
-//
 // One task never waits on that third hold: an operator's own, which runs the launch the pacing
 // holds before the row that queues it is reached (runParkedLaunchNow). A person is waiting on
 // that task and the paced turn is tens of minutes away in a wave, so the claim this sees is one
@@ -1200,11 +1188,21 @@ func (c Claim) openRoundHoldsTask() bool {
 // this refusal makes first reaches the hold with the launch still waiting, so the task the claim
 // is holding stays for that turn.
 //
-// It waits on the fourth all the same, and that is the spec as written (dispatch://INFRA-2712
-// P6): a stale claim whose credit the gate has not granted holds no parked launch for that task
-// to run, and the process it would reach refuses the operator's task every `legion` call it
-// could be worked with. So such a task waits for the credit and then for the replacement
-// process's ready, which is the same wait every other task of that claim is already in.
+// A task for a claim whose stale process a relaunch replaces (relaunchReplacesStalePlugin) is not
+// sent to the stale process: it raises the claim's relaunch onto the current plugin
+// (raiseStaleTaskRelaunch, StaleTask), the operator's task included. The task stays pending; the
+// relaunch's launch holds it while it waits (launchWaits), and the new process's ready sends it
+// with the relaunch's record in front, in one prompt (finishReady). This is how an idle stale
+// claim moves to the current plugin: no pass relaunches it without a task
+// (RelaunchesWithoutATask), and internal/api serves its calls until then. It is asked after every
+// drop and after the reviewer's head, so a task the daemon drops, or one a reviewer's relaunch at
+// its head holds, raises nothing, and after a restarted claim's question of whether its agent is in
+// a turn, so a turn the agent is in is recorded rather than cut. A claim whose process's shim has
+// not said hello raises it as soon as the task is kept, with no question asked
+// (raiseStaleTaskRelaunchUnheard): the relaunch replaces that process. An uncertain reading of
+// such a process asks here too (judge), since it may never say hello or read alive again. The
+// daemon's own delivery of a relaunch's record (relaunchTask) raises nothing and is sent as it
+// stands.
 //
 // This daemon queues no ask of an update round as a task: it publishes the ask to the role's
 // Envoy topic (record.UpdateAsk). A task under an `update:` delivery id (updateTaskPrefix) is one
@@ -1286,11 +1284,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
-	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
-	// whether the daemon holds its task for its pod (Deps.DeliveryWaits), whether its process
-	// reviews a recorded head (reviewHeadHolds), and whether its phase task adopts the working copy
-	// (adopts) or is one the question a restart left never takes (askFirstNeverTakes). A store that
-	// does not answer holds the task too, and the next decision asks again.
+	// The definition of the claim's role on its issue (roleCommits) decides whether the daemon
+	// holds its task for its pod (Deps.DeliveryWaits) and whether its process reviews a recorded
+	// head (reviewHeadHolds). A store that does not answer holds the task too, and the next
+	// decision asks again.
 	commits, err := m.roleCommits(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
@@ -1451,7 +1448,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return m.startSend(ctx, conn, commits)
+		return m.startSend(ctx, conn)
 	}
 	// The question a restart left — whether the turn the agent may be in is the pending
 	// delivery's — is asked once, here. Left armed, it would make the next task the running
@@ -1494,8 +1491,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// question have been decided: its ready sends the task.
-	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
 	// wires no answer to RootHears is still written from the record first (currentRootTask), since
 	// the text it was queued with holds no resume, only the news its start carries or nothing at
@@ -1512,7 +1507,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.startSend(ctx, conn, commits)
+	return m.startSend(ctx, conn)
 }
 
 // taskDrop is which of sendPending's drops takes a pending task rather than send it, of those
@@ -3934,3 +3929,4 @@ func (m *Machine) untellInFlight() bool {
 	}
 	return m.untellBy(m.claim.Pending.ID)
 }
+

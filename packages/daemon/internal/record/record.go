@@ -4855,10 +4855,6 @@ type Store interface {
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.

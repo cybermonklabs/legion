@@ -739,6 +739,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
+	// The one gate of the stale-plugin refresh lane, built here because K is that same rate: the
+	// lane may hold one minute of the pacing at a time, and the sweep a minute later admits the
+	// next minute's worth (supervise.NewRefreshGate, which says what a lane without it costs).
+	// It is built at every rate, the pacing off included, where it grants every request: one
+	// gate to hand the machines and the refresh pass, and one place that reads a rate of zero.
+	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	// The Apps' logins and the proof of each App's key wait out GitHub's transient failures within
 	// the start's retry and its rate limit until the time GitHub names, within the start's own bound
 	// (appCallBounds), and the boot budget bounds neither, as it does not bound the plugin gate
@@ -2927,6 +2933,10 @@ type supervision struct {
 	// and the pod-update walk for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
+	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
+	// test sets it on the supervision it builds by hand, and no production path sets it.
+	afterRefreshAdmit func(claim.Token, *supervise.RefreshCredit)
 	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
@@ -3195,16 +3205,6 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 	waiting, err := records.WaitingNotices(ctx, tx, dispatchProject, now)
 	if err != nil {
 		return nil, err
-// registrationWatches is every registration deadline this daemon's machines watch a process by,
-// as each machine last published itself (supervise.Machine.RegistrationWatch), which the state
-// lays over the stored claims of the same incarnation (api.WithRegistrations, source.State). It
-// reads the published view as waitingWakes does, so the read never waits on a decision in flight,
-// takes the four values of each watch and no claim, and allocates nothing while no machine
-// watches a launch, which is every moment no claim is coming up. It reads memory alone: no store
-// holds a registration deadline, and a restart arms each one again from its own boot.
-func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
-	if s.supervisor == nil {
-		return nil
 	}
 	var wakes []api.WakeWaiting
 	for _, row := range waiting {
@@ -3226,6 +3226,25 @@ func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
 			if due.IsZero() {
 				continue
 			}
+		}
+		wakes = append(wakes, api.WakeWaiting{
+			Claim: architect, Issue: row.Issue, Role: claim.RoleArchitect, Kind: supervise.WakeCatchUp, DueAt: due,
+		})
+	}
+	return wakes, nil
+}
+
+// registrationWatches is every registration deadline this daemon's machines watch a process by,
+// as each machine last published itself (supervise.Machine.RegistrationWatch), which the state
+// lays over the stored claims of the same incarnation (api.WithRegistrations, source.State). It
+// reads the published view as waitingWakes does, so the read never waits on a decision in flight,
+// takes the four values of each watch and no claim, and allocates nothing while no machine
+// watches a launch, which is every moment no claim is coming up. It reads memory alone: no store
+// holds a registration deadline, and a restart arms each one again from its own boot.
+func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
+	if s.supervisor == nil {
+		return nil
+	}
 	var watched []supervise.RegistrationWatch
 	for _, m := range s.supervisor.supervised() {
 		if watch, watching := m.RegistrationWatch(); watching {
@@ -3340,8 +3359,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
 		PhaseRole:               p.phaseRole,
-		OwesWork:                p.owesWork,
-		IssueRank:               p.issueRank,
 		RootHears:               p.rootHears,
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
@@ -4200,8 +4217,12 @@ func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInst
 // out, which admits one fewer until then (supervise.RefreshGate.Correct).
 func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 	parked := map[claim.Token]bool{}
+	refreshes := 0
 	for _, wake := range s.waitingWakes() {
 		parked[wake.Claim] = true
+		if wake.Kind == supervise.WakePluginRefresh {
+			refreshes++
+		}
 	}
 	return parked, refreshes
 }
@@ -4550,6 +4571,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
 	var stateRun string
+	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
 	// daemon without one leaves pauses the nil interface, which the API reads as no pause service
 	// and answers every pause and resume PAUSE_UNAVAILABLE.
@@ -4570,6 +4592,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
 	if workflow != nil {
+		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
@@ -4780,6 +4803,8 @@ type source struct {
 	reports func() map[claim.Token]capabilities.Report
 	// wakes is every wake the daemon's machines hold, as each machine last published it
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
+	wakes    func() []supervise.WaitingWake
+	catchUps *catchUpPacing
 	// registrations is every registration deadline the daemon's machines watch a process by, as
 	// each machine last published it (supervision.registrationWatches), which State and Record lay
 	// over the stored claims of the same incarnation (api.WithRegistrations); nil for a daemon that
@@ -4849,25 +4874,25 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:         st,
-		records:       records,
-		project:       cfg.Project,
-		projectToken:  p.project,
-		runtime:       cfg.Runtime.Name,
-		admissionCap:  cfg.AdmissionCap,
-		p0Bound:       cfg.AdmissionP0Bound,
-		startedAt:     startedAt,
-		now:           p.clock.Now,
-		secretsLogin:  p.secretsLogin,
-		deployment:    s.deploymentWith,
-		reports:       s.capabilityReports,
-		wakes:         s.waitingWakes,
-		registrations: s.registrationWatches,
-		repositories:  p.repositories,
-		caches:        s.cacheStatuses,
-		gatedSteps:    cfg.Gates.Steps(),
-		experiments:   cfg.ExperimentsDeclared(),
-		settings:      api.SettingsOf(cfg),
+		store:           st,
+		records:         records,
+		project:         cfg.Project,
+		projectToken:    p.project,
+		runtime:         cfg.Runtime.Name,
+		admissionCap:    cfg.AdmissionCap,
+		p0Bound:         cfg.AdmissionP0Bound,
+		startedAt:       startedAt,
+		now:             p.clock.Now,
+		secretsLogin:    p.secretsLogin,
+		deployment:      s.deploymentWith,
+		reports:         s.capabilityReports,
+		wakes:           s.waitingWakes,
+		registrations:   s.registrationWatches,
+		repositories:    p.repositories,
+		caches:          s.cacheStatuses,
+		gatedSteps:      cfg.Gates.Steps(),
+		experiments:     cfg.ExperimentsDeclared(),
+		settings:        api.SettingsOf(cfg),
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
@@ -4945,6 +4970,10 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // runs.
 type projectRecords struct {
 	record.Store
+	project  string
+	wake     func(issue string, kind record.OutboxKind)
+	live     func()
+	catchUps *catchUpPacing
 	// deadlines is the store whose silence deadlines a cleared wait mark makes due at once
 	// (ClearReleasedForWait, ReleaseTreeSlots); nil pulls none.
 	deadlines *store.Store
@@ -5418,6 +5447,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// pacing holds (api.PacedWakes): a launch held out of the pacing for its claim's failed launches
 	// is on that claim's view alone. Each read is of this one snapshot.
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
 		held = s.wakes()
@@ -5432,6 +5464,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -5572,6 +5605,10 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		now = s.now().UTC()
 	}
 	records := projectRecords{Store: s.records, project: s.project}
+	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
 		held = s.wakes()
@@ -5586,6 +5623,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
 			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
 			entryClaims = claims

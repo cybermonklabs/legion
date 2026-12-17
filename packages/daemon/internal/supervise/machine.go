@@ -2127,6 +2127,19 @@ type Machine struct {
 	reviewRaising   bool
 	reviewRaisedFor reviewAt
 	reviewRefused   string
+	// refreshCredit is the credit of the stale-plugin refresh gate this machine holds, nil for
+	// none: one of the K the lane may have in the wake pacing at once, taken before the relaunch
+	// it pays for was decided — by the daemon's pass, which hands it over on the post it makes
+	// (StalePlugin.Credit), or inside the decision itself (refreshPlugin, admitRefresh) — and made
+	// this machine's own in one place (holdCredit). It goes back at the end of the decision that
+	// holds it unless a launch of the lane is still owed on this machine: its wake of the lane's
+	// kind, in the pacing, held by the pause's gate or parked at its issue pod's start gate, or its
+	// retry on TimerRelaunch (laneLaunchOwed, endRefreshLane). A sweep's correction takes it back
+	// from a machine that holds it with no such launch owed (reclaimCredit). One is all a machine
+	// holds: a post that arrives carrying a credit over one held gives its own straight back
+	// (refreshPlugin). It is memory only, as the wake and the retry it is held for are: a restart
+	// leaves the gate empty.
+	refreshCredit *RefreshCredit
 	// committing is the claim's role's answer to Deps.RoleCommits for the launch and the pending
 	// task's phase entry it was given for or read for (roleCommits): memory only, so a machine a
 	// restart rebuilt reads it again. A rebuild after a refused write keeps it: its generation and
@@ -2981,7 +2994,7 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 //
 // A decision in which the store refused a claim write (Machine.refusal) ends by reading the claim's
 // row and building the machine again over it (settleRefusal), before anything else of its end
-// reads the claim: the place and the credit an event carried, HandleTurnOutcome's answer, and
+// reads the claim: the place an event carried, HandleTurnOutcome's answer, and
 // unlock, which publishes. It makes nothing more of the decision once the refusal stands — no
 // settle, and no wake parked again, whose place it gives up instead — and it returns the refusal,
 // joined to whatever else the decision returned. While that read is owed, having failed, no event
@@ -2993,7 +3006,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// rule once, here, before anything reads it, as intake.ApplyFact gives every fact. Strings
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
-	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) {
 		// A suspension cancels the start in flight before it takes the lock, so a request made on
 		// a reading of the record judges it first (Standing): a start is never cancelled for a
@@ -3709,8 +3721,11 @@ func (c Claim) servedAnything() bool {
 // carries of each: the values serving picks between, named so the accessors read as one order of
 // sources with a guard of their own rather than four rules.
 func deliveredRun(d Delivery) uint64          { return d.Generation }
+
 func deliveredEntry(d Delivery) int64         { return d.Entry }
+
 func deliveredCheckLook(d Delivery) CheckLook { return d.CheckLook }
+
 func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 
 // serving picks what a claim's worker is on — the run for ServingRun, the phase entry for
@@ -8171,3 +8186,4 @@ func cloneLocator(loc *runtime.Locator) *runtime.Locator {
 	copied := *loc
 	return &copied
 }
+

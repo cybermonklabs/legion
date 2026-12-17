@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -101,6 +102,7 @@ type outbox struct {
 	records    record.Store
 	dispatch   dispatch.Client
 	notices    outboxNotices
+	catchUps   *catchUpPacing
 	supervisor *supervisor
 	trees      outboxTrees
 	tokens     appauth.Tokens
@@ -5381,18 +5383,22 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 // suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or
 // the close of an issue's last production check: the runtime suspends the issue's Sandbox under
 // its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and
-// deletes it (runtime.IssueSuspender). A backlog's pod is read a last time first
-// (pausedPodHoldsWork), and an authorized close gives the backlog pause's slot back
-// (intake.BacklogReleased). A runtime that closes no pod gives it back once every stop has landed.
+// deletes it (runtime.IssueSuspender). A pod whose close the store did not refuse ends (endPods).
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
 	}
 	suspender, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender)
 	if !ok {
+		return nil
 	}
-	// Only a store-authorized close gives a backlog pause's slot back.
-	ended, authorized := true, false
+	closing := store.IssueClose{Issue: row.Issue, Tree: value.Tree, IssueGeneration: value.Generation,
+		TreeGeneration: value.TreeGeneration, Row: row.ID, TurnStart: value.TurnStart}
+	// ended is the store's answer under the runtime's pod lock: a close the store refused finishes
+	// without acting and may leave the pod standing, so it turns false. The end of the pod also
+	// follows a runtime that stops the pod without asking the store, its nil return being the
+	// stop: ended starts true.
+	ended := true
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
 		// A close takes the pod its check read, or was queued over, or nothing
 		// (record.IssueSuspend.PodUID): the pod a clean read found clean, or the pod a person's
@@ -5406,26 +5412,15 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 			return false, nil
 		}
 		act, err := r.trees.IssueSuspension(ctx, r.project, closing, record.OutOfWorkflow)
-		ended, authorized = act, act && err == nil
+		ended = act
 		return act, err
 	}); err != nil {
 		return err
-	}
-	if authorized && paused {
-		if err := r.releasePause(ctx, *issue); err != nil {
-			return err
-		}
 	}
 	if ended {
 		r.endPods(ctx, row.Issue)
 	}
 	return nil
-}
-
-		return err
-	}
-		return reader.PodWorkspaceWork(ctx, issue.Key, append(heads, issue.Backlog.SavedHeads...))
-	}
 }
 
 // releaseIssue tears down the pod no claim owns. Where the release deletes its disk, its preceding

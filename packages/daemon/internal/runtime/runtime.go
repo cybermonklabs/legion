@@ -857,8 +857,6 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
-}
-
 // ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
 // built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
 // refused the frame in a `response` frame with `success: false`. The type of that frame is the

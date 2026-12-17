@@ -1492,7 +1492,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 }
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
+// claim; "suspend" stops its process and keeps its session; "step_stop" stops the process
 // of the step a stopped task ran and keeps its session, as a suspend does and from the same source
+// (the daemon), and is its own op because the stopped task's issue stays in the workflow, held,
+// until a later version of its plan starts the task again (workflow's stopTask); "tree_close" is
+// the tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -4187,8 +4191,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Save && (value.Launcher || value.LeftPodClose()) {
-		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
 		}
@@ -5347,6 +5349,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
+	case "start", "suspend", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

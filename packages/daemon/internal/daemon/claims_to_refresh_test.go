@@ -29,12 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
-// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
-// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
-// else of the source matters to the count, and the rest is what stranded_test.go's bare source
-// holds.
-func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 // previousRun is what a previous daemon of cfg's project left: issue records, the admission slots
 // of the roots that ran, the claims on them, and outbox rows. Every claim is bound to its tree's
 // open lifecycle under the workflow's authority, as the workflow's starts bind theirs.
@@ -153,7 +147,11 @@ func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	return state
 }
 
-// own source (noPluginInstall). Nothing else of the source matters to the count.
+// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
+// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
+// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
+// else of the source matters to the count.
+func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
