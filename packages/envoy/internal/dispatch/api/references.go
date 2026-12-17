@@ -1469,7 +1469,6 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The reads bind the author's rule alone; what the caller sees holds their rows too.
 	WriteJSON(w, http.StatusOK, model.ArtifactReferences{
 		Outgoing: seenOutgoing(r.Context(), outgoing), ReferencedBy: seenReferencedBy(r.Context(), referencedBy),
 	})

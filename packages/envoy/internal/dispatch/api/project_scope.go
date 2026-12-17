@@ -222,10 +222,6 @@ func projectPathOf(pattern string) projectPath {
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
 	case pattern == "/agents/{session_id}/artifacts":
-		// The conversation's upload and its list of files, which this value holds to the rule that
-		// reads those files (sightStatements). The upload is sightPath on it here; the list and
-		// the routes under it, which read a file by its slug or version, are held until a project
-		// is private (sightUntilPrivate) for E2a and E2b to class on this same value.
 		return projectPathSession
 	}
 	return projectPathNone
@@ -502,8 +498,6 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				handler(w, r)
 				return
 			}
-			// What the token's person reads, the request's one read of it (withRequestViewer), which
-			// the sight gate made in front of this check (holdToSight) and the handler shares.
 			caller, _ := s.brokerCredentialActor(r)
 			r = requestWithViewer(r, caller)
 			viewer, err := s.requestViewer(r.Context())
