@@ -19,8 +19,11 @@ export function serveAtLocalhost<T>(
 ): [Server<T>, ...Server<T>[]] {
   for (let offer = 1; ; offer++) {
     const ipv4 = serve("127.0.0.1", port);
+    // Bun types a server's port as optional, for a server on a unix socket; one at an address has it.
+    const bound = ipv4.port;
+    if (bound === undefined) throw new Error("the server at 127.0.0.1 reported no port");
     try {
-      return [ipv4, serve("::1", ipv4.port)];
+      return [ipv4, serve("::1", bound)];
     } catch (error) {
       const code = errorCode(error);
       if (code === "EADDRNOTAVAIL") return [ipv4];

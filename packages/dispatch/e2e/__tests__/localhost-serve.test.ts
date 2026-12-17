@@ -33,6 +33,7 @@ const hello = (hostname: string, port: number) => {
 async function holdIpv6(): Promise<number> {
   const probe = Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port: 0 });
   const port = probe.port;
+  if (port === undefined) throw new Error("the probe reported no port");
   probe.stop(true);
   const holder = createServer((socket) => socket.end("not http\r\n"));
   holders.push(holder);
