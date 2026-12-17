@@ -1117,7 +1117,7 @@ async function readReport(args: string[]) {
     });
   }
 
-  // (4) the Send arrives once and after the frames.
+  // (4) the Send arrives once, as the person's own turn, and after the frames.
   const sentFrames = jsonLines(at("frames.jsonl")) as {
     index: number;
     token: string;
@@ -1162,7 +1162,7 @@ async function readReport(args: string[]) {
   );
   if (!send?.token) {
     results.push({
-      name: "the Send arrives once, after the frames",
+      name: "the Send arrives once, as the person's own turn, after the frames",
       verdict: "NOT RUN",
       observed: "no Send",
     });
@@ -1172,6 +1172,9 @@ async function readReport(args: string[]) {
     const sendRequests = requests.filter((request) => request.lastUserTokens.includes(token));
     const inOneContext = Math.max(0, ...requests.map((request) => request.history[token] ?? 0));
     const sendRow = sendRows[0]?.index;
+    // The person's own turn is the body Dispatch stored; a card of the Send opens with the card's
+    // TOON head (`CARD_HEAD`, packages/envoy-client/src/inbound-card.ts).
+    const cardRows = sendRows.filter((row) => row.text.split("\n", 1)[0] === "envoy:");
     const sendRequest = sendRequests[0]?.seq;
     const afterFrames =
       sendRow !== undefined &&
@@ -1180,9 +1183,13 @@ async function readReport(args: string[]) {
       sendRow > lastFrameRow &&
       sendRequest > lastFrameRequest;
     results.push({
-      name: "the Send arrives once, after the frames",
+      name: "the Send arrives once, as the person's own turn, after the frames",
       verdict:
-        sendRows.length === 1 && sendRequests.length === 1 && inOneContext === 1 && afterFrames
+        sendRows.length === 1 &&
+        cardRows.length === 0 &&
+        sendRequests.length === 1 &&
+        inOneContext === 1 &&
+        afterFrames
           ? "PASS"
           : "FAIL",
       observed: {
@@ -1191,6 +1198,7 @@ async function readReport(args: string[]) {
           kind: row.kind,
           uuid: row.uuid,
           timestamp: row.timestamp,
+          card: cardRows.includes(row),
         })),
         modelRequests: sendRequests.map((request) => ({
           seq: request.seq,

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  acceptMessageDelivery takes handled: "behind_bridge_hold" beside writeReceipt, and sends it as the accept route's handled query parameter: the session states that the frame waited behind the hold of its bridge, which held the session's earlier lines unanswered, so Dispatch takes the accept past its minute where nothing answered the attempt. A Dispatch older than the handled parameter ignores it, so its late accept stays ACCEPT_STALE.
+time: 2026-12-17T20:30:00Z
+custom:
+  Issue: pr7226

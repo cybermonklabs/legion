@@ -3385,9 +3385,11 @@ export class DispatchClient {
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
    *  refusal throws a `DispatchServiceError` naming the check. `writeReceipt: "required"` requests
    *  native confirmation; a repeat returns this session's existing acceptance and its settled flag.
-   *  `handled: "before_receipts"`, with `writeReceipt`, states that this session's earlier plugin,
-   *  a release before write receipts, recorded the attempt handled and never accepted it: Dispatch
-   *  then takes the accept past the minute where nothing answered the attempt.
+   *  `handled`, with `writeReceipt`, states why this first accept comes late: `"before_receipts"`,
+   *  that this session's earlier plugin, a release before write receipts, recorded the attempt
+   *  handled and never accepted it; `"behind_bridge_hold"`, that the frame waited behind the hold
+   *  of this session's bridge. Dispatch then takes the accept past the minute where nothing
+   *  answered the attempt.
    *  Optional timing is only for logs. If `beforeFirstSend` throws after the credential is ready,
    *  no POST is sent. Once the POST starts, its keyed retries proceed. */
   async acceptMessageDelivery(
@@ -3400,9 +3402,11 @@ export class DispatchClient {
       /** With `writeReceipt`: the session records its handoff of the Send
        *  (`recordMessageDeliveryHandoff`) before it happens. */
       readonly handoff?: "required";
-      /** With `writeReceipt`: the session's earlier plugin recorded the attempt handled and never
-       *  accepted it, which lets Dispatch take the accept past its minute. */
-      readonly handled?: "before_receipts";
+      /** With `writeReceipt`: why the first accept comes late, which lets Dispatch take it past its
+       *  minute: the session's earlier plugin recorded the attempt handled and never accepted it
+       *  (`"before_receipts"`), or the frame waited behind the session's bridge's hold
+       *  (`"behind_bridge_hold"`). */
+      readonly handled?: "before_receipts" | "behind_bridge_hold";
       readonly timing?:
         | {
             readonly envoy_stored_at: string;

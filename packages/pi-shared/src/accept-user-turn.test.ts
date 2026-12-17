@@ -174,7 +174,12 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
   let monotonicMs = 10;
   const now = spyOn(performance, "now").mockImplementation(() => monotonicMs);
   try {
-    const frame = { storedAt, receivedAtMonotonicMs: performance.now() };
+    const frame = {
+      storedAt,
+      storedAtMs: Date.parse(storedAt),
+      delivered: 1,
+      receivedAtMonotonicMs: performance.now(),
+    };
     monotonicMs = 20;
     const accepted = await acceptUserTurn({
       ...session,
@@ -195,6 +200,137 @@ test("measures receipt to accept after the handled write and Dispatch setup", as
     expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
   } finally {
     now.mockRestore();
+  }
+});
+
+/** The host's wall clock and monotonic clock as a held frame's accept reads them. */
+const ACCEPT_AT = 1_800_000_000_000;
+const ACCEPT_AT_MONOTONIC = 900_000;
+
+/** A frame's wait before its first accept, each time in milliseconds before that accept: Envoy's
+ *  stream stored it `stored` before, this host received it `received` before, on its `delivered`th
+ *  delivery, and the host's bridge held this session's lines unanswered without a break from
+ *  `held.since` before, until `held.until` before or still at the accept, or held none (`held`
+ *  undefined). */
+interface HeldWait {
+  readonly stored: number;
+  readonly received: number;
+  readonly delivered: number;
+  readonly held: { readonly since: number; readonly until?: number } | undefined;
+}
+
+/**
+ * The first accept of a frame that waited `wait`, as a Dispatch that refuses it stale answers: an
+ * accept that states why it is late is taken, any other refused `ACCEPT_STALE`, as the attempt was
+ * opened as Envoy stored the frame, past the minute. Answers what the step returned and the
+ * statement each accept carried ("none" for none).
+ */
+async function acceptAfterWait(wait: HeldWait) {
+  const statements: string[] = [];
+  const session = host({
+    accept: (id, _attempt, _input, options) => {
+      statements.push(options?.handled ?? "none");
+      if (options?.handled === undefined) {
+        throw new DispatchServiceError(
+          "ACCEPT_STALE",
+          409,
+          "attempt 1 was requested more than a minute ago"
+        );
+      }
+      return { body: "Ship it.", delivery: "steer", message_id: id, write_receipt: "pending" };
+    },
+  });
+  const wall = spyOn(Date, "now").mockImplementation(() => ACCEPT_AT);
+  const monotonic = spyOn(performance, "now").mockImplementation(() => ACCEPT_AT_MONOTONIC);
+  try {
+    const storedAtMs = ACCEPT_AT - wait.stored;
+    const accepted = await acceptUserTurn({
+      ...session,
+      rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+      frame: {
+        storedAt: new Date(storedAtMs).toISOString(),
+        storedAtMs,
+        delivered: wait.delivered,
+        receivedAtMonotonicMs: ACCEPT_AT_MONOTONIC - wait.received,
+      },
+      bridgeHeld: (from, to) =>
+        wait.held !== undefined &&
+        ACCEPT_AT - wait.held.since <= from &&
+        to <= ACCEPT_AT - (wait.held.until ?? 0),
+    });
+    return { accepted, statements, refusals: session.refusals.map((each) => each.reason) };
+  } finally {
+    wall.mockRestore();
+    monotonic.mockRestore();
+  }
+}
+
+// A person's Send the listener kept back behind the session's window of frames, which lines the
+// bridge held unanswered filled from before Envoy stored the Send, reaches the host on its first
+// delivery after Dispatch's minute: its accept states that it waited behind the bridge's hold, so
+// Dispatch takes it, and it becomes the person's own turn. The hold need run only to the frame's
+// receipt. The same frame with no hold of the bridge's states nothing and keeps its card, as
+// Dispatch refuses it stale.
+test("a frame the listener kept back behind lines the bridge held from its store states the hold and becomes the person's turn", async () => {
+  for (const held of [{ since: 125_000 }, { since: 125_000, until: 500 }]) {
+    const kept = await acceptAfterWait({ stored: 115_000, received: 1_000, delivered: 1, held });
+    expect({ held, statements: kept.statements }).toEqual({
+      held,
+      statements: ["behind_bridge_hold"],
+    });
+    expect(kept.accepted).toMatchObject({ turn: { body: "Ship it.", messageId: MESSAGE } });
+    expect(kept.refusals).toEqual([]);
+  }
+
+  const unheld = await acceptAfterWait({
+    stored: 115_000,
+    received: 1_000,
+    delivered: 1,
+    held: undefined,
+  });
+  expect(unheld.statements).toEqual(["none"]);
+  expect(unheld.accepted).toBeUndefined();
+  expect(unheld.refusals).toEqual(["failed"]);
+});
+
+// A frame the host received inside Dispatch's minute and held behind the bridge's hold from then
+// until its accept past that minute states the hold too, on any delivery.
+test("a frame received within the minute and held behind the bridge past it states the hold", async () => {
+  const held = await acceptAfterWait({
+    stored: 75_000,
+    received: 70_000,
+    delivered: 2,
+    held: { since: 80_000 },
+  });
+  expect(held.statements).toEqual(["behind_bridge_hold"]);
+  expect(held.accepted).toMatchObject({ turn: { body: "Ship it.", messageId: MESSAGE } });
+});
+
+// A copy delivered before, received past the minute, may have reached a host already, and a wait
+// with a gap in the bridge's hold may have waited for another cause: neither states the hold, and
+// each keeps its card, as Dispatch refuses it stale.
+test("a late copy, or a wait the bridge's hold does not cover, states nothing and keeps its card", async () => {
+  for (const wait of [
+    // Delivered before, and received past the minute.
+    { stored: 115_000, received: 1_000, delivered: 2, held: { since: 125_000 } },
+    // The hold began after Envoy stored the frame.
+    { stored: 115_000, received: 1_000, delivered: 1, held: { since: 100_000 } },
+    // The hold began after the host received the frame.
+    { stored: 115_000, received: 1_000, delivered: 1, held: { since: 500 } },
+    // The hold ended before the host received the frame.
+    { stored: 115_000, received: 1_000, delivered: 1, held: { since: 125_000, until: 2_000 } },
+    // Received within the minute, and the hold began after that receipt.
+    { stored: 75_000, received: 70_000, delivered: 2, held: { since: 60_000 } },
+    // Received within the minute, and the hold ended before the accept.
+    { stored: 75_000, received: 70_000, delivered: 2, held: { since: 80_000, until: 1_000 } },
+  ]) {
+    const late = await acceptAfterWait(wait);
+    expect({ wait, statements: late.statements, accepted: late.accepted }).toEqual({
+      wait,
+      statements: ["none"],
+      accepted: undefined,
+    });
+    expect(late.refusals).toEqual(["failed"]);
   }
 });
 

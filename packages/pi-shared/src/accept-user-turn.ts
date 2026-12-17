@@ -62,7 +62,9 @@ import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dis
  *     attempt before Dispatch's own frame does spends that attempt, and the person's message then
  *     stays a card.
  *   - the accept itself, which is what makes a turn: Dispatch recording that this session
- *     accepted that very attempt.
+ *     accepted that very attempt. A frame whose whole wait the host's bridge held this session's
+ *     lines through states so (`waitedBehindBridge`), so Dispatch takes its first accept past the
+ *     minute that wait used up.
  *   - the stored body Dispatch answers with (`turnFromAccept`), never the frame's own text.
  */
 
@@ -217,13 +219,17 @@ export function savedSendOutcome(facts: SavedSendFacts): SavedSendOutcome | unde
   return undefined;
 }
 
-export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
+export type UserTurnAcceptFrame = Pick<
+  ConsumerFrame,
+  "storedAt" | "storedAtMs" | "delivered" | "receivedAtMonotonicMs"
+>;
 
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
   /** The frame as the host rendered it. */
   readonly rendered: RenderInboundResult;
-  /** The relay frame's store time and monotonic receipt stamp, when it came through the relay. */
+  /** The relay frame's store time, delivery count and monotonic receipt stamp, when it came
+   *  through the relay. */
   readonly frame?: UserTurnAcceptFrame | undefined;
   /** Whether this session has already handled the attempt `key` names (`handledAttemptKey`):
    *  the Oh My Pi extension reads its transcript's entries, the Claude Code plugin its state
@@ -270,6 +276,11 @@ export interface UserTurnAcceptOptions {
    *  (`recordMessageDeliveryHandoff`), so its accept asks `handoff: "required"`: a gone session's
    *  attempt then reads as handed over, or as never handed over, by that record. */
   readonly recordsHandoff?: boolean;
+  /** Whether the host's bridge held this session's lines unanswered without a break from `from`
+   *  to `to`, each in milliseconds since the epoch on the host's clock, as the host's own record
+   *  shows it across restarts. A host with no bridge gives none, and none of its frames states
+   *  that it waited behind one (`waitedBehindBridge`). */
+  readonly bridgeHeld?: ((from: number, to: number) => boolean) | undefined;
 }
 
 /** What a host's own record holds of the words of a person's Send (`HandledSendRecovery.words`):
@@ -916,10 +927,11 @@ async function recoveryStep(
  * wait beyond this call but the attempt's turn at its owner (`actOnAttempt`), which the accept
  * holds throughout. A frame of an attempt this session holds a reservation of recovers it
  * (`recoveredUserTurn`); any other frame of an attempt not yet handled makes a fresh accept
- * (`freshUserTurn`). An accepted turn comes with the frame's claim on the attempt's handoff, taken
- * before the owner lets go, which ends with the frame (`handoffEnds`); a frame whose turn finds
- * another frame's claim leaves the attempt to that frame and rejects as unresolved, saying
- * nothing, so the listener sends it again once that frame is done.
+ * (`freshUserTurn`), which states the host's bridge's hold where that hold covers the frame's
+ * wait (`waitedBehindBridge`). An accepted turn comes with the frame's claim on the attempt's
+ * handoff, taken before the owner lets go, which ends with the frame (`handoffEnds`); a frame
+ * whose turn finds another frame's claim leaves the attempt to that frame and rejects as
+ * unresolved, saying nothing, so the listener sends it again once that frame is done.
  */
 export function acceptUserTurn(
   options: UserTurnAcceptOptions & {
@@ -1038,18 +1050,44 @@ async function frameAccept(
   return accepted;
 }
 
+/** Dispatch's minute for a first accept of an attempt (`acceptFresh`,
+ *  `packages/envoy/internal/dispatch/api/message_delivery.go`). */
+const ACCEPT_WINDOW_MS = 60_000;
+
+/**
+ * Whether the frame's first accept, at `now` on the host's clock, comes after a wait behind the
+ * hold of the host's bridge, which held this session's lines unanswered, as the host's record of
+ * that hold shows it (`bridgeHeld`), so the accept states it (`handled: "behind_bridge_hold"`).
+ * Either the frame is on its first delivery (`delivered` 1) and the hold ran without a break from
+ * the time Envoy's stream stored it to its receipt here, so the listener kept it back behind the
+ * session's window of frames those held lines fill, and no host had it before; or the host
+ * received it within Dispatch's minute of that store and the hold ran from that receipt until
+ * now. A copy delivered before and received past the minute, or one whose wait the hold does not
+ * cover without a gap, may have reached a host already or waited for another cause, so its late
+ * accept stays refused. The store time is the NATS server's clock (`ConsumerFrame.storedAtMs`),
+ * and the hold's and the receipt's are the host's.
+ */
+function waitedBehindBridge(options: UserTurnAcceptOptions, now: number): boolean {
+  const { frame, bridgeHeld } = options;
+  if (frame === undefined || bridgeHeld === undefined) return false;
+  const received = now - (performance.now() - frame.receivedAtMonotonicMs);
+  if (frame.delivered === 1 && bridgeHeld(frame.storedAtMs, received)) return true;
+  return received - frame.storedAtMs <= ACCEPT_WINDOW_MS && bridgeHeld(received, now);
+}
+
 /**
  * A frame's first accept of an attempt: it records the attempt, then asks Dispatch to accept it
  * once. A failure before any request can have reached Dispatch, and Dispatch's final refusal,
  * keep the frame's card and retire its reservation; any other failure leaves it unresolved.
- * `statesHandled` is an attempt a release before write receipts recorded handled and never accepted
- * (`unacceptedHandledTurn`): the accept says so, so Dispatch takes it past its minute.
+ * `stated` is an attempt a release before write receipts recorded handled and never accepted
+ * (`unacceptedHandledTurn`): the accept says so, so Dispatch takes it past its minute. Any other
+ * frame whose wait the host's bridge held throughout says that instead (`waitedBehindBridge`).
  */
 async function freshUserTurn(
   options: UserTurnAcceptOptions,
   delivery: DispatchDelivery,
   key: string,
-  statesHandled = false
+  stated?: "before_receipts"
 ): Promise<AcceptedUserTurnDelivery | undefined> {
   await options.handle(key, delivery);
   let client: DispatchClient | undefined;
@@ -1071,6 +1109,8 @@ async function freshUserTurn(
     frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
       : undefined;
+  const handled =
+    stated ?? (waitedBehindBridge(options, Date.now()) ? "behind_bridge_hold" : undefined);
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
@@ -1088,7 +1128,7 @@ async function freshUserTurn(
         },
         writeReceipt: "required",
         ...(options.recordsHandoff === true ? { handoff: "required" as const } : {}),
-        ...(statesHandled ? { handled: "before_receipts" as const } : {}),
+        ...(handled === undefined ? {} : { handled }),
         timing,
       }
     );
@@ -1221,7 +1261,7 @@ async function unacceptedHandledTurn(
   }
   switch (words) {
     case "absent":
-      return (await freshUserTurn(options, delivery, key, true)) ?? "card";
+      return (await freshUserTurn(options, delivery, key, "before_receipts")) ?? "card";
     case "row":
       return "cannot-tell";
     case "unread":

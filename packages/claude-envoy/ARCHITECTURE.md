@@ -46,6 +46,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - The plugin asks the Legion bridge for take receipts only where the bridge names its own inbox (`src/legion-inbox.ts`), since a variable inherited from an older bridge's parent advertises nothing.
   With such a bridge, a held answer holds a delivery rather than refuse it, and only the bridge's settled or refused line decides it: while any delivery is held, the plugin keeps a receipts connection open, and the turn state (`src/user-turn-state.ts`) keeps the held deliveries, so a restarted plugin opens it again.
+  The turn state also keeps since when the bridge has held at least one of the session's held deliveries unanswered without a break, so a restarted plugin's late accept of a Send that waited behind that hold still says so (`handled=behind_bridge_hold`, pi-shared's `acceptUserTurn`); a delivery the bridge answered taken or `transcript_unread`, which the plugin only watches, is held no more.
   A Send's write receipt then waits for both its durable row and the bridge's durable take, and the bridge's settled line gives both.
   Before acknowledging that line, the plugin saves any row id it names, the write-receipt retry and the bridge's take, also where only the line's attempt identity remains and this process holds no hold or reservation.
   A restarted plugin posts that saved retry without another settled line, and clears it once Dispatch confirms the receipt.

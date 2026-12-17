@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch's accept route takes a late first accept of a person's Send where the session states that its earlier plugin, a release before write receipts, recorded the attempt handled and never accepted it (handled=before_receipts, beside write_receipt=required), and nothing answered the attempt: no withdrawal, no stored reply and no error reply's reason. Such an accept from another session, of a failed or answered attempt, or of a message already accepted is refused as before, and every other late first accept stays 409 ACCEPT_STALE. handled=before_receipts without write_receipt=required, or any other handled value, is 400 MESSAGE_INPUT.
+  Dispatch's accept route takes a late first accept of a person's Send where the session states that its earlier plugin, a release before write receipts, recorded the attempt handled and never accepted it (handled=before_receipts, beside write_receipt=required), and nothing answered the attempt: no withdrawal, no stored reply and no error reply's reason. Such an accept from another session, of a failed or answered attempt, or of a message already accepted is refused as before, and a late first accept that states no reason stays 409 ACCEPT_STALE. handled=before_receipts without write_receipt=required is 400 MESSAGE_INPUT.
 time: 2026-12-17T17:00:00Z
 custom:
   Issue: pr7226
