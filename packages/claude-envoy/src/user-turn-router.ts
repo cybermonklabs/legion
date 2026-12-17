@@ -827,10 +827,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         late.take = true
         await persistLateWrites()
       }
-      const key = heldAttempt(hold)
-      if (key !== undefined) await state.confirmTake(key)
+      const key = late?.key ?? settledAttempt(hold)
+      if (key !== undefined) {
+        if (late === undefined) {
+          if (!state.canRecover(key) && !state.receiptConfirmed(key)) await state.handle(key)
+          await state.recordNativeWrite(key)
+        }
+        await state.confirmTake(key)
+      }
     },
-    settled: (hold) => {
+    settled: async (hold) => {
       const late = lateWrite(hold)
       if (late !== undefined) {
         settledWatch(hold[1], late)
@@ -928,19 +934,29 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return keys.length === 1 ? keys[0] : undefined
   }
 
+  const settledAttempt = (hold: InboxHold): string | undefined => {
+    const reserved = heldAttempt(hold)
+    if (reserved !== undefined) return reserved
+    const attempt = inboxRows === "attempt" ? attemptOfInboxRow(hold[0], hold[1]) : undefined
+    return attempt === undefined ? undefined : handledAttemptKey(attempt.messageId, attempt.attempt)
+  }
+
   /** Takes the bridge's settled line of a hold no frame of this process holds and no watch names:
    *  one the turn state restored after a restart, a Send's the bridge answered taken, which the
    *  inbox watches for the settled line of that take, or a watched Send's whose row came while its
    *  reservation stood, which went the way every Send's row goes (`lateRow`). The bridge sends
-   *  that line only once a read of the transcript found the Send's row and an fsync covered it,
-   *  so it records the take and the Send's native write, whose receipt posts once
-   *  (`nativeWrite`), whether or not the mod reports the row: a row event before or after it
-   *  posts no second one. A row a saved fsync failure holds stays one that cannot be told
-   *  (`UserTurnState.recordNativeWrite`). */
+   *  that line only once a read of the transcript found the Send's row and an fsync covered it.
+   *  `saveTake` saves its native-write retry before the inbox drops the hold, so a crash after the
+   *  ack needs no second settled line. The post runs apart from the ack, shared with any row event
+   *  through `nativeWrite`. */
   const settledHold = (hold: InboxHold): void => {
-    const key = heldAttempt(hold)
+    const key = settledAttempt(hold)
     const attempt = key === undefined ? undefined : parseAttemptKey(key)
-    if (key === undefined || attempt === undefined) return
+    if (key === undefined || attempt === undefined) {
+      throw new Error(
+        `the settled line of delivery ${hold[0]} names no attempt: its uuid ${hold[1]} matches no saved reservation and carries no attempt number`,
+      )
+    }
     options.taken({ sessionId: rowRecipient, messageId: attempt.messageId })
     void nativeWrite(key, () =>
       confirmWrite(
@@ -1095,7 +1111,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  a row of that id that came before is taken as the line's now, from the rows that matched no
    *  message (`unmatched`). It resolves once `row` is saved. */
   const rehanded = async (hold: InboxHold, row: string): Promise<void> => {
-    const key = heldAttempt(hold) ?? lateWrite(hold)?.key
+    const key = settledAttempt(hold) ?? lateWrite(hold)?.key
     if (key === undefined) return
     const saving = state.saveRowUuid(key, row)
     const seen = unmatched.get(row)

@@ -217,17 +217,23 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	requirePinnedBridge(t, r, legion, claudeCode)
 	answer = liveInboxRound(t, socket, frame)
 	t.Logf("generation 2: the same Send given again was answered %v; the fake dialer saw %d dials before the restart and %d now", answer, dialsBefore, dialer.dials())
-	if !liveTaken(answer) {
-		t.Fatalf("the Send given again after the restart was answered %v; want it taken; the launcher's log: %s", answer, r.log.String())
+	if answer["ok"] != true {
+		t.Fatalf("the Send given again after its durable settled ack was answered %v; want taken at once; the launcher's log: %s", answer, r.log.String())
 	}
 	if dials := dialer.dials(); dials <= dialsBefore {
 		t.Errorf("the fake dialer saw %d dials before the restart and %d after it; want the restore's and the journal's", dialsBefore, dials)
 	}
-	last := 0.0
+	last, ackSeq := 0.0, 0.0
 	for _, record := range liveRecords(row) {
 		if seq, ok := record["seq"].(float64); ok {
 			last = max(last, seq)
+			if record["kind"] == "ack" && record["of"] == "settled" && record["uuid"] == uuid {
+				ackSeq = max(ackSeq, seq)
+			}
 		}
+	}
+	if ackSeq == 0 {
+		t.Fatalf("generation 1 saved no settled ack: %s", row)
 	}
 	final := liveRowHolds(t, dsn, journalPath, func([]map[string]any) bool { return true })
 	t.Logf("generation 2: the journal's row: %s", final)
@@ -235,6 +241,19 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 		if seq, _ := record["seq"].(float64); record["kind"] == "handover" && record["uuid"] == uuid && seq > last {
 			t.Errorf("the restart handed the Send over again (%v); the journal's row: %s", record, final)
 		}
+		if seq, _ := record["seq"].(float64); record["kind"] == "owed" && record["uuid"] == uuid && seq > ackSeq {
+			t.Errorf("the redelivery owes a second settled line after ack seq %.0f (%v); the journal's row: %s", ackSeq, record, final)
+		}
+	}
+	receipts = liveInboxOpen(t, socket, map[string]any{"kind": "receipts", "id": "after-the-durable-ack"})
+	defer receipts.close()
+	if err := receipts.conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := receipts.reader.ReadBytes('\n'); err == nil {
+		t.Errorf("the redelivery sent a second receipts line after its durable settled ack: %s", line)
+	} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+		t.Fatalf("reading receipts after the durable ack: %v", err)
 	}
 	log := r.log.String()
 	if strings.Contains(log, "refused a connection") {

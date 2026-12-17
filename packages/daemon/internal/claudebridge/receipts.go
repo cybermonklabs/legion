@@ -31,7 +31,8 @@ import (
 // A settled line goes out only once a sync of the transcript covers its take's row, since Claude
 // Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
 // A marked person's Send gets one for each take answered, also one answered taken because a sync
-// already covered its row (settleSynced): its client posts the write receipt at that line or beside
+// already covered its row (settleSynced), but none for a line sent again once its client's ack of
+// that take's settled line is durable. Its client posts the write receipt at that line or beside
 // the Send's own row, which Claude Code reports to it only over its mod link.
 // A take that owes one and whose row no sync covered gets a transcript_unread line,
 // {"kind":"transcript_unread","id":"<delivery id>","uuid":"<attempt uuid>","error":"<why>"}, with
@@ -425,17 +426,17 @@ func (b *bridge) answerSynced(d delivery) {
 func (j *Journal) settledAcked(a JournalAttempt) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	acked := false
-	for i, entry := range j.entries {
-		switch r := entry.record; {
+	for i := len(j.entries) - 1; i >= 0; i-- {
+		r := &j.entries[i].record
+		switch {
 		case r.ID != a.ID || r.UUID != a.UUID:
 		case r.Kind == JournalHandover:
-			acked = false
+			return false
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && i < j.durable:
-			acked = true
+			return true
 		}
 	}
-	return acked
+	return false
 }
 
 // owedSettled is the owed mark that makes the take of d, a person's Send whose client takes

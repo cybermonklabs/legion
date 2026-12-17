@@ -1,0 +1,5 @@
+kind: Fixed
+body: A re-sent Claude Code delivery whose settled acknowledgement is durable after its newest handover is answered taken without another take record or settled line, including after a restart. An unconfirmed acknowledgement and a new handover still owe their settled line.
+time: 2026-12-17T12:43:23Z
+custom:
+    Issue: settled-ack

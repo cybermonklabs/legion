@@ -191,7 +191,7 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
       rows.push(row)
       await rowSaved.promise
     },
-    settled: () => undefined,
+    settled: async () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
     handedOver: async () => undefined,

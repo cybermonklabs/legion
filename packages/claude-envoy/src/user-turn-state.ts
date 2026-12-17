@@ -162,8 +162,9 @@ interface Withdrawal {
  * names it. The plugin writes it wherever it writes `withdrawn`, empty or not: a withdrawal it
  * gives no time is one no answer of its Stop names. `withdrawn_after_write` names the
  * withdrawals whose Stop answer is owed apart from the attempt's receipt. `take_pending` names the
- * reservations whose receipt waits for the Legion bridge's take; a file with none, an earlier
- * release's among them, holds no such wait.
+ * reservations whose receipt waits for the Legion bridge's take; `take_confirmed` keeps a saved
+ * take until that receipt is confirmed, so a restart needs no second settled line.
+ * A reader of an earlier release ignores `take_confirmed` and waits for the bridge's take again.
  * `late_writes` names the watched Sends answered `transcript_unread`; a reader of an earlier
  * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
  * `given_up` names the reservations whose give-up error reply is owed (`oweGivenUpReply`); a
@@ -204,6 +205,8 @@ export const UserTurnStateSchema = z.object({
   /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
    *  line (`UserTurnState.takePending`). */
   take_pending: z.array(z.string()).optional(),
+  /** A saved bridge take keeps its write-receipt retry from waiting for a second settled line. */
+  take_confirmed: z.array(z.string()).optional(),
   /** The watched Sends answered `transcript_unread` (`LateWrite`). */
   late_writes: z
     .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
@@ -317,8 +320,9 @@ export interface UserTurnState {
    *  such bridge, waits for none. */
   takePending(key: string): boolean
   /** Records the Legion bridge's durable take of the line of the reservation `key` names: its
-   *  answer `taken`, or the `settled` line of its hold. In memory at once, then on disk; a write
-   *  that fails rejects, and the next write saves it. */
+   *  answer `taken`, or the `settled` line of its hold. The saved `take_confirmed` keeps a restart
+   *  from waiting for a second settled line before posting its write-receipt retry. A write that
+   *  fails rejects and leaves the take in memory for the next save. */
   confirmTake(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
@@ -813,6 +817,7 @@ export function userTurnState(
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
    *  entries whose reservation has since settled, which `awaitsTake` and the file leave out. */
   const takePending = new Set(restored.take_pending ?? [])
+  const confirmedTakes = new Set(restored.take_confirmed ?? [])
   const awaitsTake = (key: string): boolean => {
     const receipt = receipts.get(key)
     return takePending.has(key) && (receipt === "reserved" || receipt === "written")
@@ -896,6 +901,10 @@ export function userTurnState(
     const givenUpOwed = [...givenUp].filter(([key]) => owesGivenUp(key))
     const syncFailedKeys = [...syncFailed].filter((key) => receipts.get(key) === "reserved")
     const awaitingTake = [...takePending].filter(awaitsTake)
+    const takesConfirmed = [...confirmedTakes].filter((key) => {
+      const receipt = receipts.get(key)
+      return receipt === "reserved" || receipt === "written"
+    })
     const afterWrite = [...withdrawals]
       .filter(([, withdrawal]) => withdrawal.afterWrite === true)
       .map(([key]) => key)
@@ -923,6 +932,7 @@ export function userTurnState(
         ? {}
         : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
+      ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
@@ -959,6 +969,7 @@ export function userTurnState(
     if (previous === undefined) pruneReceipts()
     try {
       await write()
+      confirmedTakes.delete(key)
     } catch (error) {
       if (previous === undefined) receipts.delete(key)
       else receipts.set(key, previous)
@@ -1135,7 +1146,10 @@ export function userTurnState(
     },
     takePending: awaitsTake,
     confirmTake(key) {
-      return takePending.delete(key) ? write() : settled
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      confirmedTakes.add(key)
+      takePending.delete(key)
+      return write()
     },
     canRecover: (key) => receipts.has(key) && receipts.get(key) !== "confirmed",
     async retireReservation(key) {
@@ -1149,6 +1163,7 @@ export function userTurnState(
       receipts.delete(key)
       try {
         await write()
+        confirmedTakes.delete(key)
       } catch (error) {
         receipts.set(key, previous)
         throw error
@@ -1249,7 +1264,9 @@ export function userTurnState(
     leaveRowSyncToBridge() {
       bridgeSyncsRows = true
       for (const [key, receipt] of receipts) {
-        if (receipt === "reserved" || receipt === "written") takePending.add(key)
+        if ((receipt === "reserved" || receipt === "written") && !confirmedTakes.has(key)) {
+          takePending.add(key)
+        }
       }
     },
     rowUnsyncedAtBridge(key) {

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
-import { mkdir, open, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { connect, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts"
@@ -18,7 +18,7 @@ import {
   type RowSyncFiles,
 } from "../src/claude-transcript"
 import { startChannelSession } from "../src/envoy-channel-server"
-import { inboxUserUUID } from "../src/inbox-uuid"
+import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { createInboxNotifier, INBOX_CAPABILITIES, type InboxHold } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -198,7 +198,8 @@ async function bridge(
     dropEach: (drop: string | undefined) => {
       dropping = drop
     },
-    settle: (about?: Line) => receipt({ kind: "settled" }, about),
+    settle: (about?: Line, row?: string) =>
+      receipt({ kind: "settled", ...(row === undefined ? {} : { row_uuid: row }) }, about),
     /** A refused line, naming `drop` as the lasting drop it shows where that is given. */
     refuse: (count: number, error = "the bridge proved the Send not taken", drop?: string) =>
       receipt({ kind: "refused", count, error, ...(drop === undefined ? {} : { drop }) }),
@@ -272,6 +273,8 @@ async function pane(
   {
     stops = false,
     takeSaves,
+    writeSaves,
+    writePosts,
     holdSaves,
     replyPosts,
     rowSync,
@@ -280,6 +283,8 @@ async function pane(
     readonly stops?: boolean
     /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
     readonly takeSaves?: SaveGate
+    readonly writeSaves?: SaveGate
+    readonly writePosts?: { readonly before?: Promise<void>; readonly after?: Promise<void> }
     /** Gates the saves of the inbox's held deliveries (`saveInboxHolds`). */
     readonly holdSaves?: SaveGate
     readonly replyPosts?: ReplyPosts
@@ -289,7 +294,10 @@ async function pane(
 ) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
-  const notifier = createInboxNotifier(path, path, path, { signal: lifetime.signal })
+  const notifier = createInboxNotifier(path, path, path, {
+    signal: lifetime.signal,
+    log: (line) => warnings.push(line),
+  })
   const nats = new FakeNats()
   const dispatchCalls: unknown[][] = []
   /** What the plugin posted to the attempt, in order: each reply, each write receipt and each
@@ -332,6 +340,7 @@ async function pane(
       attempt: number,
       input?: { readonly taken?: unknown },
     ) => {
+      await writePosts?.before
       if (input?.taken !== undefined) {
         dispatchCalls.push(["taken", id, attempt])
         posts.push(["taken", id, attempt, input.taken])
@@ -339,6 +348,8 @@ async function pane(
       }
       dispatchCalls.push(["written", id, attempt])
       posts.push(["written", id, attempt])
+      writtenAtDispatch.add(directory)
+      await writePosts?.after
       return { ...accepted(id), write_receipt: "written" }
     },
     recordMessageDeliveryHandoff: async (id: string, attempt: number) => {
@@ -377,7 +388,9 @@ async function pane(
   } as unknown as DispatchClient
   const replies: unknown[] = []
   const takes: TakenMessage[] = []
+  const warnings: string[] = []
   let router: UserTurnRouter | undefined
+  let turnState: UserTurnState | undefined
   const client = recordingClient([], {
     subscribe: async () => ({
       ...noInterest(),
@@ -398,15 +411,18 @@ async function pane(
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       ...(rowSync === undefined ? {} : { nativeRowSync: rowSync }),
       router: (state, channelReply, taken) => {
+        turnState = state
         router = createUserTurnRouter({
           state:
-            takeSaves === undefined && holdSaves === undefined
+            takeSaves === undefined && holdSaves === undefined && writeSaves === undefined
               ? state
               : Object.assign(Object.create(state) as UserTurnState, {
                   saveLateWrites: (watches: readonly LateWrite[]) =>
                     (takeSaves ?? new SaveGate()).run(() => state.saveLateWrites(watches)),
                   confirmTake: (key: string) =>
                     (takeSaves ?? new SaveGate()).run(() => state.confirmTake(key)),
+                  recordNativeWrite: (key: string) =>
+                    (writeSaves ?? new SaveGate()).run(() => state.recordNativeWrite(key)),
                   saveInboxHolds: (holds: readonly InboxHold[]) =>
                     (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(holds)),
                 }),
@@ -449,7 +465,7 @@ async function pane(
           inbox: notifier,
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
-          warn: () => undefined,
+          warn: (line) => warnings.push(line),
         })
         return router
       },
@@ -461,6 +477,7 @@ async function pane(
     posts,
     replies,
     takes,
+    warnings,
     acceptOptions,
     refuseHandoffs: (count: number) => {
       handoffRefusals = count
@@ -471,6 +488,10 @@ async function pane(
     router: () => {
       if (router === undefined) throw new Error("the session built no router")
       return router
+    },
+    state: () => {
+      if (turnState === undefined) throw new Error("the session built no turn state")
+      return turnState
     },
     turnStop: () => {
       if (session.turnStop === undefined) throw new Error("the session has no turn stop")
@@ -1374,6 +1395,173 @@ for (const kind of ["a watched Send answered transcript_unread", "a held Send"] 
     })
   }
 }
+
+for (const source of ["a held frame", "a restored hold", "no hold or reservation"] as const) {
+  test(`a settled line of ${source} is acked with a saved receipt retry, and a fresh plugin posts it once with only that state file`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+    const row =
+      source === "no hold or reservation" ? "66666666-6666-4666-8666-666666666666" : undefined
+    if (source === "a restored hold") await heldThenClosed(directory, inbox.send)
+    if (source === "no hold or reservation") {
+      const file = userTurnStateFile(directory, SESSION)
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(
+        file,
+        JSON.stringify({ inbox_holds: [["other", "other-row"]], handled: [], commands: [], rows: [] }),
+      )
+      acceptedAtDispatch.add(directory)
+    }
+    const before = new Promise<void>(() => undefined)
+    const first = await pane(directory, undefined, { writePosts: { before } })
+    let saved: Buffer
+    try {
+      if (source === "a held frame") {
+        first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+        await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+      }
+      await inbox.settle(
+        source === "no hold or reservation"
+          ? { id: MESSAGE, uuid: inboxAttemptUUID({ messageId: MESSAGE, attempt: 1 }) }
+          : undefined,
+        row,
+      )
+      await until("the settled ack before the POST", () =>
+        inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
+      )
+      const file = userTurnStateFile(directory, SESSION)
+      const state = await readUserTurnState(file)
+      expect(state.receipt_states).toContainEqual([KEY, "written"])
+      expect(state.take_pending ?? []).not.toContain(KEY)
+      if (row !== undefined) {
+        expect(state.row_uuids).toEqual([[KEY, row]])
+        expect(first.state().messageOf(row)).toBe(MESSAGE)
+      }
+      expect(first.posts.filter(([call]) => call === "written")).toEqual([])
+      saved = await readFile(file)
+    } finally {
+      await first.close()
+      resetUserTurnAcceptsForTests()
+    }
+    const restartedDirectory = scratch()
+    const file = userTurnStateFile(restartedDirectory, SESSION)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, saved)
+    const restartedInbox = await bridge(join(restartedDirectory, "inbox.sock"), "ok")
+    const second = await pane(restartedDirectory, new Set())
+    try {
+      if (row !== undefined) {
+        expect(second.state().rowUuid(KEY)).toBe(row)
+        expect(second.state().messageOf(row)).toBe(MESSAGE)
+      }
+      await second.router().recover()
+      await until("the replayed receipt's POST", () =>
+        second.posts.some(([call]) => call === "written"),
+      )
+      await actOnAttempt(KEY, () => undefined)
+      await second.router().recover()
+      expect(second.posts.filter(([call]) => call === "written")).toEqual([
+        ["written", MESSAGE, 1],
+      ])
+      expect((await readUserTurnState(file)).receipt_states).toContainEqual([KEY, "confirmed"])
+      if (row !== undefined) expect((await readUserTurnState(file)).row_uuids).toEqual([[KEY, row]])
+      expect(restartedInbox.sends()).toEqual([])
+      expect(second.replies).toEqual([])
+    } finally {
+      await second.close()
+    }
+  })
+}
+
+test("a settled hold cannot be acked while its native-write retry is not saved", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const writeSaves = new SaveGate()
+  const session = await pane(directory, undefined, { writeSaves })
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the saved hold", async () => (await session.savedHolds()) !== undefined)
+    writeSaves.mode = "hang"
+    await inbox.settle()
+    await until("the native-write save held", () => writeSaves.held > 0)
+    await inbox.handoff()
+    await until("the later handoff ack on the same connection", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "handoff"),
+    )
+    expect(inbox.lines.filter((line) => line.kind === "ack" && line.of === "settled")).toEqual([])
+    expect(session.posts.filter(([call]) => call === "written")).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a receipt posted before a plugin dies with its retry uncleared is not posted again after recovery", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const first = await pane(directory, undefined, {
+    writePosts: { after: new Promise<void>(() => undefined) },
+  })
+  let saved: Buffer
+  try {
+    first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+    await inbox.settle()
+    await until("the posted receipt and the settled ack", () =>
+      first.posts.some(([call]) => call === "written") &&
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
+    )
+    const file = userTurnStateFile(directory, SESSION)
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([KEY, "written"])
+    saved = await readFile(file)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const restartedDirectory = scratch()
+  const file = userTurnStateFile(restartedDirectory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, saved)
+  acceptedAtDispatch.add(restartedDirectory)
+  writtenAtDispatch.add(restartedDirectory)
+  await bridge(join(restartedDirectory, "inbox.sock"), "ok")
+  const second = await pane(restartedDirectory, new Set())
+  try {
+    await second.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(second.posts.filter(([call]) => call === "written")).toEqual([])
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([KEY, "confirmed"])
+  } finally {
+    await second.close()
+  }
+})
+
+test("a settled line with no hold and no attempt identity is not acked or saved as a guessed attempt", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({ inbox_holds: [["other", "other-row"]], handled: [], commands: [], rows: [] }),
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    await inbox.settle(
+      { id: MESSAGE, uuid: inboxUserUUID(MESSAGE) },
+      "66666666-6666-4666-8666-666666666666",
+    )
+    await until("the missing attempt identity reported", () =>
+      session.warnings.some((line) => line.includes("settled") && line.includes("names no attempt")),
+    )
+    expect(inbox.lines.filter((line) => line.kind === "ack" && line.of === "settled")).toEqual([])
+    const saved = await readUserTurnState(file)
+    expect(saved.receipt_states).toBeUndefined()
+    expect(saved.row_uuids).toBeUndefined()
+    expect(session.posts).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
 
 // The plugin acknowledges a refused line of a watched Send only once its reply is recorded and the
 // watch's end saved. A plugin that dies while the reply's post runs gets the line again after its

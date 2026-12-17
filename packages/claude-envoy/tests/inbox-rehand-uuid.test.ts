@@ -155,7 +155,7 @@ function recordingHost(events: string[], rowSaved?: Promise<void>): InboxReceipt
       events.push(`row ${row}`)
       await rowSaved
     },
-    settled: () => undefined,
+    settled: async () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
     handedOver: async () => undefined,

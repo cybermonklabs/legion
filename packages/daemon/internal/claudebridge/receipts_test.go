@@ -270,7 +270,21 @@ func TestAResubmittedFrameIsAnsweredFromWhatTheBridgeHolds(t *testing.T) {
 				r.stepEnds()
 				r.takenOnceSynced(second, "send")
 			case "taken":
-				r.takenOnceSynced(second, "send")
+				r.takenAlone(second, "send")
+				r.quiet()
+				r.receiptsReading("after the durable ack").noAnswer()
+				var ack uint64
+				for _, record := range r.journal() {
+					if record.ID != "send" || record.UUID != dispatchUUID {
+						continue
+					}
+					if record.Kind == JournalAck && record.Of == JournalAckSettled {
+						ack = record.Seq
+					}
+					if ack != 0 && record.Seq > ack && (record.Kind == JournalTake || record.Kind == JournalOwed) {
+						t.Fatalf("the resubmission added %+v after its settled ack at %d", record, ack)
+					}
+				}
 			case "undecided":
 				second.undecidedAnswer("send")
 			}
@@ -1089,13 +1103,10 @@ func TestARestartClearsTheHoldOfATakenRowSeenSendWithNoHandover(t *testing.T) {
 	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
 }
 
-// A marked Send's line that a bridge took on its row, answered take_unrecorded and then settled,
-// and whose settled line its client acknowledged, comes again after a restart, as from a plugin
-// whose record of the Send went with its pod while the bridge's journal was kept. The restarted
-// bridge answers it from the journal's take, take_unrecorded while no sync of the restored
-// transcript covers the row, and sends it a settled line once one does: the ack before answered a
-// client that is gone, and this one holds the Send until a line of its own.
-func TestASendTakenBeforeARestartGetsASettledLineAgainAfterItsTakeUnrecordedAnswer(t *testing.T) {
+// A settled ack outlives its client's process: the client saves a retry of the write receipt
+// before it acks, so a redelivery after a restart needs no second settled line, even while the
+// restored row's sync waits.
+func TestASendTakenBeforeARestartOwesNoSecondSettledLineAfterItsDurableAck(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	released, _ := legacyHandover(t, dispatchUUID, legacyRowWords)
 	send := map[string]any{"id": "redelivered", "uuid": exactUUID, "legacy_uuid": dispatchUUID, "message": dispatchUUID,
@@ -1141,7 +1152,24 @@ func TestASendTakenBeforeARestartGetsASettledLineAgainAfterItsTakeUnrecordedAnsw
 		}
 	}, "-p", "--resume", sessionID)
 	t.Cleanup(func() { freeHeldSyncs(files) })
-	unrecordedThenSettled(second, release)
+	t.Cleanup(release)
+	inbox := second.dialInbox()
+	inbox.writeLine(send)
+	second.takenAlone(inbox, "redelivered")
+	second.quiet()
+	second.receiptsReading("after the restart").noAnswer()
+	var ack uint64
+	for _, record := range second.journal() {
+		if record.ID != "redelivered" || record.UUID != exactUUID {
+			continue
+		}
+		if record.Kind == JournalAck && record.Of == JournalAckSettled {
+			ack = record.Seq
+		}
+		if ack != 0 && record.Seq > ack && record.Kind == JournalOwed {
+			t.Fatalf("the restart added %+v after the settled ack at %d", record, ack)
+		}
+	}
 }
 
 // A marked person's Send whose row a sync already covers when its take is answered is answered

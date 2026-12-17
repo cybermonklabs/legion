@@ -439,6 +439,7 @@ test("a native write handled awaiting the bridge's take is recorded and posts it
   ])
 
   const restarted = userTurnState(file, await readUserTurnState(file))
+  restarted.leaveRowSyncToBridge()
   expect(restarted.takePending("pending#1")).toBe(true)
   expect(restarted.takePending("taken#1")).toBe(false)
   await restarted.settleNativeWrite("pending#1", receipt("pending#1"))

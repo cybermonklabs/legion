@@ -141,7 +141,9 @@ function recordingHost(
     saveRow: async (hold, row) => {
       rows.push([hold, row])
     },
-    settled: (hold) => settles.push(hold),
+    settled: async (hold) => {
+      settles.push(hold)
+    },
     refused: async (hold, reason, withdrawn) => {
       refusals.push([hold, reason, withdrawn])
     },
