@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -110,8 +111,8 @@ func TestGoalJobReadsStopAtTheSharedBudget(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := apiClient{http: server.Client(), github: server.URL}
-	got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: 1}, {ID: 2}, {ID: 3}}, &goalBudget{remaining: -1})
+	client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+	got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: 1}, {ID: 2}, {ID: 3}})
 	if len(got) != 3 || len(got[0].Jobs) != 1 || len(got[1].Jobs) != 1 || got[2].Jobs != nil || !strings.Contains(got[2].ReadError, "4999") || len(read) != 2 {
 		t.Fatalf("reads %v gave %+v; want runs 1 and 2 read and run 3 stopped at 4999 left", read, got)
 	}
@@ -120,10 +121,38 @@ func TestGoalJobReadsStopAtTheSharedBudget(t *testing.T) {
 		t.Errorf("a week with a run not read reads %s job-minutes", minutes)
 	}
 	for _, run := range []int64{7, 8} {
-		got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: run}}, &goalBudget{remaining: -1})
+		client := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+		got := client.goalRunJobs(t.Context(), "acme/widgets", []workflowRun{{ID: run}})
 		week := goalJobWeek{From: week.From, Runs: got}
 		if len(got) != 1 || got[0].ReadError == "" || got[0].Jobs != nil || !strings.HasPrefix(goalJobMinutes([]goalJobWeek{week}, week.From), "UNKNOWN") {
 			t.Errorf("run %d read %+v; want a read error and UNKNOWN job-minutes", run, got)
 		}
+	}
+}
+
+// The budget stops only the client that carries one, which collectGoal sets: every other
+// subcommand's client has none, and reads on after a response that says no calls remain.
+func TestGoalBudgetStopsOnlyAClientThatCarriesIt(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	var answer struct{}
+	plain := apiClient{http: server.Client(), github: server.URL}
+	for range 2 {
+		if err := plain.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+			t.Fatalf("a client with no budget stopped: %v", err)
+		}
+	}
+	budgeted := apiClient{http: server.Client(), github: server.URL, budget: &goalBudget{remaining: -1}}
+	if err := budgeted.get(t.Context(), "/repos/acme/widgets", &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := budgeted.get(t.Context(), "/repos/acme/widgets", &answer); err == nil || !strings.Contains(err.Error(), "0 calls left") || reads.Load() != 3 {
+		t.Fatalf("the budgeted client's second read gave %v after %d reads; want a stop before the fourth", err, reads.Load())
 	}
 }

@@ -18,9 +18,14 @@ const inputLimit = 64 << 20
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
+	// budget, when set, stops every GitHub request once the shared rate budget is spent (goal).
+	budget *goalBudget
 }
 
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
+	if err := c.budget.spent(); err != nil {
+		return nil, nil, err
+	}
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -50,6 +55,7 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	c.budget.note(resp.Header)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, req.URL.Path, resp.StatusCode)
 	}

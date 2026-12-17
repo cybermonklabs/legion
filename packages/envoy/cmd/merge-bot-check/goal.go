@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,8 +86,11 @@ func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) *
 // time: GitHub's merged pull requests of the window and of the week before; the bot's recorded
 // groups, stagings and tree checks from the day before the window through its end, and back to the
 // day before the earliest creation among the pull requests merged in the window or ready in it;
-// GitHub's facts of each of those pull requests; the window's group runs; each week's group-run
-// jobs; and each landed commit's exact-tree evidence and main record.
+// GitHub's facts of each of those pull requests; the window's group runs; each landed commit's
+// exact-tree evidence and main record; and last, since they gate nothing, each week's group-run
+// jobs. Every GitHub read stops at the shared rate budget (goalBudget): a stop before the jobs
+// stops the collection, which is UNKNOWN, and a stop in the jobs leaves that week's job-minutes
+// UNKNOWN.
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	from, err := time.Parse(time.RFC3339, o.from)
@@ -97,6 +99,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	r.From, r.Days = from.UTC(), o.days
 	end := r.end()
+	c.budget = &goalBudget{remaining: -1}
 	merged, err := c.mergedPullRequests(ctx, o.repo, r.From, end)
 	if err != nil {
 		return err
@@ -107,20 +110,15 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
 	facts := map[int]bool{}
-	budget := &goalBudget{remaining: -1}
 	fetch := func(numbers []int) error {
 		for _, number := range numbers {
 			if facts[number] {
 				continue
 			}
-			if err := budget.spent(); err != nil {
+			pr, err := c.pullRequest(ctx, o.repo, number)
+			if err != nil {
 				return fmt.Errorf("#%d not read: %w", number, err)
 			}
-			pr, headers, err := c.pullRequestRead(ctx, o.repo, number)
-			if err != nil {
-				return err
-			}
-			budget.note(headers)
 			facts[number] = true
 			r.PullRequests = append(r.PullRequests, pr)
 		}
@@ -192,13 +190,6 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	weekBefore := goalJobWeek{From: r.From.Add(-goalWeek), Runs: []goalRunJobs{}}
-	if runs, err := c.goalRuns(ctx, o.repo, weekBefore.From, r.From); err != nil {
-		weekBefore.ReadError = err.Error()
-	} else {
-		weekBefore.Runs = c.goalRunJobs(ctx, o.repo, runs, budget)
-	}
-	r.JobWeeks = []goalJobWeek{weekBefore, {From: r.From, Runs: c.goalRunJobs(ctx, o.repo, r.Runs, budget)}}
 	publications, err := c.recordPublications(ctx, o.repo)
 	if err != nil {
 		return err
@@ -281,17 +272,17 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		r.Landed = append(r.Landed, land)
 	}
+	weekBefore := goalJobWeek{From: r.From.Add(-goalWeek), Runs: []goalRunJobs{}}
+	if runs, err := c.goalRuns(ctx, o.repo, weekBefore.From, r.From); err != nil {
+		weekBefore.ReadError = err.Error()
+	} else {
+		weekBefore.Runs = c.goalRunJobs(ctx, o.repo, runs)
+	}
+	r.JobWeeks = []goalJobWeek{weekBefore, {From: r.From, Runs: c.goalRunJobs(ctx, o.repo, r.Runs)}}
 	return nil
 }
 
 func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (pullRequest, error) {
-	pr, _, err := c.pullRequestRead(ctx, repo, number)
-	return pr, err
-}
-
-// pullRequestRead reads one pull request's facts and the response's headers, which name the
-// remaining GitHub budget.
-func (c *apiClient) pullRequestRead(ctx context.Context, repo string, number int) (pullRequest, http.Header, error) {
 	var raw struct {
 		Number         int        `json:"number"`
 		NodeID         string     `json:"node_id"`
@@ -302,15 +293,8 @@ func (c *apiClient) pullRequestRead(ctx context.Context, repo string, number int
 			SHA string `json:"sha"`
 		} `json:"head"`
 	}
-	path := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
-	b, headers, err := c.request(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return pullRequest{}, nil, err
-	}
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return pullRequest{}, nil, fmt.Errorf("GitHub %s: invalid JSON", path)
-	}
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, headers, nil
+	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 
 func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]recordPublication, error) {

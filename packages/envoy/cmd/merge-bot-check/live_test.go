@@ -250,9 +250,23 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	// mergedFact, when set, is #3's merged_at in its own facts while GitHub's merged search still
 	// lists it in the window.
 	var mergedFact atomic.Pointer[time.Time]
+	// lowOn, when set, is the GitHub path whose first response says 4999 calls remain, under
+	// goalBudgetFloor; readsAfterLow counts the GitHub requests that reach the stand-in after it.
+	var lowOn atomic.Pointer[string]
+	var lowServed atomic.Bool
+	var readsAfterLow atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
+		if !strings.HasPrefix(path, "/api/v2/") {
+			if lowServed.Load() {
+				readsAfterLow.Add(1)
+			}
+			if on := lowOn.Load(); on != nil && *on == path && !lowServed.Load() {
+				w.Header().Set("X-RateLimit-Remaining", "4999")
+				lowServed.Store(true)
+			}
+		}
 		switch {
 		case path == "/search/issues":
 			// One day of merges: merged:<start>..<last second>, inclusive.
@@ -410,6 +424,38 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		stderr.Reset()
 		if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "UNKNOWN: #3 merge time is unreadable") || strings.Contains(stderr.String(), "FAIL") || strings.Contains(stdout.String(), "PASS") {
 			t.Fatalf("#3 merged_at %v while the search lists it: exit=%d stdout=%s stderr=%s", fact, code, &stdout, &stderr)
+		}
+	}
+	// Each bulk GitHub read stops at the shared budget: once one response of it says 4999 calls
+	// remain, under goalBudgetFloor, no further GitHub request reaches the stand-in. A stop before
+	// the reads the verdict needs are done makes the check UNKNOWN; the job-minutes reads come last,
+	// and a stop there makes only their line UNKNOWN.
+	mergedFact.Store(nil)
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{"/search/issues", 3},
+		{"/repos/acme/widgets/actions/workflows/ci.yaml/runs", 3},
+		{"/repos/acme/widgets/actions/artifacts", 3},
+		{"/repos/acme/widgets/actions/runs/700", 3},
+		{"/repos/acme/widgets/git/commits/landed-c", 3},
+		{"/repos/acme/widgets/actions/runs/201/attempts/1", 3},
+		{"/repos/acme/widgets/actions/runs/201/attempts/1/jobs", 3},
+		{"/repos/acme/widgets/actions/runs/201/artifacts", 3},
+		{"/repos/acme/widgets/actions/artifacts/702/zip", 3},
+		{"/repos/acme/widgets/actions/runs/5000/jobs", 0},
+	} {
+		lowOn.Store(&tc.path)
+		lowServed.Store(false)
+		readsAfterLow.Store(0)
+		stdout.Reset()
+		stderr.Reset()
+		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", from, "--days", "2", "--github-api", server.URL}, &stdout, &stderr)
+		output := stdout.String() + stderr.String()
+		if !lowServed.Load() || readsAfterLow.Load() != 0 || code != tc.code || !strings.Contains(output, "stopped: GitHub's rate budget has 4999 calls left") ||
+			(tc.code == 0 && !strings.Contains(stdout.String(), "job-minutes, the window: UNKNOWN")) {
+			t.Errorf("4999 left after %s: served %t, %d GitHub reads after it, exit=%d (want %d); output %s", tc.path, lowServed.Load(), readsAfterLow.Load(), code, tc.code, output)
 		}
 	}
 }

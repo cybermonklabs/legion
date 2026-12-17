@@ -118,14 +118,21 @@ func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, e
 }
 
 // goalBudgetFloor is the part of the GitHub App installation's hourly REST budget, which every
-// session shares, that goal's bulk reads (each pull request's facts and each group run's jobs)
-// leave to the others: they stop once a response's X-RateLimit-Remaining says fewer calls remain.
+// session shares, that goal's GitHub reads leave to the others: they stop once a response's
+// X-RateLimit-Remaining says fewer calls remain.
 const goalBudgetFloor = 5000
 
-// goalBudget is the remaining budget the latest response named, -1 until one names it.
+// goalBudget is the remaining budget the latest response named, -1 until one names it. collectGoal
+// sets one on its client (apiClient.budget), which notes each GitHub response and stops each GitHub
+// request once it is spent: the merged searches, the pull-request facts, the run slices, the main
+// records' publications, each landed commit's tree, evidence run, jobs, artifacts and downloads,
+// and the job-minutes reads. A nil budget never stops.
 type goalBudget struct{ remaining int }
 
 func (b *goalBudget) note(headers http.Header) {
+	if b == nil {
+		return
+	}
 	if remaining, err := strconv.Atoi(headers.Get("X-RateLimit-Remaining")); err == nil {
 		b.remaining = remaining
 	}
@@ -133,7 +140,7 @@ func (b *goalBudget) note(headers http.Header) {
 
 // spent is an error once the remaining budget is under goalBudgetFloor.
 func (b *goalBudget) spent() error {
-	if b.remaining >= 0 && b.remaining < goalBudgetFloor {
+	if b != nil && b.remaining >= 0 && b.remaining < goalBudgetFloor {
 		return fmt.Errorf("stopped: GitHub's rate budget has %d calls left, under the %d kept for other sessions", b.remaining, goalBudgetFloor)
 	}
 	return nil
@@ -142,10 +149,10 @@ func (b *goalBudget) spent() error {
 // goalRunJobs reads the jobs of every attempt of each run, for job-minutes. A run whose jobs cannot
 // be read, or are not read because the budget is spent, keeps the error; job-minutes gate nothing,
 // so the collection goes on.
-func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflowRun, budget *goalBudget) []goalRunJobs {
+func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflowRun) []goalRunJobs {
 	read := make([]goalRunJobs, 0, len(runs))
 	for _, run := range runs {
-		jobs, err := c.goalJobs(ctx, repo, run.ID, budget)
+		jobs, err := c.goalJobs(ctx, repo, run.ID)
 		row := goalRunJobs{Run: run.ID, Jobs: jobs}
 		if err != nil {
 			row = goalRunJobs{Run: run.ID, ReadError: err.Error()}
@@ -155,20 +162,15 @@ func (c *apiClient) goalRunJobs(ctx context.Context, repo string, runs []workflo
 	return read
 }
 
-// goalJobs reads one run's jobs of every attempt, page by page, noting the budget each response
-// names and stopping before a read once it is spent. A refusal is an error, never an empty list,
-// and so is a list that ends short of its total_count.
-func (c *apiClient) goalJobs(ctx context.Context, repo string, run int64, budget *goalBudget) ([]goalJob, error) {
+// goalJobs reads one run's jobs of every attempt, page by page. A refusal is an error, never an
+// empty list, and so is a list that ends short of its total_count.
+func (c *apiClient) goalJobs(ctx context.Context, repo string, run int64) ([]goalJob, error) {
 	var jobs []goalJob
 	for page := 1; ; page++ {
-		if err := budget.spent(); err != nil {
-			return nil, err
-		}
 		b, headers, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", repo, run, page), nil)
 		if err != nil {
 			return nil, err
 		}
-		budget.note(headers)
 		var response struct {
 			Total *int      `json:"total_count"`
 			Jobs  []goalJob `json:"jobs"`
