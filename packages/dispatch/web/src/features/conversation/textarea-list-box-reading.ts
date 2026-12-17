@@ -90,7 +90,7 @@ function sourceReading(text: string): Reading {
   // more columns past it. Such a line is no chain under those words. Where `blocks` holds the
   // line's probe (`probed`), those words are the ones that end right above it. An item that `text`
   // holds no marker line of, as one only a probe makes, is left to the reads.
-  const apart = (blocks: readonly Block[], index: number, probed: boolean) => {
+  const isApart = (blocks: readonly Block[], index: number, probed: boolean) => {
     const chain = chainLines[index];
     const above = chain.number - 1;
     const item = (
@@ -120,6 +120,23 @@ function sourceReading(text: string): Reading {
     const column = chain.column - view.baseColumn;
     return column < content || column >= content + 4;
   };
+  // `isApart` walks a whole reading for each candidate, and a pass and the trial after it, or the
+  // trial's drop and its batch, ask it of the same reading.
+  const judgedApart = new Map<readonly Block[], Map<number, boolean>>();
+  const apart = (blocks: readonly Block[], index: number, probed: boolean) => {
+    let judged = judgedApart.get(blocks);
+    if (judged === undefined) {
+      judged = new Map();
+      judgedApart.set(blocks, judged);
+    }
+    const key = probed ? -index - 1 : index;
+    let found = judged.get(key);
+    if (found === undefined) {
+      found = isApart(blocks, index, probed);
+      judged.set(key, found);
+    }
+    return found;
+  };
   // Each pass reads the held candidates' probes and settles the lines through the first one that
   // changed. A line that turns held settles only once a read with its own probe has kept it under
   // the words, and a line that turns unheld drops its probe from the reads that judge the lines
@@ -146,24 +163,41 @@ function sourceReading(text: string): Reading {
     return found;
   };
   const probed = (probes: readonly Probe[]): readonly Block[] => probedRead(probes).blocks;
+  // Where the tree nests in an item a candidate that it holds no chain and that no item's words
+  // leave `apart`, as a chain line that only a chain above it puts under words, the first pass's
+  // read of the tree's held probes would settle only the candidates above its first change, and
+  // the trial's batch read from the tree's own reading settles them alike, so that read is left
+  // out. This rests on a premise that holds over the box's text sets rather than by proof: a
+  // candidate's status depends only on the probes at or above its line.
+  const treeNested = nestedItems(tree);
+  let fromTree =
+    held.includes(true) &&
+    chainLines.some(
+      (chain, index) => !held[index] && treeNested.has(chain.at) && !apart(tree, index, false)
+    );
   for (let settled = 0; ; ) {
     const inRead = held.slice();
-    const probes = chainLines.filter((_, index) => inRead[index]).map(({ probe }) => probe);
-    read = allHeld ?? (probes.length === 0 ? tree : probed(probes));
-    allHeld = undefined;
-    let changed = -1;
-    for (let index = settled; index < chainLines.length; index++) {
-      const line = chainLines[index].number;
-      const now =
-        (inRead[index] ? afterItemWords(read, line) : underItemWords(read, line)) &&
-        !apart(read, index, inRead[index]);
-      if (now === held[index]) continue;
-      held[index] = now;
-      if (changed === -1) changed = index;
+    if (fromTree) {
+      fromTree = false;
+      read = tree;
+    } else {
+      const probes = chainLines.filter((_, index) => inRead[index]).map(({ probe }) => probe);
+      read = allHeld ?? (probes.length === 0 ? tree : probed(probes));
+      allHeld = undefined;
+      let changed = -1;
+      for (let index = settled; index < chainLines.length; index++) {
+        const line = chainLines[index].number;
+        const now =
+          (inRead[index] ? afterItemWords(read, line) : underItemWords(read, line)) &&
+          !apart(read, index, inRead[index]);
+        if (now === held[index]) continue;
+        held[index] = now;
+        if (changed === -1) changed = index;
+      }
+      if (changed === -1) break;
+      settled = held[changed] ? changed : changed + 1;
+      if (settled === chainLines.length || !held.slice(0, settled).includes(true)) continue;
     }
-    if (changed === -1) break;
-    settled = held[changed] ? changed : changed + 1;
-    if (settled === chainLines.length || !held.slice(0, settled).includes(true)) continue;
     // The trial probes every unsettled candidate but those that go on with words they would
     // leave in this read. Where its own read finds probed candidates `apart`, as one whose context
     // only the trial's earlier chains settle, it is read once more without their probes.
