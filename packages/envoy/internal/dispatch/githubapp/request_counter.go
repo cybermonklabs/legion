@@ -100,7 +100,7 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return response, err
 }
 
-// requestEndpoint recognizes the merge window's and the merge-group cancel's routes by their fixed
+// requestEndpoint recognizes the GitHub routes Dispatch's counted callers make by their fixed
 // segments. No object names or query strings enter the template. A new or redirected route still
 // counts, without logging arbitrary path text. For an App-authenticated route by installation ID,
 // the path supplies it.
@@ -158,12 +158,8 @@ func requestEndpoint(route string) (template string, installation int64) {
 			}
 		case strings.HasPrefix(rest, "actions/runs/"):
 			id, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "actions/runs/"), "/")
-			switch {
-			case id == "":
-			case suffix == "":
+			if id != "" && suffix == "" {
 				return repo + "/actions/runs/{id}", 0
-			case suffix == "force-cancel":
-				return repo + "/actions/runs/{id}/force-cancel", 0
 			}
 		case strings.HasPrefix(rest, "git/ref/heads/") && rest != "git/ref/heads/":
 			return repo + "/git/ref/heads/{branch}", 0

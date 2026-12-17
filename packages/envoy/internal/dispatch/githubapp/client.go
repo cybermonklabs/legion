@@ -325,8 +325,8 @@ func (c *ttlCache[K, V]) forget(key K) {
 
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
 // github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
-// a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
-// cancel client's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
+// a limit one process meets must stop the others from asking too. Scopes are AppScope (or another
+// App's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
 // UserScope's and GraphQLUserScope's.
 type Limits interface {
 	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
@@ -344,12 +344,12 @@ type Limits interface {
 
 // AppScope is the scope of every call the primary App's JWT signs: installation lookups, token
 // mints and the App webhook's delivery endpoints, which GitHub budgets as the App's. A client
-// NewCancelClient builds signs as another App, whose calls GitHub budgets apart, and records them
+// built WithAppIDScope signs as another App, whose calls GitHub budgets apart, and records them
 // under AppIDScope instead.
 const AppScope = "app"
 
 // AppIDScope is the scope of every call the JWT of the App whose numeric ID is id signs, for a
-// client of an App other than the primary one (NewCancelClient): `app:<id>`, so a limit either App
+// client of an App other than the primary one (WithAppIDScope): `app:<id>`, so a limit either App
 // meets holds that App's calls alone.
 func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 
@@ -543,7 +543,7 @@ type Client struct {
 	// AbsentAppRecheck.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
-	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
+	// under: AppScope, or AppIDScope for a client of another App (WithAppIDScope).
 	appScope string
 	// requestTimeout bounds each API call (callTimeout). Zero uses RequestTimeout
 	// at each call unless WithRequestTimeout sets a different bound.

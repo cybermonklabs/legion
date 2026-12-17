@@ -546,9 +546,9 @@ func chargesInstallation(credential string) bool {
 // end and its leave, its stream's close can come and still cover it. After the close no attempt
 // of a client on the counter goes to GitHub without a receipt, but for one daemon exception.
 // Dispatch closes it when main returns (cmd/dispatch/main.go, deferred), without waiting for its
-// GitHub loops, and its three installation-token clients (the API's, the CI reconcile's and the
-// merge-group cancel App's) stay on the counter, so an attempt any of them makes after the close
-// is refused (errReceiptStreamClosed). Its webhook redelivery sweep calls with the App's JWT
+// GitHub loops, and its two installation-token clients (the API's and the CI reconcile's) stay on
+// the counter, so an attempt either of them makes after the close is refused
+// (errReceiptStreamClosed). Its webhook redelivery sweep calls with the App's JWT
 // alone, which GitHub charges to no installation, and is on no counter.
 // The daemon closes it last in its workflow's stop
 // (packages/daemon/internal/daemon/workflow_lifecycle.go), after it takes the counter off its REST

@@ -136,7 +136,7 @@ func LoadAppFromEnv(getenv func(string) string) (*AppConfig, error) {
 // "-----BEGIN" is the PEM as is, so GKE Secret Sync's copy of a Secret Manager PEM works unchanged,
 // and any other is base64-decoded. The key must parse (githubappjwt.ParseKey); a refusal names
 // variable and the form the value came in, never quoting it. LoadAppFromEnv reads
-// DISPATCH_APP_PEM_B64 through it, and cmd/dispatch the merge-group cancel App's key.
+// DISPATCH_APP_PEM_B64 through it.
 func AppKey(variable, value string) (string, error) {
 	form, pem := "plain PEM", value
 	if !strings.Contains(value, "-----BEGIN") {

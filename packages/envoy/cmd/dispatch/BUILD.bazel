@@ -39,16 +39,14 @@ MERGE_BOT_RUNTIME = [
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
-# native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
+# native_receipts_test.go), fleetBuildC1 and fleetBuildC2 (multiprocess_test.go), and
+# factsReleaseC1 and factsReleaseC2 (legion_facts_build_multiprocess_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
     "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
-    "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
@@ -152,7 +150,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
@@ -256,15 +253,6 @@ go_binary(
 
 # keep
 go_binary(
-    name = "dispatch_test_merge_group_cancel",
-    embed = [":dispatch_lib"],
-    race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
-)
-
-# keep
-go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
     race = "off",
@@ -290,7 +278,6 @@ go_test(
         ":dispatch_test_c2",  # keep
         ":dispatch_test_facts_c1",  # keep
         ":dispatch_test_facts_c2",  # keep
-        ":dispatch_test_merge_group_cancel",  # keep
         ":dispatch_test_nats_down",  # keep
         ":dispatch_test_plain",  # keep
         # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
@@ -383,7 +370,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",

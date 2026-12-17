@@ -3,12 +3,15 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
@@ -21,6 +24,12 @@ func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Env
 		t.Fatalf("normalizer published %d authority envelopes", len(items))
 	}
 	return &items[0]
+}
+
+// noGitHubRequests is an App client whose GitHub fails the test on any request at all.
+func noGitHubRequests(t *testing.T) *githubapp.Client {
+	t.Helper()
+	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
 }
 
 func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool) {

@@ -104,12 +104,9 @@ type startupState struct {
 	windowRecords       *windowCIRecords
 	reconcile           *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
-	waitCancel       func()
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -158,7 +155,6 @@ type startupWakes struct {
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
-	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 }

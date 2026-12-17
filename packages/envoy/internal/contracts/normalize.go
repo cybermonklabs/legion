@@ -1228,8 +1228,8 @@ func githubPayload(event string, body map[string]any) string {
 			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
 		}
 	case "merge_group":
-		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window and the merge
-		// queue's webhook cancel; its other actions are published nowhere. A destroyed group carries
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
+		// actions are published nowhere. A destroyed group carries
 		// GitHub's reason (dequeued, invalidated or merged); GitHub sends none with checks_requested,
 		// and payloadJSON drops the empty value.
 		if action != "checks_requested" && action != "destroyed" {

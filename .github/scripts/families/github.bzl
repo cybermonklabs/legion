@@ -1,5 +1,5 @@
-"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's cancel
-decisions, the check-run posts and the harness pool's quality report.
+"""GitHub reads and posts: gh-read.sh, the pull request payloads, the check-run posts and the
+harness pool's quality report.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
@@ -117,18 +117,6 @@ def github_targets():
             "gh-read.sh",
             "merge-group-entries.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the merge-group cancel decision, the reference Dispatch's merge-group cancel
-    # (packages/envoy/mergegroupcancel) answers alike over the shared table.
-    harness_test(
-        name = "merge_group_cancels_test",
-        src = "merge-group-cancels.test.sh",
-        data = [
-            "merge-group-cancels.sh",
-            "test-lib.sh",
-            "//:.github/merge-group-cancels.cases.json",
         ],
     )
 

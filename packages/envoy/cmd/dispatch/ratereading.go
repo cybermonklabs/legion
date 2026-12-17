@@ -66,13 +66,11 @@ const rateReadingCaller = "rate_reading"
 //
 // core_own and graphql_own are this process's own calls on that counter since its last reset, by
 // caller kind. Every GitHub client of the process counts on one githubrate.Counter
-// (githubapp.WithRateCounter): the three that call with an installation token, the API's, which
+// (githubapp.WithRateCounter): the two that call with an installation token (the API's, which
 // the architecture importer, the delivery intakes, the delivery reconcile with its pull-request
-// close step, and the merge window's reconcile and evaluator share, the CI reconcile's, and the
-// merge-group cancel App's (githubapp.NewCancelClient, built only where
-// DISPATCH_MERGE_GROUP_CANCELS names an entry), and the webhook redelivery sweep's. It learns each
-// token a client mints with its installation, and each call counts under the kind its context
-// carries.
+// close step, and the merge window's reconcile and evaluator share, and the CI reconcile's) and
+// the webhook redelivery sweep's. It learns each token a client mints with its installation, and
+// each call counts under the kind its context carries.
 //
 // The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
 // (the one githubreads.Begin of each pass names its read and tags its calls), architecture_import
@@ -80,20 +78,13 @@ const rateReadingCaller = "rate_reading"
 // for the CI verify loop's answers to verify and read requests, merge_window for every call of the
 // merge window's reconcile passes and refreshes and its evaluator's passes (mergewindow.Run), the
 // reads that confirm the conflict worker's token mints among them (mergewindow.GitHubCaller),
-// merge_group_cancel for the merge-group cancel's worker (mergecancel.Worker), merge_bot for the
-// merge bot's reads, webhook_intake for the two delivery intakes, results for the results read
-// (api.server.deriveCIResults) whichever route reads it, proxy for the GitHub proxy
-// (/api/github/rest/*), api for every other route of the API, rate_reading for the reading itself,
-// and other for a call nothing tagged, which no caller of the process makes
+// merge_bot for the merge bot's reads, webhook_intake for the two delivery intakes, results for
+// the results read (api.server.deriveCIResults) whichever route reads it, proxy for the GitHub
+// proxy (/api/github/rest/*), api for every other route of the API, rate_reading for the reading
+// itself, and other for a call nothing tagged, which no caller of the process makes
 // (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery
 // would appear in them only were the sweep to call with an installation token, and it calls with
 // the App's JWT alone, so its calls count in app_jwt_own.
-//
-// The reading prints no line of the cancel App's installation: it lists the primary App's
-// installations alone. The cancel's calls with installation tokens count on the shared counter
-// but appear in no core_own or graphql_own line. Its App-JWT calls appear in app_jwt_own under
-// merge_group_cancel. Its "dispatch: merge group cancel request" lines carry its calls and their
-// rate headers.
 //
 // A call under the App's JWT is in neither own count, since GitHub charges it to no installation:
 // the webhook redelivery sweep's calls, the installation list and lookups, and the token mints.

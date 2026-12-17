@@ -8,11 +8,9 @@
 // writes), so a missed `pull_request` event reaches the row at that pull request's next event
 // (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
-// repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write, and a settlement of a pull request's
-// checks whose mark of the check states of the issues holding it did not land
-// (errCheckStatesNotMarked): no table stores a CI run, so nothing else marks them. A failed GitHub
+// Intake.deliver, headWriteMaxDeliveries), and so is a settlement of a pull request's checks whose
+// mark of the check states of the issues holding it did not land (errCheckStatesNotMarked): no
+// table stores a CI run, so nothing else marks them. A failed GitHub
 // authority transaction retries without a cap (errGitHubAuthorityNotApplied). Intake.deliver
 // explains why it keeps an in-flight slot and logs at ERROR past the head-write cap. The intake
 // also hands a push of a branch to the architecture importer (PushImports), so a component
@@ -42,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,10 +70,6 @@ type Intake struct {
 	// windowRepos is the merge window's repositories, whose envelopes route also records for the
 	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
-	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
-	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
-	// StartIntakes sets it, and empty records none.
-	cancels []cancel.Entry
 	// pushes is what a push of a branch is handed to (handlePushEnvelope): the architecture
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
@@ -109,10 +102,10 @@ type Intake struct {
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
-	// The key reads the window's repositories and the cancel's entries when each message arrives:
-	// StartIntakes sets them once the intake is built, before any message can arrive.
+	// The key reads the window's repositories when each message arrives: StartIntakes sets them
+	// once the intake is built, before any message can arrive.
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, in.windowRepos, in.cancels)
+		return intakeKey(msg, in.windowRepos)
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
@@ -232,11 +225,6 @@ func (in *Intake) Run(ctx context.Context) {
 // so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
 // facts within five minutes.
 //
-// A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
-// cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
-// route takes the envelope and not its payload alone. That record is no delivery fact either, and
-// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
-//
 // A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
 // visibility, an installation's removal or suspension, an authorization's revocation) is handed to
 // applyGitHubAuthority alone, before the merge window, and answered not handled: it is no
@@ -246,10 +234,7 @@ func (in *Intake) Run(ctx context.Context) {
 //
 // route handles the envelope as the GitHub delivery it carries, its SourceEventID
 // (withDeliveryID). Only the writes made through appliedOnce or claimEffect are written once for
-// that delivery, however often NATS or the redelivery sweep hands the envelope back. The
-// merge-group cancel's record is not one of them: it dedupes by the envelope's own dedupe key
-// (cancel.RecordEvent), and a repeated delivery deliberately opens again an event decided failed
-// or handed_off.
+// that delivery, however often NATS or the redelivery sweep hands the envelope back.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
@@ -302,9 +287,6 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
-	}
-	if kind == "merge_group" && len(in.cancels) != 0 {
-		err = in.recordMergeGroupCancel(ctx, envelope, payload)
 	}
 	return handled, err
 }
@@ -617,13 +599,6 @@ func consumerGenerationMetadata() map[string]string {
 // the branch for that hour. The importer recorded nothing for the push, and a redelivery runs the
 // push's check of lost closes again (Attributor.LeaveClosedHeadsUnread).
 //
-// A merge group event of a repository the merge-group cancel acts on whose record could not be
-// written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
-// same bound, and logged with its delivery GUID: nothing else records it, so an acknowledged
-// envelope loses its group's cancel. A redelivery of an envelope whose record had in fact landed
-// finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
-// opens again one decided failed or handed_off (cancel.RecordEvent).
-//
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
 // has lapsed reaches the durable a take-over created again or kept under the same name, where it
@@ -657,9 +632,9 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored requests a delayed hand-back. Head and merge-group writes, and a settlement's mark
-	// of its issues' check states, are capped (notStoredHandBack). Authority failures follow the
-	// uncapped WARN/ERROR rule above. Every other path acknowledges.
+	// notStored requests a delayed hand-back. Head writes, and a settlement's mark of its issues'
+	// check states, are capped (notStoredHandBack). Authority failures follow the uncapped
+	// WARN/ERROR rule above. Every other path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -695,12 +670,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
 		return
-	case errors.Is(err, errMergeGroupNotRecorded):
-		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
-			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
-			"delivery_guid", envelope.SourceEventID)
-		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
@@ -727,18 +696,17 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded, errCheckStatesNotMarked, errPushNotHandedOver):
-// false once it has spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as
-// spent, and true before, logged at WARN as handBack. fields follow the subject in both lines.
+// err (ErrHeadNotStored, errCheckStatesNotMarked, errPushNotHandedOver): false once it has spent
+// the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true before,
+// logged at WARN as handBack. fields follow the subject in both lines.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-	attrs := append([]any{"subject", msg.Subject}, fields...)
 	if done {
-		in.tuning.log.Error(spent, append(attrs, "deliveries", delivered, "error", err)...)
+		in.tuning.log.Error(spent, "subject", msg.Subject, "deliveries", delivered, "error", err)
 		return false
 	}
-	in.tuning.log.Warn(handBack, append(attrs, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
-		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)...)
+	in.tuning.log.Warn(handBack, "subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
+		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 	return true
 }
 
@@ -757,8 +725,7 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 }
 
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
-// request's head row, or whose merge group event's record for the merge-group cancel, could not be
-// stored (deliver). It is not zero because the write that
+// request's head row could not be stored (deliver). It is not zero because the write that
 // failed is the same write each time: a plain Nak would have the server redeliver at once, and
 // a database that is refusing writes would then spin the consumer against it as fast as the
 // round trip allows.
@@ -777,10 +744,8 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 // server's, which no clock of this module reaches.
 const headWriteRedeliverAfter = 10 * time.Second
 
-// headWriteMaxDeliveries is how many deliveries one envelope whose head row, or merge group
-// record, could not be stored gets before deliver acknowledges it and logs the loss. A merge
-// group record is held to the same cap for the same reasons; the reasoning below is the head
-// row's, which it was measured for. Without it there is no bound
+// headWriteMaxDeliveries is how many deliveries one envelope whose head row could not be stored
+// gets before deliver acknowledges it and logs the loss. Without it there is no bound
 // at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
 // consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such
@@ -820,9 +785,9 @@ const headWriteRedeliverAfter = 10 * time.Second
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write, a merge group record, or a settlement's
-// mark, to fail in (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to
-// logger, the intake's.
+// that is every delivery the intake allows a head write, or a settlement's mark, to fail in
+// (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to logger, the
+// intake's.
 //
 // A message whose metadata cannot be read is not a JetStream message at all (Msg.Metadata
 // answers an error for one with no JetStream reply subject). No count can be read from it and
