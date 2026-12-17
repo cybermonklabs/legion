@@ -449,10 +449,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
-		// logins and key proof; the boot's record, which the stop rolls back, leaving no row; or,
-		// after the record, the repository backfill and the publications and seeds it queues,
-		// where the stop leaves the boot's row, which openWorkflow stamped as it returned
-		// (stampRecordedBoot).
+		// logins and key proof; the boot's record, with its reset, its boot event and the
+		// design-gate answers that reset moved (recordBoot), which the stop rolls back whole,
+		// leaving none of them; or, after the record, the repository backfill and the publications
+		// and seeds it queues, where the stop leaves the boot's row, which openWorkflow stamped as
+		// it returned (stampRecordedBoot), and its queued boot event and moves, which the next
+		// run's boot event follows on the project's state lane.
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
 			return nil
