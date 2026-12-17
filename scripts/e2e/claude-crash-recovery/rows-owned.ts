@@ -60,6 +60,7 @@ import {
 import { firstRestartLine, instant } from "./rows-recovery";
 import {
   behindOwnTurn,
+  clearReadFault,
   decisionOf,
   failedRows,
   frameOf,
@@ -2609,9 +2610,10 @@ export async function stopCheckWindow(c: Case): Promise<void> {
   await c.start();
   receipts = await Receipts.open(c, "fixture-check-window-hook");
   turns = await Turns.open(c);
-  // The transcript's reads work here: a Stop settles what its step ended unechoed only on a read
-  // that succeeds, and with every read failing it refuses an agent's message unwritten, a refusal
-  // that claims no decision, so a non-take on the prompt_check result is reachable only so.
+  // The transcript's reads work here: a Stop settles what its step ended unechoed on the step's
+  // result alone only where that result names the input alone with the prompt_check error; any
+  // other case it settles on a read that succeeds, and with every read failing it refuses an
+  // agent's message unwritten, a refusal that claims no decision.
   const hooked: Rec[] = [];
   const hookTimed = [
     ["hook", 0],
@@ -2675,11 +2677,15 @@ export async function stopCheckWindow(c: Case): Promise<void> {
 }
 
 /** stop-check-send: a person's Send stopped as the person's hook (installCheckHook) begins on
- * it, inside the prompt check, with every read of the transcript failing: it is answered at its
- * bound while its stop waits for a read that succeeds, and a later Send goes by the ordinary rules,
- * handed over within 30 s of that bound while reads still fail, and answered taken; the next model
- * request is compared with the first Send's decision (checkCase). */
+ * it, inside the prompt check, with every read of the transcript failing, its decision compared
+ * with the next model request, a later Send's, which goes by the ordinary rules: handed over within
+ * 30 s of the first Send's answer while reads still fail, and answered taken (checkCase). The
+ * helper keeps Claude Code's stdout (CF_COPY_STDOUT), and the stopped step's result line there
+ * decides what else the row asserts on each pin: settledOnItsResult where that line names the Send
+ * alone, with no turn and Claude Code's prompt_check error, and withdrawnLate where it carries no
+ * user_message_uuids. A line of any other shape fails the row. */
 export async function stopCheckSend(c: Case): Promise<void> {
+  c.env = { CF_COPY_STDOUT: "1" };
   await c.prepare();
   const hooks = installCheckHook(c);
   await c.crash();
@@ -2689,12 +2695,116 @@ export async function stopCheckSend(c: Case): Promise<void> {
   // A read fault placed before the restart's first read succeeds holds every Send unwritten.
   await probe(c, "the restart");
   placeReadFault(c);
-  const found = {
+  const kept = join(c.g, "native.stdout");
+  const before = records(kept).length;
+  const found: Rec = {
     ...(await checkCase(c, turns, hooks, "plain", "hook", 0, true, undefined, true)),
     reads: "failing",
   };
-  c.fact({ check_case: found, receipts: receipts.lines.length });
+  const result =
+    records(kept)
+      .slice(before)
+      .find(
+        (line) =>
+          line.type === "result" &&
+          (!Array.isArray(line.user_message_uuids) ||
+            line.user_message_uuids.includes(found.attempt))
+      ) ?? null;
+  c.fact({ check_case: found, step_result: result });
+  if (result === null)
+    throw new SetupError("Claude Code's stdout holds no result line of the stopped step");
+  const named = get(result, "user_message_uuids");
+  const checked =
+    get(result, "num_turns") === 0 &&
+    (get(result, "errors", []) as unknown[]).some((e) => String(e).startsWith("prompt_check"));
+  if (Array.isArray(named) && named.length === 1 && named[0] === found.attempt && checked) {
+    await settledOnItsResult(c, found);
+  } else {
+    require(!Array.isArray(
+      named
+    ), `the stopped step's result lists user_message_uuids but does not name the Send alone with no turn and the prompt_check error: ${dumps(result)}`);
+    await withdrawnLate(c, found, receipts);
+  }
+  c.fact({ receipts: receipts.lines.length });
   casesHold([found]);
+}
+
+/** stop-check-send on a pin whose result of the stopped step names the Send alone, with no turn
+ * and Claude Code's prompt_check error: the Send is not answered not taken, which would have Envoy
+ * deliver it again after the person's Stop; the Stop's settlement withdraws it on that result, with
+ * every read failing, and names it once the journal holds its withdrawal durable; and the bridge
+ * never hands it over again, a redelivery of its line among them. */
+async function settledOnItsResult(c: Case, found: Rec): Promise<void> {
+  require(found.decision !==
+    "not_taken", `the Send was answered not taken on its prompt_check result: ${dumps(found.answer)}`);
+  require(found.decision ===
+    "withdrawn", `the Stop did not withdraw the Send on its prompt_check result: it was answered ${dumps(found.answer)}`);
+  const stopAnswer: Rec = found.stop;
+  require(stopAnswer.outcome === "stopped" &&
+    (stopAnswer.withdrawn ?? []).includes(
+      c.frame.message
+    ), `the Stop was answered ${dumps(stopAnswer)}, which does not name the Send it withdrew`);
+  const commit = c
+    .commits()
+    .find((event) =>
+      ((event.added ?? []) as Rec[]).some((r) => r.kind === "withdrawn" && r.uuid === found.attempt)
+    );
+  if (commit === undefined) {
+    throw new AssertionError({ message: "the journal committed no withdrawal of the Send" });
+  }
+  const answered = records(join(c.d, "timeline.jsonl")).find(
+    (e) => e.event === "stop_answer" && e.answer?.id === stopAnswer.id
+  );
+  if (answered === undefined) throw new SetupError("the timeline holds no answer of the Stop");
+  require(commit.at_ns <=
+    answered.wall_ns, `the Stop named the Send ${round((commit.at_ns - answered.wall_ns) / 1e6, 1)} ms before the journal held its withdrawal durable`);
+  const again = await c.answer(await c.send(), 60);
+  require(decisionOf(again) ===
+    "withdrawn", `the Send's line, delivered again, was answered ${dumps(again)}, not withdrawn`);
+  const handovers = c.committed("handover", null, { uuid: found.attempt }).length;
+  require(handovers === 1, `the bridge handed the withdrawn Send over ${handovers} times`);
+  c.fact({
+    settled_on_result: {
+      withdrawal_committed_ns: commit.at_ns,
+      stop_answered_ns: answered.wall_ns,
+      redelivery: again,
+      handovers,
+    },
+  });
+}
+
+/** stop-check-send on a pin whose result of the stopped step carries no user_message_uuids: the
+ * Send is not answered not taken, the Stop's answer does not name it, and nothing withdraws it
+ * while every read fails; once the row takes the read fault away, a later Send's turn reads the
+ * transcript, and a read that succeeds withdraws the Send late: the journal commits its withdrawal
+ * and its client gets the refused line of a withdrawal. The bridge hands the Send over once. */
+async function withdrawnLate(c: Case, found: Rec, receipts: Receipts): Promise<void> {
+  require(found.decision !==
+    "not_taken", `the Send was answered not taken: ${dumps(found.answer)}`);
+  require(!((found.stop.withdrawn ?? []) as unknown[]).includes(
+    c.frame.message
+  ), `the Stop named the Send in its answer ${dumps(found.stop)}`);
+  const withdrawn = () => c.committed("withdrawn", null, { uuid: found.attempt }).length > 0;
+  const refused = () =>
+    receipts.of("refused", found.attempt).some((line) => truthy(line.withdrawn));
+  require(!withdrawn() &&
+    !refused(), "the Send was withdrawn while every read of the transcript failed");
+  const reads = count(c.stderr(), "bytes of the native transcript in");
+  clearReadFault(c);
+  await probe(c, "the read fault's removal");
+  try {
+    await waitFor(() => withdrawn() && refused(), "the Send's late withdrawal", 60);
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+    throw new AssertionError({
+      message: "no read that succeeded withdrew the Send within 60 s of the read fault's removal",
+    });
+  }
+  require(count(c.stderr(), "bytes of the native transcript in") >
+    reads, "the Send was withdrawn with no read of the transcript that succeeded");
+  const handovers = c.committed("handover", null, { uuid: found.attempt }).length;
+  require(handovers === 1, `the bridge handed the Send over ${handovers} times`);
+  c.fact({ withdrawn_late: { refused: receipts.of("refused", found.attempt), handovers } });
 }
 
 /** hooks-disabled-input: managed settings set disableAllHooks, so no hook runs, Legion's

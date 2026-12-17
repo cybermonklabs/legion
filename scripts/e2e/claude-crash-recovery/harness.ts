@@ -1479,11 +1479,11 @@ class Provider {
   }
 }
 
-// The rows that need a fault no release path reaches run on the bridge's test binary with
-// crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
-// Every other row runs on `legion claude-bridge` built from the checkout, its controls on `legion`
-// built with their patch. Case reads it for a row's bridge, so it lives here rather than beside
-// fixture.ts's other tables.
+// The rows that need a fault no release path reaches, or Claude Code's own stdout, run on the
+// bridge's test binary with crashfixture_test.go.txt's seams; each names its seams and why no
+// release path serves it. Every other row runs on `legion claude-bridge` built from the checkout,
+// its controls on `legion` built with their patch. Case reads it for a row's bridge, so it lives
+// here rather than beside fixture.ts's other tables.
 const HELD_READER =
   "a release bridge reads Claude Code's stdout at once and its journal's syncs end at once, so no outside act " +
   "keeps the bridge from acting on Claude Code's lines while they are written";
@@ -1582,6 +1582,11 @@ export const SEAM_ROWS: Record<string, readonly [string, string]> = {
       "flight at the kill: Claude Code shows its echo and its first answer line back to back, so no outside kill " +
       "falls between the take and the output record, and a release bridge's sync ends long before any outside " +
       "kill can be placed in it",
+  ],
+  "stop-check-send": [
+    "CF_COPY_STDOUT",
+    "the row asserts on each pin by the stopped step's result line, which only Claude Code's stdout " +
+      "holds, and a release bridge keeps no copy of that stdout",
   ],
 };
 
@@ -2155,7 +2160,9 @@ export class Case {
     for (const [key, value] of Object.entries(wanted)) {
       if (value !== null && value !== undefined) environment[key] = value;
     }
-    if ("CF_MANAGED_DIR" in environment) this.seam("CF_MANAGED_DIR");
+    for (const seam of ["CF_MANAGED_DIR", "CF_COPY_STDOUT"]) {
+      if (seam in environment) this.seam(seam);
+    }
     let binary: string;
     let digest: string;
     if (control) {

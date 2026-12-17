@@ -124,6 +124,15 @@ func readResultInputs(uuids *[]string, turns int, errors []string) resultInputs 
 	return in
 }
 
+// droppedAtCheck is whether a result of these inputs shows Claude Code dropping uuid, its step's
+// frame, unrun at the prompt check: user_message_uuids names it alone, num_turns is 0 and errors
+// holds the prompt_check error, as Claude Code 2.1.310 writes the result of a turn a Stop cut in its
+// prompt check. Claude Code never runs such a line again (lastingDrops), so the stop of that step
+// settles the frame on this result alone, with no read of the transcript (readFrom).
+func (in resultInputs) droppedAtCheck(uuid string) bool {
+	return in.promptCheck && len(in.named) == 1 && in.named[0] == uuid
+}
+
 // handOver starts the evidence of d's frame, which the bridge has just written, and its bound,
 // whether or not this Claude Code has reported a lifecycle state of any input: a frame Claude Code
 // reports nothing of is undecided at that bound unless evidence decides it first (expireFrame).

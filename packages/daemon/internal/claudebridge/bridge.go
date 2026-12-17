@@ -2097,8 +2097,12 @@ func answerAll(deliveries []delivery, err error) {
 // read of the transcript that starts after this result has ended, and otherwise the stop withdraws
 // it, answers it not taken or leaves it undecided (unfound), once such a read has succeeded, so
 // the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
-// reads fail, for one that succeeds or for its bound. A stop settled from this result while it was
-// held (settleHeld) only ends the turn here: its answer, and its withdrawals, came then.
+// reads fail, for one that succeeds or for its bound. A delivery this result shows Claude Code
+// dropped unrun at its prompt check (droppedAtCheck) needs no read: absence of its row proves
+// nothing while Claude Code runs, but that result does, so the stop settles it on the result,
+// withdrawing a person's Send and naming it once the withdrawal is durable (settleStop). A stop
+// settled from this result while it was held (settleHeld) only ends the turn here: its answer, and
+// its withdrawals, came then.
 //
 // The turn's end also carries a prompt_result when a prompt of the daemon's ran in it (an unrun
 // one is refused busy, finishStep), and that frame says whether the provider failed the turn
@@ -2260,7 +2264,7 @@ func (b *bridge) finishStep(res resultLine, reported bool, reads uint64) {
 	}
 	if settle != nil {
 		settle.aborted, settle.stepped, settle.ended, settle.taking = aborted, stepped, b.arrivals, legacy
-		if slices.ContainsFunc(settle.taking, func(d delivery) bool { return d.uuid != "" }) {
+		if slices.ContainsFunc(settle.taking, func(d delivery) bool { return d.uuid != "" && !res.inputs.droppedAtCheck(d.uuid) }) {
 			settle.readFrom = b.reads + 1
 		}
 	} else {

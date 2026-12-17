@@ -26,7 +26,8 @@ import (
 // crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.ts. It wires two of
 // Config's test seams to a control socket the fixture drives: journalFile, which fails or holds the
 // journal's syncs and keeps a copy of each image a sync committed, and pipeRead, which holds the
-// bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe; and it
+// bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe, and, where
+// CF_COPY_STDOUT is set, keeps every byte of that stdout the bridge reads (crashStdout); and it
 // wraps the journal's store (crashSink), which holds the writer after a take's append or leaves a
 // lost-row repair's record unanswered. It logs each seam's act to seams.jsonl in its directory, and
 // decides nothing of recovery itself.
@@ -47,6 +48,9 @@ type crashFixture struct {
 	// takeSynced is set once a sync that carries a take commits while fail_evidence_after_take or
 	// hold_evidence_after_take is set; those faults hit only the evidence syncs after it.
 	takeSynced bool
+	// stdout is the copy of Claude Code's stdout, set before the bridge starts where CF_COPY_STDOUT
+	// is.
+	stdout *crashStdout
 }
 
 func (c *crashFixture) event(kind string, fields map[string]any) {
@@ -168,6 +172,7 @@ func (c *crashFixture) control(conn net.Conn) {
 
 // crashPipe holds the bridge's reader of Claude Code's stdout before the syscall that would take
 // bytes from the pipe, so what Claude Code wrote stays in the kernel's pipe, unread, until the kill.
+// Where the helper copies that stdout, the reader reads it through the copy's relay (crashStdout).
 type crashPipe struct {
 	syscall.RawConn
 	owner *crashFixture
@@ -186,8 +191,111 @@ func (p *crashPipe) Read(f func(uintptr) bool) error {
 			c.event("pipe_before_syscall", map[string]any{"fd": fd})
 			<-release
 		}
+		if c.stdout != nil {
+			return c.stdout.read(fd, f)
+		}
 		return f(fd)
 	})
+}
+
+// Control hands f the copy's relay pipe while it holds bytes the bridge has not read, and Claude
+// Code's pipe otherwise, under the relay's lock: the bridge's probe for unread output
+// (claudeOutput.unread) then counts every byte, in one pipe or the other.
+func (p *crashPipe) Control(f func(uintptr)) error {
+	s := p.owner.stdout
+	if s == nil {
+		return p.RawConn.Control(f)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if queued, err := unix.IoctlGetInt(s.out, unix.TIOCINQ); err == nil && queued > 0 {
+		f(uintptr(s.out))
+		return nil
+	}
+	return p.RawConn.Control(f)
+}
+
+// crashStdout keeps every byte of Claude Code's stdout the bridge reads, in native.stdout in the
+// helper's directory, before the bridge reads it, while the bridge reads on as a release bridge
+// does: the bridge's reads take the relay pipe, and where it holds nothing, one read of Claude
+// Code's pipe first moves what waits there into the copy and then the relay pipe. mu covers that
+// move, and the bridge's probe (crashPipe.Control), never the bridge's own read, which takes the
+// reader's lock that the probe holds while it waits for mu.
+type crashStdout struct {
+	mu   sync.Mutex
+	file *os.File
+	// out and in are the relay pipe's read end, which never blocks, as Claude Code's pipe does
+	// not, and its write end; buf holds at most what the empty relay pipe takes, so a move never
+	// waits on it.
+	out, in int
+	buf     []byte
+}
+
+func newCrashStdout(path string) (*crashStdout, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	var ends [2]int
+	if err := unix.Pipe2(ends[:], unix.O_CLOEXEC); err != nil {
+		file.Close()
+		return nil, err
+	}
+	size, err := unix.FcntlInt(uintptr(ends[1]), unix.F_GETPIPE_SZ, 0)
+	if err == nil {
+		err = unix.SetNonblock(ends[0], true)
+	}
+	if err != nil {
+		file.Close()
+		unix.Close(ends[0])
+		unix.Close(ends[1])
+		return nil, err
+	}
+	return &crashStdout{file: file, out: ends[0], in: ends[1], buf: make([]byte, size)}, nil
+}
+
+// read runs f, the bridge's read of Claude Code's pipe fd, on the relay pipe, after it moves what
+// waits in fd there where the relay holds nothing; and on fd itself at the end of Claude Code's
+// output or a read error, which f then meets as it would.
+func (s *crashStdout) read(fd uintptr, f func(uintptr) bool) bool {
+	s.mu.Lock()
+	queued, err := unix.IoctlGetInt(s.out, unix.TIOCINQ)
+	if err != nil {
+		panic(fmt.Errorf("the crash fixture's copy of Claude Code's stdout: %w", err))
+	}
+	if queued == 0 {
+		n, err := unix.Read(int(fd), s.buf)
+		for errors.Is(err, unix.EINTR) {
+			n, err = unix.Read(int(fd), s.buf)
+		}
+		switch {
+		case errors.Is(err, unix.EAGAIN):
+		case err != nil || n == 0:
+			s.mu.Unlock()
+			return f(fd)
+		default:
+			s.move(s.buf[:n])
+		}
+	}
+	s.mu.Unlock()
+	return f(uintptr(s.out))
+}
+
+// move appends data to the copy, then writes it into the relay pipe.
+func (s *crashStdout) move(data []byte) {
+	if _, err := s.file.Write(data); err != nil {
+		panic(fmt.Errorf("the crash fixture's copy of Claude Code's stdout: %w", err))
+	}
+	for len(data) > 0 {
+		n, err := unix.Write(s.in, data)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			panic(fmt.Errorf("the crash fixture's relay of Claude Code's stdout: %w", err))
+		}
+		data = data[n:]
+	}
 }
 
 // crashFile sees each journal sync. The journal writes a new file only through its rewrite, whose
@@ -364,7 +472,8 @@ func (s *crashSink) Append(ctx context.Context, batch []byte) error {
 // kills it with SIGKILL. CF_MANAGED_DIR, where set, is where the bridge reads managed settings,
 // since the account that runs the fixture cannot write /etc/claude-code. CF_FAULT, where set, is the
 // journal fault from the start: the start's own repair runs before the control socket can be
-// dialled. Run by hand, it skips.
+// dialled. CF_COPY_STDOUT, where set, has the helper keep Claude Code's stdout from its first byte
+// (crashStdout). Run by hand, it skips.
 func TestCrashFixtureBridge(t *testing.T) {
 	if os.Getenv("CF_ROLE") != "bridge" {
 		t.Skip("runs only as the crash fixture's bridge process")
@@ -387,6 +496,12 @@ func TestCrashFixtureBridge(t *testing.T) {
 	}
 	defer log.Close()
 	c := &crashFixture{dir: dir, log: log, fault: os.Getenv("CF_FAULT")}
+	if os.Getenv("CF_COPY_STDOUT") != "" {
+		if c.stdout, err = newCrashStdout(filepath.Join(dir, "native.stdout")); err != nil {
+			t.Fatal(err)
+		}
+		c.event("copy_stdout", map[string]any{"path": c.stdout.file.Name()})
+	}
 	// The journal's store in the session table, opened from the environment as `legion
 	// claude-bridge` opens it (keepJournalInSessionTable), so a record is durable only once that row
 	// holds it too, and the launcher's restore brings it back.

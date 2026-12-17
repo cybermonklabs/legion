@@ -2637,6 +2637,126 @@ func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t 
 	ranOnceUnder(t, r, cancelF, fRow)
 }
 
+// promptCheckSend is F, a person's Send whose script takes it into Claude Code's prompt check,
+// where the Stop's interrupt reaches it and then its retry at the step's init, and ends F's step
+// with result (playScript's result step): under lifecycle with F's queued and started states
+// before the check and its cancelled state after the result, as Claude Code 2.1.310 and 2.1.311
+// write them, and otherwise with an init that names F, as a Claude Code that reports no state does.
+func promptCheckSend(lifecycle bool, result string) InboxDelivery {
+	script := "cancelscript line:F-checked,waitinterrupt,init:self,waitinterrupt," + result
+	if lifecycle {
+		script = "cancelscript queued,started,line:F-checked,waitinterrupt,init,waitinterrupt," + result + ",cancelled"
+	}
+	return InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: script}
+}
+
+// promptCheckStop runs a bridge whose journal writes through files over a Claude Code that reports
+// lifecycle states or, without lifecycle, answers --version with a release before them
+// (preLifecycleVersion); hands it F (promptCheckSend); and stops F's turn once Claude Code checks
+// F's prompt, running beforeStop just before the Stop. The session's first read of the transcript
+// succeeds, and every later one waits on the held transcript for the test (holdTranscriptIn), so
+// none ends unless the test ends it. It answers the rig, the held transcript, F's connection, the
+// Stop's connection and the turn.
+func promptCheckStop(t *testing.T, files *journalFiles, lifecycle bool, result string, beforeStop func()) (*rig, string, *inboxClient, *inboxClient, string) {
+	t.Helper()
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) {
+		cfg.journalFile = files.open
+		if !lifecycle {
+			answerVersion(t, cfg, preLifecycleVersion)
+		}
+	})
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	held := r.holdTranscriptIn("held")
+	w := r.idleWatch()
+	fc := r.dialInbox()
+	fc.writeLine(promptCheckSend(lifecycle, result))
+	finishTranscript(t, r.transcriptRead(held), "")
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-checked"))
+	beforeStop()
+	return r, held, fc, r.requestStop("stop", turn), turn
+}
+
+// lifecycleNames names a row of a test run over a Claude Code that reports lifecycle states and one
+// that reports none.
+var lifecycleNames = map[bool]string{true: "lifecycle states", false: "no lifecycle states"}
+
+// A Stop pending at the result that ends its step's frame F, a person's Send, settles on that
+// result where it names F alone, with no turn and Claude Code's prompt_check error, as Claude Code
+// 2.1.310 writes the result of a turn a Stop cut in its prompt check: Claude Code never runs such a
+// line again, so the Stop withdraws F, and names it once the journal holds F's withdrawal durable,
+// with no read of the transcript; here no read after the session's first ends at all. F's line is
+// answered withdrawn, never not taken, which would have Envoy deliver F again after the person's
+// Stop, and Envoy's redelivery of it is answered withdrawn too, so Claude Code reads F once. A
+// bridge whose Stop waits for a read before it settles writes no withdrawal of F while the reads
+// hang.
+func TestAStopWithdrawsTheSendItsStepsPromptCheckResultNamesAloneWithNoRead(t *testing.T) {
+	for _, lifecycle := range []bool{true, false} {
+		t.Run(lifecycleNames[lifecycle], func(t *testing.T) {
+			files := &journalFiles{}
+			files.holdSyncs(t)
+			holding(files, false)
+			r, _, fc, stop, turn := promptCheckStop(t, files, lifecycle, "result:self:0:pcstop", func() { holding(files, true) })
+			withdrawal := heldSyncWithin(t, r, files, JournalWithdrawn, cancelF)
+			fc.noAnswer()
+			stop.noAnswer()
+			holding(files, false)
+			withdrawal.free()
+			withdrawn := "withdrawn by a stop of turn " + turn
+			fc.deliveryAnswer("f", withdrawn, "withdrawn")
+			stop.stopAnswer("stop", "stopped", "dispatch-f")
+			if logged := r.log.String(); strings.Count(logged, "bytes of the native transcript in") != 1 || strings.Contains(logged, "the read of the native transcript failed") {
+				t.Fatalf("a read of the transcript after the session's first ended before the stop settled; the bridge logged:\n%s", logged)
+			}
+			fc.writeLine(promptCheckSend(lifecycle, "result:self:0:pcstop"))
+			fc.deliveryAnswer("f", withdrawn, "withdrawn")
+			if n := r.writes(cancelF); n != 1 {
+				t.Fatalf("Claude Code read F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+// A Stop pending at the result that ends its step's frame F, a person's Send, settles on that
+// result only where it names F alone, with no turn and Claude Code's prompt_check error. Where any
+// of the three is missing, the result does not show Claude Code dropping F unrun, and the Stop
+// withdraws nothing on it: F waits, unanswered, for a read of the transcript, and the read that
+// ends with F's row takes it. A result that names F alone with a turn is the take rule's evidence,
+// and takes F before any read. Either way the Stop is answered stopped, naming nothing, and Claude
+// Code reads F once. A bridge that settles on a result naming F beside another input, or, over a
+// Claude Code that reports no lifecycle states, on one with no list or no prompt_check error,
+// withdraws F before the read.
+func TestAStopLeavesItsStepsSendToTheReadWhereItsResultMissesAPromptCheckCondition(t *testing.T) {
+	for _, row := range []struct {
+		name, result string
+		// byResult is whether the result itself takes F.
+		byResult bool
+	}{
+		{name: "no user_message_uuids", result: "result:none:0:pcstop"},
+		{name: "F beside another input", result: "result:both:0:pcstop"},
+		{name: "a turn", result: "result:self:1:pcstop", byResult: true},
+		{name: "no prompt_check error", result: "result:self:0:stop"},
+	} {
+		for _, lifecycle := range []bool{true, false} {
+			t.Run(row.name+", "+lifecycleNames[lifecycle], func(t *testing.T) {
+				r, held, fc, stop, _ := promptCheckStop(t, &journalFiles{}, lifecycle, row.result, func() {})
+				r.waitInterrupts(2)
+				if !row.byResult {
+					fc.noAnswer()
+					finishTranscript(t, r.transcriptRead(held), nativeRow(cancelF))
+				}
+				if got, answered := fc.answerWithin(5 * time.Second); !answered || got.ID != "f" || !got.OK || got.Code != "" || got.Error != "" {
+					t.Fatalf("F got %+v (answered %t), want taken; the bridge logged:\n%s", got, answered, r.log)
+				}
+				stop.stopAnswer("stop", "stopped")
+				if n := r.writes(cancelF); n != 1 {
+					t.Fatalf("Claude Code read F %d times, want once:\n%s", n, claudeRead(r.recorded()))
+				}
+			})
+		}
+	}
+}
+
 // An agent's message that a UserPromptSubmit hook drops from Claude Code's queue is answered not
 // taken, and Claude Code never runs it again in the process, so its redelivery goes to Claude Code
 // under a row id no client is told of: it runs once, under that id, answered taken naming no row,

@@ -769,6 +769,14 @@ export function placeReadFault(c: Case): void {
   c.event("native_read_poison", { path, live: true });
 }
 
+/** Lets the live session's reads of the transcript succeed again: takes away the directory
+ * placeReadFault put where a transcript file of the session would be. */
+export function clearReadFault(c: Case): void {
+  const path = join(c.config, "projects", "unreadable", `${c.sid}.jsonl`);
+  rmSync(path, { recursive: true });
+  c.event("native_read_poison_removed", { path, live: true });
+}
+
 /**
  * What a line's answer says the bridge decided: taken (a take answer, or transcript_unread on a
  * take that stands), withdrawn, not_taken, or undecided (undecided, or transcript_unread that claims

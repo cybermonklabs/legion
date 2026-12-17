@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A Stop that cuts a person's Send in Claude Code's prompt check settles at once on the result
+    Claude Code writes for it, where that result names the Send alone, with no turn and the
+    prompt_check error: the Claude Code bridge withdraws the Send, and the Stop's answer names it
+    once the withdrawal is durable. Before, the Stop waited for a read of the transcript, so while
+    reads failed it was answered at its bound naming nothing, and the Send got the cannot-tell
+    answer, `transcript_unread`, at its own bound. A result that lacks any of the three still
+    leaves the Send to the transcript's read.
+time: 2026-12-17T22:35:00Z
+custom:
+    Issue: LINUX-2471

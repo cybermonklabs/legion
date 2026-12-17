@@ -72,8 +72,9 @@ func (req stopRequest) bound() time.Duration {
 // whether a step of the bridge's was open, the deliveries queued by then (seq below ended) and the
 // taking deliveries it ended without their echo. readFrom is the first read of the transcript
 // that can settle the stop, one that starts after the result, where a taking delivery carries a
-// native UUID, and 0 where none does (reconciled). withdrawn is the Dispatch message ids of the
-// deliveries it has withdrawn, which its one answer names: those it captured, withdrawn at once
+// native UUID the result does not show Claude Code dropped unrun at its prompt check
+// (droppedAtCheck), and 0 where none does (reconciled). withdrawn is the Dispatch message ids of
+// the deliveries it has withdrawn, which its one answer names: those it captured, withdrawn at once
 // where a read that failed reached it (withdrawCaptured), and those it withdraws as it settles.
 //
 // held is a stop settled from lines read and held, not acted on, that end its step (settleHeld). It
@@ -1216,18 +1217,19 @@ func (b *bridge) takeWritten(p *turnStop) {
 }
 
 // awaitsTranscript is whether settling p, whose result has come, must wait for a read of the
-// native transcript. It must where its result ended a delivery with a native UUID unechoed
-// (readFrom): the delivery is taken where the loaded snapshot records it once a read that started
-// after that result ends. It must also wait for the first read that succeeds, while no snapshot is
-// loaded, where a delivery that read has yet to reconcile decides it: a captured person's
-// delivery, which the stop withdraws only where the transcript does not record it, or, for a step
-// of the bridge's that ended by itself, a queue of such deliveries alone, which is a next step
-// only where one of them is unwritten. Until a read succeeds, every queued delivery with a native
-// UUID is one it has yet to reconcile, between a read that failed and the next too (rereadDelay):
-// an earlier process may have written it, so a read that fails decides none of them but a
-// delivery of a UUID already refused at a bound, which it refuses the same way, unwritten, and the
-// stop keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery has
-// been checked against it (answeredNatively), as deliver took it or as the read that loaded it
+// native transcript. It must where its result ended a delivery with a native UUID unechoed and did
+// not show Claude Code dropped it unrun at its prompt check (readFrom): the delivery is taken where
+// the loaded snapshot records it once a read that started after that result ends. One the result
+// shows dropped so waits for no read. It must also wait for the first read that succeeds, while no
+// snapshot is loaded, where a delivery that read has yet to reconcile decides it: a captured
+// person's delivery, which the stop withdraws only where the transcript does not record it, or,
+// for a step of the bridge's that ended by itself, a queue of such deliveries alone, which is a
+// next step only where one of them is unwritten. Until a read succeeds, every queued delivery with
+// a native UUID is one it has yet to reconcile, between a read that failed and the next too
+// (rereadDelay): an earlier process may have written it, so a read that fails decides none of them
+// but a delivery of a UUID already refused at a bound, which it refuses the same way, unwritten,
+// and the stop keeps waiting past it (reconciled). Once a snapshot is loaded, each queued delivery
+// has been checked against it (answeredNatively), as deliver took it or as the read that loaded it
 // ended, so the stop waits for no later read.
 func (b *bridge) awaitsTranscript(p *turnStop) bool {
 	if p.readFrom != 0 {
