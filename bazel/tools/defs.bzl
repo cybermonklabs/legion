@@ -48,8 +48,10 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
-    # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
-    # test hands docker itself.
+    # Docker Compose: the release production's hosts install (packages/envoy/deploy/scripts), and
+    # 2.12.2, the oldest release the deploy scripts support, each a plugin binary a test runs
+    # straight.
+    "docker_compose": struct(files = {"DOCKER_COMPOSE": "//bazel/tools:docker_compose"}),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
@@ -90,6 +92,14 @@ TOOLS = {
         data = ["//bazel/postgres:postgres"],
     ),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # Pyflakes for the runner's python3: bazel/tools/pyflakes/pyflakes first on PATH, which runs
+    # `python3 -m pyflakes` with LEGION_PYFLAKES, the repository's root, ahead on PYTHONPATH, so
+    # actionlint's `pyflakes` reads the release its row pins and no host copy.
+    "pyflakes": struct(
+        path = ["//bazel/tools:pyflakes/pyflakes"],
+        dirs = {"LEGION_PYFLAKES": "//bazel/tools:pyflakes_row"},
+        data = ["@pyflakes//:pyflakes"],
+    ),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
     "pyyaml": struct(
@@ -252,19 +262,23 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         **kwargs
     )
 
-def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], cacheable = False, parts = None, **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. A tool's own
-    repository is not copied: harness.sh copies the main tree alone. A requires-docker harness
-    names its images (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package; data, every file it reads; args, its arguments; parts, as
+    harness_test's, the flag that makes src list its parts, each one call of src, spread over the
+    target's shard_count shards. A tool's own repository is not copied: harness.sh copies the main
+    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
+    it runs no tool."""
+    if parts and args:
+        fail("%s: a harness run in parts takes no argument but its part" % name)
     package = native.package_name()
     with_tools_test(
         name = name,
         test = "//bazel/sh:harness.sh",
         tools = tools,
-        args = [package + "/" + src if package else src] + args,
+        args = (["--parts", parts] if parts else []) + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,

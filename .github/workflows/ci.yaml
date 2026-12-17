@@ -460,7 +460,7 @@ jobs:
       # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
       # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
       # and the envoy module's command builds: e2e_local's and callout_check_stack_test's stacks,
-      # core_natslive_test's and gcp_natslive_test's Dispatch and listener, and readme_guard's
+      # gcp_natslive_test's listener, and readme_guard's
       # Dispatch server. Restored before setup-bazel and any module download, and passed at one
       # fixed path (GOCACHE in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
@@ -867,8 +867,6 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage

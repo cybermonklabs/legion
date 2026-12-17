@@ -15,6 +15,9 @@
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
+# - for pyflakes: pyflakes is the declared wrapper, LEGION_PYFLAKES names a runfile directory, the
+#   pyflakes python3 imports there comes from it, and pyflakes reports an unused import on its
+#   standard input and passes a clean module, as actionlint hands it a `shell: python` step;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
@@ -94,9 +97,11 @@ case $tool in
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
-  docker_compose_2_12_2)
-    case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
-    prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+  docker_compose | docker_compose_2_12_2)
+    variable=DOCKER_COMPOSE${tool#docker_compose}
+    variable=${variable^^}
+    case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    prints "$release" "${!variable}" version --short
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -123,6 +128,20 @@ case $tool in
     declared pulumi >/dev/null
     export PULUMI_SKIP_UPDATE_CHECK=true
     prints "v$release" pulumi version
+    ;;
+  pyflakes)
+    declared pyflakes >/dev/null
+    case ${LEGION_PYFLAKES:-} in "$runfiles"/*) ;; *) fail "LEGION_PYFLAKES is '${LEGION_PYFLAKES:-}', which is no runfile directory" ;; esac
+    prints "$release" pyflakes --version
+    # The import as the wrapper makes it, with the host's site directories after LEGION_PYFLAKES.
+    file=$(PYTHONPATH="$LEGION_PYFLAKES" python3 -c 'import pyflakes; print(pyflakes.__file__)') || fail "python3 could not import pyflakes from LEGION_PYFLAKES=$LEGION_PYFLAKES"
+    case $file in "$LEGION_PYFLAKES"/pyflakes/*) ;; *) fail "python3 imported pyflakes from $file, outside LEGION_PYFLAKES=$LEGION_PYFLAKES" ;; esac
+    if reported=$(printf 'import os\n' | pyflakes 2>&1); then
+      fail "pyflakes passed a module whose one import is unused"
+    fi
+    [[ $reported == *"'os' imported but unused"* ]] || fail "pyflakes reported '$reported' for a module whose one import is unused"
+    printf 'import os\nprint(os.sep)\n' | pyflakes >/dev/null 2>&1 || fail "pyflakes refused a module with no fault"
+    echo "tools.test.sh $tool: pyflakes $release from $file reports '$reported'"
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
