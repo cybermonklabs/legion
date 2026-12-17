@@ -184,7 +184,10 @@ export class Provider {
 
   private respond(record: ProviderRequest, plan: Plan, model: unknown): Response {
     const id = `msg_sr_${record.seq}`;
-    const named = record.tokens.join(" ") || "ok";
+    // A tool result's request carries no token of its own; its answer names the newest planned
+    // token of the conversation, the turn's, so the page draws it under that token.
+    const planned = [...this.used].filter((t) => (record.context[t] ?? 0) > 0).slice(-1);
+    const named = (record.tokens.length > 0 ? record.tokens : planned).join(" ") || "ok";
     const blocks: { start: object; deltas: object[] }[] = [];
     let stopReason = "end_turn";
     if (plan.kind === "tool") {

@@ -243,9 +243,19 @@ export async function idleControls(ctx: RowContext): Promise<void> {
   await sleep(5000);
   const after = { attempt: await ctx.dispatch.latest(sentG.id), row: await view.rowOf(sentG.id) };
   await view.shot("after-stop");
-  // A Send the Stop did not withdraw reaches Claude Code once the store returns.
+  // A Send the Stop did not withdraw reaches Claude Code once the store returns: its row in the
+  // transcript and its written receipt in Dispatch.
   ctx.store.set("pass");
-  const ran = await ctx.answeredAndDrawn(view, g, 120_000).catch(() => undefined);
+  const ran = await waitFor(
+    "G to reach Claude Code once the store returns",
+    async () =>
+      session.userRows(g).length === 1 &&
+      (await ctx.dispatch.latest(sentG.id))?.write_receipt === "written"
+        ? Date.now()
+        : undefined,
+    120_000,
+    500
+  ).catch(() => undefined);
   ctx.facts.turns = turns;
   ctx.facts.ended = ended;
   ctx.facts.idle = idle;
@@ -303,7 +313,10 @@ export async function clock(ctx: RowContext): Promise<void> {
     const anchor = token("anchor");
     await view.send(`Served rows anchor: reply with ${anchor}.`);
     await ctx.answeredAndDrawn(view, anchor);
-    const captured = session.lines(/capture \S+ forwards Claude Code's model calls/).length > 0;
+    // The capture starts whatever the settings say; a project setting that names
+    // ANTHROPIC_BASE_URL sends Claude Code's model calls past it, so the capture is on where the
+    // journal holds a response record of a model answer.
+    const captured = session.journalFile().some((record) => record.kind === "response");
     const samples: { token: string; displayMs?: number; toClaudeMs?: number }[] = [];
     for (let i = 1; i <= 20; i++) {
       const t = token(`clock${i}`);
