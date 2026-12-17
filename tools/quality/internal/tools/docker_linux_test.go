@@ -136,20 +136,27 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	var (
-		out output
-		err error
+		last    output
+		lastErr error
 	)
 	for ctx.Err() == nil {
-		out, err = command(ctx, root, nil, "docker", "inspect", id)
+		out, err := command(ctx, root, nil, "docker", "inspect", id)
 		if dockerInspectReportsContainerAbsent(out, err, id) {
 			return
+		}
+		// An inspect the bound cut off says nothing of the container, so the failure below names
+		// the last one that finished.
+		if ctx.Err() == nil {
+			last, lastErr = out, err
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	state, stateErr := command(parent, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
+	t.Fatalf("owned container %s was not removed within 30 s: at the bound Docker read its state as %q (stderr %q, %v); the last inspect that finished before it: %+v, %v",
+		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
 
 // dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
