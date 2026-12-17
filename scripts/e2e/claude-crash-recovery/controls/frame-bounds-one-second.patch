@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
-index e20da2837c..954ce647a2 100644
+index de90533700..e04ca8fdd7 100644
 --- a/packages/daemon/internal/claudebridge/evidence.go
 +++ b/packages/daemon/internal/claudebridge/evidence.go
-@@ -353,7 +353,7 @@ type frameExpiry struct {
+@@ -360,7 +360,7 @@ type frameExpiry struct {
  
  // armFrame starts the frame's bound anew.
  func (b *bridge) armFrame(uuid string, h *handedFrame) {
@@ -11,12 +11,15 @@ index e20da2837c..954ce647a2 100644
  	b.expireAt(uuid, h.bound)
  }
  
-@@ -415,7 +415,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
- // (passUndecided).
+@@ -432,9 +432,9 @@ func (b *bridge) expireFrame(e frameExpiry) {
+ // however long it took to become undecided (passUndecided).
  func (b *bridge) markUndecided(uuid string, h *handedFrame) {
  	if !h.undecided && !h.passed {
--		h.pass = b.cfg.clock().After(unreadBound)
-+		h.pass = b.cfg.clock().After(time.Second)
+-		wait := unreadBound
++		wait := time.Second
+ 		if !h.handedAt.IsZero() {
+-			wait = max(0, h.handedAt.Add(unreadBound).Sub(b.cfg.clock().Now()))
++			wait = max(0, h.handedAt.Add(time.Second).Sub(b.cfg.clock().Now()))
+ 		}
+ 		h.pass = b.cfg.clock().After(wait)
  		b.expireAt(uuid, h.pass)
- 	}
- 	h.undecided, h.stepEnded, h.bound = true, true, nil
