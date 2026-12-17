@@ -24,7 +24,7 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 	ctx := context.Background()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(ctx, js, migratedPool(t), spec)
+	consumers, err := OpenConsumers(ctx, js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

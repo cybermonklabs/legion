@@ -13,7 +13,8 @@ name: Tool Fallback
 # The copies it reads are filled by .github/workflows/image-publish.yaml, which copies every tool
 # asset of .github/ci-tools.yaml into the package on each push to main.
 #
-# The job ids stay `tool-fallback`, `tool-fallback-arm` and `tool-fallback-arm-bazel`: a composite
+# The job ids stay `tool-fallback`, `tool-fallback-arm`, `tool-fallback-arm-bazel` and
+# `tool-fallback-arm-zsh`: a composite
 # action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
 # passes no-cache for every job whose id starts with `tool-fallback`, so no call of it here can be
 # served by the Actions cache.
@@ -962,3 +963,26 @@ jobs:
       - name: Stop routing this job through the fault
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault
+
+  # Launchpad, the second source of .github/actions/install-zsh, which no row of
+  # .github/ci-tools.yaml names, so no job above reads it.
+  # why: .github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source
+  # The budget: launchpad-check.sh makes seven fetches, each of which ends within 80 s, the
+  # ladder of .github/scripts/ci-tools.sh at 20 s an attempt (9.3 minutes, 10), and the checkout
+  # and dpkg (1). That is 11.
+  tool-fallback-arm-zsh:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Install zsh from Launchpad with ports refused, and check a wrong address and a wrong pin fail
+        run: |
+          set -euo pipefail
+          output=$(bash .github/actions/install-zsh/launchpad-check.sh "$RUNNER_TEMP/zsh-launchpad")
+          mapfile -t packages <<<"$output"
+          sudo dpkg -i "${packages[@]}"
+          zsh --version
