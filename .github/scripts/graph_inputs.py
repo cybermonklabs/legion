@@ -288,7 +288,8 @@ class Instead:
     def images(self):
         text = text_of(CI_LEG)
         labels = dict(IMAGE_TARGET.findall(text))
-        return {labels[target]: variable for variable, target in BUILD_IMAGE.findall(text) if target in labels}
+        return {labels[target]: variable for variable, target in BUILD_IMAGE.findall(text)
+                if target in labels and labels[target] in self.rules.rules}
 
     def built_images(self, placed):
         """ci-leg.sh also builds an image that an image it builds holds in its data."""

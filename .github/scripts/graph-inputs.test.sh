@@ -451,6 +451,17 @@ check "once the built image holds it no more, it fails, naming its variable" \
   "$(contains "$(cat "$work/held_image_cut.out")" "^::error:://packages/envoy:smoke_image: .* builds it only for a test that inherits ENVOY_SMOKE_IMAGE or under an image it builds that holds it, and the full route needs neither, so no CI unit runs it$")"
 check "it names nothing else" "$(is "$(errors held_image_cut)" 1)"
 
+echo "image renamed"
+{
+  pinned_test //packages/envoy:smoke_image_renamed sh_test '' "$(list_attr tags '"ci-shared-image","x86_64"')"
+  pinned_test //pkg:smoke_reader_test sh_test '' "$(list_attr tags '"x86_64"'),$(list_attr env_inherit '"ENVOY_SMOKE_IMAGE"')"
+} > "$(case_dir image_renamed)/rules"
+run image_renamed
+check "a ci-leg.sh image label the graph lacks fails, naming the image no build_image call builds" \
+  "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
+check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
+check "the case after it still runs" "$(is "$(grep -c '^PASS: tree-aggregates-complete$' "$work/image_renamed.out")" 1)"
+
 echo "query fails"
 touch "$(case_dir query)/query-fails"
 run query
