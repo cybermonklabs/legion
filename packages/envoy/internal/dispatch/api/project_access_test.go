@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -389,6 +390,101 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 				http.StatusForbidden, apicode.ProjectOwnerRequired)
 			wantAccess(t, version+" the administrator's sign-in sets OTHER's visibility", f.send(t, http.MethodPut,
 				version+"/projects/OTHER/access", public, accessAdmin), http.StatusOK, apicode.Code{})
+		}
+	})
+}
+
+// A restricted member's broker token that names one project is held to it where a write judges
+// other issues by that one project with a credential that is not restricted (access/credential.go):
+// a status change's cascade, and the children a 409 FOREIGN_CHILD_OPEN lists. The member is listed
+// on BRK and on OTHER, both public, and its token names BRK alone. Resolve narrows a restricted
+// member's viewer to its credential's list, and both places read that viewer beside the credential
+// (the cascade's left-out rule, seenByViewer), so:
+//   - include_children into work over a child in OTHER: the parent moves, the child stays in
+//     triage under it, and the answer names it in no entry of changed;
+//   - an acceptance write over an open child in OTHER: 409 FOREIGN_CHILD_OPEN listing no child, and
+//     nothing written.
+//
+// A full member's token naming BRK moves the child and lists it, as a full member's list narrows
+// the private projects alone. Control: drop the viewer from the cascade's left-out rule and let
+// seenByViewer keep every item, and both restricted subtests fail.
+func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	const other = privateTestProject // public in this test
+	token := func(person, session string) string {
+		answer := liveNamedToken(rig.caller.jkt)
+		answer.Person, answer.Session, answer.Projects = person, session, []string{brokerTestProject}
+		name := person + "'s token naming " + brokerTestProject
+		rig.broker.Says(name, answer)
+		return name
+	}
+	type family struct{ parent, child, title string }
+	newFamily := func(title string) family {
+		parent := rig.issue(t, brokerTestProject, title+", the parent", nil)
+		childTitle := title + ", the child in " + other
+		return family{parent: parent, child: rig.issue(t, other, childTitle, map[string]any{"parent": parent}), title: childTitle}
+	}
+	pickedUp, pickedUpByFull := newFamily("Picked up by the restricted member"), newFamily("Picked up by the full member")
+	accepted := newFamily("Accepted over an open child")
+	seedMember(t, rig.database, rig.deps, accessRestricted, "restricted", brokerTestProject)
+	seedMember(t, rig.database, rig.deps, accessRestricted, "restricted", other)
+	seedMember(t, rig.database, rig.deps, accessFull, "full", "")
+	restricted, full := token(accessRestricted, "ses_restricted_brk"), token(accessFull, "ses_full_brk")
+	checker := ruleRig{database: rig.database}
+
+	t.Run("include_children into work over a child in the other project", func(t *testing.T) {
+		body := map[string]any{"status": "todo", "include_children": true}
+		moved := rig.send(t, restricted, http.MethodPost, "/api/v1/issues/"+pickedUp.parent+"/status-change", body)
+		requireTaken(t, "the restricted member's status change", moved, http.StatusOK)
+		answer := decodeBody[struct {
+			Changed []struct {
+				Key string `json:"key"`
+			} `json:"changed"`
+		}](t, moved)
+		for _, entry := range answer.Changed {
+			if entry.Key == pickedUp.child {
+				t.Errorf("the restricted member's status change names %s in changed: %s", pickedUp.child, moved.Body.String())
+			}
+		}
+		if strings.Contains(moved.Body.String(), pickedUp.title) {
+			t.Errorf("the restricted member's status change holds the child's title: %s", moved.Body.String())
+		}
+		checker.requireIssue(t, pickedUp.parent, "todo", "")
+		checker.requireIssue(t, pickedUp.child, model.IssueStatusTriage, pickedUp.parent)
+		requireTaken(t, "the full member's status change",
+			rig.send(t, full, http.MethodPost, "/api/v1/issues/"+pickedUpByFull.parent+"/status-change", body), http.StatusOK)
+		checker.requireIssue(t, pickedUpByFull.child, "todo", pickedUpByFull.parent)
+	})
+
+	t.Run("an acceptance write over an open child in the other project", func(t *testing.T) {
+		body := map[string]any{"status": "done", "refuse_open_foreign_children": true}
+		for _, write := range []struct {
+			name, token string
+			want        []string
+		}{
+			{"the restricted member's token", restricted, []string{}},
+			{"the full member's token", full, []string{accepted.child + " " + other + " " + model.IssueStatusTriage}},
+		} {
+			before := rig.written(t, accepted.parent, accepted.child)
+			response := rig.send(t, write.token, http.MethodPatch, "/api/v1/issues/"+accepted.parent, body)
+			if after := rig.written(t, accepted.parent, accepted.child); after != before {
+				t.Errorf("%s's refused write changed %s to %s, want nothing written", write.name, before, after)
+			}
+			if response.Code != http.StatusConflict {
+				t.Fatalf("%s: status=%d body=%s, want 409 FOREIGN_CHILD_OPEN", write.name, response.Code, response.Body.String())
+			}
+			refusal := decodeBody[foreignChildOpenAnswer](t, response)
+			got := []string{}
+			for _, issue := range refusal.Issues {
+				got = append(got, issue.Key+" "+issue.Project+" "+issue.Status)
+			}
+			if refusal.Code != "FOREIGN_CHILD_OPEN" || !slices.Equal(got, write.want) {
+				t.Errorf("%s's refusal lists %v, want FOREIGN_CHILD_OPEN listing %v: %s", write.name, got, write.want, response.Body.String())
+			}
+			if len(write.want) == 0 && (strings.Contains(response.Body.String(), accepted.child) || strings.Contains(response.Body.String(), accepted.title)) {
+				t.Errorf("%s's refusal names the child %s: %s", write.name, accepted.child, response.Body.String())
+			}
 		}
 	})
 }
