@@ -377,13 +377,14 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
     if (spaces !== undefined) return breakJoin(text, nodes, spaces.start, spaces.end);
     return { closed: 0, edits: [], kind: "closed", reopens: [] };
   }
-  const { backslash, cut } = closingPlace(text, nodes, inner.wordsStart, place, inner.flanking);
+  const flanking = inner.delimiter !== undefined;
+  const { backslash, cut } = closingPlace(text, nodes, inner.wordsStart, place, flanking);
   // With no words of the mark before the caret but blanks, the editor's caret stands before the
   // mark.
   if (cut === inner.wordsStart) return { at: inner.start, kind: "replan" };
   // The mark opens again at its next words, after each line's quotes and indent, and after the
   // Unicode whitespace a flanking mark cannot open before.
-  const next = wordsAfterLine(text, lineEnd, inner.flanking ? /^\s*/ : /^\r?/);
+  const next = wordsAfterLine(text, lineEnd, flanking ? /^\s*/ : /^\r?/);
   // Where the mark's words go on past a hard break of spaces that the caret stands before or
   // among, the editor's new item opens with that break, as outside every mark: the key writes it
   // as a backslash, which a marker line can hold, and splits right before it.

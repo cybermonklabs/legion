@@ -13,7 +13,7 @@ import { holdsBlocks } from "./textarea-list-tree";
  */
 
 /** A delimiter character of strong and emphasis, `*` or `_`, or of strikethrough, `~`. */
-export type Delimiter = "*" | "_" | "~";
+type Delimiter = "*" | "_" | "~";
 
 /** The delimiter character that stands at `at` in `text` (`Delimiter`); undefined for any other. */
 export function delimiterAt(text: string, at: number): Delimiter | undefined {
@@ -31,10 +31,10 @@ export function otherDelimiter(delimiters: string): string {
  *  full reference link `[words][label]`, whose two parts keep the label and so the address, or a
  *  code span, from `start` to `end`. `open` is its source up to its words and `close` its source
  *  after them; a code span's words leave out the space CommonMark strips from each of its ends.
- *  `flanking` says whether GFM's flanking rules bind its delimiters, as they bind strong's,
- *  emphasis' and strikethrough's, which open before no Unicode whitespace and close after none;
- *  a link's brackets and a code span's backticks open and close beside any. `delimiter` is the
- *  character of those flanking delimiters, and none for a link or a code span. */
+ *  `delimiter` is the character of its delimiters where GFM's flanking rules bind them, as they
+ *  bind strong's, emphasis' and strikethrough's, which open before no Unicode whitespace and
+ *  close after none; none for a link's brackets or a code span's backticks, which open and close
+ *  beside any. */
 export interface Mark {
   readonly start: number;
   readonly end: number;
@@ -43,7 +43,6 @@ export interface Mark {
   readonly open: string;
   readonly close: string;
   readonly code: boolean;
-  readonly flanking: boolean;
   readonly delimiter: Delimiter | undefined;
 }
 
@@ -88,7 +87,6 @@ function markOf(text: string, node: Inline): Mark | undefined {
     code: node.type === "inlineCode",
     delimiter: flanking ? delimiterAt(text, start) : undefined,
     end,
-    flanking,
     open: text.slice(start, wordsStart),
     start,
     wordsEnd,
@@ -123,7 +121,7 @@ export function markAtEdge(
   );
   if (node === undefined) return undefined;
   const mark = markOf(text, node);
-  if (mark?.flanking === true && (end ? mark.end === at : mark.start === at)) return mark;
+  if (mark?.delimiter !== undefined && (end ? mark.end === at : mark.start === at)) return mark;
   return "children" in node ? markAtEdge(text, node.children, at, end) : undefined;
 }
 
@@ -572,10 +570,9 @@ export function joinedRun(
   delimiter: Delimiter,
   before: boolean
 ): readonly [number, number] | undefined {
-  const charAt = before ? at - 1 : at;
-  const run = text[charAt] === delimiter ? literalRun(text, nodes, charAt) : undefined;
-  if (run === undefined) return undefined;
-  return before ? [run[0], at] : [at, run[1]];
+  return text[before ? at - 1 : at] === delimiter
+    ? runAtEdge(text, nodes, at, before)?.part
+    : undefined;
 }
 
 /** The part of a literal run among the words `nodes` that ends at `at` (`before`) or starts there

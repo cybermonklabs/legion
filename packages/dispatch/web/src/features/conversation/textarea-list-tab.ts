@@ -171,6 +171,11 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
   };
 }
 
+/** `text` once `edit`, a key's edit of it, is made. */
+function editMade(text: string, edit: ListTabEdit): string {
+  return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+}
+
 /** `edit`, a key's edit of `text`, with one space after the bare marker or task's box alone that
  *  ends a line of `text` the edit reaches, where that line already ends so before the key
  *  (`needsSpaceAt`) and the key writes it otherwise (`spaceAfterMarker`): the empty item of a line
@@ -181,7 +186,7 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
  *  words on the next line with the task's box GFM reads there only while nothing follows the
  *  marker (`boxOpensBelow`). */
 function spaceRewrittenLines(text: string, edit: ListTabEdit, tree: readonly Block[]): ListTabEdit {
-  const written = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  const written = editMade(text, edit);
   let spaced = edit;
   for (let at = lineStart(text, edit.start); at <= edit.end; ) {
     const end = lineEndAt(text, at);
@@ -452,7 +457,7 @@ function selectionTabEdit(
     const head = markerAt(text, end);
     if (head === undefined || /^[ \t>]*$/.test(text.slice(lineStart(text, end), end)))
       return mapped;
-    const written = text.slice(0, spaced.start) + spaced.replacement + text.slice(spaced.end);
+    const written = editMade(text, spaced);
     if (!/^[ \t>]*$/.test(written.slice(lineStart(written, mapped), mapped))) return mapped;
     return spaced.map(wordsPlace(text, head, end, itemAt(tree, end)));
   };

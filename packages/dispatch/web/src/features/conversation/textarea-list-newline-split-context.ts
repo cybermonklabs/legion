@@ -263,7 +263,7 @@ export function splitDelimiters(
   const closing = marks.map((mark) => written(mark, true)).reverse();
   const opening = marks.map((mark) => written(mark, false));
   const closers = closing.join("");
-  const linkAt = marks.findIndex((mark) => !mark.flanking && !mark.code);
+  const linkAt = marks.findIndex((mark) => mark.delimiter === undefined && !mark.code);
   const innerClosers = closing.slice(0, marks.length - 1 - linkAt).join("");
   return {
     closers,

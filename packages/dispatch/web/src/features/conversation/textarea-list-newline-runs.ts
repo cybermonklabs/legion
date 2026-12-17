@@ -8,14 +8,16 @@ import type { Block, Inline } from "./textarea-list-reading";
 /** One character of a paragraph's words as a reading reads them, or one node it holds whole (an
  *  HTML tag, a picture, a hard break) with what it reads as (`reads`), under the marks over it
  *  (`marks`), each by its node and what it names, a link's address among them, sorted and joined,
- *  which only tells two runs' marks apart; whether a character is a code span's is `code`. A line
- *  break inside the words reads as the space the Proof editor holds there, in a code span too, as
- *  a reading of the box reads it (`outline`). */
+ *  which only tells two runs' marks apart, with a strikethrough inside a strikethrough among them
+ *  once, and how many strikethroughs stand over it (`strikes`); whether a character is a code
+ *  span's is `code`. A line break inside the words reads as the space the Proof editor holds
+ *  there, in a code span too, as a reading of the box reads it (`outline`). */
 export type Run =
   | {
       readonly kind: "character";
       readonly character: string;
       readonly marks: string;
+      readonly strikes: number;
       readonly code: boolean;
     }
   | {
@@ -23,6 +25,7 @@ export type Run =
       readonly node: Inline;
       readonly reads: string;
       readonly marks: string;
+      readonly strikes: number;
     };
 
 /** What `node`, an inline node held whole or a mark, reads as: its kind and what it names, without
@@ -33,24 +36,32 @@ function nodeReading(node: Inline): string {
   );
 }
 
-/** The runs (`Run`) of the words `nodes`, under `marks`. */
-export function inlineRuns(nodes: readonly Inline[], marks: readonly string[] = []): Run[] {
+/** The runs (`Run`) of the words `nodes`, under `marks`, the readings of the marks over them, and
+ *  `strikes` strikethroughs. */
+export function inlineRuns(
+  nodes: readonly Inline[],
+  marks: readonly string[] = [],
+  strikes = 0
+): Run[] {
   const all: Run[] = [];
   const joined = [...marks].sort().join("+");
   for (const node of nodes) {
     if (node.type === "text") {
       for (const character of node.value.replace(/[ \t]*\r?\n[ \t]*/g, " ")) {
-        all.push({ character, code: false, kind: "character", marks: joined });
+        all.push({ character, code: false, kind: "character", marks: joined, strikes });
       }
     } else if (node.type === "inlineCode") {
       const code = [...marks, "inlineCode"].sort().join("+");
       for (const character of node.value.replace(/\r?\n/g, " ")) {
-        all.push({ character, code: true, kind: "character", marks: code });
+        all.push({ character, code: true, kind: "character", marks: code, strikes });
       }
+    } else if (node.type === "delete") {
+      const struck = strikes > 0 ? marks : [...marks, nodeReading(node)];
+      all.push(...inlineRuns(node.children, struck, strikes + 1));
     } else if ("children" in node) {
-      all.push(...inlineRuns(node.children, [...marks, nodeReading(node)]));
+      all.push(...inlineRuns(node.children, [...marks, nodeReading(node)], strikes));
     } else {
-      all.push({ kind: "atom", marks: joined, node, reads: nodeReading(node) });
+      all.push({ kind: "atom", marks: joined, node, reads: nodeReading(node), strikes });
     }
   }
   return all;
@@ -63,7 +74,12 @@ function runReading(run: Run): string {
 
 /** Whether runs `a` and `b` are the same character or atom under the same marks. */
 function sameRun(a: Run, b: Run): boolean {
-  return a.kind === b.kind && runReading(a) === runReading(b) && a.marks === b.marks;
+  return (
+    a.kind === b.kind &&
+    runReading(a) === runReading(b) &&
+    a.marks === b.marks &&
+    a.strikes === b.strikes
+  );
 }
 
 /** Whether `a` and `b` hold the same runs. */
@@ -119,13 +135,10 @@ function blanksKept(
   return lost.slice(at).every((run, index) => drops(run, at + index));
 }
 
-/** `runs` with each strikethrough right inside a strikethrough read as one, as the Proof editor
- *  holds a mark once, and as a split writes it where it cuts the outer one (`bytesKeptAcross`). */
+/** `runs` with each strikethrough inside a strikethrough read as one, as the Proof editor holds a
+ *  mark once, and as a split writes it where it cuts the outer one (`bytesKeptAcross`). */
 function strikeOnce(runs: readonly Run[]): Run[] {
-  const strike = nodeReading({ children: [], type: "delete" });
-  const pattern = strike.replace(/[{}]/g, "\\$&");
-  const twice = new RegExp(`${pattern}(?:\\+${pattern})+`, "g");
-  return runs.map((run) => ({ ...run, marks: run.marks.replace(twice, strike) }));
+  return runs.map((run) => (run.strikes > 1 ? { ...run, strikes: 1 } : run));
 }
 
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in

@@ -601,7 +601,7 @@ function matchBlock(
   const reading = movedReading(block.reading, marker);
   const spaced = (whole: readonly Run[]): readonly Run[] => [
     ...whole.slice(0, TASK_BOX_WIDTH),
-    { character: " ", code: false, kind: "character", marks: "" },
+    { character: " ", code: false, kind: "character", marks: "", strikes: 0 },
     ...whole.slice(TASK_BOX_WIDTH),
   ];
   const relaxed =

@@ -11,8 +11,9 @@ import {
   itemWords,
   type MarkdownNode,
 } from "../../__tests__/markdown-list-items";
-import type { NewlineEdit } from "./textarea-list-edits";
+import type { NewlineEdit, SourceEdit } from "./textarea-list-edits";
 import { listNewlineEdit } from "./textarea-list-newline";
+import type { NewlinePlan } from "./textarea-list-newline-contract";
 import { listTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 
@@ -217,6 +218,25 @@ export function pressedNewline(text: string, caret: number) {
     throw new Error(`the box takes no newline key in ${JSON.stringify(text)} at ${caret}`);
   }
   return pressed;
+}
+
+/** A split of the item whose marker starts at `item`, whose words start at `words`, at `cut`, by
+ *  `edits` that write its new marker `lead` characters into its line, with the caret at `caret`;
+ *  `bare` and `box` as the intent names them: a plan the newline key's contract judges
+ *  (`checkedNewline`). */
+export function splitPlan(
+  item: number,
+  words: number,
+  cut: number,
+  edits: readonly SourceEdit[],
+  caret: number,
+  { bare = false, box = false, lead = 0 } = {}
+): NewlinePlan {
+  return {
+    caret,
+    edits,
+    intent: { bare, box, cut, item, kind: "split", lead, start: false, words },
+  };
 }
 
 /** `text` with `Zed` typed at `caret`, where the newline key left the caret. */

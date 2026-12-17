@@ -316,7 +316,9 @@ function breakRunCut(text: string, context: SplitContext, completed: BreakRun): 
   // them.
   const run = completed.start;
   const left = splitMarks(text, nodes, run);
-  const link = marks.find((mark) => !mark.flanking && !mark.code && mark.wordsStart <= run);
+  const link = marks.find(
+    (mark) => mark.delimiter === undefined && !mark.code && mark.wordsStart <= run
+  );
   const linkAt = link === undefined ? -1 : left.marks.findIndex((m) => m.start === link.start);
   // A link whose words the run opens holds it, though the run's start stands before the link.
   const opened = link !== undefined && linkAt === -1;
@@ -326,7 +328,7 @@ function breakRunCut(text: string, context: SplitContext, completed: BreakRun): 
   const closing =
     last === undefined
       ? undefined
-      : closingPlace(text, nodes, last.wordsStart, from, last.flanking);
+      : closingPlace(text, nodes, last.wordsStart, from, last.delimiter !== undefined);
   const cut = closing?.cut ?? from;
   const { closers } = splitDelimiters(text, before, respelling);
   const prefix = sourceLead(sourceLine(text, head.at), words);
@@ -377,7 +379,7 @@ function wordsCut(
       nodes,
       inner?.wordsStart ?? boxEnd,
       breakAt,
-      inner?.flanking ?? false
+      inner?.delimiter !== undefined
     );
     if (inner !== undefined && closing.cut === inner.wordsStart) {
       return { at: inner.start, kind: "replan" };
@@ -388,7 +390,8 @@ function wordsCut(
   if (inner !== undefined && !inner.code) {
     const before = text.slice(inner.wordsStart, place);
     // A link keeps every blank before the caret inside its brackets.
-    const cut = inner.wordsStart + (inner.flanking ? before.trimEnd() : before).length;
+    const flanking = inner.delimiter !== undefined;
+    const cut = inner.wordsStart + (flanking ? before.trimEnd() : before).length;
     const backslash = loneBackslashEnds(text, nodes, inner.wordsStart, cut) ? "\\" : "";
     return { ...words, backslash, codeBreak: "", cut };
   }
@@ -471,7 +474,7 @@ function literalEscapes(
           restEscaped ? "\\" : (text[resume] ?? "")
         );
   const rest =
-    pairing?.open === true && pairing.close && inner?.flanking && inner.delimiter !== undefined
+    pairing?.open === true && pairing.close && inner?.delimiter !== undefined
       ? joinedRun(text, nodes, inner.end, inner.delimiter, false)
       : undefined;
   if (rest !== undefined) escapes.push(escapedRun(text, rest));
@@ -731,8 +734,9 @@ function spelledSplit(
     spelling.runs
   );
   const cut = literal === undefined ? leftWords.cut : literal[0];
-  const closed = inner?.flanking ? edgeMarks(text, nodes, cut, true) : [];
-  const opened = inner?.flanking ? edgeMarks(text, nodes, resume, false) : [];
+  const flanking = inner?.delimiter !== undefined;
+  const closed = flanking ? edgeMarks(text, nodes, cut, true) : [];
+  const opened = flanking ? edgeMarks(text, nodes, resume, false) : [];
   const { closing, opening } = respellingEdits(text, spelled, spelling, dropped, [closed, opened]);
   const leftEnd = leftLineEnd(text, spelled, leftWords, cut, breakAt, literal);
   const line = `${leftEnd}${newMarker}${emptyBox}`;

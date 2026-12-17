@@ -621,30 +621,30 @@ export function withProbes(text: string, probes: readonly Probe[]) {
   }
   pieces.push(text.slice(copied));
   const original = (offset: number) => {
-    let low = 0;
-    let high = starts.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (starts[mid] < offset) low = mid + 1;
-      else high = mid;
-    }
-    if (low === 0) return offset;
-    const index = low - 1;
+    const index = countBefore(starts, offset, false) - 1;
+    if (index === -1) return offset;
     return Math.max(probes[index].at, offset - shifts[index]);
   };
   // The probes go in at rising offsets, so their spans in the source stand in order, apart: only
   // the last one that starts at or before `offset` can hold it.
   const inserted = (offset: number) => {
-    let low = 0;
-    let high = starts.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (starts[mid] <= offset) low = mid + 1;
-      else high = mid;
-    }
-    return low > 0 && offset < starts[low - 1] + probes[low - 1].text.length;
+    const index = countBefore(starts, offset, true) - 1;
+    return index !== -1 && offset < starts[index] + probes[index].text.length;
   };
   return { inserted, original, source: pieces.join("") };
+}
+
+/** How many of `rising`, numbers in rising order, stand before `offset`, or at it too where
+ *  `inclusive`. */
+function countBefore(rising: readonly number[], offset: number, inclusive: boolean): number {
+  let low = 0;
+  let high = rising.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rising[mid] < offset || (inclusive && rising[mid] === offset)) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 /** A place in the source a block was read from, as `fromMarkdown` writes it. */

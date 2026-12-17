@@ -7,16 +7,9 @@
 
 import { expect, test } from "bun:test";
 
-import { gfmTree, paragraphWords, type TaskNode } from "../../__tests__/markdown-list-items";
+import { gfmTree, type ListNode, paragraphWords } from "../../__tests__/markdown-list-items";
 import { applyEdit, editorTab, type Place, pressNewline } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
-
-/** A node of the tree GFM reads, with a list's kind and start. */
-interface ListNode extends TaskNode {
-  readonly ordered?: boolean | null;
-  readonly start?: number | null;
-  readonly children?: readonly ListNode[];
-}
 
 /** The blocks of `node` as GFM reads them (`gfmTree`): a list as its kind, numbered from its
  *  start or of bullets, with its items, each as its box and its blocks; a quote as its blocks; a

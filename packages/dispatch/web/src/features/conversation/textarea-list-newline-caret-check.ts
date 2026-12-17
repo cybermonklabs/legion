@@ -118,7 +118,7 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   }
   const words = afterOpeners(written, own.children, start);
   const { marks } = splitMarks(text, node.children, split.cut);
-  if (marks.some((mark) => !mark.flanking && !mark.code)) return words;
+  if (marks.some((mark) => mark.delimiter === undefined && !mark.code)) return words;
   const head = markerAt(text, names.item.at);
   // A blank the key keeps stands on the new item's marker line, never its line break.
   const blank = (at: number) => /^[^\S\r\n]$/u.test(written[at] ?? "");
@@ -200,7 +200,7 @@ function caretCuts(text: string, located: NewlineItem): Set<number> {
   if (inner === undefined) return cuts;
   const wordsEnd = nodes.at(-1)?.position?.end.offset ?? inner.end;
   const linkEnds =
-    !inner.flanking &&
+    inner.delimiter === undefined &&
     !inner.code &&
     /^\s*$/u.test(codeBetween(text, place, inner.wordsEnd)) &&
     (spaces === undefined || /^\s*$/u.test(text.slice(inner.end, wordsEnd)));
