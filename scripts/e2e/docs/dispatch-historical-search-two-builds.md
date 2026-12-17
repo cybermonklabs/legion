@@ -46,9 +46,9 @@ For an integration using `legion/remote-test/legion-remote-test.sh`, pass the in
 
 ## Builds and corpus
 
-The proof reuses `lib/two-builds.sh` for argument handling, the database guard and reset, process startup, identity, HTTP writes and teardown.
-Its build function alone differs: each actual `./cmd/dispatch` binary is stamped with its source commit through `-ldflags "-X main.buildCommit=<sha>"`.
-The historical source comes from `git archive` of the requested commit; the head comes from this checkout's `HEAD`.
+The proof reuses `lib/two-builds.sh` for argument handling, the database guard and reset, the build of both binaries, process startup, identity, HTTP writes and teardown.
+It passes the shared build the head's source commit, so each actual `./cmd/dispatch` binary is stamped with its source commit through `-ldflags "-X main.buildCommit=<sha>"`.
+The historical source comes from `git archive` of the requested commit; the head comes from this checkout's `HEAD`, or, under the head-without-reader-change control, from the base tree again, stamped with the base commit.
 The proof records the base commit, checkout head, head build source, both binary SHA-256 hashes and both `go version -m` outputs.
 It compares each serving `/healthz` commit and live registry row with its expected source SHA, then records the exact base and head instance UUIDs.
 

@@ -94,14 +94,16 @@ retirement_prerequisites() {
   [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
 }
 
-# Each build is stamped with its commit, which /healthz and the registry row name back.
+# The shared build stamps the base and the head with their commits, which /healthz and the registry
+# row name back; the reader release, the third build, is built here from its own tree the same way.
 retirement_build() {
-  local name sha tree line
-  work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-cosine-retirement-two-releases.XXXXXXXX")
-  # shellcheck disable=SC2034 # lib/rig.sh names the logs and keeps the evidence from it
-  evidence=$work
-  note "work directory $work"
-  mkdir -p "$work/bin" "$work/web-dist" "$work/logs" "$work/answers"
+  local name line
+  two_builds_build dispatch-cosine-retirement-two-releases "$head_sha"
+  mkdir -p "$work/reader" "$work/answers"
+  git -C "$root" archive "$reader_sha" | tar -x -C "$work/reader" || fail "could not take the tree of $reader_sha"
+  go -C "$work/reader/packages/envoy" build -ldflags "-X main.buildCommit=$reader_sha" \
+    -o "$work/bin/dispatch-reader" ./cmd/dispatch >"$work/logs/build-reader.log" 2>&1 ||
+    fail "the reader build failed; see $work/logs/build-reader.log"
   {
     echo "base_commit=$base_sha"
     echo "reader_commit=$reader_sha"
@@ -109,17 +111,6 @@ retirement_build() {
   } >"$work/identities.txt"
   while IFS= read -r line; do note "$line"; done <"$work/identities.txt"
   for name in base reader head; do
-    sha=${name}_sha
-    sha=${!sha}
-    tree=$root
-    if [ "$name" != head ]; then
-      tree=$work/src-$name
-      mkdir -p "$tree"
-      git -C "$root" archive "$sha" | tar -x -C "$tree" || fail "could not take the tree of $sha"
-    fi
-    go -C "$tree/packages/envoy" build -ldflags "-X main.buildCommit=$sha" \
-      -o "$work/bin/dispatch-$name" ./cmd/dispatch >"$work/logs/build-$name.log" 2>&1 ||
-      fail "the $name build failed; see $work/logs/build-$name.log"
     go version -m "$work/bin/dispatch-$name" >"$work/build-$name.txt"
   done
   sha256sum "$work/bin/dispatch-base" "$work/bin/dispatch-reader" "$work/bin/dispatch-head" | tee -a "$work/identities.txt"

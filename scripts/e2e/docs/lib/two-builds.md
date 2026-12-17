@@ -2,7 +2,7 @@
 
 The harness the live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh`, `dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
 Everything the proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
-`dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh` build their binaries themselves instead, stamping each with its commit, since they read each build's commit back from `/healthz` and from its registry row; the retirement proof builds a third, the reader release between its base and its head, starts it through `start_server` too, and stops it in its own teardown before the harness's.
+`dispatch-historical-search-two-builds.sh` and `dispatch-cosine-retirement-two-releases.sh` ask the shared build to stamp each binary with its commit, since they read each build's commit back from `/healthz` and from its registry row; the other two proofs build both binaries unstamped, as they always have. The retirement proof also builds a third binary, the reader release between its base and its head, stamped the same way, starts it through `start_server` too, and stops it in its own teardown before the harness's.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh
@@ -25,9 +25,11 @@ Each item below names a function, then what it does.
   makes every check the proofs share, in the order they make them: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
-- `two_builds_build NAME`, `two_builds_reset_database`, `two_builds_fake_envoy`
+- `two_builds_build NAME [HEAD_SOURCE]`, `two_builds_reset_database`, `two_builds_fake_envoy`
 
-  make the work directory under `TMPDIR` named for the proof NAME and build both binaries into it, empty the database's `public` schema with [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` so the base build migrates it from nothing and this build migrates it forward, and start the harness's fake Envoy listener
+  make the work directory under `TMPDIR` named for the proof NAME and build both binaries into it, empty the database's `public` schema with [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` so the base build migrates it from nothing and this build migrates it forward, and start the harness's fake Envoy listener.
+  With HEAD_SOURCE the build stamps each binary with the commit it is built from (`-ldflags "-X main.buildCommit=<sha>"`): the base with `base_sha`, and the head with HEAD_SOURCE, built from this checkout (which the caller has checked is that commit and clean), or from the base tree again where HEAD_SOURCE is `base_sha`.
+  Without it neither binary is stamped, so the registry names both processes one build, `commit unstamped` (`processes.Process.Build`)
 
 - `two_builds_identity`
 

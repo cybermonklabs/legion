@@ -67,34 +67,6 @@ historical_prerequisites() {
   [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
 }
 
-# The shared build stamps no commit, and this proof reads each build's commit back from /healthz
-# and from its registry row, so it builds both binaries itself into the shared work layout.
-historical_build() {
-  local head_tree=$root line
-  work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-historical-search-two-builds.XXXXXXXX")
-  evidence=$work
-  note "work directory $work"
-  mkdir -p "$work/bin" "$work/base" "$work/web-dist" "$work/logs" "$work/answers" "$work/records"
-  {
-    echo "base_commit=$base_sha"
-    echo "checkout_head=$head_sha"
-    echo "head_build_source=$head_source"
-  } >"$work/identities.txt"
-  while IFS= read -r line; do note "$line"; done <"$work/identities.txt"
-  git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
-    fail "could not take the tree of $base_sha"
-  go -C "$work/base/packages/envoy" build -ldflags "-X main.buildCommit=$base_sha" \
-    -o "$work/bin/dispatch-base" ./cmd/dispatch >"$work/logs/build-base.log" 2>&1 ||
-    fail "base build failed; see $work/logs/build-base.log"
-  [ "$head_source" = "$head_sha" ] || head_tree=$work/base
-  go -C "$head_tree/packages/envoy" build -ldflags "-X main.buildCommit=$head_source" \
-    -o "$work/bin/dispatch-head" ./cmd/dispatch >"$work/logs/build-head.log" 2>&1 ||
-    fail "head build failed; see $work/logs/build-head.log"
-  sha256sum "$work/bin/dispatch-base" "$work/bin/dispatch-head" | tee -a "$work/identities.txt"
-  go version -m "$work/bin/dispatch-base" >"$work/build-base.txt"
-  go version -m "$work/bin/dispatch-head" >"$work/build-head.txt"
-}
-
 # Keeping each response separates a bad HTTP answer from a bad persisted search record.
 answer_count=0
 answer_status=''
@@ -336,7 +308,20 @@ two_builds_prerequisites \
 pass
 
 begin build
-historical_build
+# The shared build stamps each binary with the commit it is built from, which this proof reads back
+# from /healthz and from each build's registry row; the head is head_source's, this checkout's HEAD
+# or, for the head-without-reader-change control, the base commit's tree again.
+two_builds_build dispatch-historical-search-two-builds "$head_source"
+mkdir -p "$work/answers" "$work/records"
+{
+  echo "base_commit=$base_sha"
+  echo "checkout_head=$head_sha"
+  echo "head_build_source=$head_source"
+} >"$work/identities.txt"
+while IFS= read -r line; do note "$line"; done <"$work/identities.txt"
+sha256sum "$work/bin/dispatch-base" "$work/bin/dispatch-head" | tee -a "$work/identities.txt"
+go version -m "$work/bin/dispatch-base" >"$work/build-base.txt"
+go version -m "$work/bin/dispatch-head" >"$work/build-head.txt"
 pass
 
 begin reset-database
