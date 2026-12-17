@@ -121,12 +121,11 @@ def partition(times, held, exclusive, most, target=LEG_SECONDS):
     where that is longer, since no leg ends before its longest test. A leg's setup (checkout,
     restores, Bazel's start) is paid once a leg, so a small selection takes a leg or two, not one for
     each LEG_SECONDS of its tests' summed seconds while Bazel runs them several at a time. The count
-    is searched as if more legs never end later: where even the ceiling overruns, the ceiling, else
-    a bisection down to a count no packing can beat: a leg runs its exclusive tests alone, after the
-    rest, and the memory its other tests hold at once stays within RUNNER_MEMORY_MB, so the exclusive
-    seconds plus the memory-seconds over RUNNER_MEMORY_MB fill at most the longest allowance a leg
-    (CPUs give no such bound: CPU_ADMISSION lets their use pass RUNNER_CPUS). Never more than most
-    legs, or than the tests: at most legs, a leg may run past the target. Returns the parts and their
+    rises from one no packing can beat: a leg runs its exclusive tests alone, after the rest, and
+    the memory its other tests hold at once stays within RUNNER_MEMORY_MB, so the exclusive seconds
+    plus the memory-seconds over RUNNER_MEMORY_MB fill at most the longest allowance a leg (CPUs
+    give no such bound: CPU_ADMISSION lets their use pass RUNNER_CPUS). Never more than most legs,
+    or than the tests: at the ceiling, a leg may run past the target. Returns the parts and their
     expected seconds, no part for no test."""
     if not times:
         return [], []
@@ -138,24 +137,18 @@ def partition(times, held, exclusive, most, target=LEG_SECONDS):
     packed = {}
 
     def within(legs):
-        if legs not in packed:
-            packed[legs] = pack(times, held, exclusive, legs)
-        parts, predicted = packed[legs]
+        parts, predicted = pack(times, held, exclusive, legs)
+        packed[legs] = (parts, predicted)
         return all(seconds <= max(target, *(times[label] for label in part))
                    for part, seconds in zip(parts, predicted) if part)
 
     low = min(ceiling, max(1, math.ceil((serial + memory) / allowance)))
-    high = ceiling
-    if low < high and not within(high):
-        low = high
-    while low < high:
-        middle = (low + high) // 2
-        if within(middle):
-            high = middle
-        else:
-            low = middle + 1
-    within(low)
-    parts, predicted = packed[low]
+    # Each count from the lower bound up, since a count that fits does not make the next one fit:
+    # a leg may run as long as its own longest test, so repacking can move short tests off a long
+    # test's leg onto a leg that then overruns the target. Four tests of 900, 350, 150 and 120
+    # seconds fit on 1, 3 and 4 legs and not on 2. At most 16 counts, each packed once.
+    chosen = next((legs for legs in range(low, ceiling + 1) if within(legs)), ceiling)
+    parts, predicted = packed[chosen]
     kept = [(part, seconds) for part, seconds in zip(parts, predicted) if part]
     return [part for part, _ in kept], [seconds for _, seconds in kept]
 

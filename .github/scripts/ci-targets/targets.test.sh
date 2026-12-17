@@ -968,6 +968,37 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs["1"]["labels"], labels)
         self.assertEqual(legs["1"]["predicted_test_seconds"], 900)
 
+    def test_a_count_that_overruns_hides_no_smaller_count_that_fits(self):
+        # A count that fits does not make the next one fit: a leg may run as long as its own
+        # longest test, so repacking moves short tests off the long test's leg onto a leg that then
+        # overruns. These four fit on 1, 3 and 4 legs and not on 2, and one leg is the answer: the
+        # 900 s test runs the leg, and the three short ones run inside its time. A search that
+        # stops at the first count that fits, or bisects, gives 3 legs and two more setups.
+        fixture = {"//probe:long_test": {"kind": "sh_test"},
+                   "//probe:wide_test": {"kind": "sh_test", "tags": ["cpu:3", "resources:memory:1500"]},
+                   "//probe:narrow_test": {"kind": "sh_test", "tags": ["cpu:3"]},
+                   "//probe:whole_test": {"kind": "sh_test", "tags": ["cpu:4", "resources:memory:3000"]}}
+        rows = {"//probe:long_test": {"uncached_seconds": 900}, "//probe:wide_test": {"uncached_seconds": 350},
+                "//probe:narrow_test": {"uncached_seconds": 150}, "//probe:whole_test": {"uncached_seconds": 120}}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, {"1": 900})
+        self.assertEqual(legs["1"]["labels"], sorted(rows))
+
+    def test_a_ceiling_that_overruns_hides_no_smaller_count_that_fits(self):
+        # The same four tests where the class may take two legs: two overruns, and one fits. A
+        # search that takes the ceiling once the ceiling overruns gives two legs, each with its own
+        # setup, and the same 900 s slowest leg.
+        import packing
+        times = {"//probe:long_test": 900.0, "//probe:wide_test": 350.0,
+                 "//probe:narrow_test": 150.0, "//probe:whole_test": 120.0}
+        held = {"//probe:long_test": (1.0, 100.0), "//probe:wide_test": (3.0, 1500.0),
+                "//probe:narrow_test": (3.0, 100.0), "//probe:whole_test": (4.0, 3000.0)}
+        self.assertEqual([round(seconds) for seconds in packing.pack(times, held, set(), 2)[1]], [900, 620])
+        parts, predicted = packing.partition(times, held, set(), 2)
+        self.assertEqual((len(parts), [round(seconds) for seconds in predicted]), (1, [900]))
+
     def test_tests_that_hold_the_whole_runner_spread_across_the_legs(self):
         # Two exclusive tests, one cpu:4 test and one test whose memory reservation fills Bazel's
         # budget each hold the whole runner, so a test beside one waits for it; twelve one-CPU
@@ -1020,10 +1051,12 @@ class Partition(unittest.TestCase):
                 legs = graph.selection()["legs"]["test-arm64"]
                 self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, expected)
 
-    def test_a_full_selection_packs_in_well_under_a_second(self):
+    def test_a_full_selection_packs_in_a_few_seconds(self):
         # 760 one-CPU tests and a dozen that reserve more, as a full arm64 selection holds: packing
         # them took about 10 s when each leg was simulated again for each test at each count
-        # (targets job 154358720476); the targets job logs each class's packing time.
+        # (targets job 154358720476), and takes about 3 s now, since no count of a merge group's
+        # selection keeps every leg within ten minutes, so the search tries each count up to the
+        # job's maximum. The targets job logs each class's packing time.
         heavy = {f"//h:t{n}_test": tags for n, tags in enumerate(
             [["cpu:4"]] * 3 + [["cpu:8"]] * 3 + [["resources:memory:5000"]] * 2 + [["cpu:3", "resources:memory:7500"]] * 2)}
         fixture = {label: {"kind": "sh_test", "tags": tags} for label, tags in heavy.items()}
@@ -1033,7 +1066,7 @@ class Partition(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         packed = re.search(r"test-arm64: 770 tests over 12 leg\(s\) of at most 12 \(.*\), packed in (\d+) ms", graph.stderr)
         self.assertIsNotNone(packed, graph.stderr)
-        self.assertLess(int(packed.group(1)), 2000)
+        self.assertLess(int(packed.group(1)), 8000)
 
     def test_an_untagged_tests_memory_follows_its_size(self):
         # Bazel reserves 20 MB for a small test and 100 MB for a medium one (TestTargetProperties):

@@ -55,8 +55,8 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 }
 
 // sample is the largest sum of executed attempts over the target's shards in one run, and the
-// most cores it held: the 90th percentile of its leg's process samples (legCores), 0 where the leg
-// kept none.
+// cores it held: the 90th percentile of its leg's process samples over the shards that ran there
+// (legCores), 0 where the leg kept none.
 type sample struct {
 	pack  float64
 	cores float64
@@ -170,7 +170,10 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 				r.samples[label] = s
 			}
 			s.pack = max(s.pack, total)
-			s.cores = max(s.cores, cores[strings.TrimPrefix(label, "@@")])
+			// Every shard of a target carries the same TEST_TARGET, so the sampler counts them in
+			// one group: the cores of one shard, which is what a leg's packing reserves, are that
+			// group's over the shards the leg ran.
+			s.cores = max(s.cores, cores[strings.TrimPrefix(label, "@@")]/float64(len(byShard)))
 		}
 	}
 	return r, nil

@@ -48,9 +48,10 @@ type options struct {
 }
 
 type packed struct {
-	seconds float64
-	cores   float64
-	runs    []string
+	seconds  float64
+	cores    float64
+	coresRun string
+	runs     []string
 }
 
 func runTable(args []string, stdout, stderr io.Writer) int {
@@ -176,7 +177,12 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 				pack[label] = p
 			}
 			p.seconds = max(p.seconds, sample.pack)
-			p.cores = max(p.cores, sample.cores)
+			// The latest run's cores, not the largest: a maximum over runs only ever grows, and a
+			// test that reserves more than it uses takes a leg from the tests that would have run
+			// beside it. The seconds stay the largest: a leg must hold its tests' slowest run.
+			if sample.cores > 0 && (p.coresRun == "" || runLess(p.coresRun, id)) {
+				p.cores, p.coresRun = sample.cores, id
+			}
 			p.runs = append(p.runs, id)
 		}
 	}
