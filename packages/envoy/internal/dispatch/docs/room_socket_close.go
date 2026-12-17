@@ -7,10 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// storeHoldClose is the cause a failed room instance closes its sockets with (failDelivery): the
-// store failed to hold, or did not hold in time, an edit they were to receive. ygo reads CloseCode
-// off it and sends the page that close frame; on 4412 the page's provider reconnects and reads the
-// document the store holds, and the page keeps its saved rows.
+// storeHoldClose is the cause the close of a failed room instance's room closes the instance's
+// sockets with (awaitCloseFrames, closeSocketsForStore): the store failed to hold, or did not hold
+// in time, an edit they were to receive. ygo reads CloseCode off it and sends the page that close
+// frame; on 4412 the page's provider reconnects and reads the document the store holds, and the
+// page keeps its saved rows.
 type storeHoldClose struct{ cause error }
 
 func (c storeHoldClose) Error() string { return "close the document socket: " + c.cause.Error() }

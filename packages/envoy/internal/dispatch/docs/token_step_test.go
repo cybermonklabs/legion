@@ -650,8 +650,10 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 	}
 }
 
-// readSyncStatusesUntilClose reads the room's messages on connection until the server ends it, and
-// answers how many of them were a SyncStatus (Hocuspocus message type 8) of 1.
+// readSyncStatusesUntilClose reads the room's messages on connection until the server ends it,
+// requires that end to be a close with 4412 (the close of the failed instance's room,
+// closeSocketsForStore), and answers how many of the messages were a SyncStatus (Hocuspocus
+// message type 8) of 1.
 func readSyncStatusesUntilClose(t *testing.T, connection *gws.Conn) (positive int) {
 	t.Helper()
 	_ = connection.SetReadDeadline(socketDeadline(t))
@@ -660,6 +662,10 @@ func readSyncStatusesUntilClose(t *testing.T, connection *gws.Conn) (positive in
 		if err != nil {
 			if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
 				t.Fatalf("the server never ended the socket: %v", err)
+			}
+			var closed *gws.CloseError
+			if !errors.As(err, &closed) || closed.Code != documentAdmissionRevokedCloseCode {
+				t.Fatalf("the socket ended with %v, want a close with %d: the close of the failed instance's room sends it", err, documentAdmissionRevokedCloseCode)
 			}
 			return positive
 		}

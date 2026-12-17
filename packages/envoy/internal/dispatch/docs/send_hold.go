@@ -88,7 +88,8 @@ type roomDelivery struct {
 	// failure is why the instance failed (failDelivery), nil while it has not.
 	failure error
 	// sockets is every document socket that joined the instance and has not ended
-	// (bindSocketLocked): the sockets its failure closes.
+	// (bindSocketLocked): the sockets the close of its failed room closes with 4412
+	// (awaitCloseFrames, closeSocketsForStore).
 	sockets map[*schemaAdmission]struct{}
 	// waiting is the instance's held document messages, one wait per commit position in the order
 	// they were offered, and releasing whether a releaser runs for them (releaseHeld).
