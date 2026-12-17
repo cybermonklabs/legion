@@ -711,7 +711,7 @@ The #7693 clauses below cite working-tree source, leaving the earlier inventory 
   In the same transaction, it locks every project owner and queues one `project.updated` append for every project, whether or not it has a Legion setting (`api/delivery_rank_cutover.go:138-150,164-180`).
   The broker's append moves each project's `last_seq`, the cutover's only write of `projects` (W107).
   Migration `store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql` widens the table's check (its one `alter table project_rank_orders` statement, which drops and re-adds `project_rank_orders_rank_order_check`).
-  Its rollback script (`store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql:28-41`) drops the default, replaces `one_board_order` with `board_rank_alone`, inserts missing project rows, narrows the check and deletes the migration's version row.
+  Its rollback script (`store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql:30-42`) drops the default, replaces `one_board_order` with `board_rank_alone`, inserts missing project rows and narrows the check; it keeps the migration's version row. After a rollback, `api.DeliveryRankCutover` (`widenAfterRollback`) applies that migration's text again once the fleet's latest announced build is another build's.
 
 ## Read coverage and missing items
 

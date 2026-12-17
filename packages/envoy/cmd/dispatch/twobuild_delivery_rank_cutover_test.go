@@ -43,11 +43,13 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // session holding projects EXCLUSIVE. Once the previous build's process goes, the cutover is made:
 // one_board_order is the default of project_rank_orders.rank_order and every project's row holds
 // it. A process of the previous build started after that still answers its project reads. Then the
-// rollback: this tree's process stops, the migration's down script runs, every
-// project has a row holding board_rank_alone, and the previous build serving alone answers
-// rank_order board_rank_alone. A process of this tree started again, whose boot applies the
-// migration again, makes the cutover again, which appends the project's project.updated, once
-// the previous build's process goes.
+// rollback: this tree's process stops, the previous build serving alone announces its build, as
+// every release's server announces the fleet's build, the migration's down script runs, every
+// project has a row holding board_rank_alone, and the previous build answers rank_order
+// board_rank_alone. A process of this tree started again, whose boot applies nothing since the
+// script keeps the migration's version row, widens the check again and makes the cutover again,
+// which appends the project's project.updated, once the previous build's process goes: the fleet's
+// latest agreement is on the previous build, so the rollback is over.
 //
 // What the previous build does around the cutover is the build's own, and the row reads which it is
 // from its project list before the cutover:
@@ -62,7 +64,7 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 //     alone on the lane's database, before the row created the project, whose row then takes the
 //     default and which gets no event of the first cutover. Its rank route answers
 //     board_rank_alone throughout, and after the rollback it tries the cutover again and is refused
-//     by the narrowed check until a boot applies the migration again.
+//     by the narrowed check until another build's agreement has been announced.
 //
 // The previous build must serve the per-project rank route and read the setting from
 // project_rank_orders, as the release that stores the setting in a table does: a build before the
@@ -135,6 +137,10 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(
 	t.Logf("after the cutover the %s's rank route answered %s", builds.previousName(), decision.answer)
 
 	stop(t, current)
+	// The previous build, serving alone, announces its build first, so the script runs with the
+	// fleet's latest agreement on it: a build of this tree's release serving as the previous build
+	// (CI's same-build job) holds the rollback then, rather than ending it at its next pass.
+	awaitAnnounced(t, builds, builds.build.commit)
 	down, err := os.ReadFile(rankCutoverDownMigration)
 	if err != nil {
 		t.Fatal(err)
@@ -224,6 +230,20 @@ func rankCutoverDefault(t *testing.T, builds *twoBuilds) string {
 		t.Fatalf("read the default of project_rank_orders.rank_order: %v", err)
 	}
 	return value
+}
+
+// awaitAnnounced waits until the latest announcement of the fleet's build names commit: the
+// previous build, serving alone, has announced its agreement.
+func awaitAnnounced(t *testing.T, builds *twoBuilds, commit string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the announcement of %s, serving alone", commit), func() (string, bool) {
+		var latest *string
+		if err := builds.database.Pool.QueryRow(context.Background(),
+			`select (select commit from server_build_announcements order by seq desc limit 1)`).Scan(&latest); err != nil {
+			t.Fatalf("read the latest announcement: %v", err)
+		}
+		return fmt.Sprint(latest), latest != nil && *latest == commit
+	})
 }
 
 // awaitRankCutover waits until the cutover is made: one_board_order is the default of

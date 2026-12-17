@@ -9,17 +9,19 @@
 -- release creates it. It stores 'board_rank_alone' wherever a row holds 'one_board_order' and
 -- inserts a row holding 'board_rank_alone' for each project that has none, so that release ranks
 -- every project that exists by board rank alone, inside each project. It narrows the check back to
--- the two values that release knows, as 20261201141645 made it. Last, it deletes this migration's
--- version row, so the next boot of a release that carries the migration widens the check again,
--- and the next agreement of the fleet on such a build makes the cutover again.
+-- the two values that release knows, as 20261201141645 made it. It keeps this migration's version
+-- row: that row and the narrowed check are the rollback's record, which a restart honours.
 --
 -- A process of this migration's release that still serves tries the cutover again at its next
 -- look, every 5 seconds, reads this narrowed check from the catalogue and refuses, changing
--- nothing, on an empty database too, until the release before serves alone. A process of this
--- migration's release that restarts after the script, before the release before serves, applies
--- the widening again at its boot and, while the fleet still agrees on its build, makes the cutover
--- again; so none restarts between the script and the deploy of the release before, and where one
--- does, the operator runs the script again.
+-- nothing, on an empty database too. A process of this migration's release that restarts after
+-- the script applies nothing at its boot, since the version is recorded, so the check stays
+-- narrowed and its cutover refuses too, as long as the fleet's latest announced agreement
+-- (server_build_announcements) is on a build of this release. The release before boots on the
+-- row, which names a version its set does not hold (pgmigrate.Reconcile leaves such a row as it
+-- is). Once that release has served alone, its agreement announced, the next agreement of the
+-- fleet on a build of this release widens the check again, with this migration's own text, and
+-- makes the cutover again (api/delivery_rank_cutover.go).
 --
 -- It is one statement, so its changes are one transaction however it is run. The table lock comes
 -- first, so no project create inserts its row between the drop of the default and the narrowed
@@ -37,5 +39,4 @@ begin
 	alter table project_rank_orders
 	  drop constraint project_rank_orders_rank_order_check,
 	  add constraint project_rank_orders_rank_order_check check (rank_order in ('priority_first', 'board_rank_alone'));
-	delete from schema_migrations where version = 20261207062052;
 end $$;

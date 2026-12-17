@@ -63,7 +63,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	committed, err := DeliveryRankCutover(deps)(t.Context(), tx)
+	committed, err := DeliveryRankCutover(deps, "6648664866486648664866486648664866486648")(t.Context(), tx)
 	if err != nil {
 		t.Fatalf("make the delivery-rank cutover: %v", err)
 	}

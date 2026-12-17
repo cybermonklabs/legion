@@ -47,7 +47,7 @@ func (state *startupState) prepareServer() {
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
-		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}),
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx)

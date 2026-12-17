@@ -7,9 +7,10 @@ body: |-
   new starts by board rank, creation time and key, each at least as high as each unfinished issue
   it blocks, in any project. The daemon reads priority bands only from a Dispatch release before
   this one. The controller's role prompt says that the waiting line is one board order across
-  projects with no band for each priority, and that P0 work still starts outside the ordinary
-  admission cap within a separate P0 bound but does not come before other work in the waiting
-  line or the merge window.
+  projects with no band for each priority, and that two P0 effects remain: P0 work still starts
+  outside the ordinary admission cap within a separate P0 bound, and a holder's resolved level
+  determines which cap counts it; P0 work does not come before other work in the waiting line or
+  the merge window.
 
   The live delivery-rank proof checks non-P0 numeric-level edits through Dispatch, actual daemons,
   the merge window and the real `dispatch next-issue` command. It checks the queue cap, equal

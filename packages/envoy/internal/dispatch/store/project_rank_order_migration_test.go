@@ -457,7 +457,8 @@ func TestTheOneBoardOrderMigrationKeepsEveryRowAndTakesTheCutoversValue(t *testi
 // otherwise is kept, a project with no row gets one holding board_rank_alone, and no project row
 // is written. The column has no default, so a project created next, which names only its key as
 // the release before's create does, holds null, and the check refuses one_board_order again. It
-// deletes the migration's version row, so the next migrate widens the check again.
+// keeps the migration's version row, so the next migrate applies nothing and the check still
+// refuses the value: the rollback holds over a boot of this release.
 func TestTheOneBoardOrderDownMigrationRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -498,14 +499,12 @@ func TestTheOneBoardOrderDownMigrationRestoresTheReleaseBefore(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, oneBoardOrderVersion).Scan(&recorded); err != nil {
 		t.Fatalf("read whether %d is recorded: %v", oneBoardOrderVersion, err)
 	}
-	if recorded {
-		t.Fatalf("schema_migrations still records %d after the down migration, so no boot would widen the check again", oneBoardOrderVersion)
+	if !recorded {
+		t.Fatalf("schema_migrations no longer records %d after the down migration, so the next boot of this release widens the check again", oneBoardOrderVersion)
 	}
 
 	if err := database.migrate(ctx, migrationsThrough(t, oneBoardOrderVersion)); err != nil {
 		t.Fatalf("migrate to %d again: %v", oneBoardOrderVersion, err)
 	}
-	if err := storeRankOrder(database, "NEXT", "one_board_order"); err != nil {
-		t.Fatalf("one_board_order once the migration applied again: %v, want it stored", err)
-	}
+	requireRankOrderRefused(t, storeRankOrder(database, "NEXT", "one_board_order"), "one_board_order after a migrate that follows the down migration")
 }

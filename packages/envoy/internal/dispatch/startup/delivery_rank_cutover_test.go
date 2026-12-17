@@ -69,7 +69,7 @@ func newRankWorld(t *testing.T) rankWorld {
 func (w rankWorld) announcer(commit string) *Announcer {
 	return New(Deps{
 		Pool: w.database.Pool, Commit: commit, TupleKinds: func() []string { return nil },
-		Agreed: api.DeliveryRankCutover(api.Deps{Store: w.database, Events: w.broker}),
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: w.database, Events: w.broker}, commit),
 	})
 }
 
@@ -297,12 +297,14 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 }
 
 // The rollback script puts every project on board_rank_alone and narrows the check: no default,
-// board_rank_alone in every project's row, ELDER's included. While a process of the cutover's
-// release still serves alone, its next pass tries the cutover again, which the narrowed check
-// refuses, so nothing of the rollback is undone.
-// Once a build of the cutover's release boots again, which applies the migration again, the next
-// agreement makes the cutover again.
-func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {
+// board_rank_alone in every project's row, ELDER's included. It keeps the migration's version row,
+// the record a restart honours. While a process of the cutover's release still serves alone, its
+// next pass tries the cutover again, which the narrowed check refuses. A restart of that build
+// before the release before serves, whose boot applies nothing since the version is recorded,
+// makes no cutover either: the fleet's latest agreement is still on this build. Once the release
+// before has served alone, its agreement announced, the next agreement on a build of the cutover's
+// release, the same build here, widens the check again and makes the cutover again.
+func TestADeliveryRankRollbackHoldsAcrossRestartsUntilTheReleaseBeforeServes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	w := newRankWorld(t)
@@ -323,30 +325,59 @@ func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {
 	if want := "ALSO=board_rank_alone,ELDER=board_rank_alone,PLAIN=board_rank_alone,WIRED=board_rank_alone"; rolledBack.defaultValue != "" || rolledBack.values != want {
 		t.Fatalf("after the down migration the default is %q and the projects' rows are %s, want no default and %s", rolledBack.defaultValue, rolledBack.values, want)
 	}
-	first.pass(ctx)
-	if again := w.state(t); again.defaultValue != "" || again.values != rolledBack.values || len(again.updates) != len(rolledBack.updates) {
-		t.Fatalf("a pass of the cutover's release after the down migration left the default %q, the values %s and %d events, want the rollback's: no default, %s and %d",
-			again.defaultValue, again.values, len(again.updates), rolledBack.values, len(rolledBack.updates))
+	var recorded bool
+	if err := w.database.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = 20261207062052)`).Scan(&recorded); err != nil {
+		t.Fatal(err)
 	}
+	if !recorded {
+		t.Fatal("the down migration deleted the version row of 20261207062052, so a restart applies the widening again")
+	}
+	requireRolledBack := func(what string) {
+		t.Helper()
+		if again := w.state(t); again.defaultValue != "" || again.values != rolledBack.values || len(again.updates) != len(rolledBack.updates) {
+			t.Fatalf("%s left the default %q, the values %s and %d events, want the rollback's: no default, %s and %d",
+				what, again.defaultValue, again.values, len(again.updates), rolledBack.values, len(rolledBack.updates))
+		}
+	}
+	first.pass(ctx)
+	requireRolledBack("a pass of the cutover's release after the down migration")
 
-	// Dispatch goes back to the release before, and then a later build of the cutover's release
-	// boots, whose migrate applies the migration the down script took back.
+	// The process restarts on the same build before the release before serves: its boot migrates.
 	deregister(t, rolled)
+	if err := w.database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate as the boot of the restarted process does: %v", err)
+	}
+	restarted := register(t, w.database, rankFirst)
+	w.announcer(rankFirst).pass(ctx)
+	requireRolledBack("a restart of the cutover's release before the release before serves")
+
+	// Dispatch goes back to the release before, whose process announces its build and runs no
+	// cutover, and then the cutover's release rolls forward again.
+	deregister(t, restarted)
+	earlier := register(t, w.database, rankBefore)
+	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)
+	if rows := announcements(t, w.database); len(rows) != 2 || rows[1].commit != rankBefore {
+		t.Fatalf("the announcements are %+v, want %s's and then the release before's, %s", rows, rankFirst, rankBefore)
+	}
+	requireRolledBack("the release before serving alone")
+	deregister(t, earlier)
 	if err := w.database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate as the next boot of the cutover's release does: %v", err)
 	}
-	register(t, w.database, rankLater)
-	w.announcer(rankLater).pass(ctx)
-	requireCutover(t, w, rolledBack, "the agreement after the rollback")
+	register(t, w.database, rankFirst)
+	w.announcer(rankFirst).pass(ctx)
+	requireCutover(t, w, rolledBack, "the agreement after the release before served")
 }
 
 // On a database that holds no project the rollback script leaves no row whose write could refuse
 // the cutover's value, so the cutover reads the narrowed check from the catalogue itself. While a
-// process of the cutover's release still serves alone after the down script, its pass refuses the
-// cutover, naming the check, and leaves nothing: no default, which every project the release
-// before creates next would take, no row, no event, no announcement, and nothing handed to the
-// broker. Once a boot applies the migration again, the next agreement makes the cutover: the
-// default alone, since no project needs a row or an event.
+// process of the cutover's release still serves alone after the down script, with no build
+// announced yet, its pass refuses the cutover, naming the check, and leaves nothing: no default,
+// which every project the release before creates next would take, no row, no event, no
+// announcement, and nothing handed to the broker. A boot applies nothing, since the script keeps
+// the version recorded. Once the release before has served alone, its agreement announced, the
+// next agreement on this build widens the check and makes the cutover: the default alone, since no
+// project needs a row or an event.
 func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -365,7 +396,7 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 	}
 
 	first := w.announcer(rankFirst)
-	register(t, w.database, rankFirst)
+	serving := register(t, w.database, rankFirst)
 	if _, err := first.announce(ctx); err == nil || !strings.Contains(err.Error(), "admits no one_board_order") {
 		t.Fatalf("a pass over the narrowed check answered %v, want the cutover's refusal naming the check", err)
 	}
@@ -379,15 +410,22 @@ func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *tes
 		t.Fatalf("a refused cutover handed the broker %v, want nothing", got)
 	}
 
+	// The release before serves alone and announces its build; then this build boots again, whose
+	// migrate applies nothing.
+	deregister(t, serving)
+	earlier := register(t, w.database, rankBefore)
+	New(Deps{Pool: w.database.Pool, Commit: rankBefore, TupleKinds: func() []string { return nil }}).pass(ctx)
+	deregister(t, earlier)
 	if err := w.database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate as the next boot of the cutover's release does: %v", err)
 	}
+	register(t, w.database, rankFirst)
 	first.pass(ctx)
 	if made := w.state(t); made.defaultValue != "'one_board_order'::text" || made.values != "" || len(made.updates) != 0 {
-		t.Fatalf("the agreement after the migration left default %q, rows %q and %d project.updated events, want the default one_board_order alone", made.defaultValue, made.values, len(made.updates))
+		t.Fatalf("the agreement after the release before served left default %q, rows %q and %d project.updated events, want the default one_board_order alone", made.defaultValue, made.values, len(made.updates))
 	}
-	if rows := announcements(t, w.database); len(rows) != 1 || rows[0].commit != rankFirst {
-		t.Errorf("the announcements are %+v, want the one of %s, made with the cutover", rows, rankFirst)
+	if rows := announcements(t, w.database); len(rows) != 2 || rows[0].commit != rankBefore || rows[1].commit != rankFirst {
+		t.Errorf("the announcements are %+v, want the release before's and then %s's, made with the cutover", rows, rankFirst)
 	}
 }
 

@@ -1178,21 +1178,23 @@ transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under 
 changing nothing, and it is run again. It drops the default the cutover set, so a project created
 after it holds null, as the earlier release creates it; stores `board_rank_alone` wherever a row
 holds `one_board_order`; inserts a row holding `board_rank_alone` for each project that has none,
-reading `projects` with a reader's ACCESS SHARE alone; narrows the check back to `priority_first`
-and `board_rank_alone`; and deletes the version's row. So the earlier release ranks every project
-that exists by board rank alone, within each project. The script does not undo the cutover: a
-project that ranked `priority_first` before the cutover ranks `board_rank_alone` after the
-rollback.
+reading `projects` with a reader's ACCESS SHARE alone; and narrows the check back to
+`priority_first` and `board_rank_alone`. It keeps the version's row, so the narrowed check and that
+row are the rollback's record. So the earlier release ranks every project that exists by board rank
+alone, within each project. The script does not undo the cutover: a project that ranked
+`priority_first` before the cutover ranks `board_rank_alone` after the rollback.
 
 A server of this release that still serves tries the cutover again at the announcer's next pass,
 every five seconds, and the narrowed check refuses it: the cutover reads the check from the
-catalog once it holds its lock, and its whole transaction rolls back, until a boot applies the
-migration again. The next boot of a release that carries the migration widens the check again, and
-the fleet's next agreement on such a build makes the cutover again. Since the script deletes the
-version's row, a server of this release that restarts after the script, and before the earlier
-release serves, applies the widening again at its boot and, while the fleet still agrees on this
-build, makes the cutover again. So no server of this release may restart between the script and
-the deploy of the earlier release, and if one does, run the script again.
+catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
+restarts after the script applies nothing at its boot, since the version is recorded, so its
+cutover is refused too: the rollback holds across restarts while the fleet's latest announced
+agreement is on a build of this release. The earlier release boots on the version's row, a version
+it does not hold, as on every database a later release migrated. Once the earlier release has
+served alone and announced its build, the fleet's next agreement on a build of this release
+widens the check again and makes the cutover again. Any other build's agreement ends the hold the
+same way, so deploying another build of this release after the script, rather than the earlier
+release, rolls forward.
 
 ## The HTTP API
 
