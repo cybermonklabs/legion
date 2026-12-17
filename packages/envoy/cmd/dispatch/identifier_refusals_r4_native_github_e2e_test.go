@@ -800,6 +800,18 @@ func r4NativeBindLimitEnds(cfg *r4ComparisonConfig, answer string, wait time.Dur
 	cfg.AnswerConfigs[answer] = answerCfg
 }
 
+// r4NativeBindPartialCompletions names rows, the partial pull request rows the reconcile pass of the
+// window answer completes at once, to that answer alone (identifierComparisonConfig.PartialCompletions).
+func r4NativeBindPartialCompletions(cfg *r4ComparisonConfig, answer string, rows ...identifierPartialRow) {
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	answerCfg := cfg.AnswerConfigs[answer]
+	answerCfg.PartialCompletions = rows
+	cfg.AnswerConfigs[answer] = answerCfg
+}
+
 // r4NativeLogFrontConnections logs each GitHub call s's front read, in the order it received them,
 // with the process's connection it read the call on (githubProxyCall.Connection): the client's
 // address, the call's place among the requests read on it, whether the connection was new or
@@ -3277,6 +3289,9 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		r4NativeBindFixtureTimes(&wToB, wObs, b, wOut.fixtures, bOut.fixtures)
 	}
 	r4NativeBindFixtureTimes(&bToH, leftObs, hObs, left.fixtures, hOut.fixtures)
+	completions := []identifierPartialRow{{repo, prNum404}, {deletedRepo, prNumNoInst}}
+	r4NativeBindPartialCompletions(&wToB, "window:pass", completions...)
+	r4NativeBindPartialCompletions(&bToH, "window:pass", completions...)
 	r4NativeAssertCompareTripleWitnessed(t, "r4/github/pr-unfetchable-unchanged", &wObs, bObs, hObs, wToB, bToH)
 }
 
