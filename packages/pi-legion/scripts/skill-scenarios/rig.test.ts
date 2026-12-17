@@ -1319,19 +1319,52 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
+  // The hard kill comes at SKILL_SCENARIOS_TIMEOUT plus the grace (judge_hard_grace), a wait this
+  // row sits through whole, so it takes a grace of 4 s rather than the 30 s default, which the
+  // row after it holds.
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
         path.join(bin, "bwrap"),
         `#!/bin/bash\ntrap '' TERM\nfor group in "${parent}"/judge-*; do : >"$group/cgroup.procs"; done\necho started\nexec /bin/sleep 60\n`
       );
-      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused", SKILL_SCENARIOS_TIMEOUT: "1" };
+      return {
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused",
+        SKILL_SCENARIOS_TIMEOUT: "1",
+        SKILL_SCENARIOS_JUDGE_GRACE: "4",
+      };
     });
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toBe(
-      "skill-scenarios: judge-omp: bwrap did not end within its bound of 31 s (SKILL_SCENARIOS_TIMEOUT plus 30 s)\n"
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
+  });
+
+  test("the grace a bwrap judge gets past its timeout is 30 s unless SKILL_SCENARIOS_JUDGE_GRACE gives a whole number of seconds", () => {
+    const grace = (env: Record<string, string>) =>
+      bash(`${defs("fail", "judge_hard_grace")}\njudge_hard_grace`, [], env);
+    expect(grace({})).toEqual({ code: 0, stdout: "30\n", stderr: "" });
+    expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: "4" })).toEqual({
+      code: 0,
+      stdout: "4\n",
+      stderr: "",
+    });
+    for (const given of ["0", "-1", "2.5", "4s", " 4"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
+      });
+    }
+    for (const given of ["9223372036854775808", "18446744073709551615"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout\n",
+      });
+    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {
@@ -2191,6 +2224,40 @@ function fakeRelease(omp: string, version: string): FakeRelease {
     digest: sha256(archive),
   };
 }
+
+// Catches a rig that fetches the pinned release under bazel test, where no test reaches GitHub,
+// although the declared omp's release row names the very archive (rig.sh pinned_omp_sha256), and
+// one that trusts a row of another archive: that row falls through to the fetch, which the
+// unreachable release base fails.
+test("pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise", () => {
+  const dir = freshDir("pinned-omp-row");
+  const omp = path.join(dir, "bin/omp");
+  mkdirSync(path.dirname(omp));
+  writeFileSync(omp, "declared omp\n", { mode: 0o755 });
+  const pin = "github:example/oh-my-pi@1.2.3-4";
+  const digest = "a".repeat(64);
+  const row = path.join(dir, "row.txt");
+  const ask = (written: string) => {
+    writeFileSync(row, `${written}\n`);
+    return bash(
+      `${defs("fail", "pinned_omp_sha256")}\nwork=$1\npinned_omp_sha256 "$2" "$3"`,
+      [freshDir("pinned-omp-row-work"), pin, digest],
+      {
+        LEGION_TEST_OMP: omp,
+        LEGION_TEST_OMP_ROW: row,
+        SKILL_SCENARIOS_OMP_RELEASES: `file://${path.join(dir, "no-releases")}`,
+      }
+    );
+  };
+  const named = ask(`${pin} 1.2.3-4 ${digest}`);
+  expect({ code: named.code, stdout: named.stdout.trim() }).toEqual({
+    code: 0,
+    stdout: sha256(omp),
+  });
+  const other = ask(`${pin} 1.2.3-4 ${"b".repeat(64)}`);
+  expect(other.code).not.toBe(0);
+  expect(other.stderr).toContain("did not download");
+});
 /** git in DIR, with no user or system configuration and no signing; its stdout, as it printed it.
  * A failure throws with git's stderr. */
 function git(dir: string, ...args: string[]): string {
@@ -3551,25 +3618,9 @@ controller_session "$3" "$R/fixed"
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
-      // worker image's ARG OMP_SHA256, read from that archive, which it fetches from GitHub unless
-      // its run keeps the answer (rig.sh pinned_omp_sha256, $work/pinned-omp/<digest>). Under bazel
-      // test, LEGION_TEST_OMP is the declared omp tool and LEGION_TEST_OMP_ROW its release's row,
-      // `<pin> <version> <digest>` (bazel/tools/defs.bzl's omp tool): the archive of that digest,
-      // which Bazel checked before it took bin/omp out of it (bazel/ci_tools.bzl, which writes the
-      // row). Where that is the worker image's archive, the run keeps the binary's sha256 for the
-      // digest, as a fetch would have kept it, and no test reaches GitHub. Any other Oh My Pi is
-      // held to the archive by the fetch.
-      const dockerfile = readFileSync(
-        path.join(root, "packages/daemon/docker/worker.Dockerfile"),
-        "utf8"
-      );
-      const digest = /^ARG OMP_SHA256=([0-9a-f]{64})$/m.exec(dockerfile)?.[1];
-      if (digest === undefined) throw new Error("worker.Dockerfile holds no ARG OMP_SHA256");
-      const row = process.env.LEGION_TEST_OMP_ROW;
-      if (row !== undefined && readFileSync(row, "utf8").trim().split(/\s+/)[2] === digest) {
-        mkdirSync(path.join(rigWork, "pinned-omp"), { recursive: true });
-        writeFileSync(path.join(rigWork, "pinned-omp", digest), `${sha256(profileOmp)}\n`);
-      }
+      // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
+      // release row (LEGION_TEST_OMP_ROW, which env passes on) rather than fetching the archive
+      // (rig.sh pinned_omp_sha256).
       const label = "controller-plugins";
       const run = path.join(rigWork, "run");
       const env = {

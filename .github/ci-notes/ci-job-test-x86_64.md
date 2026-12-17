@@ -24,15 +24,10 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 
 Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
 `forced_order_daemon_test` runs `go test -C packages/daemon` (go-daemon).
-pi-legion's `bun_test_external` builds Dispatch's parser at the commit its replay cases were served from, under `-trimpath` ([the go-envoy-test fill](ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath)); its controller-p0-run.test.ts rig batches run Bazel's builds of the rig's programs.
-The two-build wrappers build earlier Dispatch releases with the host go.
-pi-legion's sandboxed lanes read none of these caches: `bun_test` runs the declared go, with a build cache of the test's own, and its controller-start open-records cases run Bazel's Dispatch server; `bun_test_plugin` and `bun_test_score` run no go.
+The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
+pi-legion's lanes read none of these caches: `bun_test`, `bun_test_replay` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server, the served commits' parsers and the rig's programs; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
 
-Restored with go-daemon alone, each of those compiled the envoy module's packages from nothing.
-In the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070, job 150566875388), before pi-legion's suite ran in the sandbox, the first open-records case in file order took 232.9 s and the other three 76.6, 58.1 and 56.9 s; T36 took 233.6 s and T37, which runs the same builds after it in the same worker, 23.4 s.
-That the difference is a cold compile of the envoy module is an inference from those times, not a timed breakdown.
-
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`.
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`.
 The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
 The restore reads an entry that already exists: it adds no fill and no job.
 
