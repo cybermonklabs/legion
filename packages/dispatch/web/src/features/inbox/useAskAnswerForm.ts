@@ -3,6 +3,7 @@ import {
   type Dispatch,
   type FormEvent,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useContext,
@@ -31,9 +32,16 @@ import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
-import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import {
+  type MentionFieldHandle,
+  type SharedDraft,
+  sharedDraftKey,
+} from "../conversation/MentionField";
+import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
+import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   pressOfKeptRetry,
@@ -147,6 +155,8 @@ interface ClarificationPress extends AskPress {
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
   readonly answerFailure: AskAnswerFailure | null;
+  /** The mounted answer box of this form, cleared by MentionField when the body unmounts. */
+  readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
   readonly answers: AskAnswerWithTrees[];
@@ -234,6 +244,10 @@ export interface AskAnswerForm {
   readonly sendClarification: () => void;
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
+  /** The ask's answer draft, which every other answer box of the ask mounted beside this one
+   *  shows too (`useAnswerDraft(ask.id)`); none while the reader changes a recorded answer, whose
+   *  text is this form's own. */
+  readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: SubmitGuard;
@@ -298,7 +312,9 @@ export function useAskAnswerForm({
   const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (landedOn === undefined) return;
-    return () => dropAnswerDraft(landedOn, "");
+    return () => {
+      dropAnswerDraft(landedOn, "");
+    };
   }, [landedOn]);
   // A resumed or sibling write can supply the record without granting this form a close landing.
   const justAnsweredByReader = useRef(false);
@@ -400,6 +416,17 @@ export function useAskAnswerForm({
     if (askId === ask.id) setAnswerText(next);
     else setAnswerDraft(askId, next);
   };
+  const answerFieldRef = useRef<MentionFieldHandle | null>(null);
+  /** Starts afresh the history of the answer text a landing of `askId`'s empties, as
+   *  `setAnswerTextOf` picks it: the change form's own box while this form changes a recorded
+   *  answer of that ask, else the ask's shared draft, in whichever box shows it. */
+  const resetLandedAnswer = (askId: string) =>
+    resetTextareaHistory(
+      askId === ask.id && changing
+        ? (answerFieldRef.current?.textarea() ?? null)
+        : sharedDraftKey({ askId, store: "answer" }),
+      ""
+    );
   // The question as the labels of this form's two writes read it: its plain-text projection,
   // the words the card draws (`useQuestionLabel`). A label is its press's ask's, so each press
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
@@ -509,7 +536,9 @@ export function useAskAnswerForm({
       // kept as - and the pick beside them leave the draft only while the box still holds them:
       // words the reader typed there while its Retry was out are theirs, and stay.
       const sentText = updatedAsk === null ? keptAnswerText(body) : (updatedAsk.answer?.text ?? "");
-      if (sentText !== undefined) dropAnswerDraft(ask.id, sentText);
+      if (sentText !== undefined && dropAnswerDraft(ask.id, sentText)) {
+        resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+      }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
       onAnswered?.(ask.id);
@@ -559,6 +588,7 @@ export function useAskAnswerForm({
       // the card (`landedOn`), not at once: the card the Inbox keeps drawn while its read after the
       // answer is out still reads Answer. Where this form draws another ask by now, no card of it
       // draws the answered one, and its draft goes, pick and all, once its words are gone.
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
       if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
       if (changed || updatedAsk === null) {
@@ -626,7 +656,9 @@ export function useAskAnswerForm({
       const sentText = comment?.body ?? keptClarificationText(body);
       if (sentText !== undefined) {
         clearAnswerQuestionBack(ask.id, sentText);
-        clearAnswerDraft(ask.id, sentText);
+        if (clearAnswerDraft(ask.id, sentText)) {
+          resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
+        }
       }
       setQuestionChoice(false);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
@@ -637,6 +669,7 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press) => {
+      resetLandedAnswer(press.ask.id);
       setAnswerTextOf(press.ask.id, "");
       if (drawnFor(press)) {
         setQuestionChoice(false);
@@ -883,8 +916,10 @@ export function useAskAnswerForm({
     setQuestionChoice(false);
     if (displayedAsk.multiple) {
       // The pick and the words are one draft, so the two writes go one after the other, never
-      // one inside the other's updater.
+      // one inside the other's updater. Clearing Other replaces the whole draft, even when the
+      // box is already empty.
       const other = !otherSelected;
+      if (!other) resetTextareaHistory(answerFieldRef.current?.textarea() ?? null, "");
       setOtherSelected(other);
       if (!other) setAnswerText("");
       return;
@@ -958,8 +993,12 @@ export function useAskAnswerForm({
   // carries (`useDraftUpload`, `setAnswerTextOf`); only text added to the field on screen puts its
   // question choice away.
   const upload = useDraftUpload((text: string, askId: string) => {
-    setAnswerTextOf(askId, (current) => appendToDraft(current, text));
-    if (askId === ask.id) setQuestionChoice(false);
+    // The box takes the text as a native edit only while it shows the upload's draft.
+    const field = askId === ask.id ? (answerFieldRef.current?.textarea() ?? null) : null;
+    appendUploadText(field, answerText, text, () => {
+      setAnswerTextOf(askId, (current) => appendToDraft(current, text));
+      if (askId === ask.id) setQuestionChoice(false);
+    });
   });
   const tooltips = useTooltips();
   // The form refuses itself from the press of an answer or a clarification until that write is
@@ -1065,6 +1104,7 @@ export function useAskAnswerForm({
         ? null
         : answerFailure({ error: formRefusal, method: undefined })) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
+    answerFieldRef,
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
@@ -1104,6 +1144,7 @@ export function useAskAnswerForm({
     sendClarification,
     setAnswerText,
     setQuestionChoice,
+    sharedDraft: changing ? undefined : { askId: ask.id, store: "answer" },
     startChanging: () => startChanging(() => true),
     submitGuard,
     submit,
