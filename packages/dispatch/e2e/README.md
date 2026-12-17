@@ -2016,9 +2016,9 @@ The reload line a read-only admission names: `doc-reload-line`'s one row.
 A focused control taken away, itself or with a parent, or disabled under a press: this engine
 fires no `focusout` for the one and does not blur the other by itself, as WebKit does neither
 (the paragraph of `webkit`), where Chromium does both. The code a page runs for such a loss is
-therefore the same in the two engines, and its rows run in WebKit alone. Planted on 8a83649a
-(INFRA-6469) so that the focus counts as dropped onto the page only after a `focusout` said so
-(`focusOnDocument`, `web/src/features/shell/roving.ts`), the 47 rows of that clause in
+therefore the same in the two engines, and its rows run in WebKit alone. With the focus counted
+as dropped onto the page only after a `focusout` said so (`focusOnDocument`,
+`web/src/features/shell/roving.ts`), the 47 rows of that clause in
 `table-controls` and `table-controls-interactions` all passed in Chromium and 26 failed in
 WebKit; this engine ran 41 of them and failed 21, each of which failed in WebKit too, so no row
 failed in this engine alone. Two of those rows also run here, for a Firefox behaviour
