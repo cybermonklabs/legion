@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The listener grants carry the calls on a new KV bucket that no program of this release opens
+  yet, so a hub carries them before a listener uses them. `envoy_refusals`
+  (`bus.RefusalsBucket`) will hold the refusal history of each stored message a session refused,
+  which the listener pods of one machine share so that one pod alone emits the message's
+  `refused_message_end` event (dispatch://INFRA-9217). Its grant (`natsgrant.Refusals`) is the
+  bucket's stream info, create and update and, for the machine's own records alone, a direct get
+  and a write of `refusal.<durable>.*.*` (`bus.RefusalPrefix`), so one machine's user cannot read
+  or write another machine's records by key. Listener, ListenerHost, Dispatch and Host hold it; the
+  edge listener's grant holds none of it. The edge grant also publishes the refused-message end
+  lane, `notifications.envoy.refused_message_end.>` (`bus.RefusedMessageEndSubjectPrefix`), on
+  which that listener will publish each event; no listener of this release publishes there. A
+  hub's users gain the calls only when envoy-infra renders their grant again.
+time: 2026-12-17T08:03:34Z
+custom:
+  Issue: INFRA-9217
