@@ -430,7 +430,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
-        "//packages/pi-envoy:__pkg__",
     ],
 )
 

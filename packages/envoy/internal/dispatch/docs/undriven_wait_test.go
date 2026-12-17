@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,6 +30,7 @@ func TestUndrivenDocumentWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("room-writers/forgetCompactionCandidate", testHeldForgetCompaction)
 	t.Run("room-writers/historyReplacedUnderLock", testHeldHistoryCheck)
 	t.Run("room-writers/backfillBlockIDs", testHeldBlockIDs)
+	t.Run("room-writers/RefuseGuarded", testHeldGuardedRefusal)
 }
 
 // readyHeldOwedDocumentIndex is a settled document of CORE-1 owed its block index, and the index of
@@ -217,6 +220,30 @@ func testHeldBlockIDs(t *testing.T) {
 	}
 	if checked := assertStoredOrder(t, service, id); checked.UpdatesChecked == 0 {
 		t.Fatal("the stored-order check compared no updates")
+	}
+}
+
+// testHeldGuardedRefusal holds the room's key while a refusal of a stored guarded part
+// (RefuseGuarded) waits for it: the refusal waits on the key's session hold, in tries, before it
+// opens its write transaction, and once the key is free it records the client and takes the
+// refused suffix out of every stored row.
+func testHeldGuardedRefusal(t *testing.T) {
+	database, p, room, f := storeGuardedHistory(t, true, true)
+	key := store.RoomKey(room)
+	type answer struct {
+		won []crdt.ID
+		err error
+	}
+	got, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldKey(key), func() answer {
+		won, err := p.RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership"))
+		return answer{won, err}
+	})
+	samples.RequireOutside(t, key.Session)
+	if got.err != nil || len(got.won) != 1 {
+		t.Fatalf("refusal after its room hold = %+v, want the one client refused", got)
+	}
+	for _, row := range storedRows(t, database, room) {
+		requireGuardedClient(t, row.update, f.client, f.clock, false)
 	}
 }
 

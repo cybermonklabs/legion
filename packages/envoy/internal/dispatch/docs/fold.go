@@ -5,7 +5,7 @@ package docs
 // into a spool (updateSpool) - and folds them once that transaction has ended; the state the rows
 // make (stateThrough); the document that state decodes into (documentThrough, LoadDocument); the
 // fold itself (fold, readsBackOtherwise); and whether a document holds anything it cannot place
-// (parks).
+// (parks, parksOrGuards).
 
 import (
 	"context"
@@ -28,6 +28,13 @@ import (
 func parks(doc *crdt.Doc) bool {
 	parked := doc.PendingStats()
 	return parked.Items > 0 || parked.DeleteRanges > 0
+}
+
+// parksOrGuards reports whether doc parks anything (parks) or holds a guarded struct, one a judged
+// apply parked that only a guarded landing can place.
+func parksOrGuards(doc *crdt.Doc) bool {
+	pending := doc.PendingStats()
+	return pending.Items > 0 || pending.DeleteRanges > 0 || pending.Guarded > 0
 }
 
 // stateThrough returns the state the room's stored updates through version, which updates replays,
@@ -141,12 +148,16 @@ const foldBufferBytes = 32 << 20
 const foldsAtOnce = store.RoomsPoolSize
 
 // foldLog is what a fold's read (foldRead) names inside its transaction: the version the rows to
-// fold run through, zero for nothing to fold, and how many rows there are at or below it and how
-// many bytes they total.
+// fold run through, zero for nothing to fold, how many rows there are at or below it and how many
+// bytes they total, and the guarded ranges of those rows.
 type foldLog struct {
 	through persistence.Version
 	rows    int
 	bytes   int64
+	// cuts are the guarded ranges of the rows at or below through in this snapshot
+	// (readGuardedCuts), nil for a read that names none. The replay cuts them out of the rows it
+	// hands use, once the transaction has ended (guardedCuts.cutRows).
+	cuts *guardedCuts
 	// compactionRows is the compaction manifest of this snapshot, when the read is a
 	// compaction. It stays local to readFoldRows until that read has a slot and commits.
 	compactionRows []foldedRow
@@ -160,7 +171,9 @@ type foldLog struct {
 // within foldBuffer are read into memory. Rows past it are written to a spool as the transaction
 // reads them (spoolUpdates), use reads them back from it one row at a time, and the spool is
 // removed once use returns or foldRead fails, ctx's end included. Either source replays the rows
-// of the one snapshot as often as use asks (updateSource).
+// of the one snapshot as often as use asks (updateSource), with the snapshot's guarded ranges cut
+// out of them (foldLog.cuts): the cut decodes a marked row, so it too runs once the transaction has
+// ended.
 //
 // A fold holds one of the process's foldSlots from before it reads its rows until use returns, so
 // at most foldsAtOnce hold their rows and fold them at once. Inside the transaction it takes only
@@ -246,23 +259,32 @@ func (p *PgVersioned) readFoldRows(ctx context.Context, pool *pgxpool.Pool, room
 }
 
 // readRows reads the rows found names through tx, oldest first: into memory when they total at most
-// foldBuffer, into a spool otherwise.
+// foldBuffer, into a spool otherwise. Where found holds guarded ranges it keeps each row's version
+// beside the bytes, which the replay cuts the ranges by; otherwise it keeps the bytes alone.
 func (p *PgVersioned) readRows(ctx context.Context, tx pgx.Tx, room string, found foldLog) (*foldRows, error) {
+	rows := &foldRows{}
+	keep := func(int64) {}
+	if found.cuts != nil {
+		rows.versions = make([]int64, 0, found.rows)
+		keep = func(version int64) { rows.versions = append(rows.versions, version) }
+	}
 	if found.bytes > p.foldBuffer() {
-		spool, err := spoolUpdates(ctx, tx, room, found.through, p.foldSpoolDir, p.logger)
+		spool, err := spoolUpdates(ctx, tx, room, found.through, p.foldSpoolDir, p.logger, keep)
 		if err != nil {
 			return nil, err
 		}
-		return &foldRows{spool: spool}, nil
+		rows.spool = spool
+		return rows, nil
 	}
-	updates := make([][]byte, 0, found.rows)
-	if err := eachUpdateThrough(ctx, tx, room, found.through, func(update []byte) error {
-		updates = append(updates, update)
+	rows.inMemory = make([][]byte, 0, found.rows)
+	if err := eachStoredRow(ctx, tx, room, found.through, func(version int64, update []byte) error {
+		keep(version)
+		rows.inMemory = append(rows.inMemory, update)
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	return &foldRows{inMemory: updates}, nil
+	return rows, nil
 }
 
 // foldRows owns the rows and metadata of a successful read (foldRead). Update bytes are in memory,
@@ -271,14 +293,19 @@ type foldRows struct {
 	snapshot foldLog
 	inMemory [][]byte
 	spool    *updateSpool
+	// versions are the rows' versions, oldest first, kept only for a snapshot with guarded ranges
+	// (foldLog.cuts).
+	versions []int64
 }
 
-// replay replays the rows within ctx (updateSource), from memory or from their spool.
+// replay replays the rows within ctx (updateSource), from memory or from their spool, with the
+// snapshot's guarded ranges cut out of them.
 func (r *foldRows) replay(ctx context.Context) updateSource {
+	source := memoryUpdates(ctx, r.inMemory)
 	if r.spool != nil {
-		return r.spool.replay(ctx)
+		source = r.spool.replay(ctx)
 	}
-	return memoryUpdates(ctx, r.inMemory)
+	return r.snapshot.cuts.cutRows(r.versions, source)
 }
 
 // remove removes the rows' spool, where they have one; nil rows have none.
@@ -297,23 +324,28 @@ func (p *PgVersioned) foldBuffer() int64 {
 	return foldBufferBytes
 }
 
+// storedLog is what a load's first statement reads (readStoredLog): the stamp of the state at the
+// head, the count and bytes of the rows at or below it, and marked, whether a guarded marker of a
+// row at or below the head stands, so a load with none reads no markers (readGuardedCuts).
 type storedLog struct {
-	stamp DocumentStamp
-	rows  int
-	bytes int64
+	stamp  DocumentStamp
+	rows   int
+	bytes  int64
+	marked bool
 }
 
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes
+		select s.version, s.row_xmin, r.updates, r.bytes,
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes); err != nil {
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -331,9 +363,9 @@ type updateSource func(use func([]byte) error) error
 
 // storedUpdates replays the room's stored updates through version, reading them one row at a time
 // through q, the transaction or connection the caller is inside (eachUpdateThrough).
-func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version) updateSource {
+func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
 	return func(use func([]byte) error) error {
-		return eachUpdateThrough(ctx, q, room, version, use)
+		return eachUpdateThrough(ctx, q, room, version, cuts, use)
 	}
 }
 
@@ -444,26 +476,41 @@ func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*c
 	return doc, nil
 }
 
-// updatesThroughSQL selects the update of each stored row of the room $1 at or below the version
-// $2, oldest first.
+// updatesThroughSQL selects the version and update of each stored row of the room $1 at or below
+// the version $2, oldest first.
 const updatesThroughSQL = `
-		select update from doc_updates
+		select version, update from doc_updates
 		where artifact_id = $1 and version <= $2
 		order by version asc
 	`
 
-func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, use func([]byte) error) error {
+// eachUpdateThrough hands use each stored update of room through version, oldest first, as q reads
+// it (eachStoredRow), with the guarded ranges of cuts cut out of it (guardedCuts.cut).
+func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts, use func([]byte) error) error {
+	return eachStoredRow(ctx, q, room, version, func(rowVersion int64, update []byte) error {
+		kept, err := cuts.cut(rowVersion, update)
+		if err != nil {
+			return err
+		}
+		return use(kept)
+	})
+}
+
+// eachStoredRow hands use the version and bytes of each stored row of room through version, oldest
+// first, as q reads them (updatesThroughSQL).
+func eachStoredRow(ctx context.Context, q store.Queryer, room string, version persistence.Version, use func(int64, []byte) error) error {
 	rows, err := q.Query(ctx, updatesThroughSQL, room, int64(version))
 	if err != nil {
 		return fmt.Errorf("read document updates: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var rowVersion int64
 		var update []byte
-		if err := rows.Scan(&update); err != nil {
+		if err := rows.Scan(&rowVersion, &update); err != nil {
 			return fmt.Errorf("scan document update: %w", err)
 		}
-		if err := use(update); err != nil {
+		if err := use(rowVersion, update); err != nil {
 			return err
 		}
 	}
@@ -487,9 +534,16 @@ type LoadedDocument struct {
 // shows what a room load would. A history that does not decode is ErrDocumentUnloadable.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
+	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
-		return err
+		if err != nil || doc == nil {
+			return err
+		}
+		guarded, err := cuts.guarded()
+		if err != nil {
+			return err
+		}
+		return restoreGuardedScratch(doc, guarded)
 	})
 	if err != nil {
 		return LoadedDocument{}, err

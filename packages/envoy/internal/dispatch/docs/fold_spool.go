@@ -34,11 +34,11 @@ type updateSpool struct {
 }
 
 // spoolUpdates writes the room's stored updates through version, as q reads them (updatesThroughSQL),
-// to a new temporary file in dir, os.TempDir where dir is empty. Each row goes from the read's own
-// buffer (pgtype.DriverBytes) to the file, through no copy of its own. A spool whose read or write
-// fails, ctx's end included, is removed before spoolUpdates returns. logger is the store's (logTo),
-// for a spool that cannot be removed.
-func spoolUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, dir string, logger *slog.Logger) (*updateSpool, error) {
+// to a new temporary file in dir, os.TempDir where dir is empty, and hands row each row's version
+// as it writes the row. Each row goes from the read's own buffer (pgtype.DriverBytes) to the file,
+// through no copy of its own. A spool whose read or write fails, ctx's end included, is removed
+// before spoolUpdates returns. logger is the store's (logTo), for a spool that cannot be removed.
+func spoolUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, dir string, logger *slog.Logger, row func(version int64)) (*updateSpool, error) {
 	file, err := os.CreateTemp(dir, "dispatch-fold-*")
 	if err != nil {
 		return nil, fmt.Errorf("make the spool of document updates: %w", err)
@@ -61,10 +61,12 @@ func spoolUpdates(ctx context.Context, q store.Queryer, room string, version per
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		var rowVersion int64
 		var update pgtype.DriverBytes
-		if err := rows.Scan(&update); err != nil {
+		if err := rows.Scan(&rowVersion, &update); err != nil {
 			return nil, fmt.Errorf("scan document update: %w", err)
 		}
+		row(rowVersion)
 		n := binary.PutUvarint(length[:], uint64(len(update)))
 		if _, err := writer.Write(length[:n]); err != nil {
 			return nil, fmt.Errorf("spool document update: %w", err)

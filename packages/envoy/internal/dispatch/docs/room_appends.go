@@ -79,6 +79,8 @@ type BrowserUpdate struct {
 	ContentChanged bool
 	Credit         *UpdateCredit
 	Observed       time.Time
+	guarded        []guardedRange
+	landed         []guardedRange
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
@@ -131,9 +133,11 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // (store.Pool.RoomAppends), through holdRoom, and sends on that connection, in order: a pipeline
 // that takes the document's session-level advisory lock, begins and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
-// finds one; and, once gateAppend has passed the run where a room cursor gates it, a pipeline of
-// the writes (appendWrites) and the commit. It takes no pg_advisory_xact_lock: the session holds
-// the document's lock already.
+// finds one; once gateAppend has passed the run where a room cursor gates it, cutRefusedGuards's
+// read of doc_refused_clients when the run holds a guarded update and landedGuardRewrites's read of
+// the rows a guarded landing moves (landedGuardRowsStatement, inside appendWrites) when it holds a
+// landing; and a pipeline of the writes (appendWrites) and the commit. It takes no
+// pg_advisory_xact_lock: the session holds the document's lock already.
 //
 // The gate's one slow step, the check of a stored history replaced under the room
 // (heldHistoryHolds), decodes the whole stored document, and so runs with no transaction open: the
@@ -141,7 +145,8 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // the transaction is rolled back first, the check reads the history as a load does, and the
 // writes pipeline then begins a transaction of its own. The session keeps the document's lock
 // across all three, so no writer changes the history the gate read in between. That path costs
-// one round trip more; every other run keeps the three.
+// one round trip more, and so does each of the two reads of a guarded run; every other run keeps
+// the three.
 //
 // Once the writes pipeline and its commit have returned without error, before the unlock, it
 // records what it stored: for a flush, the run and its cut on flush (RoomFlush.appendedRun,
@@ -343,9 +348,13 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	// A closed issue's gate admits a prefix of the run (gateAppend, RoomFlush.cut).
 	updates = updates[:admitted]
+	updates, err = cutRefusedGuards(ctx, conn, room, updates)
+	if err != nil || len(updates) == 0 {
+		return 0, err
+	}
 	first = persistence.Version(head + 1)
 	// nil tx: this batch commits on its own connection, not in a caller's transaction.
-	plan, err := p.appendWrites(ctx, nil, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}

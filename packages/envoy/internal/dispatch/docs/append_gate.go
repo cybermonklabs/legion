@@ -397,21 +397,23 @@ func gateAppendChecking(room string, cursor documentCursor, kind appendKind, upd
 }
 
 // storedHistoryHolds reports whether room's stored history through head holds every item updates,
-// the run the append would store, builds on: applied in the room's commit order to the document
-// that history decodes into (documentThrough), no update parks anything, neither an item whose
-// origin or predecessor is missing nor a delete of an item the history lacks. The history is
-// decoded once for the whole run, not once per update, read through q one row at a time. A
-// compaction's fold keeps every item it folds, so it holds what a room's update was made on; a
-// rebuild's seed is a document of other items, which a room's update parks on. A history that
-// already parks something answers false, as does a run it cannot apply: the run is admitted whole
-// or not at all. logger is the store's (documentThrough).
+// the run the append would store, builds on (historyTakes). The history is decoded once for the
+// whole run, not once per update (documentThrough), read through q one row at a time with its
+// guarded parts cut out (readGuardedCuts), which historyTakes lands only through the judged
+// landing. A compaction's fold keeps every item it folds, so it holds what a room's update was made
+// on; a rebuild's seed is a document of other items, which a room's update parks on. logger is the
+// store's (documentThrough).
 func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
+	cuts, err := readGuardedCuts(ctx, q, room, head)
+	if err != nil {
+		return false, err
+	}
+	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version, cuts), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
-	return historyTakes(doc, updates), nil
+	return historyTakes(doc, cuts, updates)
 }
 
 // heldHistoryHolds is storedHistoryHolds for a room's own batch (appendRoomTx), whose connection
@@ -419,53 +421,76 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 // history is read as a load reads it (foldRead, on the pool that owns loads, in a read-only
 // transaction of its own that commits before the decode, within the process's fold slots and fold
 // buffer), and decoded holding no transaction anywhere. Every writer of the document's stored rows
-// takes that advisory lock, so the rows read are the ones the gate read.
+// takes that advisory lock, so the rows read are the ones the gate read. The guarded ranges of
+// those rows are read in the same transaction, in the snapshot of their count, where that snapshot
+// holds any (readGuardedCuts), and cut out as the decode replays the rows (foldLog.cuts).
 func (p *PgVersioned) heldHistoryHolds(ctx context.Context, room string, head int64, updates []BrowserUpdate) (bool, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return false, err
 	}
 	var doc *crdt.Doc
+	var cuts *guardedCuts
 	if err := p.foldRead(ctx, rooms, room, "replaced history check", func(tx pgx.Tx) (foldLog, error) {
 		var log foldLog
+		var marked bool
 		if err := tx.QueryRow(ctx, `
-			select count(*), coalesce(sum(octet_length(update)), 0)::bigint
+			select count(*), coalesce(sum(octet_length(update)), 0)::bigint,
+				exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= $2)
 			from doc_updates where artifact_id = $1 and version <= $2
-		`, room, head).Scan(&log.rows, &log.bytes); err != nil {
+		`, room, head).Scan(&log.rows, &log.bytes, &marked); err != nil {
 			return foldLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 		}
-		if log.rows > 0 {
-			log.through = persistence.Version(head)
+		if log.rows == 0 {
+			return log, nil
+		}
+		log.through = persistence.Version(head)
+		if marked {
+			var err error
+			if log.cuts, err = readGuardedCuts(ctx, tx, room, head); err != nil {
+				return foldLog{}, err
+			}
 		}
 		return log, nil
 	}, func(snapshot foldLog, history updateSource) error {
 		var err error
+		cuts = snapshot.cuts
 		doc, err = documentThrough(p.logger, room, snapshot.through, history, p.maxPendingItems)
 		return err
 	}); err != nil || doc == nil {
 		return false, err
 	}
-	return historyTakes(doc, updates), nil
+	return historyTakes(doc, cuts, updates)
 }
 
-// historyTakes reports whether doc, a stored history decoded once for the whole run, takes every
-// update of updates applied in the room's commit order, parking nothing: neither an item whose
-// origin or predecessor is missing nor a delete of an item the history lacks. A history that
-// already parks something answers false, as does a run it cannot apply: the run is admitted whole
-// or not at all.
-func historyTakes(doc *crdt.Doc, updates []BrowserUpdate) bool {
-	if parks(doc) {
-		return false
+// historyTakes reports whether doc, a stored history decoded once for the whole run with the
+// guarded parts of cuts cut out of it, takes every update of updates applied in the room's commit
+// order. It first lands those guarded parts through the judged landing (restoreGuardedScratch), as
+// a room's load does, and then answers false where the history parks or guards anything - an item
+// whose origin or predecessor is missing, a delete of an item the history lacks, or a guarded part
+// no landing placed - and where the run cannot be applied or leaves any of those: the run is
+// admitted whole or not at all. It destroys doc.
+func historyTakes(doc *crdt.Doc, cuts *guardedCuts, updates []BrowserUpdate) (bool, error) {
+	defer doc.Destroy()
+	guarded, err := cuts.guarded()
+	if err != nil {
+		return false, err
+	}
+	if err := restoreGuardedScratch(doc, guarded); err != nil {
+		return false, err
+	}
+	if parksOrGuards(doc) {
+		return false, nil
 	}
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
-			return false
+			return false, nil
 		}
-		if parks(doc) {
-			return false
+		if parksOrGuards(doc) {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // historyReplaced is whether the stored history under a room instance holding every version

@@ -227,6 +227,8 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 			ended = compactUnfoldable
 			return foldLog{}, nil
 		}
+		// No cuts: a compaction folds the guarded bytes raw, and each marker then names the fold
+		// point's row, which keeps them (guardedCuts).
 		return foldLog{through: persistence.Version(*point), rows: len(listed), bytes: total, compactionRows: listed}, nil
 	}, func(snapshot foldLog, updates updateSource) error {
 		folded.rows = snapshot.compactionRows

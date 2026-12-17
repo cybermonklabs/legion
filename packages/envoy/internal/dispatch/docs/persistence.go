@@ -163,8 +163,20 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 // room's load hook (onLoadDocument).
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	var update []byte
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
+	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
+		if err != nil {
+			return err
+		}
+		guarded, err := cuts.guarded()
+		if err != nil {
+			return err
+		}
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
+			*sink = guarded
+			return nil
+		}
+		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
@@ -175,13 +187,15 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 
 // loadStored is the read every document load (Load, LoadDocument) makes of the room's stored
 // updates (foldRead): in one repeatable-read read-only transaction on the rooms pool, the stamp of
-// the state at their head and the count and bytes of the rows at or below it (readStoredLog), then
-// those rows, into memory or, past foldBufferBytes, into a spool; once that transaction has
-// committed it hands use the rows and the head to fold. A room with no stored update commits and
-// hands use nothing, waiting for no fold slot. It returns the stamp of the snapshot whose rows it
-// folded, and once its transaction has ended it notes the room (noted) when it read more than one
-// row: one row has nothing to fold, and any later append notes the room itself.
-func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource) error) (DocumentStamp, error) {
+// the state at their head, the count and bytes of the rows at or below it and whether a guarded
+// marker stands there (readStoredLog), the markers when one does (readGuardedCuts), then those
+// rows, into memory or, past foldBufferBytes, into a spool; once that transaction has committed it
+// hands use the rows, with their guarded parts cut out, the head and the cuts to fold. A room with
+// no stored update commits and hands use nothing, waiting for no fold slot. It returns the stamp of
+// the snapshot whose rows it folded, and once its transaction has ended it notes the room (noted)
+// when it read more than one row: one row has nothing to fold, and any later append notes the room
+// itself.
+func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
@@ -195,9 +209,17 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 		if stored, err = readStoredLog(ctx, tx, room); err != nil {
 			return foldLog{}, err
 		}
-		return foldLog{through: persistence.Version(stored.stamp.Version), rows: stored.rows, bytes: stored.bytes}, nil
+		log := foldLog{through: persistence.Version(stored.stamp.Version), rows: stored.rows, bytes: stored.bytes}
+		// A load whose log has no marker at or below the head reads none: nil cuts cut nothing, as
+		// an empty read of them would (readStoredLog's marked, of this snapshot).
+		if stored.marked {
+			if log.cuts, err = readGuardedCuts(ctx, tx, room, stored.stamp.Version); err != nil {
+				return foldLog{}, err
+			}
+		}
+		return log, nil
 	}, func(snapshot foldLog, updates updateSource) error {
-		return use(snapshot.through, updates)
+		return use(snapshot.through, updates, snapshot.cuts)
 	}); err != nil {
 		return DocumentStamp{}, err
 	}
@@ -585,20 +607,27 @@ func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persis
 	if err := ctx.Err(); err != nil {
 		return nil, persistence.VersionMeta{}, false, err
 	}
-	var update []byte
+	var update, markers []byte
 	var updatedAt time.Time
 	err := p.pool().QueryRow(ctx, `
-		select update, created_at
-		from doc_updates
-		where artifact_id = $1
-		  and version = $2
-		  and version <= `+headVersion+`
-	`, room, int64(version)).Scan(&update, &updatedAt)
+		select stored.update, stored.created_at, `+rowMarkersSQL+`
+		from doc_updates stored
+		where stored.artifact_id = $1
+		  and stored.version = $2
+		  and stored.version <= `+headVersion+`
+	`, room, int64(version)).Scan(&update, &updatedAt, &markers)
 	if err == pgx.ErrNoRows {
 		return nil, persistence.VersionMeta{}, false, nil
 	}
 	if err != nil {
 		return nil, persistence.VersionMeta{}, false, fmt.Errorf("get document update: %w", err)
+	}
+	kept, guarded, err := splitGuardedBlob(update, markers)
+	if err == nil {
+		update, err = incrementalWithGuarded(kept, guarded, p.maxPendingItems)
+	}
+	if err != nil {
+		return nil, persistence.VersionMeta{}, false, fmt.Errorf("read a guarded document update: %w", err)
 	}
 	return update, persistence.VersionMeta{Version: version, UpdatedAt: updatedAt}, true, nil
 }
@@ -616,7 +645,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	// opener: the pool refuses a second connection taken under it (poolguard.ErrNestedAcquire). It reads
 	// one snapshot, as Load does, since stateThrough can read the room's updates twice.
 	ctx = poolguard.WithTransactionTracking(ctx)
-	var update []byte
+	var update, guarded []byte
 	err := p.pool().RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		head, err := p.head(ctx, tx, room)
 		if err != nil {
@@ -626,10 +655,21 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 			return persistence.ErrRoomNotFound
 		}
 		through := min(version, head)
-		update, err = stateThrough(p.logger, room, through, storedUpdates(ctx, tx, room, through), p.maxPendingItems)
+		cuts, err := readGuardedCuts(ctx, tx, room, int64(through))
+		if err != nil {
+			return err
+		}
+		if update, err = stateThrough(p.logger, room, through, storedUpdates(ctx, tx, room, through, cuts), p.maxPendingItems); err != nil {
+			return err
+		}
+		guarded, err = cuts.guarded()
 		return err
 	})
 	if err != nil {
+		return nil, err
+	}
+	// The guarded parts land on a scratch copy of the state, a decode, once the read has ended.
+	if update, err = stateWithGuarded(update, guarded, p.maxPendingItems); err != nil {
 		return nil, err
 	}
 	return update, nil
@@ -675,16 +715,28 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	if err := ctx.Err(); err != nil {
 		return nil, 0, false, err
 	}
-	var state []byte
+	var state, markers []byte
 	var version int64
 	err := p.pool().QueryRow(ctx, `
-		select state, version from doc_snapshots where artifact_id = $1 and name = $2
-	`, room, name).Scan(&state, &version)
+		select s.state, s.version, (
+			select jsonb_agg(array[g.client, g.clock, g.length])
+			from doc_guarded_ranges g
+			where g.artifact_id = s.artifact_id and g.version <= s.version
+		)
+		from doc_snapshots s where s.artifact_id = $1 and s.name = $2
+	`, room, name).Scan(&state, &version, &markers)
 	if err == pgx.ErrNoRows {
 		return nil, 0, false, nil
 	}
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("restore document snapshot: %w", err)
+	}
+	kept, guarded, err := splitGuardedBlob(state, markers)
+	if err == nil {
+		state, err = stateWithGuarded(kept, guarded, p.maxPendingItems)
+	}
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("read a guarded document snapshot: %w", err)
 	}
 	return state, persistence.Version(version), true, nil
 }
@@ -729,7 +781,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 			return fmt.Errorf("begin finish document prune: %w", err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version > $2`, room, int64(target)); err != nil {
+		if _, err := tx.Exec(ctx, finishPruneStatement, room, int64(target)); err != nil {
 			return fmt.Errorf("delete pruned document updates: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
@@ -790,6 +842,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
+			`delete from doc_guarded_ranges where artifact_id = $1`,
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
@@ -852,6 +905,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 			`delete from doc_snapshots where artifact_id = $1`,
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
+			`delete from doc_guarded_ranges where artifact_id = $1`,
 			`delete from doc_compaction_owed where artifact_id = $1`,
 		} {
 			if _, err := tx.Exec(ctx, query, room); err != nil {
@@ -918,7 +972,11 @@ const clearPruneCheckpointWhat = "clear recovered document checkpoint"
 
 // finishPruneStatement deletes the updates of the room $1 names above $2, the ceiling a prune's
 // checkpoint recorded (takePruneCheckpointStatement): the rest of the prune that checkpoint began.
-const finishPruneStatement = `delete from doc_updates where artifact_id = $1 and version > $2`
+// It deletes the guarded markers of those rows with them: a later append reuses their versions,
+// and a marker left behind would name a row that never held its bytes.
+const finishPruneStatement = `
+	with markers as (delete from doc_guarded_ranges where artifact_id = $1 and version > $2)
+	delete from doc_updates where artifact_id = $1 and version > $2`
 
 // finishPruneWhat is what a finishPruneStatement the database refuses is reported as, at both
 // sites that run it: recoverPruneTx in a caller's transaction, and a room's batch in the pipeline

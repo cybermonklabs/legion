@@ -165,7 +165,7 @@ func compactAtHead(t *testing.T, database *store.Store, artifactID string) {
 		t.Fatalf("read the head: %v", err)
 	}
 	through := persistence.Version(head)
-	state, _, misread, err := fold(storedUpdates(ctx, tx, artifactID, through), maxUpdateItems)
+	state, _, misread, err := fold(storedUpdates(ctx, tx, artifactID, through, nil), maxUpdateItems)
 	if err != nil || misread != nil {
 		t.Fatalf("fold the stored rows: %v %v", err, misread)
 	}
