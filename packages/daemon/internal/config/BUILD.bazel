@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -151,4 +152,14 @@ go_test(
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
     ],
+)
+
+# Job test-arm64: the control patch of controller-exchange.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_controller_exchange_no_account_accepted",
+    driver = "//scripts:e2e/controller-exchange.sh",
+    library = ":config",
+    patch = "//scripts:e2e/testdata/controller-exchange-no-account-accepted.patch",
 )
