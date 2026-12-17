@@ -38,6 +38,13 @@ import (
 // token that lapses in the middle of one fails the call rather than being retried.
 const mintAgainBefore = 5 * time.Minute
 
+// storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
+// as a person's gh or GitLab token - from the read that took it before it reads the grant again.
+// The release checks can come to refuse a grant whose connection still reads as live: its person
+// leaves their group or becomes a restricted member, which moves no policy version and rereads no
+// name. Ten minutes is how long a stored credential may outlive the broker's refusal of its person.
+const storedRecheck = 10 * time.Minute
+
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
@@ -45,8 +52,9 @@ var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
 
 // grantValues is one grant's real values on this pod, read once and then held until a name's
 // own reread drops it (DropName), the policy version the read ran under stops being the live
-// one, or a minted value comes within mintAgainBefore of its expiry; and the whole entry is
-// dropped once the grant's end has passed, by the one rule valuesFor's doc states.
+// one, a minted value comes within mintAgainBefore of its expiry, or a stored value has been held
+// storedRecheck; and the whole entry is dropped once the grant's end has passed, by the one rule
+// valuesFor's doc states.
 type grantValues struct {
 	// read is the read itself: two connections of one grant arriving together take it in turn,
 	// and the second reads what the first answered rather than running the release checks
@@ -57,10 +65,11 @@ type grantValues struct {
 	// that drops a name (DropName) runs on the pod's own reread path and must not wait behind
 	// one grant's release checks.
 	mu sync.Mutex
-	// values is nil until the read has succeeded. A read that failed leaves it nil, so a
-	// refusal the broker may not repeat - a database that did not answer - is not held against
-	// the next connection, while a refusal it will repeat costs one more read and the same
-	// answer. It is replaced, never written to: a caller is reading the map it was handed.
+	// values is nil until a read has succeeded, and again once a read that should have replaced
+	// it failed (forget), so a refusal the broker may not repeat - a database that did not
+	// answer - is not held against the next connection, while a refusal it will repeat costs one
+	// more read and the same answer. It is replaced, never written to: a caller is reading the
+	// map it was handed.
 	values map[string]requests.AirlockSecret
 	// version is the policy version that read ran under, as the broker answered it with the
 	// values (AirlockValues).
@@ -74,14 +83,22 @@ type grantValues struct {
 	// It is set when the entry is made and never after, since nothing extends a grant's end, and
 	// read under the Server's valuesMu, which is what valuesFor drops an ended grant's entry under.
 	ends time.Time
+	// readAt is the proxy's clock when the read that took values began, which storedRecheck runs
+	// from.
+	readAt time.Time
+	// minted is whether the grant is a minted capability's (its connection's Minted). Such a
+	// value carries no expiry because it ends with its grant, whose end every request's connection
+	// read checks, so storedRecheck does not hold it. It is set when the entry is made, as ends is.
+	minted bool
 }
 
 // held is the grant's values when they may still be used, and the drop count the read that took
 // them began at. They may not be used when no read has succeeded, when a name of the grant has
 // been reread since, when the policy has moved on from the version the read ran under
-// (version, against the live one), or when a minted value is
-// within mintAgainBefore of its expiry: that one name is what the read is for, but the read is
-// of the whole grant, since AirlockValues answers a grant and not a name.
+// (version, against the live one), when a minted value is within mintAgainBefore of its expiry,
+// or when a stored value of a grant that is no minted capability's was read storedRecheck ago:
+// that one name is what the read is for, but the read is of the whole grant, since AirlockValues
+// answers a grant and not a name.
 //
 // The policy version is what carries a change the broker took by its periodic reload - a retag
 // a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
@@ -92,9 +109,9 @@ type grantValues struct {
 // the release checks again, and a grant those checks now refuse ends there: one whose profile is
 // not the one its request was decided under among them.
 //
-// keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
-// version and the margin alike, which is the negative control of the checks they belong to and
-// is refused on a production start.
+// keep is Options.KeepValues: it holds the answer across all four, the reread, the moved
+// version, the margin and storedRecheck alike, which is the negative control of the checks they
+// belong to and is refused on a production start.
 func (g *grantValues) held(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -108,23 +125,37 @@ func (g *grantValues) held(now time.Time, version string, keep bool) (map[string
 		return nil, g.drops, false
 	}
 	for _, secret := range g.values {
-		if !secret.Expires.IsZero() && secret.Expires.Sub(now) < mintAgainBefore {
+		if secret.Expires.IsZero() {
+			if !g.minted && !now.Before(g.readAt.Add(storedRecheck)) {
+				return nil, g.drops, false
+			}
+		} else if secret.Expires.Sub(now) < mintAgainBefore {
 			return nil, g.drops, false
 		}
 	}
 	return g.values, g.drops, true
 }
 
-// keep holds what one read answered, and the policy version it ran under, unless a name was
-// dropped while that read ran: such an answer is the request that asked for it and no later
-// one's.
-func (g *grantValues) keep(values map[string]requests.AirlockSecret, version string, drops uint64) {
+// keep holds what one read answered, the policy version it ran under and when it began, unless a
+// name was dropped while that read ran: such an answer is the request that asked for it and no
+// later one's.
+func (g *grantValues) keep(values map[string]requests.AirlockSecret, version string, drops uint64, readAt time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.drops != drops {
 		return
 	}
-	g.values, g.version, g.keptAt = values, version, drops
+	g.values, g.version, g.keptAt, g.readAt = values, version, drops, readAt
+}
+
+// forget drops what the last read answered once the read that was to replace it failed. That
+// answer was no longer usable, or the read would not have run, so the next request reads the
+// grant again either way, and a grant the release checks now refuse leaves none of its values on
+// the pod.
+func (g *grantValues) forget() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.values = nil
 }
 
 // drop takes name out of this grant's values and leaves every other name of it in place.
@@ -152,8 +183,9 @@ func (g *grantValues) drop(name string) {
 // valuesFor is the values of grant, the connection read of the grant a request is handled for:
 // AirlockValues once per grant per pod, as its own contract asks, and the answer kept for every
 // later connection and request of that grant until something ends it - the reread of one of its
-// names, a policy version that has moved since the read, or a minted value coming within
-// mintAgainBefore of its expiry.
+// names, a policy version that has moved since the read, a minted value coming within
+// mintAgainBefore of its expiry, or storedRecheck since the read of a stored value. A read that
+// fails leaves the grant holding no values (forget).
 //
 // The map holds one entry per grant this pod serves, and this is the one rule of when an entry
 // leaves it whole. A grant whose connection carries an end (grantValues.ends, its Expires) ends
@@ -182,7 +214,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 				delete(s.values, id)
 			}
 		}
-		held = &grantValues{}
+		held = &grantValues{minted: grant.Minted}
 		if grant.Expires != nil {
 			held.ends = *grant.Expires
 		}
@@ -202,12 +234,14 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 
 	held.read.Lock()
 	defer held.read.Unlock()
-	values, drops, fresh := held.held(s.clock.Now(), version, s.keepValues)
+	readAt := s.clock.Now()
+	values, drops, fresh := held.held(readAt, version, s.keepValues)
 	if fresh {
 		return values, nil
 	}
 	values, readVersion, err := s.grants.AirlockValues(ctx, grant.GrantID)
 	if err != nil {
+		held.forget()
 		return nil, err
 	}
 	if values == nil {
@@ -217,7 +251,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	}
 	// The version the read itself ran under, not the one read above: a reload between the two
 	// would otherwise mark this answer as made under a policy it was not.
-	held.keep(values, readVersion, drops)
+	held.keep(values, readVersion, drops, readAt)
 	return values, nil
 }
 

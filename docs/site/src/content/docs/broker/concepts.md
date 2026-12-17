@@ -2366,14 +2366,18 @@ profile's `proxy` block wrote a `judge` before it became the source's tag, so mo
 from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
-under. The proxy keeps the values it read for a grant until
-the policy moves, a minted value nears its expiry, or a reread finds a new value of the stored
+under. The proxy keeps the values it read for a grant until the policy moves, a minted value nears
+its expiry, a stored value has been held ten minutes, or a reread finds a new value of the stored
 secret it is served from: a reread of a source, or of any profile of it, rereads the one stored
 value they are all served from, so the proxy reads each of their grants' values again and a
 source's new value reaches every profile's requests. A stored value has no version the broker
 tracks, so each reread of it counts as a new value; a type secret's reread does only when it
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
-the tokens it minted from it.
+the tokens it minted from it. A stored value, such as a person's `gh` or GitLab token, has no
+expiry of its own, so the proxy reads its grant again ten minutes after the read that took it,
+which runs the release checks again: once they refuse the grant, the first call after those ten
+minutes is refused, a call the proxy carries is ended, and the pod drops the value. A minted
+capability's value ends with its grant instead.
 
 What the airlock does not stop is as much of the design as what it does:
 

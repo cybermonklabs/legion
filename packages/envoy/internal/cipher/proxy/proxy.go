@@ -217,10 +217,10 @@ type Options struct {
 	// header. Nil, or an entry with no URL, is no destination: every other bound host's request
 	// goes to that host's own address.
 	PrivateUpstreams []PrivateUpstream
-	// KeepValues keeps a grant's values across the reread of one of its names and past the
-	// five-minute margin of a minted token's expiry, so a run can show what the airlock does
-	// when neither happens. BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of
-	// the check that both halves belong to.
+	// KeepValues keeps a grant's values across the reread of one of its names, past the
+	// five-minute margin of a minted token's expiry and past the ten minutes a stored value is
+	// held (storedRecheck), so a run can show what the airlock does when none of them happens.
+	// BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of the check they belong to.
 	KeepValues bool
 	// NoKind turns off the exchange of a command's token request and the AWS signing, so a
 	// binding whose way is exchange or sign takes the plain header swap instead, and a request
@@ -329,9 +329,9 @@ type Server struct {
 	open   map[io.Closer]struct{}
 
 	// values is each grant's real values, read once per grant on this pod and held until the
-	// reread of one of its names drops it (DropName) or a minted value nears its expiry
-	// (grantValues, mintAgainBefore); a grant's whole entry leaves by the one rule valuesFor's doc
-	// states, once the grant's end has passed.
+	// reread of one of its names drops it (DropName), a minted value nears its expiry or a stored
+	// value has been held ten minutes (grantValues, mintAgainBefore, storedRecheck); a grant's
+	// whole entry leaves by the one rule valuesFor's doc states, once the grant's end has passed.
 	valuesMu sync.Mutex
 	values   map[string]*grantValues
 
