@@ -11,13 +11,26 @@
  *  its title names. A row that cannot make its case fails with a message that starts "cannot
  *  decide", so it never passes on a case it did not make. */
 import { writeFile } from "node:fs/promises";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
-import { INBOX_OPEN_INCOMPLETE, type InboxOpenMissedPaint } from "../web/src/lib/timing-contract";
-import { createAsk, createComment, createIssueArtifact, editComment, getInbox } from "./api";
+import {
+  INBOX_OPEN_INCOMPLETE,
+  type InboxOpenMissedPaint,
+  PRESS_LIMIT_MS,
+} from "../web/src/lib/timing-contract";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssueArtifact,
+  editComment,
+  getInbox,
+} from "./api";
 import { nextFrames } from "./frames";
 import {
+  agentTarget,
   aim,
   askTarget,
   awaitListed,
@@ -32,6 +45,7 @@ import {
   expectEndedOn,
   expectEndNoEarlierThan,
   expectTagsWrittenAtBuild,
+  expectTimedFromPress,
   expectWholeHolders,
   holdExternalPicture,
   holdGets,
@@ -47,20 +61,30 @@ import {
   openInbox,
   openRow,
   recordDraws,
+  type SeededThread,
   seedIssue,
   seedPicture,
   seedSnippet,
   seedThread,
+  setPageHidden,
   shownOf,
   tapLiveSocket,
   threadTarget,
+  watchGets,
   withoutApplicationTags,
   withoutStoredTree,
 } from "./inbox-open-completion-page";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import { enableOpenMarks } from "./inbox-thread-parity-snapshot";
-import { asSession, holdReadMarks, OTHER_SESSION, replyRowId } from "./inbox-threads";
+import { enableOpenMarks, isReadinessRead } from "./inbox-thread-parity-snapshot";
+import {
+  asSession,
+  holdReadMarks,
+  OTHER_SESSION,
+  replyRowId,
+  seedAgentThread,
+  seedMessageThread,
+} from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -2764,6 +2788,339 @@ test("Escape from a question's More actions menu, its split button wheeled out o
     missed?.ambiguous_scroll?.at_ms ?? Number.NEGATIVE_INFINITY,
     `a scroll the mark could not tell from the page's, against Escape at ${escapeMs} ms from the press`
   ).toBeLessThan(escapeMs);
+});
+
+/** How long a row holds a decision's readiness read from its press: past the open's target and
+ *  the early form's grace, so a clock started again at its answer would read the hold short. */
+const READINESS_HOLD_MS = 500;
+
+/** The early form of a decision, drawn from its readiness before its document is read. */
+const EARLY_DECISION = '[data-inbox-pane-early] section[aria-label="Decision"]';
+
+// SLOW(>=2s): a decision whose readiness read is held 500 ms from its press, and whose document read is held until its mark.
+test("a decision whose readiness read is held past the open's target is timed from the original press: its duration covers the hold, and it ends on paints made after the readiness read was let go", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const created = await createIssueArtifact(issue, {
+    content: [
+      "# Completion readiness",
+      "",
+      filler(2, "Readiness"),
+      "",
+      ...decisionBlock("completion-readiness", "Which reading ships first?", [
+        "The list",
+        "The thread",
+      ]),
+    ].join("\n"),
+    name: "completion-readiness.md",
+  });
+  const [ask] = await decisionAsks(["completion-readiness"]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await awaitListed([other.root]);
+  await readyPage(page);
+  const readiness = await holdGets(page, isReadinessRead);
+  // With its document unread the open can complete only on the form its readiness draws, never on
+  // the block its document places while that read is held.
+  const documentRead = await holdGets(
+    page,
+    (url) => url.pathname === `/api/v1/artifacts/${created.artifact.id}`
+  );
+  try {
+    await openInbox(page, replyRowId(other.root));
+    const target = askTarget(ask, { kinds: { early: EARLY_DECISION } });
+    await leaveRow(page, target.row);
+    const from = await aim(page, target);
+    await selectRow(page, target.row);
+    await expect
+      .poll(() => readiness.seen(), { message: "cannot decide: the press sent no readiness read" })
+      .toBeGreaterThan(0);
+    const clicked = await page.evaluate(
+      () =>
+        window.__completion?.inputs.filter((input) => input.type === "click").at(-1)?.at ??
+        Number.NaN
+    );
+    await page.waitForFunction((until) => performance.now() >= until, clicked + READINESS_HOLD_MS);
+    const released = await page.evaluate(
+      ({ from, row }) => ({
+        at: performance.now(),
+        marks: window.__completion?.marks.slice(from).filter((mark) => mark.item === row).length,
+      }),
+      { from: from.marks, row: target.row }
+    );
+    readiness.release();
+    const opened = await awaitMark(page, from, target);
+    await expect(
+      inboxPane(page).locator(EARLY_DECISION),
+      "cannot decide: the open did not end on the decision's early form"
+    ).toContainText("Which reading ships first?");
+    expect(released.marks, "marks of the open before its readiness read was let go").toBe(0);
+    const judged = expectElementEnd(opened, "the decision opened with its readiness held");
+    const press = expectTimedFromPress(opened, "the decision opened with its readiness held");
+    expect(
+      released.at - press,
+      "cannot decide: the readiness read was let go less than the hold after the press"
+    ).toBeGreaterThanOrEqual(READINESS_HOLD_MS);
+    expect(
+      judged.markEnd ?? Number.NaN,
+      "the mark's end, its press and duration_ms, against the moment the readiness read was let go"
+    ).toBeGreaterThan(released.at);
+    expectCounted(judged, "early", "the decision opened with its readiness held");
+    expect(
+      judged.shown
+        .filter((element) => !(endOf(judged.own[element.element]) > released.at))
+        .map((element) => `${element.tag} ${element.words.slice(0, 60)}`),
+      "elements counted at the mark with no valid entry painted after the readiness read was let go"
+    ).toEqual([]);
+  } finally {
+    readiness.release();
+    documentRead.release();
+  }
+});
+
+/** An issue thread whose own read (`GET /api/v1/comments/{id}`) a row answers, another thread the
+ *  page opens at, and a third a later press opens, all listed. */
+async function seedOwnRead(): Promise<{
+  next: SeededThread;
+  other: SeededThread;
+  thread: SeededThread;
+}> {
+  const issue = await seedIssue();
+  const thread = await seedThread(issue, "A thread whose own read the row answers.", [
+    { body: "The session's reply to the thread." },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  const next = await seedThread(issue, "The thread a later press opens.", [
+    { body: "Its own reply." },
+  ]);
+  await awaitListed([thread.root, other.root, next.root]);
+  return { next, other, thread };
+}
+
+/** Whether `url` is thread `root`'s own read. */
+function ownReadOf(root: string): (url: URL) => boolean {
+  return (url) => url.pathname === `/api/v1/comments/${root}`;
+}
+
+// SLOW(>=2s): a thread whose own read the server refuses once with 503 and answers on the page's retry.
+test("a thread whose own read is refused once and answered on the page's retry is marked at its paint, timed from the original press, with the retry the press's own second attempt", async ({
+  page,
+}) => {
+  const { other, thread } = await seedOwnRead();
+  await readyPage(page);
+  const read = await watchGets(page, ownReadOf(thread.root), (attempt) =>
+    attempt === 0 ? 503 : undefined
+  );
+  await openInbox(page, replyRowId(other.root));
+  const opened = await openRow(
+    page,
+    threadTarget(thread.root, { kinds: { root: turnOf(thread.root) } })
+  );
+  expect(
+    read.timed().slice(0, 2),
+    "the refused attempt of the thread's own read and its retry, by whether each asked for a timing ID"
+  ).toEqual([true, true]);
+  const judged = expectElementEnd(opened, "the open whose read was retried");
+  expectTimedFromPress(opened, "the open whose read was retried");
+  expect(opened.mark?.context, "the request the mark names").toMatchObject({
+    request_attempts: 2,
+    request_route: DISPATCH_TIMING_GET_ROUTES.comment,
+  });
+  expectCounted(judged, "root", "the open whose read was retried");
+});
+
+// SLOW(>=2s): a thread whose own read the server refuses with 500 on every attempt; the row waits out the open's bound and its grace.
+test("a thread whose own read is refused on every attempt gives no mark, measured or over its bound, once the page has given the read up", async ({
+  page,
+}) => {
+  const { other, thread } = await seedOwnRead();
+  await readyPage(page);
+  const read = await watchGets(page, ownReadOf(thread.root), () => 500);
+  await openInbox(page, replyRowId(other.root));
+  const opened = await openRow(page, threadTarget(thread.root));
+  await expect(inboxPane(page).getByText("Could not load this thread.")).toBeVisible();
+  expect(
+    read.timed().slice(0, 3),
+    "the thread's own read and the page's two retries, by whether each asked for a timing ID"
+  ).toEqual([true, true, true]);
+  expect(opened.mark, "the open's mark, measured or over its bound").toBeNull();
+});
+
+// SLOW(>=2s): a thread whose own read is held while the page is hidden and shown again; the row waits out the open's bound and its grace, then presses another thread.
+test("an open whose page is hidden while its thread's read is held gives no mark, though the read answers once the page is shown again, and the next press marks", async ({
+  page,
+}) => {
+  const { next, other, thread } = await seedOwnRead();
+  await readyPage(page);
+  const read = await holdGets(page, ownReadOf(thread.root));
+  try {
+    await openInbox(page, replyRowId(other.root));
+    const target = threadTarget(thread.root);
+    await leaveRow(page, target.row);
+    const from = await aim(page, target);
+    await selectRow(page, target.row);
+    await expect
+      .poll(() => read.seen(), { message: "cannot decide: the press sent no read of its thread" })
+      .toBeGreaterThan(0);
+    await setPageHidden(page, true);
+    await setPageHidden(page, false);
+    read.release();
+    await expect(inboxPane(page).locator(turnOf(thread.root))).toBeVisible();
+    const hidden = await awaitMark(page, from, target);
+    expect(hidden.mark, "the mark of the open whose page was hidden while it waited").toBeNull();
+    const later = await openRow(
+      page,
+      threadTarget(next.root, { kinds: { root: turnOf(next.root) } })
+    );
+    expectElementEnd(later, "the next press, on a shown page");
+    expectTimedFromPress(later, "the next press, on a shown page");
+  } finally {
+    read.release();
+  }
+});
+
+// SLOW(>=2s): a thread whose own read is held past the open's 15 s bound.
+test("an open whose thread's read is held past its bound ends over its bound, timed from the original press, naming that read as still out", async ({
+  page,
+}) => {
+  const { other, thread } = await seedOwnRead();
+  await readyPage(page);
+  const read = await holdGets(page, ownReadOf(thread.root));
+  try {
+    await openInbox(page, replyRowId(other.root));
+    const opened = await openRow(page, threadTarget(thread.root));
+    expect(read.seen(), "cannot decide: the press sent no read of its thread").toBeGreaterThan(0);
+    expect(opened.mark, "the open's mark").not.toBeNull();
+    expect(opened.mark?.context, "the open's over-bound mark").toMatchObject({
+      over_bound_ms: PRESS_LIMIT_MS,
+      request_pending: true,
+      request_route: DISPATCH_TIMING_GET_ROUTES.comment,
+    });
+    expect(
+      opened.mark?.context.render_source,
+      "what timed the over-bound mark: nothing drawn"
+    ).toBeUndefined();
+    expectTimedFromPress(opened, "the open held past its bound");
+    expect(
+      Number(opened.mark?.context.press_to_mark_ms),
+      "the over-bound mark's time from the press"
+    ).toBeGreaterThanOrEqual(PRESS_LIMIT_MS);
+  } finally {
+    read.release();
+  }
+});
+
+// SLOW(>=2s): an issue message conversation alice started, answered by the session, opened once.
+test("an issue message conversation's open ends at the latest valid entry of its turns in view, each a holder the application times", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const root = await seedMessageThread(
+    issue,
+    "A message alice wrote on the issue.",
+    "The session's reply to the message."
+  );
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await awaitListed([root, other.root]);
+  await readyPage(page);
+  await openInbox(page, replyRowId(other.root));
+  const opened = await openRow(page, threadTarget(root, { kinds: { root: turnOf(root) } }));
+  expect(
+    opened.mark?.context.request_route,
+    "cannot decide: the open timed no read of an issue message conversation"
+  ).toBe(DISPATCH_TIMING_GET_ROUTES.issueMessage);
+  const judged = expectElementEnd(opened, "the issue message conversation");
+  expectCounted(judged, "root", "the issue message conversation");
+  expectWholeHolders(judged, "root", "the issue message conversation");
+  expectTagsWrittenAtBuild(opened, "the issue message conversation");
+});
+
+// SLOW(>=2s): a one-off message alice sent the session, answered by it, opened once.
+test("an Agent conversation's open ends at the latest valid entry of its turns in view, each a holder the application times", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const root = await seedAgentThread({
+    body: "A question alice sent the session.",
+    replies: ["The session's answer to alice."],
+  });
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await awaitListed([other.root]);
+  await awaitListed([root], "agent");
+  await readyPage(page);
+  await openInbox(page, replyRowId(other.root));
+  const opened = await openRow(page, agentTarget(root, { kinds: { root: turnOf(root) } }));
+  expect(
+    opened.mark?.context.request_route,
+    "cannot decide: the open timed no read of an Agent conversation"
+  ).toBe(DISPATCH_TIMING_GET_ROUTES.live);
+  const judged = expectElementEnd(opened, "the Agent conversation");
+  expectCounted(judged, "root", "the Agent conversation");
+  expectWholeHolders(judged, "root", "the Agent conversation");
+  expectTagsWrittenAtBuild(opened, "the Agent conversation");
+});
+
+// SLOW(>=2s): a document of an open and an answered decision; the answered one's thread read is held in the page's gathered reads while its Reply row is pressed.
+test("a decision's Reply row pressed while a document in the column holds its ask's read in the page's gathered reads sends its own timed read of the ask, and is marked at its native, complete paint while the gathered read is still held", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  await createIssueArtifact(issue, {
+    content: [
+      "# Gathered decisions",
+      "",
+      ...decisionBlock("gathered-open", "Which reading ships first?", ["The list", "The thread"]),
+      ...decisionBlock("gathered-answered", "Which list ships first?", ["The short", "The long"]),
+    ].join("\n"),
+    name: "gathered-decisions.md",
+  });
+  const [open, answered] = await decisionAsks(["gathered-open", "gathered-answered"]);
+  await answerAsk(answered, { expected_edited_at: null, selected: ["The short"] });
+  await createComment(
+    issue,
+    { ask_id: answered, body: "Noted, the short list ships first." },
+    asSession()
+  );
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await awaitListed([answered, other.root]);
+  await readyPage(page);
+  const askPath = `/api/v1/asks/${answered}`;
+  // Only a read of several records that carries the answered decision's ask is held, so the rest
+  // of the page's gathered reads go on.
+  const gathered = await holdGets(
+    page,
+    (url) =>
+      url.pathname === "/api/v1/reference-reads" &&
+      url.searchParams.getAll("read").some((read) => read.split("?")[0] === askPath)
+  );
+  const own = await watchGets(page, (url) => url.pathname === askPath);
+  try {
+    await openInbox(page, replyRowId(other.root));
+    await leaveRow(page, open);
+    await selectRow(page, open);
+    await expect
+      .poll(() => gathered.seen(), {
+        message: "cannot decide: no document in the column gathered the answered decision's read",
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(0);
+    expect(
+      own.timed(),
+      "cannot decide: the answered decision's ask was read on its own before its press"
+    ).toEqual([]);
+    const opened = await openRow(page, askTarget(answered, { row: replyRowId(answered) }));
+    expect(
+      own.timed()[0],
+      "the press's own read of the ask, by whether it asked for a timing ID"
+    ).toBe(true);
+    expectElementEnd(opened, "the decision pressed from its Reply row");
+    expectTimedFromPress(opened, "the decision pressed from its Reply row");
+    expect(opened.mark?.context.request_route, "the read the mark names").toBe(
+      DISPATCH_TIMING_GET_ROUTES.ask
+    );
+  } finally {
+    gathered.release();
+  }
 });
 
 /** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that

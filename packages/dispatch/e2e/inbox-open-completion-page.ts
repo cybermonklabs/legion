@@ -6,9 +6,11 @@
  *  samplers its rows share. */
 import { writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
+import { DISPATCH_TIMING_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { Page, WebSocketRoute } from "@playwright/test";
 
 import {
+  INBOX_OPEN_HOLDER_KINDS,
   type InboxOpenEnd,
   type InboxOpenEntry,
   inboxOpenDemanded,
@@ -29,7 +31,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { goFile } from "./github-snippet-sources";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
-import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { agentRowId, asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
@@ -105,6 +107,10 @@ export interface ShownElement {
   /** Whether it held, when it last went into the page, the words it holds at the mark: a holder
    *  attached whole, whose one entry shows all its words. */
   readonly whole: boolean;
+  /** The part of the application's holder kinds (`INBOX_OPEN_HOLDER_KINDS`) whose candidate
+   *  selector it matches, the list that says what the application times; null for an element no
+   *  kind names, such as a thread's or the pane's header. */
+  readonly holder: string | null;
 }
 
 /** The open's result as the record read it inside the call that made the open's mark. */
@@ -231,7 +237,22 @@ export function threadTarget(
   };
 }
 
-export function askTarget(ask: string, extra: Pick<OpenTarget, "kinds"> = {}): OpenTarget {
+/** The conversation of an Agent row, which the one-off message `root` alice sent starts. */
+export function agentTarget(root: string, extra: Pick<OpenTarget, "kinds"> = {}): OpenTarget {
+  return {
+    row: agentRowId(root),
+    scope: `[data-inbox-thread="${root}"]`,
+    threadId: root,
+    ...extra,
+  };
+}
+
+/** An ask's result, opened from its question row, the bare ask id, unless `extra` names another
+ *  row: a decision's Reply row (`replyRowId`). */
+export function askTarget(
+  ask: string,
+  extra: Pick<OpenTarget, "kinds"> & { readonly row?: string } = {}
+): OpenTarget {
   return {
     row: ask,
     scope: `:is([data-ask-card="${ask}"], [data-ask-record="${ask}"], [data-inbox-decision="${ask}"], [data-inbox-decision-footer="${ask}"], [data-testid="thread-${ask}"])`,
@@ -243,11 +264,12 @@ export function askTarget(ask: string, extra: Pick<OpenTarget, "kinds"> = {}): O
 /**
  * Before the page's first navigation, puts the record on it. It reads the application's end
  * rule's own in-view and demanded tests and its insertion walk from their source text, so the
- * page judges with the module the application's watcher calls, not a copy.
+ * page judges with the module the application's watcher calls, not a copy, and names each shown
+ * element's holder kind by the shared list's own candidate selectors.
  */
 export async function instrument(page: Page): Promise<void> {
   await page.addInitScript(
-    ({ demandedSource, inViewSource, latestSource, mark }) => {
+    ({ demandedSource, holders, inViewSource, latestSource, mark }) => {
       const load = <T>(source: string): T => new Function(`return (${source});`)() as T;
       const inView = load<(element: Element) => boolean>(inViewSource);
       const demanded = load<(element: Element) => boolean>(demandedSource);
@@ -478,6 +500,7 @@ export async function instrument(page: Page): Promise<void> {
             .filter(({ element }) => demanded(element) && inView(element))
             .map(({ element, identifier }) => ({
               element: idOf(element),
+              holder: holders.find(([, candidate]) => element.matches(candidate))?.[0] ?? null,
               identifier,
               inserted: latest(element, (node) => insertions.get(node), moment) ?? null,
               kinds: kinds
@@ -515,6 +538,10 @@ export async function instrument(page: Page): Promise<void> {
     },
     {
       demandedSource: inboxOpenDemanded.toString(),
+      holders: INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }): [string, string] => [
+        part,
+        candidate,
+      ]),
       inViewSource: inboxOpenInView.toString(),
       latestSource: inboxOpenLatestInsertion.toString(),
       mark: TIMING_MARK.inboxOpen,
@@ -635,10 +662,21 @@ export async function openRow(page: Page, target: OpenTarget): Promise<OpenEvide
   return awaitMark(page, from, target);
 }
 
-/** The first Inbox page of a row: alice's Inbox, once the column has selected a row by itself. */
-export async function openInbox(page: Page): Promise<void> {
-  await page.goto("/?assignee=everyone");
-  await expect(selectedRow(page)).toHaveCount(1, { timeout: 60_000 });
+/** The first Inbox page of a row: alice's Inbox, opened at row `item` where given, so that no
+ *  press lands on a row the page opened with or read before it; else once the column has selected
+ *  a row by itself. */
+export async function openInbox(page: Page, item?: string): Promise<void> {
+  if (item === undefined) {
+    await page.goto("/?assignee=everyone");
+    await expect(selectedRow(page)).toHaveCount(1, { timeout: 60_000 });
+    return;
+  }
+  await page.goto(`/?assignee=everyone&item=${encodeURIComponent(item)}`);
+  await expect(inboxList(page).locator(`[data-inbox-row="${item}"]`)).toHaveAttribute(
+    "data-inbox-selected",
+    "true",
+    { timeout: 60_000 }
+  );
 }
 
 /** The end rule's entry for each of the record's entries. */
@@ -729,8 +767,10 @@ export function judge(evidence: OpenEvidence): Judgement {
   };
 }
 
-/** Holds the open to the end the shared rule gives over the record: an element mark, and its end
- *  at the rule's end. Answers the judgement for the row's own checks. */
+/** Holds the open to the end the shared rule gives over the record: an element mark, its end at
+ *  the rule's end, and every element the rule counts one the application times, so a mark timed
+ *  on a header, which no holder kind names, fails. Answers the judgement for the row's own
+ *  checks. */
 export function expectElementEnd(evidence: OpenEvidence, what: string): Judgement {
   const judged = judge(evidence);
   const words = new Map(judged.shown.map((element) => [element.element, element.words]));
@@ -750,6 +790,12 @@ export function expectElementEnd(evidence: OpenEvidence, what: string): Judgemen
     Math.abs((judged.markEnd ?? Number.NaN) - endOf(judged.rule)),
     `${what}: the mark's end, against the end rule's over the page's record (${record})`
   ).toBeLessThanOrEqual(END_TOLERANCE_MS);
+  expect(
+    judged.shown
+      .filter((element) => element.holder === null)
+      .map((element) => `${element.tag} ${element.identifier}: ${element.words.slice(0, 60)}`),
+    `${what}: elements counted at the mark that no holder kind of the application names, such as a header`
+  ).toEqual([]);
   return judged;
 }
 
@@ -804,6 +850,32 @@ export function expectEndNoEarlierThan(judged: Judgement, paint: number, what: s
   ).toBeGreaterThanOrEqual(paint - END_TOLERANCE_MS);
 }
 
+/** How long after the press the mark's own clock read may stand: what ran between the page's read
+ *  of its clock for `press_to_mark_ms` and the record's stamp of the mark, a task's tail. A clock
+ *  started again at a later moment, such as a read's answer, stands that much after the press. */
+const PRESS_READ_TOLERANCE_MS = 50;
+
+/** Holds the mark to the original press, the row's first click after `aim`: the judge's press is
+ *  that click, and the mark's own press, `press_to_mark_ms` back from the mark, stands at it.
+ *  Answers the click's time. */
+export function expectTimedFromPress(evidence: OpenEvidence, what: string): number {
+  const click = evidence.inputs.find((input) => input.type === "click")?.at;
+  expect(click, `cannot decide: ${what}: the record saw no click on the row`).toBeDefined();
+  const pressToMark = evidence.mark?.context.press_to_mark_ms;
+  expect(typeof pressToMark, `${what}: the mark's press_to_mark_ms`).toBe("number");
+  const own = (evidence.mark?.at ?? Number.NaN) - Number(pressToMark) - (click ?? Number.NaN);
+  expect(
+    own,
+    `${what}: the mark's own press (press_to_mark_ms back from the mark) after the click`
+  ).toBeGreaterThanOrEqual(-END_TOLERANCE_MS);
+  expect(
+    own,
+    `${what}: the mark's own press (press_to_mark_ms back from the mark) after the click`
+  ).toBeLessThanOrEqual(PRESS_READ_TOLERANCE_MS);
+  expect(judge(evidence).press, `${what}: the judge's press`).toBe(click);
+  return click ?? Number.NaN;
+}
+
 /** The application writes each `elementtiming` value as it builds the element, off the page: no
  *  write reaches an element that is in the page. */
 export function expectTagsWrittenAtBuild(evidence: OpenEvidence, what: string): void {
@@ -854,12 +926,16 @@ export async function seedThread(
   return { artifact: head.anchor?.artifact_id ?? null, replies: ids, root: head.id };
 }
 
-/** Waits for alice's Inbox to list each thread of `roots`. */
-export async function awaitListed(roots: readonly string[]): Promise<void> {
+/** Waits for alice's Inbox to list each thread of `roots`, as Reply rows or, where `kind` says,
+ *  Agent rows. */
+export async function awaitListed(
+  roots: readonly string[],
+  kind: "agent" | "reply" = "reply"
+): Promise<void> {
   await expect
     .poll(
       async () => {
-        const rows = (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? [];
+        const rows = (await listMyReplies({ kind: [kind], state: "inbox" })).rows ?? [];
         return roots.filter((root) => !rows.some((row) => row.thread_id === root));
       },
       { message: "alice's Inbox lists every seeded thread", timeout: 60_000 }
@@ -972,6 +1048,47 @@ export async function holdGets(
     return route.fallback();
   });
   return { release: gate.resolve, seen: () => seen };
+}
+
+/** Watches every `GET` `matches` takes: the `n`th, from 0, is refused with status `refuse(n)` in
+ *  the body shape of Dispatch's refusals where that gives one, and goes on otherwise. `timed`
+ *  answers, for each request so far, whether it asked for a timing ID (`Dispatch-Timing: 1`), as
+ *  an attempt the page times for a press does. */
+export async function watchGets(
+  page: Page,
+  matches: (url: URL) => boolean,
+  refuse: (attempt: number) => number | undefined = () => undefined
+): Promise<{ timed: () => boolean[] }> {
+  const timed: boolean[] = [];
+  await page.route(matches, (route) => {
+    const request = route.request();
+    if (request.method() !== "GET") return route.fallback();
+    const status = refuse(timed.length);
+    timed.push(request.headers()[DISPATCH_TIMING_HEADER.toLowerCase()] === "1");
+    if (status === undefined) return route.fallback();
+    return route.fulfill({ json: { code: "TEST_REFUSED", error: "test refusal" }, status });
+  });
+  return { timed: () => [...timed] };
+}
+
+/** Hides the page from the reader, or shows it again, as the browser does when its tab goes to
+ *  the back or comes forward: `document.hidden`, `document.visibilityState` and the
+ *  `visibilitychange` after them. Playwright has no way to hide a page, so the row writes what a
+ *  hidden tab reads, as `web/src/__tests__/page-visibility.ts` does for the unit tests. */
+export async function setPageHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((hidden) => {
+    if (hidden) {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+    } else {
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+  }, hidden);
 }
 
 /** A gate on the picture another website serves at `url`: each request for it waits until

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { endOf, judge, type OpenEvidence } from "../inbox-open-completion-page";
+import { endOf, expectElementEnd, judge, type OpenEvidence } from "../inbox-open-completion-page";
 
 const PREFIX = "inbox-open:2:thread-1:";
 
@@ -20,11 +20,12 @@ function entry(element: number, renderTime: number, arrival: number) {
 
 /** The numbers of an open whose page read its clock for `press_to_mark_ms` at 1825, and whose
  *  record stamped the mark 2.3 ms later, at 1827.3: the press is the click at 1446, the
- *  pointerdown and mousedown before it, and its result ended on the paint at 1812. The page's
- *  mark gives `duration_ms` as `durationMs`. */
-function openOf(durationMs: number): OpenEvidence {
+ *  pointerdown and mousedown before it, and its result ended on the paint at 1812, of element 10,
+ *  whose holder kind is `holder`. The page's mark gives `duration_ms` as `durationMs`. */
+function openOf(durationMs: number, holder: string | null = "markdown"): OpenEvidence {
   const shown = (element: number) => ({
     element,
+    holder: element === 10 ? holder : "markdown",
     identifier: `${PREFIX}${element}`,
     inserted: 1518.9,
     kinds: [],
@@ -88,4 +89,16 @@ test("a mark whose duration_ms is 3 ms over the end rule's still differs from it
   const judged = judge(openOf(369));
   expect(judged.press).toBe(1446);
   expect(Math.abs((judged.markEnd ?? Number.NaN) - endOf(judged.rule))).toBe(3);
+});
+
+test("a mark whose end and press agree with the end rule passes the end check", () => {
+  expect(() => expectElementEnd(openOf(366), "the open")).not.toThrow();
+});
+
+// A header is in no holder kind of the application, so an element counted at the mark that no
+// kind names fails the end check, though the mark ended on its paint as the end rule reads it.
+test("a mark that counts an element no holder kind names, as a header is, fails the end check", () => {
+  expect(() => expectElementEnd(openOf(366, null), "the open")).toThrow(
+    /elements counted at the mark that no holder kind of the application names/
+  );
 });

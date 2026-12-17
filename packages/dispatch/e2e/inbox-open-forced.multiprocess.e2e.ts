@@ -22,6 +22,12 @@
  * the copy is a later insertion that paints itself, so the open ends at the copy's paint.
  * `tagged-after-paint` takes the identifier off that holder for the frame that first paints it, so
  * Chromium makes no entry for it: a missing observation, never an early end.
+ * `unloaded-picture-after-paint` does the same, so the watch saves a frame estimate of a result it
+ * finds drawn and waits a second for that holder's entry; inside that second, at least
+ * `PLANT_AFTER_MS` and `PLANT_AFTER_FRAMES` frames after the paint, it puts beside the holder a
+ * picture tagged with the open's identifier, whose address the driver never answers. A result
+ * still drawing at the open's bound ends over the bound, never at the estimate the watch saved,
+ * which stands only for a completed result whose paint went unobserved.
  * `target-scrolled-out` scrolls the pane, before the frame that first paints that holder, just far
  * enough that it leaves the pane for good while the root's later words stay shown: out of view at
  * completion, it is not waited for, and the open ends at the paints in view.
@@ -72,7 +78,8 @@
  * It asserts the harness's sanity, that every estimate mark of a supported browser carries a
  * `missed_paint` record and no native mark carries one, and each sequence's outcome on every
  * iteration, a native mark for the `none` control; for a picture or B sequence, also that its
- * force stood where it says and what its missed-paint record names (`forcedProblems`).
+ * force stood where it says and what its missed-paint record names, and for the unloaded picture,
+ * that it went in before the mark and stood in view, unloaded, at it (`forcedProblems`).
  */
 
 import { writeFileSync } from "node:fs";
@@ -115,13 +122,15 @@ if (!Number.isInteger(iterations) || iterations < 1) {
   throw new Error(`FORCED_ITERATIONS ${iterations} is not a whole number of iterations`);
 }
 
-/** Each forced sequence, and how the end rule ends its reopen. */
+/** Each forced sequence, and how its reopen ends: as the end rule gives it, or over the open's
+ *  bound for a result still drawing there. */
 const SEQUENCES = {
   none: "native",
   "scroll-clipped-at-delivery": "native",
   "watcher-armed-late": "native",
   "replace-after-paint": "native",
   "tagged-after-paint": "estimate",
+  "unloaded-picture-after-paint": "overBound",
   "target-scrolled-out": "native",
   "visible-image-offscreen-text": "native",
   "visible-image-scroll-back": "native",
@@ -145,6 +154,13 @@ const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
 };
 /** Where the picture sequences' picture is, which the driver answers itself. */
 const PICTURE_URL = "https://forced-picture.test/loop.png";
+/** Where the unloaded picture sequence's picture is, which the driver never answers. */
+const NEVER_PICTURE_URL = "https://forced-picture.test/never.png";
+/** How long, and how many frames, after the holder's first paint the unloaded picture sequence
+ *  puts its picture in: after the watch's frame estimate, which two frames of a drawn result take,
+ *  and well inside the second the watch then waits for a native entry. */
+const PLANT_AFTER_MS = 300;
+const PLANT_AFTER_FRAMES = 5;
 /** The words that open B. */
 const B_MARKER = "Paragraph B is the later holder.";
 /** The words that open each paragraph of the room below B in the anchoring sequence's root. */
@@ -255,6 +271,7 @@ function instrument({
   inViewSource,
   laterAttribute,
   moved,
+  neverPicture,
   roomMarker,
   sequence,
 }: {
@@ -262,6 +279,9 @@ function instrument({
   inViewSource: string;
   laterAttribute: string;
   moved: "b" | "picture" | null;
+  /** Where the unloaded picture sequence's picture is, and how long and how many frames after the
+   *  holder's first paint it goes in. */
+  neverPicture: { readonly url: string; readonly afterMs: number; readonly afterFrames: number };
   roomMarker: string;
   sequence: Sequence;
 }): void {
@@ -492,6 +512,41 @@ function instrument({
       );
     if (picture.complete) clip();
     else picture.addEventListener("load", clip, { once: true });
+  };
+  /** Puts beside `holder`, `afterFrames` frames and at least `afterMs` after its first paint, a
+   *  picture tagged with the open's identifier that never loads. */
+  const plantUnloadedPicture = (
+    holder: HTMLElement,
+    identifier: string,
+    scroller: HTMLElement | null
+  ) => {
+    const painted = performance.now();
+    const plant = () => {
+      if (!holder.isConnected || scroller === null) {
+        note(scroller === null ? "no-scroller" : "no-target");
+        return;
+      }
+      const picture = document.createElement("img");
+      picture.alt = "";
+      // Sized, so that its box stands in view while it loads, which is where the watch reads a
+      // picture still loading.
+      picture.style.cssText = "display:block;width:240px;height:160px";
+      picture.setAttribute("elementtiming", `${identifier}-unloaded`);
+      picture.src = neverPicture.url;
+      holder.after(picture);
+      const places = placesOf(holder, picture, scroller);
+      state.places = places;
+      const press = state.inputs.at(-1);
+      note("picture-planted", {
+        fromPressMs: press === undefined ? null : performance.now() - press.at,
+        places: places(),
+      });
+    };
+    const afterFrames = (left: number) => {
+      if (left > 0) requestAnimationFrame(() => afterFrames(left - 1));
+      else setTimeout(plant, Math.max(0, painted + neverPicture.afterMs - performance.now()));
+    };
+    afterFrames(neverPicture.afterFrames);
   };
   const forceLater = (body: HTMLElement, a: HTMLElement, b: HTMLElement, scroller: HTMLElement) => {
     const fade = sequence === "visible-b-after-fade";
@@ -729,7 +784,7 @@ function instrument({
         move,
         targetBottom: tagged.getBoundingClientRect().bottom - top,
       });
-    } else if (sequence === "tagged-after-paint") {
+    } else if (sequence === "tagged-after-paint" || sequence === "unloaded-picture-after-paint") {
       // Asked for after this round of mutation callbacks, the frame callback runs after any the
       // page's watch asked for in it and before the frame's paint; a task it posts runs after the
       // paint.
@@ -744,6 +799,9 @@ function instrument({
               delivered: delivered(identifier),
               identifier,
             });
+            if (sequence === "unloaded-picture-after-paint") {
+              plantUnloadedPicture(tagged, identifier, scroller);
+            }
           }, 0);
         })
       );
@@ -964,11 +1022,11 @@ function pathsOf(mark: SeenMark | null): string[] {
   ];
 }
 
-/** What one reopen of a picture or B sequence shows beyond its outcome, each miss one problem: its
- *  press on the column and its force standing where the sequence says, by the force's notes and
- *  where the moved holders stood at the mark; Chromium's paints of the picture or of B; the
- *  column's scroll writes and the driver's inputs where the sequence must make none; and what the
- *  missed-paint record names. */
+/** What one reopen of a picture or B sequence, or of the unloaded picture, shows beyond its
+ *  outcome, each miss one problem: its press on the column and its force standing where the
+ *  sequence says, by the force's notes and where the moved holders stood at the mark; Chromium's
+ *  paints of the picture or of B; the column's scroll writes and the driver's inputs where the
+ *  sequence must make none; and what the missed-paint record names. */
 function forcedProblems(
   sequence: Sequence,
   seen: {
@@ -980,6 +1038,7 @@ function forcedProblems(
   },
   mark: SeenMark | null
 ): string[] {
+  if (sequence === "unloaded-picture-after-paint") return unloadedPictureProblems(seen, mark);
   const moved = MOVED[sequence];
   if (moved === undefined) return [];
   const problems: string[] = [];
@@ -1198,6 +1257,28 @@ function forcedProblems(
   return problems;
 }
 
+/** What one reopen of the unloaded picture sequence shows beyond its outcome: the picture went in
+ *  before the mark, in view, and still stood there unloaded at it, so the result was still drawing
+ *  at the open's bound. */
+function unloadedPictureProblems(
+  seen: { readonly atMark: Places | null; readonly notes: readonly Note[] },
+  mark: SeenMark | null
+): string[] {
+  const problems: string[] = [];
+  const planted = seen.notes.find((note) => note.event === "picture-planted");
+  if (planted === undefined) return ["did not put the unloaded picture in"];
+  if ((planted.places as Places | undefined)?.picture?.shown !== true) {
+    problems.push("did not put the unloaded picture in view");
+  }
+  if (mark !== null && planted.at >= mark.at) {
+    problems.push("put the unloaded picture in only after the mark");
+  }
+  if (seen.atMark?.picture?.shown !== true || seen.atMark.picture.loaded !== false) {
+    problems.push("had no unloaded picture in view at the mark");
+  }
+  return problems;
+}
+
 /** Makes the window `RESIZE_PX` taller `RESIZE_AFTER_MS` after the resize sequence has placed B,
  *  as a reader's resize of the window does; nothing where it never placed B. */
 async function resizeAfterB(page: Page, notes: number): Promise<void> {
@@ -1255,12 +1336,21 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
               })
             );
           }
+          if (sequence === "unloaded-picture-after-paint") {
+            // Never answered, so the picture is still loading at the open's bound.
+            await context.route(NEVER_PICTURE_URL, () => new Promise<void>(() => {}));
+          }
           await signIn(context, "alice");
           await context.addInitScript(instrument, {
             bMarker: B_MARKER,
             inViewSource: inboxOpenInView.toString(),
             laterAttribute: INBOX_OPEN_LATER_ATTRIBUTE,
             moved: MOVED[sequence] ?? null,
+            neverPicture: {
+              afterFrames: PLANT_AFTER_FRAMES,
+              afterMs: PLANT_AFTER_MS,
+              url: NEVER_PICTURE_URL,
+            },
             roomMarker: ROOM_MARKER,
             sequence,
           });
