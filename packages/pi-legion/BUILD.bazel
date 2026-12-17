@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
 _PACKAGE = glob(
     ["**"],
@@ -53,8 +54,9 @@ _COMPILED = [
 # (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
 # through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
 # packages/dispatch/e2e/run-server.sh;
-# dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
-# (//packages/envoy:pi_legion_go_srcs).
+# and the envoy sources dispatch-blocks-glue.ts's selector reads, which the rows that build a
+# parser of their own read too (//packages/envoy:pi_legion_go_srcs). The suite's parsers
+# themselves are Bazel's (_PARSERS).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon/internal/api:test_go_srcs",
@@ -132,6 +134,91 @@ _RIG_ENV = dict(
     ) for key, label in _RIG_BINARIES.items()],
 )
 
+# What served-parsers.ts reads to build a parser and an ask oracle: its import closure and the Go
+# sources its parser build overlays, so an edit elsewhere in the skill scenarios leaves the builds
+# cached.
+_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
+    "scripts/skill-scenarios/ask-oracle.ts",
+    "scripts/skill-scenarios/block-schema.ts",
+    "scripts/skill-scenarios/case-patch.ts",
+    "scripts/skill-scenarios/deployment-roles.ts",
+    "scripts/skill-scenarios/dispatch-blocks.ts",
+    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
+    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
+    "scripts/skill-scenarios/go-overlay.ts",
+    "scripts/skill-scenarios/json-text.ts",
+    "scripts/skill-scenarios/label-features-contracts.ts",
+    "scripts/skill-scenarios/owner-cases-contracts.ts",
+    "scripts/skill-scenarios/plan-refusal.ts",
+    "scripts/skill-scenarios/plan-tasks.ts",
+    "scripts/skill-scenarios/production-dispatch.ts",
+    "scripts/skill-scenarios/record-values.ts",
+    "scripts/skill-scenarios/scored-runs-contracts.ts",
+    "scripts/skill-scenarios/scored-scenarios.ts",
+    "scripts/skill-scenarios/served-checkout.ts",
+    "scripts/skill-scenarios/served-parsers.ts",
+    "scripts/skill-scenarios/test-limit.ts",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+# The commits production Dispatch served that the replay tests read (captured-asks.test.ts,
+# replay-writes.test.ts and replay-write-contracts.test.ts): each one's Dispatch parser, the
+# captured-ask tests' oracle and the sources the glues read, built once by an action Bazel caches
+# (scripts/skill-scenarios/served-parsers.ts) from the commit's declared source
+# (@legion_served_<commit>, this repository's archive of it, held to its digest) and the served
+# commits' module tree (@go_module_proxy_served), which holds the commit's modules because
+# bazel/tools/served-modules/<commit> names them. No action reaches the network. A test that asks
+# for a commit this does not name builds it where the checkout holds the commit, and fails where it
+# does not, as CI's depth-1 checkout does (served-checkout.ts checkoutServed).
+served_parsers(
+    name = "served_parsers",
+    srcs = _PARSER_SRCS,
+    pinned = [
+        "//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+    ],
+    served = {
+        "@legion_served_36267ca7//:envoy": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+    },
+)
+
+# This checkout's builds the suite reads: the tests' Dispatch parser, which a dozen test files open
+# as they load (repositoryParser), the same with the document-text glue's undeclared form
+# (replay-write-contracts.test.ts calls the upload handler through it) and the captured-ask tests'
+# oracle in its nodes form, built once by an action Bazel caches (served-parsers.ts) from the
+# declared Go sources of what they import and //:go_work, with @go_module_proxy's modules, and no
+# network. They name no commit (served-checkout.ts REPOSITORY_BUILD), so their bytes change only
+# with the sources they are built from.
+repository_parsers(
+    name = "repository_parsers",
+    srcs = _PARSER_SRCS + [
+        "//:go_work",
+        "//packages/envoy:pi_legion_parser_go_srcs",
+    ],
+)
+
+# The parser builds above, as bun_test reads them (dispatch-fixtures.ts repositoryParser,
+# servedParser and their kin, through test/prebuilt-program.ts), each with its
+# BUN_RUNNER_RUNFILE_ONLY_ twin, as _RIG_ENV's are.
+_PARSERS = {
+    "SKILL_SCENARIOS_REPOSITORY_PARSERS": ":repository_parsers",
+    "SKILL_SCENARIOS_SERVED_PARSERS": ":served_parsers",
+}
+
+_PARSERS_ENV = dict(
+    [(
+        key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _PARSERS.items()] +
+    [(
+        "BUN_RUNNER_RUNFILE_ONLY_" + key,
+        "$(rlocationpath %s)" % label,
+    ) for key, label in _PARSERS.items()],
+)
+
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
 # test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
@@ -148,7 +235,8 @@ _RIG_ENV = dict(
 # them in DISPATCH_TEST_DATABASE_URL and LEGION_TEST_NATS_URL; the target inherits the latter. Bun
 # passes a run whose rows skipped, so the check reads the run's report and fails, naming each, when
 # one of the four is absent, failed or, in CI, did not run (scripts/dispatch-stack-rows-check.py);
-# it is spelt as _PACKAGE's glob spells it, so data names the file once.
+# it is spelt as _PACKAGE's glob spells it, so data names the file once. Its files open Bazel's
+# builds of Dispatch's parsers (_PARSERS) rather than building them with the host go as they load.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -159,10 +247,10 @@ bun_test(
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _LANE_DATA + _RIG_BINARIES.values(),
+    data = _LANE_DATA + _RIG_BINARIES.values() + _PARSERS.values(),
     deadline = 3600,
     env = dict(
-        _RIG_ENV,
+        _RIG_ENV | _PARSERS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
     ),
     env_inherit = [

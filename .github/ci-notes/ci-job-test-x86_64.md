@@ -25,14 +25,14 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
 The pi-legion suite builds the Dispatch server of each of controller-start-omp.test.ts's four open-records cases with `go build ./cmd/dispatch`, as packages/envoy-client/test/dispatch-stack.ts runs it.
 Its controller-p0-run.test.ts rig batches (rows T36 and T37) build rig.sh's listener, run `go run ./internal/dispatch/store/cmd/connections`, build the Dispatch server of packages/dispatch/e2e/run-server.sh and the loopback host of packages/envoy/scripts/lib/nats-host.sh.
-Its skill scenarios build Dispatch's parser under `-trimpath` ([the go-envoy-test fill](ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath)).
+Its skill scenarios build no Dispatch parser: they read the ones `//packages/pi-legion:repository_parsers` and `:served_parsers` build as Bazel actions.
 The two-build wrappers build earlier Dispatch releases with the host go.
 
 Restored with go-daemon alone, each of those compiled the envoy module's packages from nothing.
 In the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070, job 150566875388), the first open-records case in file order took 232.9 s and the other three 76.6, 58.1 and 56.9 s; T36 took 233.6 s and T37, which runs the same builds after it in the same worker, 23.4 s.
 That the difference is a cold compile of the envoy module is an inference from those times, not a timed breakdown.
 
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`.
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`.
 The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
 The restore reads an entry that already exists: it adds no fill and no job.
 

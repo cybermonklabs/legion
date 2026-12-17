@@ -18,6 +18,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt-program";
 import { blockSchemaRead, caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -66,13 +67,13 @@ import {
 } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
-  checkoutServed,
   dispatchIssue,
   parserCheckoutKey,
   repositoryParser,
   send,
 } from "./dispatch-fixtures";
 import { ReplayWrites } from "./replay-writes";
+import { checkoutServed, REPOSITORY_BUILD } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
@@ -108,7 +109,7 @@ function servedGit(cwd: string, ...args: string[]): string {
 let servedOrigins: { source: string; shallow: string; commit: string } | undefined;
 
 /** The origins both served-checkout rows read, planted once: `source`, a repository of one file
- *  whose served commit has a child that changes that file, which stands in for the public origin;
+ *  whose served commit has a child that changes that file, which stands in for this repository;
  *  and `shallow`, a depth-1 clone of it, which holds the child and not the served commit, as a
  *  depth-1 checkout misses an older served commit. A planted repository keeps the clones, the fetch
  *  and the checkout to that one file rather than this repository's tree, and holds no commit of
@@ -147,28 +148,31 @@ function plantedOrigins() {
   return servedOrigins;
 }
 
-// Catches a served checkout fetched from the fallback although the repository holds the commit (the
-// held row's fallback does not exist), or from the repository although it does not (the depth-1
-// clone misses the commit), or a checkout left at another commit or tree than the served one's.
-for (const holds of [false, true]) {
-  test(
-    holds
-      ? "a served commit held by the repository is checked out without reaching the fallback"
-      : "a served commit absent from a depth-1 repository is checked out from the fallback",
-    ...rowWithLimit(() => {
-      const { source, shallow, commit } = plantedOrigins();
-      const checkout = path.join(servedCheckouts, holds ? "held" : "missing");
-      checkoutServed(
-        commit,
-        checkout,
-        holds ? source : shallow,
-        holds ? path.join(servedCheckouts, "no-fallback") : source
-      );
-      expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
-      expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
-    }, PARSER_BUILD)
-  );
-}
+// Catches a served checkout made although the repository lacks the commit (a fetch from anywhere
+// else, which no test may reach), or refused although it holds it, or left at another commit or
+// tree than the served one's.
+test(
+  "a served commit held by the repository is checked out from it",
+  ...rowWithLimit(() => {
+    const { source, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "held");
+    checkoutServed(commit, checkout, source);
+    expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
+    expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
+  }, PARSER_BUILD)
+);
+
+test(
+  "a served commit absent from a depth-1 repository is refused, naming where to declare it",
+  ...rowWithLimit(() => {
+    const { shallow, commit } = plantedOrigins();
+    const checkout = path.join(servedCheckouts, "missing");
+    expect(() => checkoutServed(commit, checkout, shallow)).toThrow(
+      "//packages/pi-legion:served_parsers"
+    );
+    expect(existsSync(checkout)).toBe(false);
+  }, PARSER_BUILD)
+);
 
 test("uncommitted parser sources have distinct stable kept-build keys", () => {
   const directory = fresh();
@@ -242,7 +246,8 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // The module declares what the ask-state, coverage and block-id glues read, which have no form for
 // a package that declares none of it, so the selector chooses a form of each and Go runs. The
 // control is this repository's envoy module, which the tests build the program in and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists.
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists; its build names
+// HEAD, or no commit (REPOSITORY_BUILD) where it is Bazel's (SKILL_SCENARIOS_REPOSITORY_PARSERS).
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -267,7 +272,9 @@ test(
     );
     const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
     expect([built.commit, built.glue, built.docsGlue]).toEqual([
-      head.stdout.toString().trim(),
+      prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS") === undefined
+        ? head.stdout.toString().trim()
+        : REPOSITORY_BUILD,
       "writeHandlerError(w, r, err)",
       "SeedRendering and ReplacementRendering",
     ]);
