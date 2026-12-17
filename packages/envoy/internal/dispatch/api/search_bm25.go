@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -421,16 +420,10 @@ func (p searchBM25Path) String() string {
 }
 
 // searchBM25WideShare is the least share of search_items a search's projects must hold for the
-// wide path. On production on 2026-12-17, with the wide read's first searchBM25RescoreDepth
-// candidates of each kind scored from their text
-// (dispatch://INFRA-8556/artifact/infra8556-wref-part1-production-txt, parts 1 to 4), the wide
-// read of plain searches of LINUX (22.4% of 1.02 million items), BET (13.4%) and OSSV (9.2%) took
-// 1.07 s at the median and 1.47 s at p90 against the narrow read's 2.58 and 4.75 s, faster in 52
-// of 59, and was at least as exact against a text-scored reference in all but one of 293 per-kind
-// lists (cmd/dispatch/README.md's keyword search section). Of AHXV6 (4.4%) the wide read took 5.6
-// to 17.6 s against the narrow read's 1.0 to 2.3 s
-// (dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt). No project between
-// 4.4% and 9.2% was measured; 8% keeps a margin above 4.4%.
+// wide path. On production the wide read was faster than the narrow one, and as exact, for
+// projects of 9.2% of the items and more, and several times slower for one of 4.4%; no project
+// between was measured, and 8% keeps a margin above 4.4%. cmd/dispatch/README.md's keyword search
+// section holds the measurement.
 const searchBM25WideShare = 0.08
 
 // searchBM25ProjectShares is the share of search_items each of the projects $1 names holds, read
@@ -1138,18 +1131,22 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 // project or hold searchBM25WideShare of search_items or more (searchBM25ProjectShares, read in tx),
 // and narrow otherwise. The wide scan of a kind walks every kind's postings of the query's words,
 // and pg_textsearch 1.5.1 tests each narrowing on the rows the scan hands back, so its cost follows
-// how many of them every narrowing passes, of which the share reads only the projects'. So a search
-// that names an author, an issue status or a date window (searchParameters.filtered), or whose
-// query writes a condition (engine.conditions, an operator query's), reads narrow, and so does a
-// restricted member's search of every project, whose label names every project while the owner
-// tests keep only the few that member sees (searchBM25OwnerFilter), and a search of projects the
-// caller can read none of, which answers no row and whose wide walk every scan would make whole.
-// A project of 4.4% of the items read wide several times slower than narrow on production
-// (searchBM25WideShare holds the measurement); a narrowing other than the project, which no
-// measurement took apart, holds back the rows the scan hands back as that project's test does.
-// While the index over every kind is missing, every search reads narrow: each kind's scan then
-// reads its own index on either path (searchBM25BodyScan), and the path the read names
-// (searchStep.Path) is the one it took.
+// how many of them every narrowing passes, of which the share reads only the projects'. So these
+// read narrow whatever the share:
+//   - a search that names an author, an issue status or a date window (searchParameters.filtered):
+//     the filter keeps few of the rows the scan hands back;
+//   - a search whose query writes a condition (engine.conditions, an operator query's): the same;
+//   - a restricted member's search of every project: its label names every project while the owner
+//     tests keep only the few that member sees (searchBM25OwnerFilter);
+//   - a search of projects the caller can read none of (searchParameters.readableProjects): no row
+//     passes the access tests, so every kind's wide scan would walk its words' postings to the end;
+//   - every search while the index over every kind is missing: each kind's scan then reads its own
+//     index on either path (searchBM25BodyScan), and the path the read names (searchStep.Path) is
+//     the one it took.
+//
+// cmd/dispatch/README.md's keyword search section holds the measurement the share rests on; a
+// narrowing other than the project, which no measurement took apart, holds back the rows the scan
+// hands back as that project's test does.
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
 	switch {
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
@@ -1160,13 +1157,8 @@ func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParamete
 		}
 		return searchBM25Wide, nil
 	}
-	projects := []string{parameters.project}
-	if parameters.projectScope() == searchSeveralProjects {
-		projects = parameters.projectArgument().([]string)
-	}
-	if !parameters.viewer.All && !slices.ContainsFunc(projects, func(project string) bool {
-		return slices.Contains(parameters.viewer.Sees, project)
-	}) {
+	projects := parameters.readableProjects()
+	if len(projects) == 0 {
 		return searchBM25Narrow, nil
 	}
 	var share float64

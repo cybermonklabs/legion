@@ -6944,9 +6944,22 @@ A search of the present ranks its keyword half by BM25:
 a question of plain words matches an item that holds any of them, and BM25 scores an item higher for each word of the question it holds, most for a rare one, with nothing refused for missing a word.
 The keyword candidates come from the `bm25` indexes over `search_items` (above), each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults: one partial index a kind (`search_items_bm25_issue` to `search_items_bm25_message`), one over every kind's text and one over every name (`search_items_bm25`, `search_items_name_bm25`, on the expressions `text || ''` and `name || ''`), and the issues' and documents' name indexes (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
 The read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text`, and the best of each issue's and document's `name`.
-Which index each kind's text scan reads, and where its score comes from, follows what narrows the search (`searchBM25Path`, `searchBM25PathFor` in `api/search_bm25.go`):
-a search whose one strong narrowing is its projects, and whose projects are every project or hold `searchBM25WideShare` (8%) of `search_items` or more, read from the statistics Postgres keeps of `search_items.project_key` with no scan of the table, scans the index over every kind filtered to the kind and takes each candidate's score from that scan (`bm25_get_current_score()`; the first 20 of each kind are scored again from their text, below), so each kind's candidates are its best on the scan's score, and every kind's on one corpus's statistics;
-a search that also names an author, an issue status or a date window, or whose question writes a condition (an operator query), a restricted member's search of every project, whose label names every project while the owner tests keep only the few that member sees, a search of projects the caller can read none of, which answers no row and whose wide walk would be whole, a search of smaller projects, and every search while the index over every kind is missing, scans each kind's own index, which walks that kind's postings alone.
+Which index each kind's text scan reads, and where its score comes from, follows what narrows the search (`searchBM25Path`, `searchBM25PathFor` in `api/search_bm25.go`).
+A search whose one strong narrowing is its projects, and whose projects are every project or hold `searchBM25WideShare` (8%) of `search_items` or more, read from the statistics Postgres keeps of `search_items.project_key` with no scan of the table, scans the index over every kind filtered to the kind and takes each candidate's score from that scan (`bm25_get_current_score()`; the first 20 of each kind are scored again from their text, below), so each kind's candidates are its best on the scan's score, and every kind's on one corpus's statistics.
+Every other search scans each kind's own index, which walks that kind's postings alone:
+
+- a search that also names an author, an issue status or a date window: the filter keeps few of the rows the scan hands back;
+
+- a search whose question writes a condition (an operator query): the same;
+
+- a restricted member's search of every project: its label names every project while the owner tests keep only the few that member sees;
+
+- a search of projects its caller can read none of (`searchParameters.readableProjects`): no row passes the access tests, so every kind's wide scan would walk its words' postings to the end;
+
+- a search of smaller projects;
+
+- every search while the index over every kind is missing.
+
 A search's record names the path its read took on its `bm25_read` step (`path`, `wide` or `narrow`; Each search keeps a record, below).
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row; where the search's narrowing keeps most of what the scan hands back, the one index is the faster read, and where it keeps few, as a filter, a condition or a small project does, the scan of the one index walks deep before enough rows pass.
 On production on 2026-12-17 ([the measurement](dispatch://INFRA-8556/artifact/bm25-read-paths-equality-production-txt), second runs) a search of INFRA, 46.5% of 1.02 million items, read in 0.59 to 0.68 s over the index over every kind against 1.47 to 2.82 s over the kinds' own, and a search of a project of 4.4% read in 5.6 to 17.6 s against 1.0 to 2.3 s; the other narrowings were not measured apart, and hold back rows the scan hands back as that project's test does.
