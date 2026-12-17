@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 7c5fa2f89e..ef4c864b9b 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -958,7 +958,7 @@ func (b *bridge) replay(s *attemptState, d delivery) {
+ 	// A replay is a new submission, so each UserPromptSubmit hook runs on it again. One Legion
+ 	// does not own may repeat an effect, so the replay's handover record names the settings source
+ 	// that installs it (delivery.rerun).
+-	if d.rerun = b.cfg.foreignPromptHook(); d.rerun != "" {
++	if d.rerun = ""; d.rerun != "" {
+ 		b.log.Printf("the replay of attempt %s runs a UserPromptSubmit hook Legion does not own a second time, which its handover record states: %s", d.uuid, d.rerun)
+ 	}
+ 	b.queue = slices.Insert(b.queue, 0, d)

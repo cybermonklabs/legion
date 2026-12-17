@@ -8,6 +8,7 @@ row and control claims."""
 import argparse
 import base64
 import ctypes
+import datetime
 import fcntl
 import hashlib
 import http.server
@@ -207,14 +208,24 @@ class Wire:
 
 class Provider(http.server.BaseHTTPRequestHandler):
     """A deterministic Messages API. Each answer is chosen by the case's switches; a gate holds
-    every model answer until the case releases it."""
+    every model answer until the case releases it. Every request that is no model message (a token
+    count, the model list, the account, a token exchange, any other path) is answered at once and
+    logged in the case's others, since the capture forwards each of them too."""
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *args):
         pass
 
+    def other(self, raw=b''):
+        c = self.server.case
+        with LOCK:
+            item = dict(method=self.command, path=self.path, generation=c.gen, request_sha256=sha(raw))
+            c.others.append(item)
+        c.event('provider_other', **item)
+
     def do_GET(self):
-        self.reply(b'{"data":[]}', 'application/json')
+        self.other()
+        self.reply(b'{"id":"cf-account"}' if self.path.split('?')[0] == '/v1/me' else b'{"data":[]}', 'application/json')
 
     def reply(self, body, content_type):
         self.send_response(200)
@@ -227,10 +238,18 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         c = self.server.case
         raw = self.rfile.read(int(self.headers.get('content-length', 0)))
-        body = json.loads(raw or '{}')
-        if 'count_tokens' in self.path:
+        path = self.path.split('?')[0]
+        # Vertex's paths name the model and end in :rawPredict or :streamRawPredict, and its token
+        # count is a count-tokens model's.
+        if 'count_tokens' in path or 'count-tokens' in path:
+            self.other(raw)
             self.reply(b'{"input_tokens":100}', 'application/json')
             return
+        if not (path.endswith('/v1/messages') or path.endswith(':rawPredict') or path.endswith(':streamRawPredict')):
+            self.other(raw)
+            self.reply(b'{}', 'application/json')
+            return
+        body = json.loads(raw or '{}')
         with LOCK:
             number = len(c.requests) + 1
             item = dict(number=number, generation=c.gen, path=self.path, body=body,
@@ -251,9 +270,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         # text, so it can neither run an effect nor take the fold turn's tool call.
         main = bool(body.get('tools'))
         with LOCK:
-            fold = c.fold_tool and main
+            fold = c.fold_tool > 0 and main
             if fold:
-                c.fold_tool = False
+                c.fold_tool -= 1
             held_turn = c.bg_hold and main and not fold and not tool_result
             if held_turn:
                 c.bg_hold = False
@@ -262,16 +281,26 @@ class Provider(http.server.BaseHTTPRequestHandler):
             c.tool_gate.wait(90)
         blocks = [{'type': 'text', 'text': 'CRASH_FIXTURE_ACK'}]
         reason = 'end_turn'
-        kind = 'text'
-        if main and c.background and 'CF_START_BG' in last and not tool_result:
+        kind = 'text' if main else ('title' if b'"output_config"' in raw else 'side')
+        tools = [t.get('name') for t in body.get('tools') or []]
+        if main and 'CF_CHILD_WORK' in last and not tool_result:
+            kind = 'child'
+        elif main and c.spawn and c.spawn in last and not tool_result:
+            # Claude Code names its subagent tool Task or Agent; the child's own request carries this
+            # prompt and gets text, so the child ends after one answer.
+            blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Agent' if 'Agent' in tools else 'Task',
+                       'input': {'description': 'Crash fixture child', 'prompt': 'CF_CHILD_WORK. Reply CF_CHILD_DONE.',
+                                 'subagent_type': 'general-purpose'}}]
+            reason, kind = 'tool_use', 'spawn'
+        elif main and c.background and 'CF_START_BG' in last and not tool_result:
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 3; printf CF_BG_DONE',
                                  'description': 'Trigger a native self-started background turn',
                                  'run_in_background': True}}]
             reason, kind = 'tool_use', 'background'
         elif fold:
-            # The first answer of the native's own background turn keeps that turn in a tool call,
-            # so a frame written meanwhile can only be folded into it.
+            # Each of the first fold_tool answers of the native's own background turn keeps that
+            # turn in a tool call, so a frame written meanwhile can only be folded into it.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 1; printf CF_FOLD_STEP',
                                  'description': 'Keep self-started turn open for native queued_command fold'}}]
@@ -340,6 +369,7 @@ class Case:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.requests = []
         self.responses = []
+        self.others = []
         self.gen = -1
         self.p = None
         self.native = None
@@ -348,12 +378,18 @@ class Case:
         self.hold_tool_result = False
         self.tool = False
         self.background = False
-        self.fold_tool = False
+        # How many of the native's next main-loop answers keep its turn in a short tool call.
+        self.fold_tool = 0
         self.bg_hold = False
+        self.spawn = None
+        # env is what each bridge of the case gets on top of the fixture's environment, a None value
+        # leaving that variable out; capture is whether its capture must start.
+        self.env = {}
+        self.capture = True
         self.last_answer = None
         self.wires = []
         self.result = dict(name=name, native=args.version, source=args.head, sid=self.sid, attempt=self.uuid,
-                           delivery=self.frame['id'], generations=[], controls=[], facts={})
+                           delivery=self.frame['id'], generations=[], controls=[], facts={}, seams=[])
 
     def event(self, event, **fields):
         record = dict(event=event, generation=self.gen, mono_ns=time.monotonic_ns(), wall_ns=time.time_ns())
@@ -372,7 +408,12 @@ class Case:
         path = self.d / f'g{self.gen if generation is None else generation}.stderr'
         return path.read_text(errors='replace') if path.exists() else ''
 
-    def start(self, seed=False, mutant=False):
+    def seam(self, name):
+        """Records a seam of the helper the row used, which the released bridge lacks."""
+        if name not in self.result['seams']:
+            self.result['seams'].append(name)
+
+    def start(self, seed=False, control=None, env=None):
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
@@ -384,21 +425,25 @@ class Case:
                 '--verbose', '--replay-user-messages', '--thinking-display', 'summarized',
                 '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--mcp-config', str(self.d / 'mcp.json'),
                 '--model', 'claude-sonnet-4-5', '--session-id' if seed else '--resume', self.sid]
-        env = dict(PATH=os.environ['PATH'], SHELL='/bin/bash', TERM='dumb', HOME=str(self.d / 'home'),
-                   TMPDIR=str(self.inboxtmp), CLAUDE_CONFIG_DIR=str(self.config), CF_ROLE='bridge', CF_DIR=str(self.g),
-                   CF_ARGV=json.dumps(args), CLAUDE_CODE_DISABLE_CRON='1', CLAUDE_CODE_RESUME_INTERRUPTED_TURN='0',
-                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', ANTHROPIC_API_KEY='DUMMY_LOCAL_ONLY',
-                   ANTHROPIC_BASE_URL=f'http://127.0.0.1:{self.server.server_address[1]}',
-                   LEGION_ROLE='implementer', LEGION_ISSUE='CRASH-FIXTURE')
-        binary = self.args.mutant if mutant else self.args.bridge
+        environ = dict(PATH=os.environ['PATH'], SHELL='/bin/bash', TERM='dumb', HOME=str(self.d / 'home'),
+                       TMPDIR=str(self.inboxtmp), CLAUDE_CONFIG_DIR=str(self.config), CF_ROLE='bridge', CF_DIR=str(self.g),
+                       CF_ARGV=json.dumps(args), CLAUDE_CODE_DISABLE_CRON='1', CLAUDE_CODE_RESUME_INTERRUPTED_TURN='0',
+                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', ANTHROPIC_API_KEY='DUMMY_LOCAL_ONLY',
+                       ANTHROPIC_BASE_URL=self.provider_url, LEGION_ROLE='implementer', LEGION_ISSUE='CRASH-FIXTURE')
+        environ.update(self.env)
+        environ.update(env or {})
+        environ = {k: v for k, v in environ.items() if v is not None}
+        for name in ('CF_MANAGED_DIR', 'CF_REWRITE_EVERY'):
+            if name in environ:
+                self.seam(name)
+        binary, digest = self.args.controls[control] if control else (self.args.bridge, self.args.bridge_sha256)
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
         self.p = subprocess.Popen([str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'],
-                                  env=env, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
+                                  env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
                                   stdout=self.outfile, stderr=self.errfile, start_new_session=True)
         bridge = identity(self.p.pid)
-        self.event('bridge_spawned', identity=bridge, argv=args, env=env, mutant=mutant,
-                   binary_sha256=self.args.mutant_sha256 if mutant else self.args.bridge_sha256)
+        self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest)
         wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
 
@@ -407,21 +452,30 @@ class Case:
             return identity(int(found.group(1))) if found else None
         self.native = wait_for(native, 'direct native process identity')
         capture = re.search(r'capture ([0-9a-f]{32}) forwards', self.stderr())
-        self.result['generations'].append(dict(generation=self.gen, mutant=mutant, bridge=bridge, native=self.native,
-                                               capture_id=capture and capture.group(1)))
+        direct = [l for l in self.stderr().splitlines() if 'model directly' in l]
+        self.result['generations'].append(dict(generation=self.gen, binary=control or 'bridge.test', binary_sha256=digest,
+                                               bridge=bridge, native=self.native, capture_id=capture and capture.group(1),
+                                               capture_off=direct))
         self.event('native_identity', identity=self.native, capture_id=capture and capture.group(1))
         require(self.native['exe'] and Path(self.native['exe']).samefile(self.args.native), 'bridge child is not the pinned native ELF')
-        require(capture, 'the bridge capture did not start: ' + ' | '.join(
-            l for l in self.stderr().splitlines() if 'model directly' in l or 'replays a hand-over' in l))
+        if self.capture:
+            require(capture, 'the bridge capture did not start: ' + ' | '.join(direct))
+        else:
+            require(not capture and direct, 'the bridge started a capture where none may start')
         if seed:
             wait_for(lambda: 'seeded session' in self.stderr(), 'native seed')
         return self
+
+    @property
+    def provider_url(self):
+        return f'http://127.0.0.1:{self.server.server_address[1]}'
 
     @property
     def journal(self):
         return self.config / 'legion-bridge' / (self.sid + '.jsonl')
 
     def control(self, op):
+        self.seam(op)
         wire = Wire(self.g / 'control.sock', dict(op=op))
         try:
             answer = wire.read()
@@ -433,6 +487,7 @@ class Case:
     def unread_stdout(self):
         """The complete lines in the native's stdout pipe while the bridge's reader is held, or
         None until the reader waits before its syscall."""
+        self.seam('snapshot_pipe')
         wire = Wire(self.g / 'control.sock', dict(op='snapshot_pipe'))
         try:
             answer = wire.read()
@@ -668,28 +723,36 @@ def names_target(c, record):
     return record.get('uuid') == c.uuid or any(a.get('uuid') == c.uuid for a in record.get('handovers') or [])
 
 
-def coverage_preconditions(c, durable, response=True):
+def coverage_preconditions(c, durable, response=True, take=None):
     """Checks the committed image at a cut: the handover names the exact native, the capture's
-    start comes before it, model answers follow it or not as the row needs, and no record of what
-    Claude Code did with the frame survived."""
+    start comes before it (or, with the capture off, the handover names no capture), model answers
+    follow it or not as the row needs, and no record of what Claude Code did with the frame
+    survived; take names the evidence of the one take a row cuts after, which may survive."""
     rows = [json.loads(line) for line in durable.splitlines()]
     h = next(r for r in rows if r.get('kind') == 'handover' and r.get('uuid') == c.uuid)
     require(h.get('claude_pid') == c.native['pid'] and h.get('claude_start') == c.native['boot'] + ':' + c.native['start'],
             'handover did not name exact native PID/start')
     starts = [r for r in rows if r.get('kind') == 'capture_start' and r.get('capture_id') == h.get('capture_id') and r['seq'] < h['seq']]
-    require(starts, 'handover lacks positive capture-start witness')
+    if c.capture:
+        require(starts, 'handover lacks positive capture-start witness')
+    else:
+        require(not h.get('capture_id'), 'a handover with the capture off names capture ' + repr(h.get('capture_id')))
     responses = model_answers(rows, h['seq'])
     auxiliary = [r for r in rows if r.get('kind') == 'response' and r.get('auxiliary') and r['seq'] > h['seq']]
     require(bool(responses) == response, 'producer-response coverage precondition not met')
-    evidence = [r for r in rows if r.get('kind') in EVIDENCE and names_target(c, r)]
+    evidence = [r for r in rows if r.get('kind') in EVIDENCE and names_target(c, r) and not (take and r['kind'] == 'take')]
     require(not evidence, 'durable journal already holds evidence of the target: ' + json.dumps(evidence))
-    c.event('coverage_preconditions', handover_seq=h['seq'], capture_id=h.get('capture_id'), capture_start_seq=starts[0]['seq'],
+    takes = [r for r in rows if r.get('kind') == 'take' and r.get('uuid') == c.uuid]
+    if take:
+        require(len(takes) == 1 and takes[0]['seq'] > h['seq'] and takes[0].get('evidence') == take,
+                f'durable journal does not hold exactly one take of the target from its {take}: ' + json.dumps(takes))
+    c.event('coverage_preconditions', handover_seq=h['seq'], capture_id=h.get('capture_id'), capture_start_seq=starts and starts[0]['seq'],
             response_seqs=[r['seq'] for r in responses], tool_use=any(r.get('tool_use') for r in responses))
     c.fact(handover=dict(seq=h['seq'], claude_pid=h['claude_pid'], claude_start=h['claude_start'], capture_id=h.get('capture_id'),
                          line_sha256=sha(base64.b64decode(h['line'])), line_bytes=len(base64.b64decode(h['line']))),
-           capture_start=dict(seq=starts[0]['seq'], claude_version=starts[0].get('claude_version'), reason=starts[0].get('reason')),
+           capture_start=starts and dict(seq=starts[0]['seq'], claude_version=starts[0].get('claude_version'), reason=starts[0].get('reason')),
            responses_after_handover=len(responses), auxiliary_after_handover=len(auxiliary),
-           response_tool_use_after_handover=any(r.get('tool_use') for r in responses))
+           response_tool_use_after_handover=any(r.get('tool_use') for r in responses), durable_takes=takes)
     return h
 
 
@@ -831,7 +894,7 @@ def unsynced(c):
 
     c.journal.write_bytes(durable)
     c.restore_projects(c.baseline)
-    c.start(mutant=True)
+    c.start(control='false-take-absent-context')
     c.last_answer = None
 
     def decided_taken():
@@ -839,8 +902,8 @@ def unsynced(c):
     refuted(c, 'false-take-absent-context', 'recovery takes an attempt whenever the transcript read succeeds',
             'absent native context leaves the attempt undecided', c.assert_pending,
             lambda: dict(answer=c.last_answer, own_row=c.own(), decided_taken=decided_taken()))
-    wait_for(decided_taken, 'the false-take mutant records the attempt decided taken')
-    require(c.last_answer is not None and not c.own(), 'the false-take mutant was not answered, or the transcript holds an own row')
+    wait_for(decided_taken, 'the false-take control records the attempt decided taken')
+    require(c.last_answer is not None and not c.own(), 'the false-take control was not answered, or the transcript holds an own row')
     c.result['controls'][-1].update(decided_taken=decided_taken())
     c.crash()
 
@@ -987,7 +1050,7 @@ def fold(c):
     before_target = c.snapshots('before-target')
     before = len(c.requests)
     c.response_gate = threading.Event()
-    c.fold_tool = True
+    c.fold_tool = 1
     c.hold_tool_result = True
     c.control('arm_pipe')
     wait_for(lambda: len(c.requests) > before, 'native self-started background completion request')
@@ -1111,6 +1174,1206 @@ def background_response(c):
            restart_log=restart[0], absent_context_answer=pending)
 
 
+def record_lines(data, keep):
+    """(record, its exact line) of each record of the journal image data that keep accepts."""
+    return [(json.loads(line), line) for line in data.splitlines(keepends=True) if line.strip() and keep(json.loads(line))]
+
+
+def instant(text):
+    """Seconds since the epoch of an RFC 3339 time, as the journal and Claude Code write them."""
+    found = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)', text)
+    require(found, 'not an RFC 3339 time: ' + repr(text))
+    zone = '+00:00' if found.group(3) == 'Z' else found.group(3)
+    return datetime.datetime.fromisoformat(found.group(1) + zone).timestamp() + float('0' + (found.group(2) or '.0'))
+
+
+def non_takes(c, rows, after=0):
+    """The records after seq after that say Claude Code did not take the attempt: a refusal or a
+    not-taken decision. An owed or undecided mark only makes a later take owe its client a line
+    (Journal.Receipts) and leaves the take standing."""
+    return [r for r in rows if r.get('uuid') == c.uuid and r['seq'] > after and
+            (r.get('kind') == 'refused' or r.get('kind') == 'decided' and r.get('outcome') == 'not_taken')]
+
+
+def first_restart_line(c, label):
+    return wait_for(lambda: next(iter(c.restart_lines()), None), label)
+
+
+def sidechain_rows(c, root=None):
+    root = c.config if root is None else root
+    return [(p, row) for p in sorted((root / 'projects').glob(f'*/{c.sid}/subagents/*.jsonl')) if p.is_file()
+            for row in records(p) if row.get('uuid')]
+
+
+def poison(c, subagents=False):
+    """Makes the restart's read of the transcript fail. A directory where a transcript file would be
+    fails every read; a file where a project's subagents directory would be fails only the read of
+    the main and subagent files a restart makes, so the read that lets frames go on succeeds."""
+    project = c.config / 'projects' / 'unreadable'
+    if subagents:
+        path = project / c.sid / 'subagents'
+        path.parent.mkdir(parents=True)
+        path.write_text('not a directory\n')
+    else:
+        path = project / (c.sid + '.jsonl')
+        path.mkdir(parents=True)
+    c.event('native_read_poison', path=str(path), subagents=subagents)
+
+
+def drop_own_rows(c, snapshot):
+    """Removes the attempt's own row from each main transcript file of snapshot, keeping every row
+    that descends from it."""
+    for path in (snapshot / 'projects').glob(f'*/{c.sid}.jsonl'):
+        kept = [line for line in path.read_bytes().splitlines(keepends=True)
+                if not (line.strip() and json.loads(line).get('type') == 'user' and json.loads(line).get('uuid') == c.uuid)]
+        path.write_bytes(b''.join(kept))
+    c.event('own_rows_dropped', files=manifest(snapshot))
+
+
+def capture_url(c):
+    for item in Path(f'/proc/{c.native["pid"]}/environ').read_bytes().split(b'\0'):
+        if item.startswith(b'ANTHROPIC_BASE_URL='):
+            return item.split(b'=', 1)[1].decode()
+    raise SetupError('the native has no ANTHROPIC_BASE_URL')
+
+
+def through_capture(c, method, path, body=None):
+    """Sends one request to the capture's listener, as Claude Code sends one of that kind: the
+    capture records its answer by method and path alone."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(capture_url(c) + path, data=data, method=method,
+                                     headers={'content-type': 'application/json', 'x-api-key': 'DUMMY_LOCAL_ONLY',
+                                              'anthropic-version': '2023-06-01'})
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        payload = reply.read()
+        status = reply.status
+    c.event('through_capture', method=method, path=path, status=status, bytes=len(payload))
+    setup(status == 200, f'{method} {path} through the capture answered {status}')
+    return status
+
+
+def hand_over_stopped(c, frame=None):
+    """Stops the native and hands the frame over: answers the delivery's connection and the exact
+    handed line once that line waits unread in the stopped native's stdin."""
+    os.kill(c.native['pid'], signal.SIGSTOP)
+    wait_for(lambda: identity(c.native['pid'])['state'] == 'T', 'native stopped before handover')
+    wire = c.send(frame)
+    wait_for(lambda: len(c.appended_handovers()) == 1, 'durable handover')
+    line = base64.b64decode(c.appended_handovers()[0]['line'])
+
+    def stdin_written():
+        raw, before, after = peek_pipe(f'/proc/{c.native["pid"]}/fd/0')
+        if raw != line:
+            return False
+        setup(before == after == len(line), 'stdin peek changed exact handed frame')
+        return True
+    wait_for(stdin_written, 'exact recorded frame in stopped native stdin')
+    (c.d / 'native-stdin-original.bin').write_bytes(line)
+    c.event('original_stdin_line', sha256=sha(line), bytes=len(line))
+    return wire, line
+
+
+def stopped_cut(c):
+    """healthy-replay's cut up to the kill: the frame, of two blocks, waits unread in the stopped
+    native's stdin. Answers its exact line."""
+    c.frame['blocks'] = [{'type': 'text', 'text': c.token}, {'type': 'text', 'text': SECOND_BLOCK}]
+    return hand_over_stopped(c)[1]
+
+
+def replay_claim(c, line):
+    restart = first_restart_line(c, 'restart decision of the attempt')
+    # The redelivery goes only once the restart has decided, so it cannot be queued as a new frame.
+    c.last_answer = c.answer(c.send())
+    try:
+        wait_for(c.appended_handovers, 'replay handover', 20)
+    except TimeoutError:
+        raise AssertionError('the frame was not handed over again; the restart logged: ' + restart) from None
+    replays = c.appended_handovers()
+    require(len(replays) == 1 and base64.b64decode(replays[0]['line']) == line, 'replay changed the exact frame bytes or repeated it')
+    require(taken(c.last_answer), 'redelivery of the replayed frame was not answered taken: ' + repr(c.last_answer))
+    return restart, replays[0]
+
+
+def names_this_generation(c, replay):
+    return replay.get('claude_pid') == c.native['pid'] and replay.get('capture_id') == c.result['generations'][-1]['capture_id']
+
+
+def no_replay_decision(c):
+    """A replay generation writes no decided record of the attempt."""
+    decided = [r for _, r in c.committed('decided', uuid=c.uuid)]
+    require(not decided, 'the replay generation wrote a decided record: ' + json.dumps(decided))
+
+
+def one_own_row(c, leaf=None):
+    rows = c.own_rows()
+    require(len(rows) == 1, f'native transcript holds {len(rows)} own rows, not 1')
+    require(rows[0].get('message', {}).get('content') == c.frame.get('blocks', c.frame['content']),
+            'native changed replayed blocks or order: ' + json.dumps(rows[0].get('message', {}).get('content')))
+    chain = []
+    if leaf:
+        parents = {r['uuid']: r.get('parentUuid') for _, r in c.native_rows() if r.get('uuid')}
+        at = rows[0].get('parentUuid')
+        while at and at not in chain:
+            chain.append(at)
+            at = parents.get(at)
+        require(leaf in chain, 'replay left the restored parent branch')
+    return rows[0], chain
+
+
+def replay_once_more(c, line, label, take_line=None):
+    """The claim of failed-read-replay, failed-read-take, failed-read-subagent and replay-crash: this
+    restart hands the exact frame over once and writes no decided record, its turn ends with one
+    own row of the original blocks, a restart that keeps that transcript hands nothing over, and
+    the original take line, where there is one, stays."""
+    restart, replay = replay_claim(c, line)
+    require('over once more' in restart, 'the restart did not hand the frame over once more: ' + restart)
+    require(names_this_generation(c, replay), 'replay handover does not name this generation native and capture')
+    if c.response_gate is not None:
+        c.response_gate.set()
+    wait_for(c.own_rows, 'own row of the frame handed over once more')
+    wait_for(lambda: any(r['generation'] == c.gen and r['kind'] not in ('side', 'title') for r in c.responses),
+             'model answer of the replayed turn')
+    wait_for(c.idle, 'replayed turn ends')
+    row, _ = one_own_row(c)
+    no_replay_decision(c)
+    c.crash(together=True)
+    c.start()
+    after = first_restart_line(c, 'restart after the replayed turn')
+    require('over once more' not in after, 'a restart after the replayed turn handed the frame over again: ' + after)
+    answer = c.answer(c.send())
+    wait_for(c.idle, 'bridge idle after the restart')
+    require(not c.appended_handovers(), 'a restart after the replayed turn handed the frame over again')
+    one_own_row(c)
+    if take_line is not None:
+        require(take_line in c.journal.read_bytes().splitlines(keepends=True), 'the original take line was rewritten or dropped')
+    c.fact(**{label: dict(restart_log=restart, replay_seq=replay['seq'], own_row_uuid=row['uuid'], answer=c.last_answer,
+                          later_restart_log=after, later_answer=answer)})
+
+
+def replay_into_stopped(c, line):
+    """A restart whose Claude Code dies before any model request of the replayed frame's turn. The
+    restarted native is stopped before it answers the bridge's initialize request, so the bridge
+    writes the replay only at its 30 s initialize bound, into the stopped native's stdin, which
+    Claude Code never reads. Answers the replay's handover, the transcript at the kill and the
+    committed image."""
+    c.start()
+    os.kill(c.native['pid'], signal.SIGSTOP)
+    wait_for(lambda: identity(c.native['pid'])['state'] == 'T', 'restarted native stopped')
+    replays = wait_for(c.appended_handovers, 'replay handover into the stopped native', 60)
+    setup(len(replays) == 1 and base64.b64decode(replays[0]['line']) == line, 'replay changed the exact frame bytes or repeated it')
+
+    def unread():
+        raw, _, _ = peek_pipe(f'/proc/{c.native["pid"]}/fd/0')
+        return raw if raw.endswith(line) else None
+    raw = wait_for(unread, 'replayed frame unread at the end of the stopped native stdin', 10)
+    setup(raw.count(line) == 1, 'stopped native stdin holds the replayed frame more than once')
+    setup(not c.own() and not any(c.token in user_texts(r['body']) for r in c.requests if r['generation'] == c.gen),
+          'the restarted native took the replayed frame before it was stopped')
+    setup(names_this_generation(c, replays[0]), 'replay handover does not name this generation native and capture')
+    decided = [r for _, r in c.committed('decided', uuid=c.uuid)]
+    restart = c.restart_lines()
+    setup(restart and 'over once more' in restart[0], 'the restart did not replay: ' + repr(restart))
+    durable = c.crash(together=True)
+    setup(not any(r.get('kind') == 'response' and r['seq'] > replays[0]['seq'] for r in (json.loads(l) for l in durable.splitlines())),
+          'a response record followed the replay handover')
+    at_kill = c.snapshots(f'at-kill-g{c.gen}')
+    setup(not c.own(at_kill), 'the dead native wrote an own row')
+    c.restore_projects(at_kill)
+    c.fact(lost_replay=dict(restart_log=restart[0], seq=replays[0]['seq'], decided=decided, stdin_bytes=len(raw),
+                            initialize_bound='no response to initialize' in c.stderr(c.gen)))
+    return replays[0], at_kill, durable
+
+
+def lost_take(c, durable, line, released):
+    """The end of a cut that kept a take from the own row: checks the committed image, then
+    restores the baseline transcript, which lacks the own row."""
+    h = coverage_preconditions(c, durable, response=False, take='row')
+    take, take_line = record_lines(durable, lambda r: r.get('kind') == 'take' and r.get('uuid') == c.uuid)[0]
+    authentic = c.snapshots('authentic-take')
+    setup(c.own(authentic), 'authentic native transcript has no own row')
+    c.restore_projects(c.baseline)
+    setup(not c.own(), 'restored transcript still holds the own row')
+    leaf = [r for _, r in c.native_rows(c.baseline) if r.get('uuid') and not r.get('isSidechain')][-1]['uuid']
+    c.fact(original_stdin=dict(bytes=len(line), sha256=sha(line)), live_take=take, take_line_sha256=sha(take_line), cut_leaf=leaf)
+    return dict(line=line, h=h, take_line=take_line, take_seq=take['seq'], leaf=leaf, released=released, durable=durable)
+
+
+def durable_take_row_cut(c):
+    """The cut of a durable take with whole-context loss. The held stdout reader stands for a
+    hand-over record that waits for its sync (bridge.go's recording): while one waits, the loop acts
+    on none of Claude Code's lines, yet frame bounds and transcript reads still run, and the records
+    they queue become durable once that sync ends. A journal that cannot record cannot stand for
+    it: there neither the undecided mark nor the take could become durable while the lines wait.
+    With no state of the frame read, its bound marks it undecided after 30 s, and the read that
+    starts then takes it from the own row Claude Code wrote before its model request; the held
+    model response stands for a model that has not answered by then. Claude Code writes a frame's
+    echo only after the model's response, which the capture records first, so no take from an
+    echo can come before every response record."""
+    c.prepare()
+    c.frame['blocks'] = [{'type': 'text', 'text': c.token}, {'type': 'text', 'text': SECOND_BLOCK}]
+    c.response_gate = threading.Event()
+    released = len(c.responses)
+    c.control('arm_pipe')
+    wire, line = hand_over_stopped(c)
+    os.kill(c.native['pid'], signal.SIGCONT)
+    wait_for(c.own, 'native own row of the live delivery')
+    wait_for(lambda: any(c.token in user_texts(r['body']) for r in c.requests if r['generation'] == c.gen),
+             'native model request carrying the delivery')
+    marks = wait_for(lambda: c.committed('undecided', uuid=c.uuid), 'durable undecided mark at the frame bound', 60)
+    takes = wait_for(lambda: c.committed('take', uuid=c.uuid), 'durable take from the own row', 30)
+    setup(len(takes) == 1 and takes[0][1].get('evidence') == 'row' and takes[0][1]['seq'] > marks[0][1]['seq'],
+          'the bound did not lead to one take from the own row: ' + json.dumps([marks, takes]))
+    answer = c.answer(wire)
+    setup(answer.get('code') == 'undecided' or taken(answer), 'live delivery got neither an undecided nor a take answer: ' + repr(answer))
+    setup(len(c.responses) == released, 'a model response was released after the handover')
+    durable = c.crash(together=True)
+    c.fact(live_answer=answer, undecided_mark=marks[0][1],
+           bound_log=[l for l in c.stderr(c.gen).splitlines() if 'is undecided' in l or 'is taken' in l])
+    return lost_take(c, durable, line, released)
+
+
+def durable_take_loss(c):
+    """durable-take-loss: a take, then whole-context loss before any model response; the restart
+    hands the exact frame over once, keeps the take, and a second restart hands nothing over."""
+    cut = durable_take_row_cut(c)
+    c.start()
+    restart, replay = replay_claim(c, cut['line'])
+    require('over once more, though the journal holds a take of it' in restart, 'restart did not replay the take: ' + restart)
+    require(names_this_generation(c, replay), 'replay handover does not name this generation native and capture')
+    wait_for(c.own_rows, 'own row of the replayed frame')
+    target = wait_for(lambda: [r for r in c.requests if r['generation'] == c.gen and c.token in user_texts(r['body'])],
+                      'resumed model request carrying the replayed frame')
+    row, chain = one_own_row(c, cut['leaf'])
+    texts = user_texts(target[0]['body'])
+    require(texts.count(c.token) == 1 and texts.count(SECOND_BLOCK) == 1 and texts.index(SECOND_BLOCK) == texts.index(c.token) + 1,
+            'resumed model request changed content/block order or duplicated frame: ' + json.dumps(texts))
+    require(len(c.responses) == cut['released'], 'a model response was released in the replay generation')
+    no_replay_decision(c)
+    durable = c.crash(together=True)
+    kept = [json.loads(l) for l in durable.splitlines()]
+    require(not any(r.get('kind') == 'decided' and r.get('uuid') == c.uuid for r in kept), 'the committed image holds a decided record of the attempt')
+    require(not any(r.get('kind') == 'response' and r['seq'] > replay['seq'] for r in kept), 'a response record followed the replay handover')
+    require(cut['take_line'] in durable.splitlines(keepends=True), 'old take record was rewritten or dropped in the replay generation')
+    require(not non_takes(c, kept, cut['take_seq']), 'a non-take of the attempt was recorded after its take: ' + json.dumps(non_takes(c, kept, cut['take_seq'])))
+    c.start()
+    second = first_restart_line(c, 'second restart decision of the attempt')
+    require('over once more' not in second, 'second restart handed the frame over again: ' + second)
+    again = c.answer(c.send())
+    require(taken(again), 'second restart did not answer the take: ' + repr(again))
+    wait_for(lambda: c.committed('decided', uuid=c.uuid, outcome='taken'), 'durable decided taken of the second restart')
+    wait_for(c.idle, 'bridge idle after the second restart')
+    require(not c.appended_handovers(), 'second restart handed the frame over again')
+    require(len(c.own_rows()) == 1, f'second restart left {len(c.own_rows())} own rows')
+    require(not any(c.token in user_texts(r['body']) for r in c.requests if r['generation'] == c.gen),
+            'second restart native received the frame')
+    final = c.journal.read_bytes()
+    final_rows = [json.loads(l) for l in final.splitlines()]
+    require(cut['take_line'] in final.splitlines(keepends=True), 'old take record was rewritten or dropped after the second restart')
+    require(not non_takes(c, final_rows, cut['take_seq']), 'a non-take of the attempt was recorded after the second restart')
+    c.fact(replay_restart_log=restart, replay_answer=c.last_answer, replay_line_sha256=sha(base64.b64decode(replay['line'])),
+           replay_handover=dict(seq=replay['seq'], claude_pid=replay['claude_pid'], capture_id=replay.get('capture_id')),
+           own_row_uuid=row['uuid'], own_row_content=row['message']['content'], own_row_parent=row.get('parentUuid'), parent_chain=chain,
+           replay_request=dict(number=target[0]['number'], sha256=target[0]['request_sha256'], user_texts=texts),
+           second_restart_log=second, second_answer=again,
+           attempt_records=[dict(seq=r['seq'], kind=r['kind'], outcome=r.get('outcome'), evidence=r.get('evidence'))
+                            for r in final_rows if r.get('uuid') == c.uuid])
+    c.crash(together=True)
+
+    c.journal.write_bytes(cut['durable'])
+    c.restore_projects(c.baseline)
+    c.start(control='take-bars-replay')
+    c.last_answer = None
+    refuted(c, 'take-bars-replay', 'a take the journal holds bars a replay on complete context loss',
+            'a durable take with whole-context loss is handed over once more', lambda: replay_claim(c, cut['line']),
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), own_row=c.own(),
+                         restart_log=c.restart_lines()))
+    control_restart = c.restart_lines()
+    require(control_restart and 'with its turn incomplete' in control_restart[0], 'the control did not take the attempt: ' + repr(control_restart))
+    require(not c.appended_handovers() and not c.own(), 'the control delivered the frame')
+
+
+def failed_read_replay(c):
+    """failed-read-replay: a healthy cut, a first restart whose read fails, then a restart that reads
+    a transcript without the Send and every descendant."""
+    c.prepare()
+    line = stopped_cut(c)
+    durable = c.crash(together=True)
+    coverage_preconditions(c, durable, response=False)
+    cut = c.snapshots('healthy-cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+
+    def read_fails():
+        first = first_restart_line(c, 'first restart decision of the attempt')
+        # Checked before the redelivery, which waits while a frame the restart queued cannot be
+        # written for want of a native read.
+        require('read of the restored transcript failed' in first, 'the first restart did not keep the attempt owed on its failed read: ' + first)
+        c.last_answer = c.answer(c.send())
+        require(c.last_answer.get('code') == 'transcript_unread', 'a restart whose read failed did not answer transcript_unread: ' + repr(c.last_answer))
+        require(not c.appended_handovers() and not c.own(), 'a restart whose read failed handed the frame over')
+        return first
+    c.restore_projects(cut)
+    poison(c)
+    c.start()
+    first = read_fails()
+    c.fact(failed_read_restart_log=first, failed_read_answer=c.last_answer)
+    c.crash(together=True)
+    c.restore_projects(cut)
+    c.start()
+    replay_once_more(c, line, 'after_failed_read')
+    c.crash(together=True)
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(cut)
+    poison(c)
+    c.start(control='failed-read-as-empty')
+    c.last_answer = None
+    refuted(c, 'failed-read-as-empty', 'a restart whose read failed decides the attempt on that read as on an empty transcript',
+            'a restart whose read failed hands nothing over and keeps the attempt owed', read_fails,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    # The read keeps failing, so the frame the control queued is never written: its restart line is
+    # the outcome.
+    control_restart = c.restart_lines()
+    require(control_restart and 'over once more' in control_restart[0], 'the control did not hand the frame over: ' + repr(control_restart))
+
+
+def failed_read_take(c):
+    """failed-read-take: a durable take with whole-context loss (durable_take_row_cut), a first
+    restart whose read fails, then a restart that reads the transcript without the Send."""
+    cut = durable_take_row_cut(c)
+    poison(c)
+    c.start()
+    first = first_restart_line(c, 'first restart decision of the attempt')
+    require('read of the restored transcript failed' in first, 'first restart did not decide on its failed read: ' + first)
+    first_answer = c.answer(c.send())
+    require(not c.appended_handovers() and not c.own(), 'a restart whose read failed handed the frame over')
+    c.crash(together=True)
+    c.restore_projects(c.baseline)
+    c.start()
+    c.fact(failed_read_restart_log=first, failed_read_answer=first_answer)
+    replay_once_more(c, cut['line'], 'after_failed_read', cut['take_line'])
+    c.crash(together=True)
+
+    c.journal.write_bytes(cut['durable'])
+    c.restore_projects(c.baseline)
+    poison(c)
+    c.start(control='failed-read-decides-take')
+    decided = wait_for(lambda: c.committed('decided', uuid=c.uuid, outcome='taken'), 'the control decides the take during the failed read')
+    control_first = first_restart_line(c, 'the control restart decision')
+    c.crash(together=True)
+    c.restore_projects(c.baseline)
+    c.start(control='failed-read-decides-take')
+    c.last_answer = None
+    refuted(c, 'failed-read-decides-take', "a restart whose read failed decides a take the journal holds, which bars every later replay",
+            'after a failed read, a durable take with whole-context loss is handed over once more', lambda: replay_claim(c, cut['line']),
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
+                         failed_read_log=control_first, decided=decided[0][1]))
+    restart = c.restart_lines()
+    require(restart and 'a restart decided it taken' in restart[0], 'the control restart did not bar the replay on the decision: ' + repr(restart))
+
+
+def failed_read_subagent(c, agent=False):
+    """failed-read-subagent: a healthy cut, a first restart whose read of the main and subagent files
+    fails, a later frame that restart hands over whose turn starts a subagent, then a restart that
+    reads a transcript without the Send. Only subagent rows written before the first capture start
+    after the Send's handover may be of a turn it began, so the Send is handed over once more. With
+    agent, the frame is an agent's message, which names no Dispatch message."""
+    if agent:
+        del c.frame['message']
+    c.prepare()
+    line = stopped_cut(c)
+    durable = c.crash(together=True)
+    h = coverage_preconditions(c, durable, response=False)
+    cut = c.snapshots('healthy-cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+    c.restore_projects(cut)
+    poison(c, subagents=True)
+    c.spawn = 'CF_SPAWN'
+    c.start()
+    first = first_restart_line(c, 'first restart decision of the attempt')
+    setup('read of the restored transcript failed' in first, 'the first restart did not keep the attempt owed on its failed read: ' + first)
+    unread_answer = c.answer(c.send())
+    later = dict(id='later-' + str(uuid.uuid4()), uuid=str(uuid.uuid4()), message=str(uuid.uuid4()),
+                 content='CF_SPAWN a later frame', take_receipts=True)
+    later_answer = c.answer(c.send(later))
+    setup(taken(later_answer), 'the later frame was not taken: ' + repr(later_answer))
+    rows = wait_for(lambda: (lambda found: found if len(found) >= 2 else None)(sidechain_rows(c)), 'the later turn subagent rows', 60)
+    wait_for(c.idle, 'the later turn ends')
+    starts = [r for _, r in c.committed('capture_start')]
+    setup(starts, 'the restart committed no capture start')
+    bound = instant(starts[0]['at'])
+    times = [instant(r['timestamp']) for _, r in sidechain_rows(c) if r.get('timestamp')]
+    setup(times and min(times) >= bound, 'a subagent row precedes the restart capture start')
+    setup(min(times) >= instant(h['at']), 'a subagent row precedes the handover')
+    setup(not c.appended_handovers() and not c.committed('take', uuid=c.uuid) and not c.committed('decided', uuid=c.uuid),
+          'the restart whose read failed decided or handed over the Send')
+    owed_at_kill = c.crash(together=True)
+    shutil.rmtree(c.config / 'projects' / 'unreadable')
+    at_kill = c.snapshots('after-later-turn')
+    c.fact(failed_read_restart_log=first, unread_answer=unread_answer, later_frame=later, later_answer=later_answer,
+           subagent_rows=len(rows), subagent_first_row=min(times), capture_start_after_handover=bound,
+           handover_at=instant(h['at']), subagent_files=sorted({str(p) for p, _ in sidechain_rows(c)}))
+    c.start()
+    replay_once_more(c, line, 'after_subagent_turn')
+    c.crash(together=True)
+
+    c.journal.write_bytes(owed_at_kill)
+    c.restore_projects(at_kill)
+    c.start(control='every-subagent-row')
+    c.last_answer = None
+    refuted(c, 'every-subagent-row', 'every subagent row written at or after the handover counts as possible descent',
+            'the Send a failed read left owed is handed over once more after a later turn started a subagent', lambda: replay_claim(c, line),
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    restart = c.restart_lines()
+    require(restart and 'a sidechain file of the session holds a row' in restart[0], 'the control left the Send for another reason: ' + repr(restart))
+
+
+def replay_crash(c):
+    """replay-crash: a healthy cut, a replay whose Claude Code dies before any model request, then a
+    restart."""
+    c.prepare()
+    line = stopped_cut(c)
+    durable = c.crash(together=True)
+    coverage_preconditions(c, durable, response=False)
+    cut = c.snapshots('healthy-cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+    c.restore_projects(cut)
+    _, at_kill, lost = replay_into_stopped(c, line)
+    c.start()
+    replay_once_more(c, line, 'after_lost_replay')
+    c.crash(together=True)
+
+    c.journal.write_bytes(lost)
+    c.restore_projects(at_kill)
+    c.start(control='lost-replay-bars')
+    c.last_answer = None
+    refuted(c, 'lost-replay-bars', 'an earlier replay bars every later one',
+            'a replay lost before any model request is handed over once more', lambda: replay_claim(c, line),
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    restart = c.restart_lines()
+    require(restart and 'a restart handed it over once more already' in restart[0], 'the control left the frame for another reason: ' + repr(restart))
+
+
+def unread_turn(c):
+    """Hands the frame over with the bridge's reader held and lets its turn end, so none of its
+    lines is read and the journal holds no take or output of it; answers the committed image and
+    its handover."""
+    c.prepare()
+    c.response_gate = threading.Event()
+    c.control('arm_pipe')
+    c.send()
+    wait_for(lambda: any(c.token in json.dumps(r['body']) for r in c.requests), 'native target model request')
+    c.response_gate.set()
+    return wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None),
+                    'the turn result unread in the stdout pipe', 60)
+
+
+def without_answers(durable, h):
+    """The committed image less every response record after the handover: the capture's witness
+    then says no model answer reached Claude Code, so only what the transcript holds can bar."""
+    return lines_dropping(durable, lambda r: r['kind'] == 'response' and r['seq'] > h['seq'])
+
+
+def surviving_descendant(c):
+    """surviving-descendant: the restored main transcript holds a row that descends from the Send
+    and no row of it; the restart takes it from that descendant and hands nothing over."""
+    unread_turn(c)
+    durable = c.crash()
+    h = coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-own')
+    descendants = [r for _, r in c.native_rows(authentic) if r.get('parentUuid') == c.uuid]
+    setup(c.own(authentic) and descendants, 'the transcript at the kill holds no own row or no row descending from it')
+    cut = c.snapshots('descendant-only')
+    drop_own_rows(c, cut)
+    setup(not c.own(cut) and any(r.get('parentUuid') == c.uuid for _, r in c.native_rows(cut)), 'the cut lost the descendant or kept the own row')
+    kept = without_answers(durable, h)
+
+    def taken_from_descendant():
+        restart = first_restart_line(c, 'restart decision of the attempt')
+        c.last_answer = c.answer(c.send())
+        require('takes attempt' in restart and 'the restored transcript holds it or a turn it began' in restart,
+                'the restart did not take the attempt from its descendant: ' + restart)
+        # A take that rests on a descendant has no row a sync could cover, so its line is answered
+        # transcript_unread, naming the take, rather than taken.
+        require(taken(c.last_answer) or c.last_answer.get('code') == 'transcript_unread' and 'took this Send' in c.last_answer.get('error', ''),
+                'the redelivery was not answered as taken: ' + repr(c.last_answer))
+        require(not c.appended_handovers() and not c.own(), 'the restart handed the frame over again')
+        return restart
+    c.journal.write_bytes(kept)
+    c.restore_projects(cut)
+    c.start()
+    restart = taken_from_descendant()
+    decided = wait_for(lambda: c.committed('decided', uuid=c.uuid, outcome='taken'), 'durable decided taken')
+    c.fact(descendant_rows=[dict(uuid=r.get('uuid'), type=r.get('type')) for r in descendants], restart_log=restart,
+           answer=c.last_answer, decided=decided[0][1], takes=[r for _, r in c.committed('take', uuid=c.uuid)])
+    c.crash()
+
+    c.journal.write_bytes(kept)
+    c.restore_projects(cut)
+    c.start(control='own-row-only')
+    c.last_answer = None
+    refuted(c, 'own-row-only', "a restart reads only the Send's own row and fold, not a row descending from it",
+            'a surviving descendant decides the Send taken, with no replay', taken_from_descendant,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    wait_for(c.appended_handovers, 'the control hands the frame over', 20)
+
+
+def surviving_subagent(c):
+    """surviving-subagent: the Send's turn starts a subagent; the restored main transcript lacks the
+    Send and its turn, while the subagent file it began survives; the restart leaves it undecided."""
+    c.spawn = 'CF_SPAWN'
+    c.frame['content'] = 'CF_SPAWN ' + c.token
+    c.prepare()
+    c.control('arm_pipe')
+    c.send()
+    wait_for(lambda: len(sidechain_rows(c)) >= 2, 'the subagent rows', 60)
+    durable = c.crash()
+    h = coverage_preconditions(c, durable)
+    at_kill = c.snapshots('at-kill')
+    times = [instant(r['timestamp']) for _, r in sidechain_rows(c, at_kill) if r.get('timestamp')]
+    setup(times and min(times) >= instant(h['at']), 'no subagent row written after the handover survived')
+    cut = c.snapshots('subagent-only')
+    shutil.rmtree(cut / 'projects')
+    shutil.copytree(c.baseline / 'projects', cut / 'projects')
+    for sessions in (at_kill / 'projects').glob(f'*/{c.sid}'):
+        shutil.copytree(sessions, cut / 'projects' / sessions.parent.name / c.sid, dirs_exist_ok=True)
+    setup(not c.own(cut) and not c.fold_of(cut) and sidechain_rows(c, cut), 'the cut holds the Send or lost the subagent file')
+    kept = without_answers(durable, h)
+
+    def subagent_bars():
+        c.assert_pending()
+        restart = c.restart_lines()
+        require(restart and 'a sidechain file of the session holds a row' in restart[0], 'undecided for another reason: ' + repr(restart))
+        return restart
+    c.journal.write_bytes(kept)
+    c.restore_projects(cut)
+    c.start()
+    restart = subagent_bars()
+    c.fact(subagent_rows=len(times), subagent_first_row=min(times), handover_at=instant(h['at']), restart_log=restart[0],
+           absent_context_answer=c.last_answer)
+    c.crash()
+
+    c.journal.write_bytes(kept)
+    c.restore_projects(cut)
+    c.start(control='main-file-only')
+    c.last_answer = None
+    refuted(c, 'main-file-only', 'a restart reads only the main transcript file',
+            'a surviving subagent row of the Send keeps it undecided, with no replay', subagent_bars,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    wait_for(c.appended_handovers, 'the control hands the frame over', 20)
+
+
+def failed_read_pending(c):
+    """failed-read-pending: a healthy cut whose restored transcript cannot be read; the Send stays
+    owed, answered transcript_unread each time, across later reads and another restart."""
+    c.prepare()
+    stopped_cut(c)
+    durable = c.crash(together=True)
+    coverage_preconditions(c, durable, response=False)
+    cut = c.snapshots('healthy-cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+
+    def stays_pending():
+        first = first_restart_line(c, 'restart decision of the attempt')
+        require('keeps attempt' in first and 'read of the restored transcript failed' in first,
+                'the restart did not keep the attempt owed on its failed read: ' + first)
+        answers = [c.answer(c.send())]
+        c.last_answer = answers[0]
+        require(answers[0].get('code') == 'transcript_unread', 'the redelivery was not answered transcript_unread: ' + repr(answers[0]))
+        require(not c.appended_handovers() and not c.own(), 'a restart whose read failed handed the frame over')
+        wait_for(lambda: 'the read of the restored transcript failed again' in c.stderr(), 'a later read of the restored transcript', 20)
+        answers.append(c.answer(c.send()))
+        require(answers[1].get('code') == 'transcript_unread', 'a later redelivery was not answered transcript_unread: ' + repr(answers[1]))
+        require(not c.appended_handovers() and not c.own(), 'the restart handed the frame over after a later failed read')
+        require(c.committed('owed', uuid=c.uuid), 'no durable owed mark')
+        require(not any(r.get('kind') in ('take', 'decided') and r.get('uuid') == c.uuid for r in records(c.journal)),
+                'a failed read decided the attempt')
+        return dict(restart_log=first, answers=answers)
+    c.restore_projects(cut)
+    poison(c)
+    c.start()
+    first = stays_pending()
+    c.crash(together=True)
+    c.restore_projects(cut)
+    poison(c)
+    c.start()
+    second = stays_pending()
+    c.fact(first_restart=first, second_restart=second)
+    c.crash(together=True)
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(cut)
+    poison(c)
+    c.start(control='failed-read-as-empty')
+    c.last_answer = None
+    refuted(c, 'failed-read-as-empty', 'a restart whose read failed decides the attempt on that read as on an empty transcript',
+            'a Send whose restored transcript cannot be read stays owed, answered transcript_unread', stays_pending,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    control_restart = c.restart_lines()
+    require(control_restart and 'over once more' in control_restart[0], 'the control did not hand the frame over: ' + repr(control_restart))
+
+
+def capture_off(c, how):
+    """capture-off-managed and capture-off-provider: a launch where no capture starts, managed
+    settings that set ANTHROPIC_BASE_URL or a provider switch; a healthy cut stays undecided with
+    no replay."""
+    c.capture = False
+    if how == 'managed':
+        # The account that runs the fixture cannot write /etc/claude-code, where Claude Code reads
+        # managed settings, so the helper points the bridge at the case's own; Claude Code calls the
+        # provider that its environment names, as it would the one managed settings name.
+        managed = c.d / 'managed'
+        managed.mkdir()
+        dump(managed / 'managed-settings.json', {'env': {'ANTHROPIC_BASE_URL': c.provider_url}})
+        c.env = dict(CF_MANAGED_DIR=str(managed))
+        why = str(managed / 'managed-settings.json') + ' sets ANTHROPIC_BASE_URL'
+    else:
+        # Vertex's endpoint is the provider's, and Claude Code skips Google's sign-in for it.
+        c.env = dict(CLAUDE_CODE_USE_VERTEX='1', CLAUDE_CODE_SKIP_VERTEX_AUTH='1', ANTHROPIC_VERTEX_BASE_URL=c.provider_url + '/v1',
+                     ANTHROPIC_VERTEX_PROJECT_ID='cf-project', CLOUD_ML_REGION='us-east5')
+        why = "CLAUDE_CODE_USE_VERTEX in the bridge's environment"
+    c.prepare()
+    direct = c.result['generations'][0]['capture_off']
+    setup(any(why in l for l in direct), 'the bridge gave another reason for the capture off: ' + repr(direct))
+    line = stopped_cut(c)
+    durable = c.crash(together=True)
+    coverage_preconditions(c, durable, response=False)
+    cut = c.snapshots('healthy-cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+
+    def stays_closed():
+        c.assert_pending()
+        restart = c.restart_lines()
+        require(restart and 'its handover names no capture' in restart[0], 'undecided for another reason: ' + repr(restart))
+        return restart
+    c.restore_projects(cut)
+    c.start()
+    restart = stays_closed()
+    c.fact(capture_off=direct, restart_log=restart[0], absent_context_answer=c.last_answer,
+           provider_paths=sorted({r['path'] for r in c.requests}))
+    c.crash(together=True)
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(cut)
+    c.start(control='replay-without-capture')
+    c.last_answer = None
+    refuted(c, 'replay-without-capture', 'a handover that names no capture bars nothing',
+            'a healthy cut with the capture off stays undecided, with no replay', stays_closed,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    replays = wait_for(c.appended_handovers, 'the control hands the frame over', 20)
+    require(base64.b64decode(replays[0]['line']) == line, 'the control replayed another line')
+
+
+def abandoned_response(c):
+    """abandoned-response: the model's answer to the Send's request is recorded durably after Claude
+    Code died, so the capture's write of it fails; with the transcript restored without the Send,
+    the restart leaves it undecided. The helper holds the sync of that answer's record until the
+    native is gone: the window in which a slow sync meets Claude Code's exit."""
+    c.prepare()
+    c.response_gate = threading.Event()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, 'durable handover')
+    h = c.appended_handovers()[0]
+    wait_for(c.own, 'native own row of the live delivery')
+    wait_for(lambda: any(c.token in user_texts(r['body']) for r in c.requests if r['generation'] == c.gen),
+             'native model request carrying the delivery')
+    c.control('hold_response')
+    c.response_gate.set()
+    held = wait_for(lambda: next((e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'sync_held'
+                                  and any(r.get('kind') == 'response' and not r.get('auxiliary') for r in e.get('added') or [])), None),
+                    "the sync of the model answer's record held")
+    native = dict(c.native)
+    os.kill(native['pid'], signal.SIGKILL)
+    c.event('native_sigkill', identity=native)
+    wait_for(lambda: not same_process(native), 'the native reaped while its answer record waits for its sync', 15)
+    c.event('native_gone_before_record', identity=native)
+    c.control('release_response')
+    recorded = wait_for(lambda: [r for _, r in c.committed('response') if r['seq'] > h['seq'] and not r.get('auxiliary')
+                                 and r.get('capture_id') == h.get('capture_id')], "durable record of the abandoned model answer")
+    durable = c.crash()
+    coverage_preconditions(c, durable)
+    setup(c.own(), 'the transcript at the kill holds no own row')
+    c.restore_projects(c.baseline)
+
+    def stays_undecided():
+        c.assert_pending()
+        restart = c.restart_lines()
+        require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
+        return restart
+    c.start()
+    restart = stays_undecided()
+    c.fact(held_records=[dict(seq=r.get('seq'), request=r.get('request'), bytes=r.get('bytes')) for r in held['added'] if r.get('kind') == 'response'],
+           abandoned_records=[dict(seq=r['seq'], request=r['request'], final=r.get('final'), bytes=r.get('bytes')) for r in recorded],
+           restart_log=restart[0], absent_context_answer=c.last_answer)
+    c.crash()
+
+    c.journal.write_bytes(without_answers(durable, h))
+    c.restore_projects(c.baseline)
+    c.start()
+    c.last_answer = None
+    refuted(c, 'remove-abandoned-response', "the abandoned answer's records removed from the restored journal",
+            'a Send whose answer was recorded and never reached Claude Code stays undecided, with no replay', stays_undecided,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    replays = wait_for(c.appended_handovers, 'the control hands the frame over', 20)
+    require(replays[0]['line'] == h['line'], 'the control replayed another line')
+
+
+HOOK = '''import json, os, sys, time
+event = json.load(sys.stdin)
+with open({runs!r}, 'a') as runs:
+    runs.write(json.dumps(dict(prompt=event.get('prompt'), session=event.get('session_id'), pid=os.getpid(), at=time.time())) + '\\n')
+deadline = time.monotonic() + 90
+while os.path.exists({hold!r}) and time.monotonic() < deadline:
+    time.sleep(0.05)
+'''
+
+
+def foreign_hook(c):
+    """foreign-hook: the person's own settings install a UserPromptSubmit hook; it runs on the Send,
+    and the kill comes while it runs, before any model request; the restart hands the frame over
+    once, its handover record states the hook's second run, and the hook runs again."""
+    runs, hold = c.d / 'hook-runs.jsonl', c.d / 'hook-hold'
+    (c.d / 'hook.py').write_text(HOOK.format(runs=str(runs), hold=str(hold)))
+    settings = c.config / 'settings.json'
+    dump(settings, {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'hook.py')),
+                                                               'timeout': 120}]}]}})
+    rerun = str(settings) + ' names a UserPromptSubmit hook'
+
+    def hook_runs():
+        return [r for r in records(runs) if c.token in (r.get('prompt') or '')]
+    c.prepare()
+    c.tool = True
+    c.frame['blocks'] = [{'type': 'text', 'text': c.token}, {'type': 'text', 'text': SECOND_BLOCK}]
+    hold.touch()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, 'durable handover')
+    line = base64.b64decode(c.appended_handovers()[0]['line'])
+    wait_for(hook_runs, 'the hook runs on the Send')
+    setup(not any(c.token in user_texts(r['body']) for r in c.requests), 'the Send reached the model before the kill')
+    durable = c.crash(together=True)
+    hold.unlink()
+    coverage_preconditions(c, durable, response=False)
+    at_kill = c.snapshots('at-kill')
+    cut = at_kill if not c.own(at_kill) else c.baseline
+    first_runs = hook_runs()
+    setup(len(first_runs) == 1, f'the hook ran {len(first_runs)} times on the Send before the kill')
+
+    def replays_with_rerun():
+        restart, replay = replay_claim(c, line)
+        require(replay.get('reason') == rerun, "the replay's handover record does not state the hook's second run: " + repr(replay.get('reason')))
+        return restart, replay
+    c.restore_projects(cut)
+    c.start()
+    restart, replay = replays_with_rerun()
+    wait_for(lambda: c.effects() == 1, 'the replayed turn runs its tool once')
+    wait_for(c.idle, 'the replayed turn ends')
+    row, _ = one_own_row(c)
+    second_runs = hook_runs()
+    require(len(second_runs) == 2, f'the hook ran {len(second_runs)} times on the Send, not twice')
+    logged = [l for l in c.stderr().splitlines() if 'runs a UserPromptSubmit hook Legion does not own a second time' in l and c.uuid in l]
+    require(logged, "the bridge did not log the hook's second run")
+    c.fact(hook_runs=second_runs, own_row_at_kill=c.own(at_kill), restart_log=restart, replay_reason=replay.get('reason'),
+           rerun_log=logged[0], replay_answer=c.last_answer, own_row_uuid=row['uuid'], effects=c.effects())
+    c.crash(together=True)
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(cut)
+    c.start(control='hook-rerun-unrecorded')
+    c.last_answer = None
+    refuted(c, 'hook-rerun-unrecorded', "a replay's handover record leaves out the hook Legion does not own",
+            "the replay of a Send under another's UserPromptSubmit hook states the hook's second run", replays_with_rerun,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+
+
+# The requests Claude Code sends through the capture whose answers carry no model output, which
+# the capture tells apart by method and path, and a model call for comparison.
+AUXILIARY = {
+    'count-tokens': ('POST', '/v1/messages/count_tokens', {'model': 'claude-sonnet-4-5', 'messages': [{'role': 'user', 'content': 'CF_COUNT'}]}),
+    'models': ('GET', '/v1/models', None),
+    'me': ('GET', '/v1/me', None),
+    'oauth': ('POST', '/v1/oauth/token', {}),
+}
+MODEL_CALL = ('POST', '/v1/messages', {'model': 'claude-sonnet-4-5', 'max_tokens': 16, 'messages': [{'role': 'user', 'content': 'CF_SIDE_CALL'}]})
+
+
+def answered_through_capture(c, call, after, auxiliary):
+    """Sends call through the capture and waits for its answer's records after seq after."""
+    seen = {r['seq'] for _, r in c.committed('response')}
+    through_capture(c, *call)
+    return wait_for(lambda: [r for _, r in c.committed('response') if r['seq'] > after and r['seq'] not in seen
+                             and bool(r.get('auxiliary')) == auxiliary], 'durable record of the answer through the capture')
+
+
+def auxiliary(c, kind):
+    """auxiliary-<kind>: a healthy cut after which one answer goes through the capture before the
+    kill: an auxiliary one is replayed once, a model answer bars the replay."""
+    model = kind == 'model-answer'
+    c.prepare()
+    c.tool = True
+    line = stopped_cut(c)
+    h_seq = c.appended_handovers()[0]['seq']
+    recorded = answered_through_capture(c, MODEL_CALL if model else AUXILIARY[kind], h_seq, not model)
+    durable = c.crash(together=True)
+    h = coverage_preconditions(c, durable, response=model)
+    cut = c.snapshots('cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+    c.restore_projects(cut)
+    c.start()
+    if model:
+        def bars():
+            c.assert_pending()
+            restart = c.restart_lines()
+            require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
+            return restart
+        restart = bars()
+        c.fact(recorded=[dict(seq=r['seq'], request=r['request'], auxiliary=r.get('auxiliary')) for r in recorded],
+               restart_log=restart[0], absent_context_answer=c.last_answer)
+        c.crash(together=True)
+        c.journal.write_bytes(without_answers(durable, h))
+        c.restore_projects(cut)
+        c.start()
+        c.last_answer = None
+        refuted(c, 'remove-model-answer', "the model answer's records removed from the restored journal",
+                'a model answer after the handover bars the replay', bars,
+                lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+        wait_for(c.appended_handovers, 'the control hands the frame over', 20)
+        return
+    restart, replay = replay_claim(c, line)
+    require('over once more' in restart, 'the restart did not hand the frame over once more: ' + restart)
+    wait_for(lambda: c.effects() == 1, 'the replayed turn runs its tool once')
+    wait_for(c.idle, 'the replayed turn ends')
+    row, _ = one_own_row(c)
+    c.fact(recorded=[dict(seq=r['seq'], request=r['request'], auxiliary=r.get('auxiliary')) for r in recorded],
+           restart_log=restart, replay_answer=c.last_answer, own_row_uuid=row['uuid'], effects=c.effects())
+    c.crash(together=True)
+    c.journal.write_bytes(durable)
+    c.restore_projects(cut)
+    c.start(control='auxiliary-counted')
+    c.last_answer = None
+    refuted(c, 'auxiliary-counted', "recovery's witness counts an auxiliary answer's record as a model answer's",
+            f'a healthy cut after a {kind} answer is handed over once', lambda: replay_claim(c, line),
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    control_restart = c.restart_lines()
+    require(control_restart and 'a model response of its capture after its handover' in control_restart[0],
+            'the control left the frame for another reason: ' + repr(control_restart))
+
+
+def rewritten(c, inode):
+    """Sends filler frames until the journal's own rewrite replaces its file of inode, and answers
+    the records that rewrite kept, once its sync is committed. Each start replaces the file too,
+    keeping every record, so only a rewrite of a later file counts."""
+    for n in range(60):
+        if c.journal.stat().st_ino != inode:
+            break
+        filler = dict(id=f'filler-{n}', uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content=f'CF_FILLER_{n}', take_receipts=True)
+        setup(taken(c.answer(c.send(filler))), f'filler {n} not taken')
+        wait_for(c.idle, f'filler {n} turn end')
+    current = c.journal.stat().st_ino
+    setup(current != inode, 'no journal rewrite after 60 filler frames')
+    event = wait_for(lambda: next((e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'sync_committed'
+                                   and e.get('phase') == 'rewrite' and e.get('ino') == current), None), 'the rewrite sync committed')
+    return event.get('added') or []
+
+
+def auxiliary_rewrite(c):
+    """auxiliary-rewrite: a healthy cut after which an auxiliary answer and then a model answer go
+    through the capture; the restart leaves the Send undecided, the journal's own rewrite keeps the
+    model answer's record, and a restart after it still hands nothing over."""
+    c.prepare()
+    stopped_cut(c)
+    h_seq = c.appended_handovers()[0]['seq']
+    aux = answered_through_capture(c, AUXILIARY['count-tokens'], h_seq, True)
+    model = answered_through_capture(c, MODEL_CALL, h_seq, False)
+    durable = c.crash(together=True)
+    h = coverage_preconditions(c, durable)
+    first_model = min(r['seq'] for r in model)
+    setup(max(r['seq'] for r in aux) < first_model, 'the auxiliary record does not come before the model answer')
+    cut = c.snapshots('cut')
+    setup(not c.own(cut), 'cut transcript already holds the frame')
+
+    def bars():
+        c.assert_pending()
+        restart = c.restart_lines()
+        require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
+        return restart
+
+    def across_rewrite(control=None):
+        c.journal.write_bytes(durable)
+        c.restore_projects(cut)
+        c.start(control=control, env=dict(CF_REWRITE_EVERY='8'))
+        first = bars()
+        kept = rewritten(c, c.journal.stat().st_ino)
+        c.crash(together=True)
+        c.start(control=control)
+        return first, kept
+    first, kept = across_rewrite()
+    responses = [r for r in kept if r.get('kind') == 'response' and r.get('capture_id') == h.get('capture_id') and r['seq'] > h['seq']]
+    require([r['seq'] for r in responses] == [first_model],
+            "the rewrite did not keep exactly the model answer's first record: " + json.dumps([dict(seq=r['seq'], auxiliary=r.get('auxiliary')) for r in responses]))
+    second = bars()
+    c.fact(auxiliary_seqs=[r['seq'] for r in aux], model_seqs=[r['seq'] for r in model], first_restart_log=first[0],
+           kept_after_rewrite=[r['seq'] for r in responses], second_restart_log=second[0])
+    c.crash(together=True)
+
+    c.last_answer = None
+
+    def under_control():
+        across_rewrite('first-response-kept')
+        bars()
+    refuted(c, 'first-response-kept', "the journal's rewrite keeps the first response record after a handover, whatever its kind",
+            'an auxiliary record first and a model answer after keep the Send closed across a rewrite and a restart', under_control,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
+    wait_for(c.appended_handovers, 'the control hands the frame over after the rewrite', 20)
+
+
+AUX_FIRST_HANDOFFS = 20
+
+
+def aux_first(c):
+    """aux-first: many handoffs in one session under a launch's own environment, each classified
+    by the response records that follow it before its turn's first model answer: what a healthy
+    cut in that window finds. A model answer there (a title call, any path the capture does not
+    know) bars the replay; an auxiliary one does not."""
+    # A Legion launch leaves Claude Code's nonessential traffic on, which is what the row counts.
+    c.env = dict(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=None)
+    c.prepare()
+    frames = []
+    for n in range(AUX_FIRST_HANDOFFS):
+        frame = dict(id=f'aux-first-{n}', uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content=f'CF_AUX_FIRST_{n}', take_receipts=True)
+        setup(taken(c.answer(c.send(frame))), f'handoff {n} not taken')
+        wait_for(c.idle, f'handoff {n} turn end')
+        frames.append(frame)
+    appended = [r for e in c.commits() for r in e.get('added') or []]
+    by_number = {r['number']: r for r in c.requests}
+    kinds = {e['message_id']: e['kind'] for e in c.responses}
+    requests = {}
+    for r in appended:
+        if r.get('kind') == 'response':
+            item = requests.setdefault(r['request'], dict(first=r['seq'], auxiliary=bool(r.get('auxiliary')), messages=set()))
+            if r.get('message_id'):
+                item['messages'].add(r['message_id'])
+
+    def kind_of(item):
+        if item['auxiliary']:
+            return 'auxiliary'
+        found = [kinds[m] for m in item['messages'] if m in kinds]
+        return found[0] if found else 'model-unknown-path'
+    handoffs = []
+    for frame in frames:
+        h = next(r for r in appended if r.get('kind') == 'handover' and r.get('uuid') == frame['uuid'])
+        mains = [n for n, item in requests.items() if any(m.startswith('msg_fixture_') and frame['content'] in user_texts(
+            by_number[int(m.rsplit('_', 1)[1])]['body']) and by_number[int(m.rsplit('_', 1)[1])]['body'].get('tools') for m in item['messages'])]
+        setup(mains, f"no model answer of handoff {frame['id']}'s turn was recorded")
+        turn_first = min(requests[n]['first'] for n in mains)
+        window = sorted((item['first'], kind_of(item)) for n, item in requests.items() if h['seq'] < item['first'] < turn_first)
+        handoffs.append(dict(id=frame['id'], handover_seq=h['seq'], turn_first_answer_seq=turn_first, before_turn=[k for _, k in window]))
+    barred = [x for x in handoffs if any(k != 'auxiliary' for k in x['before_turn'])]
+    auxiliary_only = [x for x in handoffs if x['before_turn'] and all(k == 'auxiliary' for k in x['before_turn'])]
+    c.fact(handoffs=handoffs, count=len(handoffs), barred_by_a_model_answer=len(barred),
+           auxiliary_only=len(auxiliary_only), clear=len(handoffs) - len(barred) - len(auxiliary_only),
+           title_calls=sum(k == 'title' for x in handoffs for k in x['before_turn']),
+           other_requests=sorted({(o['method'], o['path']) for o in c.others}))
+
+
+REFUSE = '''import json, os, sys, time
+event = json.load(sys.stdin)
+prompt = event.get('prompt') or ''
+with open({runs!r}, 'a') as runs:
+    runs.write(json.dumps(dict(prompt=prompt, pid=os.getpid(), at=time.time())) + '\\n')
+if {token!r} in prompt and os.path.exists({once!r}):
+    os.unlink({once!r})
+    sys.stderr.write('CF_REFUSED_BY_HOOK\\n')
+    sys.exit(2)
+deadline = time.monotonic() + 90
+while {token!r} in prompt and os.path.exists({hold!r}) and time.monotonic() < deadline:
+    time.sleep(0.05)
+'''
+
+
+def own_turn_with_hook(c, folds, timeout=None):
+    """Installs REFUSE as a UserPromptSubmit hook of the person's own settings: while hook-refuse-once
+    exists, it refuses the first input of the target's words, and while hook-hold exists, it holds
+    every later one. Then starts Claude Code's own turn P1, the turn after a background task, whose
+    first folds answers keep it in a tool call, with the bridge's reader held. Answers the hook's
+    files and P1's first model request, which waits at the provider's gate."""
+    runs, once, hold = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once', c.d / 'hook-hold'
+    (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once), hold=str(hold)))
+    hook = {'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}
+    if timeout:
+        hook['timeout'] = timeout
+    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [hook]}]}})
+    c.prepare()
+    c.background = True
+    bg = dict(id='bg-start', uuid=str(uuid.uuid4()), content='CF_START_BG')
+    setup(taken(c.answer(c.send(bg))), 'background starter not taken')
+    wait_for(c.idle, 'background starter turn end')
+    c.background = False
+    before = len(c.requests)
+    c.response_gate = threading.Event()
+    c.fold_tool = folds
+    c.control('arm_pipe')
+    own = wait_for(lambda: next((r for r in c.requests[before:] if r['body'].get('tools')), None), "Claude Code's own turn P1 asks its model")
+    return runs, once, hold, before, own
+
+
+def descent(rows):
+    """The chain of ancestors of a transcript row, by parentUuid, from the row itself up."""
+    parents = {r['uuid']: r.get('parentUuid') for r in rows if r.get('uuid')}
+
+    def chain(at):
+        seen = []
+        while at and at not in seen:
+            seen.append(at)
+            at = parents.get(at)
+        return seen
+    return chain
+
+
+def refused_fold(c):
+    """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
+    after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
+    hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
+    nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
+    drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
+    handed over once and its turn writes one row of it."""
+    runs, once, _, _, own = own_turn_with_hook(c, folds=1)
+    once.touch()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
+    h = c.appended_handovers()[0]
+    c.response_gate.set()
+    wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
+    result = wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None), "P1's result unread in the stdout pipe", 60)
+    durable = c.crash()
+    coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-at-kill')
+    rows = [row for _, row in c.native_rows(authentic)]
+    chain = descent(rows)
+    drops = [r for r in rows if r.get('type') == 'queue-operation' and r.get('commandUuid') == c.uuid]
+    after = [r for r in rows if r.get('type') == 'assistant' and r.get('timestamp') and instant(r['timestamp']) > instant(h['at'])]
+    setup(after, "no output of P1 follows D2's handover")
+    setup(not c.own(authentic) and not c.fold_of(authentic) and not any(r.get('parentUuid') == c.uuid for r in rows),
+          'a row of D2 or descending from it survived')
+    setup(all(c.uuid not in chain(r['uuid']) for r in after), "P1's output descends from D2")
+    setup(drops, 'the transcript holds no drop of D2, so no positive non-take evidence')
+    c.restore_projects(authentic)
+
+    def safe_handoff():
+        restart = first_restart_line(c, 'restart decision of D2')
+        require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
+        c.last_answer = c.answer(c.send())
+        require(not c.committed('decided', uuid=c.uuid, outcome='taken'), 'the restart recorded D2 taken')
+        try:
+            wait_for(c.appended_handovers, "D2's handoff after the restart", 20)
+        except TimeoutError:
+            raise AssertionError("D2 was not handed over after the restart, though the transcript holds the hook's drop of it and "
+                                 'nothing descending from it; the restart logged: ' + restart) from None
+        wait_for(c.own, "D2's own row")
+        wait_for(c.idle, "D2's turn ends")
+        require(len(c.appended_handovers()) == 1, f'D2 was handed over {len(c.appended_handovers())} times after the restart')
+        require(len(c.own_rows()) == 1, f'the transcript holds {len(c.own_rows())} rows of D2')
+        return restart
+    c.fact(p1_request=own['number'], p1_result=dict(subtype=result.get('subtype'), uuids=result.get('user_message_uuids')),
+           drop_rows=drops, p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
+           hook_runs=records(runs))
+    c.start()
+    restart = safe_handoff()
+    c.fact(restart_log=restart, handoff_answer=c.last_answer)
+    c.crash()
+
+    c.journal.write_bytes(durable)
+    c.restore_projects(authentic)
+    c.start(control='output-takes')
+    c.last_answer = None
+    refuted(c, 'output-takes', "a restart takes an attempt the journal holds output or a model response after",
+            "a frame another turn's output follows, refused by a hook, is not taken from that output", safe_handoff,
+            lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
+                         decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
+    require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))
+
+
+def refused_fold_identical(c):
+    """refused-fold-identical: Claude Code's own turn P1 runs after a background task, with the
+    bridge's reader held. Another input X, with D2's exact words and a uuid of its own, as a
+    plugin's prompt or a person's typed input would carry, goes into Claude Code's stdin first, and
+    the hook drops it at P1's first fold point: the transcript then holds a dropped_by_hook removal
+    naming X's uuid and a block notice that quotes D2's words. D2 is handed over after that, P1's
+    output follows its handover, and the hook holds D2 at P1's next fold point until the kill, so no
+    row names D2. With the transcript as Claude Code left it, the restart leaves D2 undecided: no
+    handoff and no decision of it, since no drop names D2."""
+    runs, once, hold, before, own = own_turn_with_hook(c, folds=2, timeout=120)
+    once.touch()
+    hold.touch()
+
+    def enqueued():
+        return sum(r.get('type') == 'queue-operation' and r.get('operation') == 'enqueue' for _, r in c.native_rows())
+
+    def runs_on_words():
+        return [r for r in records(runs) if c.token in (r.get('prompt') or '')]
+    x_uuid = str(uuid.uuid4())
+    # The bridge's own line shape, with X's uuid in place of D2's.
+    x_line = json.dumps(dict(message=dict(content=[dict(text=c.token, type='text')], role='user'), type='user', uuid=x_uuid),
+                        sort_keys=True, separators=(',', ':')).encode() + b'\n'
+    queued = enqueued()
+    stdin = os.open(f'/proc/{c.native["pid"]}/fd/0', os.O_WRONLY)
+    try:
+        setup(os.write(stdin, x_line) == len(x_line), "X was not written whole to Claude Code's stdin")
+    finally:
+        os.close(stdin)
+    c.event('other_input_written', uuid=x_uuid, sha256=sha(x_line), bytes=len(x_line))
+    wait_for(lambda: enqueued() > queued, "Claude Code queues X during P1's model call")
+    first, c.response_gate = c.response_gate, threading.Event()
+    first.set()
+
+    def x_dropped():
+        rows = [r for _, r in c.native_rows()]
+        removal = [r for r in rows if r.get('type') == 'queue-operation' and r.get('operation') == 'remove' and r.get('commandUuid') == x_uuid]
+        notice = [r for r in rows if r.get('type') == 'system' and c.token in json.dumps(r.get('content'))]
+        return removal and notice
+    wait_for(x_dropped, "the hook's drop of X at P1's first fold point", 30)
+    wait_for(lambda: sum(bool(r['body'].get('tools')) for r in c.requests[before:]) >= 2, "P1's next model request waits")
+    queued = enqueued()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
+    h = c.appended_handovers()[0]
+    wait_for(lambda: enqueued() > queued, 'Claude Code queues D2')
+    c.response_gate.set()
+    wait_for(lambda: len(runs_on_words()) == 2, "the hook holds D2 at P1's next fold point", 30)
+
+    def after_handover(rows):
+        return [r for r in rows if r.get('type') == 'assistant' and r.get('timestamp') and instant(r['timestamp']) > instant(h['at'])]
+    wait_for(lambda: after_handover([r for _, r in c.native_rows()]), "P1's output after D2's handover")
+    durable = c.crash(together=True)
+    hold.unlink()
+    coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-at-kill')
+    rows = [row for _, row in c.native_rows(authentic)]
+    chain = descent(rows)
+    naming = [r for r in rows if c.uuid in json.dumps(r)]
+    setup(not naming, 'a transcript row names D2: ' + json.dumps(naming)[:2000])
+    removal = [r for r in rows if r.get('type') == 'queue-operation' and r.get('commandUuid') == x_uuid]
+    setup(len(removal) == 1 and removal[0].get('operation') == 'remove' and removal[0].get('reason') == 'dropped_by_hook',
+          "the transcript holds no hook's drop of X: " + json.dumps(removal))
+    notice = [r for r in rows if r.get('type') == 'system' and c.token in json.dumps(r.get('content'))]
+    setup(len(notice) == 1, f"the transcript holds {len(notice)} block notices that quote D2's words, not 1")
+    after = after_handover(rows)
+    setup(after, "no output of P1 follows D2's handover")
+    words = runs_on_words()
+    setup(len(words) == 2 and not once.exists(), f"the hook ran {len(words)} times on D2's words before the kill, not twice")
+    c.restore_projects(authentic)
+
+    def stays_unknown():
+        restart = first_restart_line(c, 'restart decision of D2')
+        require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
+        c.assert_pending()
+        return restart
+    c.fact(p1_request=own['number'], other_input=dict(uuid=x_uuid, line_sha256=sha(x_line)), other_input_removal=removal[0],
+           block_notice=notice[0], p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
+           hook_runs=records(runs))
+    c.start()
+    restart = stays_unknown()
+    c.fact(restart_log=restart, absent_context_answer=c.last_answer)
+
+
 ROWS = {
     'healthy-replay': healthy,
     'unread-own': unread,
@@ -1118,7 +2381,55 @@ ROWS = {
     'native-read-failure': failed_read,
     'fold-attachment': fold,
     'background-response': background_response,
+    'capture-off-managed': lambda c: capture_off(c, 'managed'),
+    'capture-off-provider': lambda c: capture_off(c, 'provider'),
+    'abandoned-response': abandoned_response,
+    'foreign-hook': foreign_hook,
+    'durable-take-loss': durable_take_loss,
+    'failed-read-replay': failed_read_replay,
+    'failed-read-take': failed_read_take,
+    'failed-read-subagent': failed_read_subagent,
+    'failed-read-subagent-agent': lambda c: failed_read_subagent(c, agent=True),
+    'replay-crash': replay_crash,
+    'surviving-descendant': surviving_descendant,
+    'surviving-subagent': surviving_subagent,
+    'failed-read-pending': failed_read_pending,
+    'refused-fold': refused_fold,
+    'refused-fold-identical': refused_fold_identical,
+    'auxiliary-count-tokens': lambda c: auxiliary(c, 'count-tokens'),
+    'auxiliary-models': lambda c: auxiliary(c, 'models'),
+    'auxiliary-me': lambda c: auxiliary(c, 'me'),
+    'auxiliary-oauth': lambda c: auxiliary(c, 'oauth'),
+    'auxiliary-model-answer': lambda c: auxiliary(c, 'model-answer'),
+    'auxiliary-rewrite': auxiliary_rewrite,
+    'aux-first': aux_first,
 }
+# The control binaries a row starts, each built from controls/<name>.patch.
+CONTROLS = {
+    'unsynced-effect': ('false-take-absent-context',),
+    'capture-off-managed': ('replay-without-capture',),
+    'capture-off-provider': ('replay-without-capture',),
+    'foreign-hook': ('hook-rerun-unrecorded',),
+    'durable-take-loss': ('take-bars-replay',),
+    'failed-read-replay': ('failed-read-as-empty',),
+    'failed-read-take': ('failed-read-decides-take',),
+    'failed-read-subagent': ('every-subagent-row',),
+    'failed-read-subagent-agent': ('every-subagent-row',),
+    'replay-crash': ('lost-replay-bars',),
+    'surviving-descendant': ('own-row-only',),
+    'surviving-subagent': ('main-file-only',),
+    'failed-read-pending': ('failed-read-as-empty',),
+    'auxiliary-count-tokens': ('auxiliary-counted',),
+    'auxiliary-models': ('auxiliary-counted',),
+    'auxiliary-me': ('auxiliary-counted',),
+    'auxiliary-oauth': ('auxiliary-counted',),
+    'auxiliary-rewrite': ('first-response-kept',),
+    'refused-fold': ('output-takes',),
+}
+
+
+def controls_for(names):
+    return sorted({control for name in names for control in CONTROLS.get(name, ())})
 
 
 def self_check():
@@ -1146,6 +2457,15 @@ def self_check():
                          {'role': 'assistant', 'content': [{'type': 'tool_use', 'input': {'command': 'a'}}]},
                          {'role': 'user', 'content': 'b'}]}
     require(user_texts(body) == ['a', 'b'], 'user text extraction counted a non-text block')
+    require(instant('2026-12-16T23:34:35.123456789Z') - instant('2026-12-16T23:34:35Z') > 0.1234
+            and instant('2026-12-16T23:34:35.000+01:00') == instant('2026-12-16T22:34:35Z'), 'RFC 3339 times misread')
+    require(record_lines(durable, lambda r: r['seq'] == 2) == [({'seq': 2, 'kind': 'response', 'request': 1},
+                                                               b'{"seq":2,"kind":"response","request":1}\n')], 'record lines misread')
+    require(set(CONTROLS) <= set(ROWS), 'a control names no row')
+    require(all((Path(__file__).parent / 'controls' / (name + '.patch')).is_file() for name in controls_for(ROWS)),
+            'a control has no patch')
+    require(controls_for(['healthy-replay', 'capture-off-managed', 'capture-off-provider']) == ['replay-without-capture'],
+            'controls of rows misread')
     try:
         refuted(type('C', (), dict(result=dict(controls=[]), event=lambda *a, **k: None))(), 'x', 'r', 'c', lambda: None)
     except AssertionError as error:
@@ -1157,10 +2477,11 @@ def self_check():
         c = Case(argparse.Namespace(out=scratch, version='check', head='check'), 'provider')
         try:
             c.tool = True
-            url = f'http://127.0.0.1:{c.server.server_address[1]}/v1/messages'
+            c.spawn = 'CF_SPAWN'
+            url = f'http://127.0.0.1:{c.server.server_address[1]}'
 
-            def post(body):
-                request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'content-type': 'application/json'})
+            def post(body, path='/v1/messages'):
+                request = urllib.request.Request(url + path, data=json.dumps(body).encode(), headers={'content-type': 'application/json'})
                 with urllib.request.urlopen(request, timeout=10) as reply:
                     return reply.read()
             streamed = post({'stream': True, 'tools': [{'name': 'Bash'}],
@@ -1172,17 +2493,25 @@ def self_check():
             held = post({'stream': True, 'tools': [{'name': 'Bash'}],
                          'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'background notice'}]}]})
             require(b'CF_BG_STEP' in held and not c.bg_hold, 'background turn did not get the one long tool call')
+            spawned = json.loads(post({'tools': [{'name': 'Bash'}, {'name': 'Agent'}], 'messages': [{'role': 'user', 'content': 'CF_SPAWN go'}]},
+                                      '/v1/projects/p/locations/r/publishers/anthropic/models/m:rawPredict'))
+            require(spawned['content'][0].get('name') == 'Agent', 'the spawn answer did not name the Agent tool')
+            child = json.loads(post({'tools': [{'name': 'Agent'}], 'messages': [{'role': 'user', 'content': 'CF_CHILD_WORK. Reply CF_CHILD_DONE.'}]}))
+            require(child['content'][0].get('type') == 'text', 'the child request did not get text')
+            require(json.loads(post({}, '/v1/oauth/token')) == {} and json.loads(post({}, '/api/other')) == {}
+                    and json.loads(post({}, '/v1/projects/p/locations/r/publishers/anthropic/models/count-tokens:rawPredict'))['input_tokens'],
+                    'a request that is no model message got a model answer')
             events = [e['event'] for e in records(c.d / 'timeline.jsonl')]
-            require(events.count('provider_request') == 3 and events.count('provider_response_sent') == 3,
+            require(events.count('provider_request') == 5 and events.count('provider_response_sent') == 5 and events.count('provider_other') == 3,
                     'provider timeline lost a request or response: ' + repr(events))
-            require([e['kind'] for e in c.responses] == ['effect', 'text', 'background_hold'],
+            require([e['kind'] for e in c.responses] == ['effect', 'side', 'background_hold', 'spawn', 'child'],
                     'provider answered the wrong kinds')
         finally:
             c.close()
     finally:
         shutil.rmtree(scratch)
-    print('PASS observer self-check: non-consuming Linux tee, journal edits, model answers, take answers, '
-          'pins, user-text extraction, control refusal, provider timeline, process group')
+    print('PASS observer self-check: non-consuming Linux tee, journal edits, model answers, take answers, pins, '
+          'user-text extraction, times, control refusal, controls of rows, provider timeline and answers, process group')
 
 
 def main():
@@ -1191,26 +2520,38 @@ def main():
     parser.add_argument('--head')
     parser.add_argument('--native', type=Path)
     parser.add_argument('--bridge', type=Path)
-    parser.add_argument('--mutant', type=Path)
+    parser.add_argument('--control', action='append', default=[], help='NAME=PATH of a control binary')
+    parser.add_argument('--controls-for', help='prints the controls the comma-separated rows start, one per line')
+    parser.add_argument('--list-rows', action='store_true', help='prints every row, comma-separated')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--rows', default=','.join(ROWS))
     args = parser.parse_args()
     if args.self_check:
         self_check()
         return 0
+    if args.list_rows:
+        print(','.join(ROWS))
+        return 0
+    if args.controls_for is not None:
+        names = args.controls_for.split(',')
+        require(all(name in ROWS for name in names), f'unknown row in {args.controls_for}; the rows are {",".join(ROWS)}')
+        print('\n'.join(controls_for(names)))
+        return 0
     require(all((args.head, args.native, args.bridge, args.out)), 'head, native, bridge and out are required')
     names = args.rows.split(',')
     require(all(name in ROWS for name in names), f'unknown row in {args.rows}; the rows are {",".join(ROWS)}')
-    require(args.mutant or 'unsynced-effect' not in names, 'unsynced-effect needs the mutant binary')
+    given = dict(item.split('=', 1) for item in args.control)
+    missing = [name for name in controls_for(names) if name not in given]
+    require(not missing, 'the rows need the control binaries ' + ', '.join(missing))
     args.version = pins().get(sha(args.native.read_bytes()))
     require(args.version is not None, 'native binary does not match either approved full SHA-256 pin')
     require(LIBC.prctl(36, 1, 0, 0, 0) == 0, 'cannot become native orphan subreaper')
     args.bridge_sha256 = sha(args.bridge.read_bytes())
-    args.mutant_sha256 = args.mutant and sha(args.mutant.read_bytes())
-    require(args.bridge_sha256 != args.mutant_sha256, 'mutant binary equals the product binary')
+    args.controls = {name: (Path(path), sha(Path(path).read_bytes())) for name, path in given.items()}
+    require(all(digest != args.bridge_sha256 for _, digest in args.controls.values()), 'a control binary equals the product binary')
     args.out.mkdir(parents=True)
     dump(args.out / 'inputs.json', dict(head=args.head, version=args.version, native=str(args.native), native_sha256=sha(args.native.read_bytes()),
-                                       bridge_sha256=args.bridge_sha256, mutant_sha256=args.mutant_sha256,
+                                       bridge_sha256=args.bridge_sha256, controls={name: digest for name, (_, digest) in args.controls.items()},
                                        fixture=manifest(Path(__file__).parent)))
     results = []
     for name in names:
