@@ -2686,14 +2686,16 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
-echo "case: the Bazel pins and the step's runner are no input of the build"
+echo "case: the Bazel pins, the step's runner and a module tree's check are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
-# puts its src there), as every test holds the Bazel pins: the query of the data leaves both out.
+# puts its src there), as every test holds the Bazel pins, and a declared module tree the build
+# reads as a named context brings the check its own action runs: the query of the data leaves the
+# three out.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins and the runner out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh)))')"
+check "  the query leaves the pins, the runner and the module tree's check out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh)))')"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)

@@ -967,6 +967,12 @@ exports_files(
 # to the Dockerfile.
 # The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
 # a file the build reads, and that check lets the data hold only files the build reads.
+# The build reads no module proxy, no checksum database and no Alpine package: GOPROXY=off, so the
+# build stage installs no Git, and the modules go-licenses links come from
+# @go_module_proxy_go_licenses (MODULE.bazel), the tree of them that tools/pinned's go.sum pins,
+# which Bazel builds and caches as an action and the build reads as its go-licenses-modules
+# context. The runtime stage's apt-get and the two base images still come from the network:
+# requires-network.
 # keep
 step_test(
     name = "merge_window_image",
@@ -976,6 +982,10 @@ step_test(
         "packages/envoy/merge-window-image.sh",
         "--load",
         "--provenance=false",
+        "--build-arg",
+        "GOPROXY=off",
+        "--build-context",
+        "go-licenses-modules=$${TEST_SRCDIR}/$${MERGE_WINDOW_GO_LICENSES_MODULES}",
         "--file",
         "packages/envoy/docker/merge-window.Dockerfile",
         ".",
@@ -992,7 +1002,9 @@ step_test(
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
+        "@go_module_proxy_go_licenses//:proxy",
     ],
+    env = {"MERGE_WINDOW_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)"},
     tags = [
         "no-sandbox",
         "requires-network",
