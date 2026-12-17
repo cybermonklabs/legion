@@ -29,6 +29,7 @@ import {
   sameRuns,
   wordsAfterNewBox,
 } from "./textarea-list-newline-runs";
+import { opensItemContent } from "./textarea-list-place";
 import {
   type BlockImages,
   blockImages,
@@ -129,14 +130,22 @@ function moveOf({ before, edits, names, place, result, text }: ByteRule, block: 
 
 /** Whether the backslash that `edit` puts in at the content of a line of an affected block escapes
  *  what the key's escape pass escapes there: a character that can open block syntax
- *  (`opensWithBlockOpener`), but a task's box only where GFM reads it as one at the column the
- *  backslash takes, before a blank or the line's end (`opensWithBox`), as a move can make words a
- *  task's box. Whether the escaped character would open block syntax without it is left to check
- *  1's readings. */
-function escapesOpening({ edits, place, result, text }: ByteRule, edit: SourceEdit): boolean {
+ *  (`opensWithBlockOpener`), but a task's box only where it opens an item's first paragraph at the
+ *  item's first content before the key (`opensItemContent`), the one place GFM reads a task, and
+ *  GFM reads it as one at the column the backslash takes, before a blank or the line's end
+ *  (`opensWithBox`), as a move can make words a task's box. Whether the escaped character would
+ *  open block syntax without it is left to check 1's readings. */
+function escapesOpening(
+  { before, edits, place, result, text }: ByteRule,
+  edit: SourceEdit
+): boolean {
   const escaped = text.slice(edit.start, lineEndAt(text, edit.start));
   // A backslash keeps a number words only after its digits, which `inPrefix` takes there.
   if (!boxSpelledAt(escaped, 0)) return opensWithBlockOpener(escaped, { digits: false });
+  const words = before.find((block) => block.kind === "paragraph" && block.at === edit.start);
+  const item = words?.holder;
+  if (item?.kind !== "listItem" || firstIn(before, item) !== words) return false;
+  if (!opensItemContent(text, item.at, edit.start)) return false;
   const box = place(edit.start);
   return opensWithBox(escaped, lineColumn(result, box - escapesAt(edits, edit.start)));
 }
@@ -205,16 +214,16 @@ function namedEdit({ before, names, text }: ByteRule, edit: SourceEdit): boolean
  *  where the block moves to another column, as far as it moves, as a split moves the split item's
  *  later lines as far as its first block moves, and each block it moves into the new item as far
  *  as that block's first line; and by a backslash put in before what can open block syntax, after
- *  an ordered marker's number or before a task's box GFM reads at that column (`escapesOpening`),
- *  as the editor's writer escapes a line that would read otherwise once the key moves the lines
- *  around it. Where a block a split moves into the new item lands, its first line, and whether a
- *  backslash before what can open block syntax is needed there, are not bytes this check judges:
- *  check 1's readings judge them, so a block one column further, or left where it stood, passes
- *  where both readings read it as the key's plan does. The intent's own blank line after a removal
- *  and bullets (`namedEdit`), with `before`, the box's reading of `text`, are allowed too. The
- *  blank lines of the forms after the plain form are blank by construction. Literal code and HTML
- *  inside the affected items keep their values by check 1's readings, which leave out the columns
- *  a list key writes. */
+ *  an ordered marker's number or before a task's box that opens an item's words where GFM reads it
+ *  at that column (`escapesOpening`), as the editor's writer escapes a line that would read
+ *  otherwise once the key moves the lines around it. Where a block a split moves into the new item
+ *  lands, its first line, and whether a backslash before what can open block syntax is needed
+ *  there, are not bytes this check judges: check 1's readings judge them, so a block one column
+ *  further, or left where it stood, passes where both readings read it as the key's plan does.
+ *  The intent's own blank line after a removal and bullets (`namedEdit`), with `before`, the box's
+ *  reading of `text`, are allowed too. The blank lines of the forms after the plain form are blank
+ *  by construction. Literal code and HTML inside the affected items keep their values by check
+ *  1's readings, which leave out the columns a list key writes. */
 export function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
@@ -345,9 +354,10 @@ function paddedAsKey(
  *  (`misplaced`). Its bytes are judged first, as a marker written off its lead can leave its
  *  holder, where no item would match it, while a marker the readers do not read as an item at all
  *  is no error of the plan. On a new marker line with no words and on the one that leads the split
- *  item at its start, the plan errs too where that marker takes other columns of blanks after it
- *  than the key writes there (`paddedAsKey`). The split item keeps its task state, and the item
- *  the split adds takes an unchecked box where the intent asks for one and none otherwise. */
+ *  item at its start, a kept box's whose words open below included, the plan errs too where that
+ *  marker takes other columns of blanks after it than the key writes there (`paddedAsKey`). The
+ *  split item keeps its task state, and the item the split adds takes an unchecked box where the
+ *  intent asks for one and none otherwise. */
 function matchSplitItem(
   check: CheckOne,
   matched: Matched,
@@ -388,11 +398,7 @@ function matchSplitItem(
   if (split.lead >= 0 && marker.at - lineStart(written, marker.at) !== split.lead) {
     return { ...failure(names.item, reason, block), misplaced: true };
   }
-  if (
-    split.lead >= 0 &&
-    (split.bare || split.start) &&
-    !paddedAsKey(text, written, split, names.item, marker.at)
-  ) {
+  if ((split.bare || split.start) && !paddedAsKey(text, written, split, names.item, marker.at)) {
     const padded = "the marker the key writes is padded otherwise than its item";
     return { ...failure(names.item, padded, block), misplaced: true };
   }
@@ -723,9 +729,19 @@ function comparedBlocks(check: CheckOne, matched: Matched): BoxRead {
   return { compared: [...compared], gone: matched.gone, home, kind: "read", priors };
 }
 
+/** Whether a block of the form starts on the line that a removal of `item` empties, its marker's
+ *  line, at or past where that marker stood: the removal leaves that line its holders' prefix and
+ *  blanks alone. */
+function emptiedLineHolds({ after, place, written }: CheckOne, item: ReadBlock): boolean {
+  const at = place(item.at);
+  const line = lineStart(written, at);
+  return after.some((block) => block.at >= at && lineStart(written, block.at) === line);
+}
+
 /** Check 1 on each block of `before` in order, as the intent places it (`placements`): a block the
- *  intent takes away stands nowhere in the form, and any other block's holder has an image, which
- *  holds that block's image, as the item a split names (`matchSplitItem`), the paragraph it cuts
+ *  intent takes away stands nowhere in the form, and the line a removal empties holds no block,
+ *  or the plan errs (`misplaced`), and any other block's holder has an image, which holds that
+ *  block's image, as the item a split names (`matchSplitItem`), the paragraph it cuts
  *  (`matchSplitWords`) or any other block (`matchBlock`) has it. The first failure, or none. */
 function matchPlacements(
   check: CheckOne,
@@ -738,6 +754,10 @@ function matchPlacements(
     if (placed.kind === "gone") {
       if (check.form.startsAt(block) !== undefined) {
         return failure(item, "a block the intent takes away stands", block);
+      }
+      if (block === item && check.names.intent.kind === "remove" && emptiedLineHolds(check, item)) {
+        const reason = "a block stands on the line the removal empties";
+        return { ...failure(item, reason, block), misplaced: true };
       }
       matched.gone.add(block);
       continue;

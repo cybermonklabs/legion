@@ -302,9 +302,10 @@ for (const [name, caret, plan] of [
 // moves where no column of it moves, and outside the blank lines that a list's end puts around the
 // emptied line. A later line of a block the key moves moves as far as that block's first line, no
 // further. A backslash goes in only before what can open block syntax, and before a task's box
-// only where GFM reads it as one. None of the plans below changes a reading: one rewrites a moved
-// item's later line, one loosens a later list, two move a later line of the split item past its
-// first block's move, and one escapes a `[\t]` box that GFM reads as words either way.
+// only where it opens the first words of an item and GFM reads it as a box there. None of the
+// plans below changes a reading: one rewrites a moved item's later line, one loosens a later list,
+// two move a later line of the split item past its first block's move, one escapes a `[\t]` box
+// that GFM reads as words either way, and two escape a box on a later paragraph or a lazy line.
 for (const [name, text, caret, plan] of [
   [
     "a later line of a moved item rewritten",
@@ -423,6 +424,50 @@ for (const [name, text, caret, plan] of [
       edits: [
         { end: 2, start: 2, text: "\n- " },
         { end: 10, start: 10, text: "\\" },
+      ],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 2,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 2,
+      },
+    },
+  ],
+  [
+    "a backslash before a box on a later paragraph",
+    "- a b\n\n  [ ] c",
+    0,
+    {
+      caret: 5,
+      edits: [
+        { end: 2, start: 2, text: "\n- " },
+        { end: 9, start: 9, text: "\\" },
+      ],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 2,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 2,
+      },
+    },
+  ],
+  [
+    "a backslash before a box on a lazy line",
+    "- a b\n  [ ] c",
+    0,
+    {
+      caret: 5,
+      edits: [
+        { end: 2, start: 2, text: "\n- " },
+        { end: 8, start: 8, text: "\\" },
       ],
       intent: {
         bare: false,
@@ -766,6 +811,22 @@ test("the newline contract changes nothing where a move would make a kept tab bo
     text: "",
   });
 });
+
+// A `[\t]` box alone that opens an item's words, which a move takes to a column where GFM reads a
+// task's box, gets a backslash, as the editor writes it: a word typed after it later would make it
+// a task.
+for (const [text, caret, written] of [
+  ["8. a\n9. b\n   - [\t]", 9, { caret: 14, text: "8. a\n9. b\n10. \n    - \\[\t]" }],
+  [
+    "8. a\n9. b\n   - [\t]\n   - c",
+    9,
+    { caret: 14, text: "8. a\n9. b\n10. \n    - \\[\t]\n    - c" },
+  ],
+] as const) {
+  test(`the newline key escapes a moved tab box alone that would read as a task: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
 
 // A footnote's definition that an item holds on a later line stands at that item's content column,
 // and so does it in the item a split moves it into, where it stays a definition.

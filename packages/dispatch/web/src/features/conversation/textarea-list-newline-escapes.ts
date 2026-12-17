@@ -10,7 +10,7 @@ import {
   taskBoxAt,
 } from "./textarea-list-marker";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
-import { markerLineBox, opensTaskWords } from "./textarea-list-place";
+import { markerLineBox, opensItemContent } from "./textarea-list-place";
 import {
   type Block,
   emptyItemChain,
@@ -449,12 +449,14 @@ function covered(edits: readonly SourceEdit[], at: number, last = at): boolean {
  *  item that the key moves to another column, as a number that gains a digit moves its later lines
  *  (`shiftLaterLines`) and a split at the start moves a footnote definition's first line to the
  *  definition's indent, can make that box words or words that box. Where such a box opens the
- *  first words of an item that holds words after it, the item `found` holds or that item itself,
- *  and was words that the move makes a task's box, a backslash goes before it among `edits`, as
- *  the editor escapes it, which keeps the box's bytes. A task's box the move makes words keeps its
- *  bytes too, which the line's content holds: no form keeps that task, and the contract changes
- *  nothing (`checkedNewline`). A box an edit already rewrites or escapes stays as that edit writes
- *  it. Returns where the caret, at `caret`, ends once the backslashes go in. */
+ *  first words of an item at its first content (`opensItemContent`), the item `found` holds or that
+ *  item itself, and was words that the move makes a task's box, a backslash goes before it among
+ *  `edits`, as the editor escapes it, which keeps the box's bytes: also a box alone, which GFM
+ *  reads as words until words follow it, since a word typed after it later would make it a task.
+ *  A task's box the move makes words keeps its bytes too, which the line's content holds: no form
+ *  keeps that task, and the contract changes nothing (`checkedNewline`). A box an edit already
+ *  rewrites or escapes stays as that edit writes it. Returns where the caret, at `caret`, ends once
+ *  the backslashes go in. */
 function tabBoxEscapes(
   text: string,
   { found, leftLine }: SplitContext,
@@ -471,10 +473,9 @@ function tabBoxEscapes(
   for (const item of items) {
     const first = item.children[0];
     const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
-    const end = first?.position?.end.offset;
     const itemAt = item.position?.start.offset;
-    if (at === undefined || end === undefined || itemAt === undefined) continue;
-    if (!text.startsWith("[\t]", at) || !opensTaskWords(text, itemAt, at, end)) continue;
+    if (at === undefined || itemAt === undefined) continue;
+    if (!text.startsWith("[\t]", at) || !opensItemContent(text, itemAt, at)) continue;
     if (covered(edits, at, at + 1) || taskBoxAt(text, at, "gfm")) continue;
     if (!taskBoxAt(written, inWritten(at), "gfm")) continue;
     if (placeAfter(edits)(at) < lineCaret + leftLine.shift) lineCaret++;

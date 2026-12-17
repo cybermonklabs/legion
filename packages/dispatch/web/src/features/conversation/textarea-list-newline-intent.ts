@@ -7,9 +7,9 @@ import {
   putAt,
   type SourceEdit,
 } from "./textarea-list-edits";
-import { markerAt, taskBoxAt } from "./textarea-list-marker";
+import { taskBoxAt } from "./textarea-list-marker";
 import { boxReadsIntent, keepsOtherLines } from "./textarea-list-newline-box-check";
-import { emptiedLineEnd, intentFault } from "./textarea-list-newline-caret-check";
+import { intentFault } from "./textarea-list-newline-caret-check";
 import type {
   Failure,
   Named,
@@ -21,8 +21,8 @@ import { blankForms, type Form } from "./textarea-list-newline-forms";
 import {
   agreedBefore,
   changesLaterBlocks,
-  followsOpenHtml,
   holdsCodeOpen,
+  openHtmlBefore,
   rawKeepsAgreed,
   rawReadsNamed,
   typedWord,
@@ -35,7 +35,7 @@ import {
   outline,
   type ReadBlock,
 } from "./textarea-list-readback";
-import { type Block, lineStart } from "./textarea-list-reading";
+import { type Block, lineEndAt, lineStart } from "./textarea-list-reading";
 import { holdsBlocks } from "./textarea-list-tree";
 
 /**
@@ -188,31 +188,26 @@ function refusal(
   return undefined;
 }
 
-/** Whether the key changes nothing for `plan` on an empty item right after an HTML block of kinds
- *  1 to 5 that stays open there (`followsOpenHtml`) in `text`, the text before the key, which
- *  `before` reads. Only the empty item's marker ends that block there, and the blank lines or the
- *  line a form leaves would join it, so the key tries no form and changes nothing, even where a
- *  form would pass. The forms' readings fail on the block for any plan there, so only the item,
- *  the bytes of `plain`, the plain form (`keepsOtherLines`), and the caret it leaves
- *  (`emptiedLineEnd`) tell the key's plan from one that errs; any other plan there is judged by
- *  its forms, as after a closed block. */
-function unchangedAfterOpenHtml(
-  text: string,
-  plan: NewlinePlan,
-  names: Named,
-  before: Readings,
-  plain: string
-): boolean {
-  const { intent } = plan;
-  if (intent.kind !== "lift" && intent.kind !== "remove") return false;
-  if (!followsOpenHtml(text, before.raw, intent.item)) return false;
-  const head = markerAt(text, intent.item);
-  return (
-    head?.empty === true &&
-    names.item.end <= head.end &&
-    keepsOtherLines(text, plan.edits, names, before.box) === undefined &&
-    plan.caret === emptiedLineEnd(plain, placeAfter(plan.edits), intent.item)
-  );
+/** `text` with the HTML block of kinds 1 to 5 that opens at `opening`, which only the empty item's
+ *  marker after it ends (`openHtmlBefore`), closed: its first line from its `<` on takes a `p`
+ *  tag's opening and blanks, as many bytes as it held, so every offset of `text` stands where it
+ *  stood and the block still holds its later lines, but a blank line ends it. */
+function closedHtml(text: string, opening: number): string {
+  const end = lineEndAt(text, opening);
+  return `${text.slice(0, opening)}<p${" ".repeat(end - opening - 2)}${text.slice(end)}`;
+}
+
+/** Throws `unlisted`'s error for `text` where `plan` errs as a plan for `text` with its open HTML
+ *  block, which opens at `opening`, closed (`closedHtml`): there no form fails on that block, so
+ *  the checks judge the plan as they judge it after any closed block, its kind, its edits, the
+ *  line it empties and its caret, and they throw where it errs. */
+function judgedAsClosed(text: string, plan: NewlinePlan, caret: number, opening: number): void {
+  try {
+    checkedNewline(closedHtml(text, opening), plan, caret);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw unlisted(text, caret, plan.intent, [`with the HTML block closed: ${reason}`]);
+  }
 }
 
 /** The error for a case where no form passes and no reason to change nothing holds (`refusal`): the
@@ -271,22 +266,39 @@ function leftEmptyAt(
  *  (`keepsOtherLines`, `boxReadsIntent`), micromark reads the items the intent names and the block
  *  right before each as the box does (`rawReadsNamed`), micromark keeps each block it read as the
  *  box did (`rawKeepsAgreed`), and a word typed at the caret the form leaves keeps every later
- *  block (`typedWord`). On an empty item right after an HTML block that stays open there, the
- *  key's own plan tries no form and changes nothing (`unchangedAfterOpenHtml`). Where no form
- *  passes, the key changes nothing for one of four reasons (`refusal`): every form that passed the
- *  first three checks failed the typed word; micromark still holds indented code open at the empty
- *  marker's place, or at the item a lift leaves empty (`leftEmptyAt`); every form moves a task's
- *  `[\t]` box to a column where GFM reads it as words; or a change on an empty item, or a new item
- *  whose marker line holds no words, would change a later block that no form keeps. The
+ *  block (`typedWord`). On an empty item right after an HTML block of kinds 1 to 5 that stays open
+ *  there (`openHtmlBefore`), only the item's marker ends that block, and the blank lines or the
+ *  line a form leaves would join it, so the key changes nothing, even where a form would pass: the
+ *  plan is judged as for the text with that block closed (`judgedAsClosed`), and throws there where
+ *  it errs. Where no form passes, the key changes nothing for one of four reasons (`refusal`):
+ *  every form that passed the first three checks failed the typed word; micromark still holds
+ *  indented code open at the empty marker's place, or at the item a lift leaves empty
+ *  (`leftEmptyAt`); every form moves a task's `[\t]` box to a column where GFM reads it as words;
+ *  or a change on an empty item, or a new item whose marker line holds no words, would change a
+ *  later block that no form keeps. The
  *  plan changes nothing on its own where Shift+Tab would (`emptyItemPlan`). An intent whose item is
  *  not the one the caret before the key stands in, or a split whose new marker's lead or cut stands
  *  elsewhere than that caret puts them (`intentFault`), and any other case where no form passes,
  *  throws `unlisted`'s error. Each text is read once, both views together: the text before the
- *  key, each form and each typed word, nine readings at most. */
+ *  key, each form and each typed word, nine readings at most, and after an open HTML block the
+ *  text before the key and the closed control's. */
 export function checkedNewline(text: string, plan: NewlinePlan, caret: number): NewlineEdit {
   const { intent } = plan;
   const before = readings(text);
   const names = before === undefined ? undefined : named(text, before.box, intent);
+  if (before === undefined || names === undefined) {
+    throw unlisted(text, caret, intent, ["the box reads no block the intent names"]);
+  }
+  const fault = intentFault(text, names, caret);
+  if (fault !== undefined) throw unlisted(text, caret, intent, [`the intent: check 1, ${fault}`]);
+  const opening =
+    intent.kind === "lift" || intent.kind === "remove"
+      ? openHtmlBefore(text, before.raw, intent.item)
+      : undefined;
+  if (opening !== undefined) {
+    judgedAsClosed(text, plan, caret, opening);
+    return { caret, end: caret, start: caret, text: "" };
+  }
   const plain = editedText(text, plan.edits);
   const first = readings(plain);
   const unplaced: Failure = {
@@ -294,17 +306,9 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     later: false,
     reason: "a block of the form has no place in it",
   };
-  if (before === undefined || names === undefined) {
-    throw unlisted(text, caret, intent, ["the box reads no block the intent names"]);
-  }
-  const fault = intentFault(text, names, caret);
-  if (fault !== undefined) throw unlisted(text, caret, intent, [`the intent: check 1, ${fault}`]);
   if (first === undefined || plan.edits.length === 0) {
     const reason = first === undefined ? unplaced.reason : "the form writes no edit";
     throw unlisted(text, caret, intent, [`the plain form: check 1, ${reason}`]);
-  }
-  if (unchangedAfterOpenHtml(text, plan, names, before, plain)) {
-    return { caret, end: caret, start: caret, text: "" };
   }
   const agreed = agreedBefore(text, before, names);
   const failed: { readonly form: string; readonly failure: Failure }[] = [];

@@ -7,6 +7,7 @@ import {
   trailingBreakAt,
 } from "./textarea-list-inline";
 import {
+  boxAsksTask,
   labelBeforeMarker,
   markerAt,
   markerToken,
@@ -135,29 +136,18 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   return kept !== undefined && blank(kept) ? kept : words;
 }
 
-/** Where a lift or a removal puts the caret in `written`, a form whose edits put each offset of
- *  the text before the key at `place`: at the end of the line the removal empties, or of the
- *  lifted item's marker line, whose marker stood at `item`. */
-export function emptiedLineEnd(
-  written: string,
-  place: (offset: number) => number,
-  item: number
-): number {
-  return lineEndAt(written, place(item));
-}
-
 /** Where the intent puts the caret in the form: past the space a box intent puts after the box; at
- *  the end of the line a removal empties or a lifted item's marker line (`emptiedLineEnd`); where a
- *  word typed at the start of the split item begins, for a split at the start (`itemOpening`), but
- *  for a task whose words open on the line after its kept box (`lead` negative), in those words
- *  (`keptBoxCaret`); there in the new item for a split whose new marker line holds no words; and at
- *  the start of the new item's words for any other split (`newWordsCaret`). Undefined where the
- *  intent names no place. */
+ *  the end of the line a removal empties or a lifted item's marker line; where a word typed at the
+ *  start of the split item begins, for a split at the start (`itemOpening`), but for a task whose
+ *  words open on the line after its kept box (`lead` negative), in those words (`keptBoxCaret`);
+ *  there in the new item for a split whose new marker line holds no words; and at the start of the
+ *  new item's words for any other split (`newWordsCaret`). Undefined where the intent names no
+ *  place. */
 function namedCaret(check: CaretForm): number | undefined {
   const { names, place, written } = check;
   const { intent } = names;
   if (intent.kind === "box") return place(intent.words + TASK_BOX_WIDTH);
-  if (intent.kind !== "split") return emptiedLineEnd(written, place, intent.item);
+  if (intent.kind !== "split") return lineEndAt(written, place(intent.item));
   const item = intent.start ? check.kept : check.added;
   if (item === undefined) return undefined;
   if (intent.lead < 0) return keptBoxCaret(check, item);
@@ -233,12 +223,13 @@ function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
 /** Why the intent errs, the plan's own error that no refusal takes, or undefined: the item it
  *  names, of the blocks `names` holds of the box's reading of `text`, the text before the key, is
  *  the one the newline key acts on for the caret before the key, `caret` (`newlineItem`). A box
- *  intent stands only where the key acts right after the box for that caret (`afterBox`). For a
- *  split, the marker the key writes stands `lead` characters into its line, which for a split
- *  inside or at the end of the words is what goes before a new marker of the item's list (`lead`)
- *  and for a split at the start that, or what stands before the item's own marker on its line,
- *  where no footnote's label stands there; and the words are cut where that caret splits them
- *  (`caretCuts`). */
+ *  intent stands only where the key acts right after the box for that caret (`afterBox`), and a
+ *  split nowhere the caret stands right after a box that asks for a task (`boxAsksTask`), where the
+ *  key makes that task. For a split, the marker the key writes stands `lead` characters into its
+ *  line, which for a split inside or at the end of the words is what goes before a new marker of
+ *  the item's list (`lead`) and for a split at the start that, or what stands before the item's own
+ *  marker on its line, where no footnote's label stands there; and the words are cut where that
+ *  caret splits them (`caretCuts`). */
 export function intentFault(text: string, names: Named, caret: number): string | undefined {
   const { intent, item } = names;
   const located = newlineItem(text, caret);
@@ -253,7 +244,10 @@ export function intentFault(text: string, names: Named, caret: number): string |
       : `the caret stands at ${caret}, not right after the intent's box at ${boxEnd}`;
   }
   if (intent.kind !== "split") return undefined;
-  const { head, lead } = located;
+  const { head, lead, nodes, offset } = located;
+  if (offset === head.wordsStart + TASK_BOX_WIDTH && boxAsksTask(text, head, nodes)) {
+    return `the key makes the task the box asks for at the caret ${caret}, not a split`;
+  }
   const start = lineStart(text, head.at);
   const labeled = labelBeforeMarker(text, start, head);
   const leads = [lead.length, ...(intent.start && !labeled ? [head.at - start] : [])];

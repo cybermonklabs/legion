@@ -1,5 +1,6 @@
 import { sourceLine } from "./textarea-list-box-reading";
 import {
+  type Inline,
   type Item,
   lineStart,
   lineView,
@@ -59,6 +60,24 @@ export const TASK_BOX_WIDTH = 3;
  *  there (`taskBoxAt`), then a blank or the line's end. */
 export function opensWithBox(line: string, column: number): boolean {
   return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
+}
+
+/** Whether the box that opens the words of the item whose marker `head` reads, of which `nodes` are
+ *  the inline nodes, asks for a task: a box the Proof editor's own keys make one of (`taskBoxAt`,
+ *  `editor`) that opens a text node, with words right after it on its line, as in `[x]Zed`, which
+ *  GFM reads as words, while a box that opens a link, as in `[x](a)`, is the link's words. Right
+ *  after such a box the editor's Enter makes the item the task the box asks for. */
+export function boxAsksTask(text: string, head: ListMarker, nodes: readonly Inline[]): boolean {
+  const words = head.wordsStart;
+  const boxEnd = words + TASK_BOX_WIDTH;
+  const first = nodes[0];
+  return (
+    first?.type === "text" &&
+    first.position?.start.offset === words &&
+    taskBoxAt(text, words, "editor") &&
+    boxEnd < head.end &&
+    /[^ \t]/.test(text[boxEnd])
+  );
 }
 
 /** Whether `words`, the start of a line's words, opens with a character that can open block syntax

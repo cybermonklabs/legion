@@ -630,9 +630,10 @@ for (const [before, carets] of [
 // marker ends the block: the blank lines or the line the key would leave there would join it. So
 // the key changes nothing there, as a change on an empty item alters no block it does not move,
 // also where it would lift the item out of a sublist: at the top level, in an item, in an item's
-// quote and in a definition, for a bullet, a number and a task, also at the list's end. A quote's
-// `>` on a later line of the block ends no declaration, and `]]]>` ends no CDATA: micromark reads
-// the `]` before `>` in pairs.
+// quote and in a definition, for a bullet, a number and a task, also at the list's end and for an
+// empty task in a definition, which the box's reading ends past its marker line. A quote's `>` on
+// a later line of the block ends no declaration, and `]]]>` ends no CDATA: micromark reads the
+// `]` before `>` in pairs.
 for (const [before, carets] of [
   ["- y\n  <!--\n- \n- x", [11, 13]],
   ["- y\n  <pre>\n- \n- x", [12]],
@@ -656,6 +657,9 @@ for (const [before, carets] of [
   ["> - y\n>   <!DOCTYPE\n> \n> - \n> - x", [25]],
   ["> - y\n>   <!--\n>   z\n> - \n> - x", [23]],
   ["- y\n  <![CDATA[ ]]]>\n- \n- x", [22]],
+  ["[^9]: * <!--\n    * [x] \n    - x", [13, 18, 23]],
+  ["[^9]: - y\n      <!--\n    - [ ] \n    - x", [21, 28, 31]],
+  ["[^9]: - y\n      <pre>\n    - [ ] \n    - x", [28]],
 ] as const) {
   for (const at of carets) {
     test(`the newline key on an empty item changes nothing right after an open HTML block: ${JSON.stringify(before)} at ${at}`, () => {

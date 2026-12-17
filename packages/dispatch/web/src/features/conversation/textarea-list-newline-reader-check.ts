@@ -427,28 +427,34 @@ const ENDED_HTML: readonly (readonly [RegExp, RegExp])[] = [
   [/^<!\[CDATA\[/, /(?:^|[^\]])(?:\]\])+>/],
 ];
 
-/** Whether micromark's reading of `text` (`raw`) holds an HTML block of kinds 1 to 5 whose last
+/** Where the HTML block of kinds 1 to 5 opens, in micromark's reading of `text` (`raw`), whose last
  *  line is the one right before the line of `at`, with its end condition unmet (`ENDED_HTML`) in
  *  the block's content, its later lines' quote prefixes and indents left out, so only the end of
- *  its container, the marker at `at`, ends it there. */
-export function followsOpenHtml(text: string, raw: readonly ReadBlock[], at: number): boolean {
+ *  its container, the marker at `at`, ends it there: the offset of its `<`. Undefined where no
+ *  such block stands there. */
+export function openHtmlBefore(
+  text: string,
+  raw: readonly ReadBlock[],
+  at: number
+): number | undefined {
   const line = lineStart(text, at);
-  return raw.some((block) => {
-    if (block.kind !== "html" || text.indexOf("\n", block.end - 1) + 1 !== line) return false;
-    const source = linesBetween(text, block.at, block.end - 1)
-      .map((start, index) =>
-        text.slice(
-          index === 0 ? block.at : sourceLine(text, start).contentStart,
-          lineEndAt(text, start)
-        )
+  for (const block of raw) {
+    if (block.kind !== "html" || text.indexOf("\n", block.end - 1) + 1 !== line) continue;
+    const lines = linesBetween(text, block.at, block.end - 1).map((start, index) =>
+      text.slice(
+        index === 0 ? block.at : sourceLine(text, start).contentStart,
+        lineEndAt(text, start)
       )
-      .join("\n")
-      .replace(/^[ \t]+/, "");
-    return ENDED_HTML.some(([open, end]) => {
-      const opener = open.exec(source);
-      return opener !== null && !end.test(source.slice(opener[0].length));
+    );
+    const source = lines.join("\n").replace(/^[ \t]+/, "");
+    const opening = lineEndAt(text, block.at) - lines[0].replace(/^[ \t]+/, "").length;
+    const open = ENDED_HTML.some(([opener, end]) => {
+      const found = opener.exec(source);
+      return found !== null && !end.test(source.slice(found[0].length));
     });
-  });
+    if (open) return opening;
+  }
+  return undefined;
 }
 
 /** Whether a protected block that stood after the named item, outside it, changes in either

@@ -126,12 +126,14 @@ for (const [text, caret, plan, carets] of [
 // The words are cut where the caret before the key splits them, and the new marker stands as many
 // characters into its line as what goes before a marker of the item's list, or, at the start of an
 // item, as what stands before its marker but a footnote's label, with one space after it where its
-// line holds no words and the split item's padding where it leads that item's words: a plan whose
-// cut and edits agree with each other elsewhere, as `- on` / `- e two` for a caret after `one`, or
-// a cut after a link that holds a hard break where words follow the link and the caret stands
-// before the break, whose marker stands a column off where both readings still read the same list,
-// or one column left of its holder's content, where the new item leaves that holder, or at the
-// label's width, or whose marker takes one more space, errs, and the contract throws.
+// line holds no words and the split item's padding where it leads that item's words, a kept box's
+// whose words open below included: a plan whose cut and edits agree with each other elsewhere, as
+// `- on` / `- e two` for a caret after `one`, or a cut after a link that holds a hard break where
+// words follow the link and the caret stands before the break, whose marker stands a column off
+// where both readings still read the same list, or one column left of its holder's content, where
+// the new item leaves that holder, or at the label's width, or whose marker takes one more space
+// or a tab, errs, and so does a split right after a box glued to its words, where the key makes
+// the task the box asks for: the contract throws.
 for (const [name, text, caret, plan, reason] of [
   [
     "a cut one letter early",
@@ -239,6 +241,60 @@ for (const [name, text, caret, plan, reason] of [
     },
     "is padded otherwise",
   ],
+  [
+    "a marker that leads a kept box whose words open below with one more space",
+    "- [\t]\n  a",
+    0,
+    {
+      caret: 16,
+      edits: [{ end: 2, start: 2, text: "[ ] \n-  " }],
+      intent: {
+        bare: false,
+        box: true,
+        cut: 8,
+        item: 0,
+        kind: "split",
+        lead: -6,
+        start: true,
+        words: 2,
+      },
+    },
+    "is padded otherwise",
+  ],
+  [
+    "a marker that leads a kept box whose words open below with a tab",
+    "- [\t]\n  a",
+    0,
+    {
+      caret: 15,
+      edits: [{ end: 2, start: 2, text: "[ ] \n-\t" }],
+      intent: {
+        bare: false,
+        box: true,
+        cut: 8,
+        item: 0,
+        kind: "split",
+        lead: -6,
+        start: true,
+        words: 2,
+      },
+    },
+    "is padded otherwise",
+  ],
+  [
+    "a split at the end of a box glued to its words, where the key makes the task",
+    "- [x]Zed more",
+    5,
+    splitPlan(0, 2, 5, [{ end: 5, start: 5, text: "\n- " }], 8),
+    "makes the task",
+  ],
+  [
+    "a split at the end of an unchecked box glued to its words, where the key makes the task",
+    "- [ ]b\n- [ ]c",
+    5,
+    splitPlan(0, 2, 5, [{ end: 5, start: 5, text: "\n- " }], 8),
+    "makes the task",
+  ],
 ] as const) {
   test(`the newline contract throws on a split that errs in its intent: ${name}`, () => {
     expect(() => checkedNewline(text, plan, caret)).toThrow(reason);
@@ -337,8 +393,8 @@ test("the newline contract writes a box intent from a caret the key reads right 
 });
 
 // After an open HTML block of kinds 1 to 5 the key changes nothing on an empty item, and only for
-// a plan that writes what it would write after a closed block: a removal or a lift of an item that
-// holds words, or the key's own removal with its caret elsewhere, other edits or a blank line
+// a plan that the contract would write after the same block closed: a removal or a lift of an item
+// that holds words, or the key's own removal with its caret elsewhere, other edits or a blank line
 // left out, errs there as it does after a closed block, and the contract throws.
 const OPEN_HTML_REMOVAL: NewlinePlan = {
   caret: 12,
@@ -377,6 +433,113 @@ test("the newline contract throws after an open HTML block on the removal or lif
       "no passing form"
     );
   }
+});
+
+// So does the key's own removal or lift that writes otherwise on the line it empties or lifts,
+// though its caret stands at the end of that line: the removal's edit left out, words or blanks
+// on the emptied line, a box on the lifted marker line, and a removal written as a lift or a lift
+// as a removal.
+for (const [name, text, caret, plan] of [
+  [
+    "a removal whose marker stays",
+    "- y\n  <!--x\n- \n- x",
+    14,
+    {
+      caret: 15,
+      edits: [
+        { end: 12, start: 12, text: "\n" },
+        { end: 15, start: 15, text: "\n" },
+      ],
+      intent: { blankLines: [12, 15], item: 12, kind: "remove" },
+    },
+  ],
+  [
+    "a removal that writes words on the line it empties",
+    "- y\n  <!--x\n- \n- x",
+    14,
+    {
+      caret: 16,
+      edits: [
+        { end: 12, start: 12, text: "\n" },
+        { end: 14, start: 12, text: "- x" },
+        { end: 15, start: 15, text: "\n" },
+      ],
+      intent: { blankLines: [12, 15], item: 12, kind: "remove" },
+    },
+  ],
+  [
+    "a removal that writes blanks on the line it empties",
+    "- y\n  <!--x\n- \n- x",
+    14,
+    {
+      caret: 17,
+      edits: [
+        { end: 12, start: 12, text: "\n" },
+        { end: 14, start: 12, text: "    " },
+        { end: 15, start: 15, text: "\n" },
+      ],
+      intent: { blankLines: [12, 15], item: 12, kind: "remove" },
+    },
+  ],
+  [
+    "a lift that writes a box on the lifted marker line",
+    "- y\n  - z\n    <!--x\n  - ",
+    24,
+    {
+      caret: 26,
+      edits: [
+        { end: 22, start: 20, text: "" },
+        { end: 24, start: 24, text: "[ ] " },
+      ],
+      intent: {
+        item: 22,
+        kind: "lift",
+        moved: [{ at: 22, marker: "-", to: { item: 0, kind: "beside" } }],
+      },
+    },
+  ],
+  [
+    "a lift written as a removal",
+    "- y\n  - z\n    <!--x\n  - ",
+    24,
+    {
+      caret: 22,
+      edits: [{ end: 22, start: 20, text: "" }],
+      intent: { blankLines: [], item: 22, kind: "remove" },
+    },
+  ],
+  [
+    "a removal written as a lift",
+    "[^1]: - y\n      <!--x\n    - ",
+    28,
+    {
+      caret: 27,
+      edits: [
+        { end: 22, start: 22, text: "\n" },
+        { end: 28, start: 26, text: "" },
+      ],
+      intent: { item: 26, kind: "lift", moved: [] },
+    },
+  ],
+] as const) {
+  test(`the newline contract throws after an open HTML block on a plan that errs on its line: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow("no passing form");
+  });
+}
+
+// A removal that writes words on the line it empties errs, even where every form changes a later
+// block too: that is no reason to change nothing, and the contract throws.
+test("the newline contract throws on a removal that writes words on the line it empties", () => {
+  const plan: NewlinePlan = {
+    caret: 6,
+    edits: [
+      { end: 4, start: 4, text: "\n" },
+      { end: 6, start: 4, text: "x" },
+      { end: 7, start: 7, text: "\n" },
+    ],
+    intent: { blankLines: [4, 7], item: 4, kind: "remove" },
+  };
+  expect(() => checkedNewline("- y\n- \n- x", plan, 6)).toThrow("no passing form");
 });
 
 // Where a split moves a task's `[\t]` box to a column where GFM reads it as words, the key keeps
