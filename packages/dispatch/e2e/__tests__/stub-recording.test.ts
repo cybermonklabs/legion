@@ -274,36 +274,60 @@ describe("the drift the nightly judges", () => {
 });
 
 // The page packs a request's reads in the order its surfaces asked them, and the margin's ask card
-// and a document's link titles ask in either order. A replay that met the order the recording does
-// not hold aborted the request, and the issue page drew its plan's bare issue key with no status:
-// a replay answers the same records in any order, each member where the request names it.
+// and a document's link titles ask in either order. The server answers each read alone, so a
+// replay answers the same records in either order, each member where the request names it, and
+// leaves every other difference to the HAR router.
 describe("a read of several records", () => {
   const ask = "/api/v1/asks/fd09";
   const summary = "/api/v1/issues/CORE-1/summary";
   const address = (...reads: string[]) =>
     `/api/v1/reference-reads?${reads.map((read) => new URLSearchParams({ read })).join("&")}`;
+  const askMember = { body: { ask: { id: "fd09" } }, read: ask, status: 200 };
+  const summaryMember = {
+    body: { key: "CORE-1", status: "in_progress" },
+    read: summary,
+    status: 200,
+  };
   const recording = recorded({
-    body: JSON.stringify({
-      items: [
-        { body: { ask: { id: "fd09" } }, read: ask, status: 200 },
-        { body: { key: "CORE-1", status: "in_progress" }, read: summary, status: 200 },
-      ],
-    }),
+    body: JSON.stringify({ items: [askMember, summaryMember] }),
     url: address(ask, summary),
   });
 
   test("is answered from the recording when the page names its reads in another order", () => {
-    const answer = readsInAnotherOrder(recording, `${from}${address(summary, ask)}`);
+    const answer = readsInAnotherOrder(recording, "GET", `${from}${address(summary, ask)}`);
     expect(answer?.status).toBe(200);
     const members: unknown = JSON.parse(answer?.body ?? "{}");
-    expect(members).toMatchObject({ items: [{ read: summary }, { read: ask }] });
+    expect(members).toEqual({ items: [summaryMember, askMember] });
   });
 
   test("in the recording's own order, and for other records, is left to the HAR router", () => {
-    expect(readsInAnotherOrder(recording, `${from}${address(ask, summary)}`)).toBeUndefined();
-    expect(readsInAnotherOrder(recording, `${from}${address(summary)}`)).toBeUndefined();
     expect(
-      readsInAnotherOrder(recording, `${from}${address(summary, "/api/v1/issues/CORE-2/summary")}`)
+      readsInAnotherOrder(recording, "GET", `${from}${address(ask, summary)}`)
+    ).toBeUndefined();
+    expect(readsInAnotherOrder(recording, "GET", `${from}${address(summary)}`)).toBeUndefined();
+    expect(
+      readsInAnotherOrder(
+        recording,
+        "GET",
+        `${from}${address(summary, "/api/v1/issues/CORE-2/summary")}`
+      )
+    ).toBeUndefined();
+  });
+
+  test("with another method, another parameter, or a read named twice, is left to the HAR router", () => {
+    const reversed = `${from}${address(summary, ask)}`;
+    expect(readsInAnotherOrder(recording, "POST", reversed)).toBeUndefined();
+    expect(readsInAnotherOrder(recording, "GET", `${reversed}&limit=1`)).toBeUndefined();
+    // The server answers each occurrence of a read on its own - here a refusal, then the record -
+    // so the replay cannot say which member belongs where once the order moves.
+    const twice = recorded({
+      body: JSON.stringify({
+        items: [{ read: ask, retry_after: 2, status: 503 }, askMember, summaryMember],
+      }),
+      url: address(ask, ask, summary),
+    });
+    expect(
+      readsInAnotherOrder(twice, "GET", `${from}${address(summary, ask, ask)}`)
     ).toBeUndefined();
   });
 });

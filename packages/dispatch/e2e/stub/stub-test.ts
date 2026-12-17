@@ -196,7 +196,11 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.route(
           (url) => url.pathname === READS_ROUTE,
           (route) => {
-            const answer = readsInAnotherOrder(replayed, route.request().url());
+            const answer = readsInAnotherOrder(
+              replayed,
+              route.request().method(),
+              route.request().url()
+            );
             if (answer === undefined) return route.fallback();
             return route.fulfill({
               body: answer.body,

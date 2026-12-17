@@ -353,27 +353,33 @@ export function retargeted(text: string, origin: string): string {
  *  (`readsInAnotherOrder`). */
 export const READS_ROUTE = "/api/v1/reference-reads";
 
-/** A read of several records the recording holds, answered for `url`, which names the same reads
- *  in another order: the recorded status and headers, and its members put in the order `url`
- *  names them. Undefined where the recording holds a read in `url`'s own order, which
- *  `routeFromHAR` answers itself, or holds no read of exactly these records.
+/** A read of several records the recording holds, answered for a GET of `url`, which names the
+ *  same reads in another order: the recorded status and headers, and its members put in the order
+ *  `url` names them. Undefined for any other request, which `routeFromHAR` answers or aborts
+ *  itself: a read in the recording's own order, another method, another parameter beside the
+ *  reads, a read named twice, or a set of reads the recording does not hold.
  *
  *  A page packs a request's reads in the order its surfaces asked them (`ReadsTogether` in
  *  `web/src/features/refs/reference-reads-together.ts`), and two surfaces of one page can ask in
  *  either order: the margin's ask card asks once it is on screen, a document's link titles once
- *  its text has built. `routeFromHAR` matches the whole URL, so a replay that met the other order
- *  aborted the request, and the page drew what that read names as if it did not exist. The
- *  members are matched by the `read` each one names, as the page itself matches them. */
+ *  its text has built. The server answers each read alone, so only the order of its members
+ *  depends on that race. Members are matched by the `read` each one names, as the page matches
+ *  them; a read named twice is left out, since the server answers each occurrence on its own. */
 export function readsInAnotherOrder(
   har: Har,
+  method: string,
   url: string
 ): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
   const asked = new URL(url);
-  if (asked.pathname !== READS_ROUTE) return undefined;
+  if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
   const reads = asked.searchParams.getAll("read");
+  if (new Set(reads).size !== reads.length) return undefined;
+  const others = otherParameters(asked);
   const recorded = har.log.entries.flatMap((entry) => {
     const address = new URL(entry.request.url);
-    return entry.request.method === "GET" && address.pathname === READS_ROUTE
+    return entry.request.method === "GET" &&
+      address.pathname === READS_ROUTE &&
+      otherParameters(address) === others
       ? [{ entry, reads: address.searchParams.getAll("read") }]
       : [];
   });
@@ -404,6 +410,16 @@ export function readsInAnotherOrder(
     };
   }
   return undefined;
+}
+
+/** The parameters of a reads address other than its reads, in one order, so two addresses that
+ *  differ only in the order of their reads compare equal. */
+function otherParameters(address: URL): string {
+  return [...address.searchParams]
+    .filter(([name]) => name !== "read")
+    .map(([name, value]) => `${name}=${value}`)
+    .sort()
+    .join("&");
 }
 
 /** A recording as it is written to disk: two spaces and a trailing newline, so a diff reads. */
