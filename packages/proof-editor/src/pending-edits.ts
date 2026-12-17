@@ -152,7 +152,8 @@ export interface PendingEdits {
   park(keys: readonly PendingKey[]): Promise<void>;
   /** Moves each row `keys` names that is still stored in the old form to the new form, in one
    * transaction, so no path of v36.7.0 reaches it any longer, and answers the key each row is
-   * stored under after it, in the order of `keys`: undefined for a row no longer stored. */
+   * stored under after it, in the order of `keys`: undefined for a row no longer stored, or one
+   * that parks by then, which no page sends and which is not moved. */
   adopt(keys: readonly PendingKey[]): Promise<(PendingKey | undefined)[]>;
   /** The rows this document holds for this store's reader, from every client (`PendingTally`).
    * The first tally reads them; the store then keeps the count, changed by its own records and
@@ -529,7 +530,7 @@ export async function openPendingEdits(
             const found = store.get(key);
             found.onsuccess = () => {
               const row = found.result as PendingRow | undefined;
-              if (row === undefined) {
+              if (row === undefined || rowParks(row)) {
                 return;
               }
               if (row.artifactId.startsWith(NEW_FORM)) {
@@ -673,7 +674,9 @@ export function memoryPendingEdits(
     },
     async adopt(keys) {
       // Every row in memory is of the new form.
-      return keys.map((key) => (rowsOf().some((row) => sameKey(row, key)) ? key : undefined));
+      return keys.map((key) =>
+        rowsOf().some((row) => sameKey(row, key) && !rowParks(row)) ? key : undefined
+      );
     },
     async tally() {
       let count = 0;

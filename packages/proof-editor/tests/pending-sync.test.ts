@@ -711,6 +711,41 @@ test("an admission that turns read-only while the rows are read restores and dro
   expect(await rowsOf(artifact)).toEqual([saved?.key]);
 });
 
+// Another tab's refusal can set a row aside after this page read the rows and before it applies
+// them. The move to this build's form reads each row again, and a row that parks by then is
+// neither applied nor sent.
+test("a row another tab sets aside between this page's read of the rows and their restore is neither applied nor sent", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, " saved"));
+  if (saved === undefined) {
+    throw new Error("one change saves one row");
+  }
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { doc, sent, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
+    ...store,
+    async restoreRows() {
+      const rows = await store.restoreRows();
+      reading.resolve();
+      await release.promise;
+      return rows;
+    },
+  }));
+
+  sync.authenticated(false);
+  const synced = sync.synced();
+  await reading.promise;
+  await (await storeFor(artifact, 7301)).replace({ add: [], park: [saved.key] });
+  release.resolve();
+  await synced;
+
+  expect(sent).toEqual([]);
+  expect(paragraphText(doc).toString()).toBe("shared");
+  expect(await rowsOf(artifact)).toEqual([saved.key]);
+  expect(await sendableKeys(artifact)).toEqual([]);
+});
+
 test("a restore that applies keeps the row under its own key, records nothing, and is retired by its bytes' answer", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
