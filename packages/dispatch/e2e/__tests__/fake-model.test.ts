@@ -252,8 +252,9 @@ async function streamedPieces(
   return { arrived, pieces };
 }
 
-// A piece can only arrive after it was sent, so a piece's arrival measured from the request is a
-// bound the stand-in's pace sets, whatever the machine's load.
+// The stand-in runs in a process of its own, so its pace is read on the platform clock. A piece can
+// only arrive after it was sent, so a piece's arrival measured from the request is a bound the
+// stand-in's pace sets, whatever the machine's load.
 test(
   "a reply with chunkMs streams its text in pieces of 20 characters, each that long after the one before",
   async () => {
