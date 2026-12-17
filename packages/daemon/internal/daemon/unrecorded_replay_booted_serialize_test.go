@@ -186,15 +186,23 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			r := b.row(serializeSpec(recorder, recorder))
 			r.runs(t)
 			r.pull.open()
+			isRecorder := replayIsRecorder
 			switch recorder {
 			case "start read":
 				r.handedOff()
 			case "boot links":
 				r.pull.arm()
 				b.showLinks(r)
+				// The start read records this pull request too: the issue's task has begun with no
+				// pull request recorded on its branch (taskBranchesUnrecorded), so the start read
+				// applies the opened GitHub lists there (issuePullRequest). That opened is held for the
+				// run and the recorder's hold takes the boot's fact alone, so the boot's read of links
+				// is the one recorder the dequeue meets.
+				isRecorder = replayIsBoot
+				r.hold("before", replayIsListedOpened)
 			}
 			dequeue := r.eventID("dequeue")
-			read := r.hold("before", replayIsRecorder)
+			read := r.hold("before", isRecorder)
 			held := r.hold("kept-read", replayIsEvent(dequeue))
 			b.bootUnwaited(nil)
 			read.awaitReached(t, "the "+recorder)

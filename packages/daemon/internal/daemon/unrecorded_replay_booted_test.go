@@ -830,6 +830,19 @@ func replayIsRecorder(source, eventID string, fact intake.Fact) bool {
 	return false
 }
 
+// replayIsBoot matches the boot's fact, which carries the boot's read of links (DaemonBooted.Links).
+func replayIsBoot(_, _ string, fact intake.Fact) bool {
+	_, boot := fact.(intake.DaemonBooted)
+	return boot
+}
+
+// replayIsListedOpened matches the opened the per-issue read applies for a pull request GitHub lists
+// on a task's branch (issuePullRequest), the start read's among them.
+func replayIsListedOpened(_, eventID string, fact intake.Fact) bool {
+	_, opened := fact.(intake.PullRequestOpened)
+	return opened && strings.HasPrefix(eventID, "opened-read:")
+}
+
 // ---- what a row reads back -----------------------------------------------------------------------
 
 // replayRecord is the final record of a row as c-unrecorded-replay compares it: the pull request's
