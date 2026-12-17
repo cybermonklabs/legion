@@ -22,44 +22,46 @@ const pastAnyRun = time.Duration(math.MaxInt64 / 2)
 // binary reaches (retryPast). A row whose subject is something other than the retry, BucketPresent
 // or the watcher, then passes only on that subject: a retry the run could reach, as a fixed hour is
 // under a deadline more than an hour away and a day is under -timeout 0, would open or follow the
-// bucket on its own while the row's shared wait still waits. With BucketPresent doing nothing, the
-// row's wait for the open gives up and fails under a deadline the run reaches, and under -timeout
-// 0, whose waits have no end, it never ends.
+// bucket on its own while the row's shared wait still waits. It fails the test when the binary's
+// deadline is too far away for any such wait.
 func retryPastTheRun(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, ok := t.Deadline()
-	return retryPast(time.Until(deadline), ok)
-}
-
-// retryPast is a retry wait past the end of a binary whose deadline is left away, when it has one
-// (hasDeadline): left and an hour more, past the binary's own end, but never more than pastAnyRun.
-// A deadline near the longest -timeout (2562047h) leaves nearly the whole range of time.Duration,
-// and an hour more would overflow it into a wait the store arms at once; pastAnyRun also keeps the
-// store's doubling of the wait from overflowing. Under -timeout 0, which names no deadline, it is
-// pastAnyRun.
-func retryPast(left time.Duration, hasDeadline bool) time.Duration {
-	if !hasDeadline || left > pastAnyRun-time.Hour {
-		return pastAnyRun
+	retry, past := retryPast(time.Until(deadline), ok)
+	if !past {
+		t.Fatalf("the test binary's deadline, %s, is too far away for a retry wait past it: the store doubles a retry wait (repairUntilStopped), so it may be at most pastAnyRun (%v); run with a shorter -timeout, or -timeout 0", deadline.Format(time.RFC3339), pastAnyRun)
 	}
-	return left + time.Hour
+	return retry
 }
 
-// A known-session store's retry wait for a row is past the binary's deadline, or past any run, for
-// every deadline a binary can have, and neither it nor the store's doubling of it after a failed
-// attempt (repairUntilStopped) is a wait of zero or less, which the store would arm at once.
+// retryPast is a retry wait an hour past a deadline left away, and pastAnyRun when there is no
+// deadline (hasDeadline false, as under -timeout 0). past is false when that hour would put the
+// wait above pastAnyRun, the longest wait whose doubling does not overflow time.Duration.
+func retryPast(left time.Duration, hasDeadline bool) (retry time.Duration, past bool) {
+	if !hasDeadline {
+		return pastAnyRun, true
+	}
+	if left > pastAnyRun-time.Hour {
+		return 0, false
+	}
+	return left + time.Hour, true
+}
+
+// A known-session store's retry wait for a row is an hour past the binary's deadline whenever a
+// wait the store can double without overflow can be, and is refused only when none can.
 func TestARetryPastTheRunIsPastEveryDeadline(t *testing.T) {
 	t.Parallel()
-	for _, left := range []time.Duration{0, 10 * time.Minute, pastAnyRun - time.Hour, pastAnyRun, 2562047 * time.Hour, math.MaxInt64} {
-		got := retryPast(left, true)
-		if got <= 0 || 2*got <= 0 {
-			t.Errorf("retryPast(%v) = %v, doubled %v: a wait the store arms at once", left, got, 2*got)
-		}
-		if got != pastAnyRun && got-left < time.Hour {
-			t.Errorf("retryPast(%v) = %v: neither an hour past the deadline nor pastAnyRun", left, got)
+	for _, left := range []time.Duration{0, 10 * time.Minute, pastAnyRun - time.Hour, pastAnyRun - time.Hour + 1, 2000000 * time.Hour, 2562047 * time.Hour, math.MaxInt64} {
+		got, past := retryPast(left, true)
+		switch {
+		case !past && pastAnyRun-left >= time.Hour:
+			t.Errorf("retryPast(%v) refused a deadline that a wait of at most pastAnyRun can be an hour past", left)
+		case past && (got-left < time.Hour || got > pastAnyRun):
+			t.Errorf("retryPast(%v) = %v: not an hour past the deadline, or above pastAnyRun (%v), which the store's doubling overflows", left, got, pastAnyRun)
 		}
 	}
-	if got := retryPast(0, false); got != pastAnyRun {
-		t.Errorf("retryPast under -timeout 0 = %v, want pastAnyRun (%v)", got, pastAnyRun)
+	if got, past := retryPast(0, false); !past || got != pastAnyRun {
+		t.Errorf("retryPast under -timeout 0 = %v, %t; want pastAnyRun (%v), true", got, past, pastAnyRun)
 	}
 }
 

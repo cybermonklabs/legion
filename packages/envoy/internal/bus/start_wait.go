@@ -446,14 +446,6 @@ func unansweredUntil(sends int, last, ended error) error {
 // a member answers takes milliseconds, and a read it loses never gets an answer at all, so the
 // caller's own JetStream wait, ten seconds, would hold the start that long after the fact it waits
 // for is already true.
-//
-// The limit decides no result. Each read the server leaves unanswered doubles the next one's
-// limit, up to RequestTimeout (readLimit.lost), so a server that answers slower than this limit is
-// waited for at the caller's own wait after a few reads, and only the start's hang guard ends the
-// wait. Each read the server answers sets the next one's limit to three times that read's own
-// time, and never under this one (readLimit.answered): lost reads early in a run of reads do not
-// make a lost read later in it cost more, and a server that answers every read late keeps a limit
-// above its delay, so no read of it is cut and read again.
 const firstReadLimit = 630 * time.Millisecond
 
 // firstReadLimitKey is the context key a test that counts a start's requests sets its first read

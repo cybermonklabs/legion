@@ -22,20 +22,13 @@ const catchupBucket = "envoy_catchup_test"
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
 // member, so a member that has not applied a create answers for it. Each request ends at the bus's
-// ten seconds (RequestTimeout), as the listener's and Dispatch's do: the rows hand the context to
-// EnsureKeyValue, which, once nats.go ends an unanswered send at that wait, sends a create again
-// (start_wait.go sentAgain) and reads the stream back after an update, sending it again only if the
-// stream does not hold it (stream.go updateStream), and a member leaves some sends unanswered for
-// good. A request a row needs answered on its own goes through a context whose requests each wait
-// the span testnats.MaxWait reads once, to the end of a wait on the server's own fact
-// (clusterJetStream).
+// ten seconds (RequestTimeout), as the listener's and Dispatch's do. A request a row needs answered
+// on its own goes through clusterJetStream.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
 	t.Cleanup(conn.Close)
-	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; EnsureKeyValue goes on past a send left unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)

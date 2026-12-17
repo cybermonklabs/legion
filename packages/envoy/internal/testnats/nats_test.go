@@ -91,12 +91,11 @@ func TestWaitForJetStreamRetriesTheOperationUntilItIsReady(t *testing.T) {
 const shortDeadline = 4 * time.Second
 
 // The waits on a server's own fact end at testDeadline: with less than a minute of the test
-// binary's deadline left they wait halfway to it, where the shared wait has given up 30 s before it
-// (testwait.GiveUpAt) and asks once. The row gives each wait a deadline of its own,
-// shortDeadline away. until returns a fact that holds 100 ms in. receive takes a value that a
-// sender armed just before it sends 100 ms later, so the value comes while receive waits (unless
-// the machine holds the goroutine 100 ms between the two), and a receive whose end had passed, as
-// the shared give-up has, would find none and fail. The span a request of MaxWait or
+// binary's deadline left they wait halfway to it. The row gives each wait a deadline of its own,
+// shortDeadline away. until returns a fact that holds 100 ms in. receive takes a value that a sender
+// armed just before it sends 100 ms later, so the value comes while receive waits (unless the
+// machine holds the goroutine 100 ms between the two), and a receive whose end had passed, as the
+// shared give-up has, would find none and fail. The span a request of MaxWait or
 // RequestTimeout waits (left) is half of what is left, where the shared give-up would leave a
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
@@ -881,14 +880,7 @@ const (
 )
 
 // reloadRequestStep bounds how long each request of TestAReloadUnderJetStreamRequestsAnswersEveryOne
-// waits for its answer: a minute. The two waits through which one Reload holds a connection's bytes
-// (relay.hold's wait for every connection to stop at a message boundary, and relay.barrier's wait
-// for the server's answers to the relay's PINGs) end at testDeadline, read once by each Reload
-// (boundOf, relay.await), with no cap of their own, so the step is a hang guard, not a proof that an
-// answer was lost: the hold also lasts while the server reloads, and a request can wait through
-// more than one reload in a row. No verdict reads its length: a request the holds delay waits as
-// long as they and the reloads behind them take, and one whose answer nats-server drops (below)
-// never gets one.
+// waits for its answer.
 const reloadRequestStep = time.Minute
 
 // A reload under clients' JetStream requests answers every request and keeps every connection, and
@@ -900,15 +892,8 @@ const reloadRequestStep = time.Minute
 // without waiting for the server to finish what it has; each reload here changes the user's grant,
 // so each one runs the server's authorization reload, and the server's log says so.
 //
-// Each request waits reloadRequestStep for its answer, cut to what is left of the row's end,
-// testDeadline read once before the connects (boundOf, left). A request that draws none in its
-// step fails the test by name at once, and its requester sends another, so the reloads still run
-// under requests; one whose step that end cut fails the test naming the end. No request and no
-// reload starts past it, and each Reload's hold and barrier wait until testDeadline, read again by
-// that Reload, which is no earlier. So a lost answer costs this test about one step, where a
-// request with no step of its own waits to that end and holds every later test of the package
-// until then, and one with no end at all waits to the binary's deadline, leaving the package's
-// last tests no time.
+// Each request waits reloadRequestStep for its answer, cut to what is left of the row's end
+// (boundOf), and one that draws none fails the test by name.
 //
 // Before the requesters start, one request is sent until it is answered, each send bounded by
 // readWait, cut to what is left of the same end, and sent again until that end (until). That works

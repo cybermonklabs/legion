@@ -208,9 +208,7 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
 	conn := sharedServerClient(t).Conn
-	// No shared wait: once nats.go ends an unanswered update at this wait, SetKeyValueMaxAge reads
-	// the stream back and sends the update again only if the stream does not hold it
-	// (updateStream); its read goes again at the read's own limit (readAgain).
+	// No shared wait: a per-send wait; SetKeyValueMaxAge goes on past a send left unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

@@ -65,9 +65,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: once nats.go ends an unanswered send at this wait, EnsureKeyValue sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; EnsureKeyValue goes on past a send left unanswered.
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)

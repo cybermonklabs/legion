@@ -272,9 +272,7 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 
 	members := make([]nats.JetStreamContext, 0, len(cluster.URLs()))
 	for i, url := range cluster.URLs() {
-		// No shared wait: updateStream settles an unanswered send from a read of the stream, and
-		// sends it again only if the stream does not hold it, so each send keeps nats.go's own wait
-		// rather than one that runs to the give-up.
+		// No shared wait: a per-send wait; updateStream goes on past a send left unanswered.
 		memberJS, err := testnats.Connect(t, url).JetStream()
 		if err != nil {
 			t.Fatalf("member %d JetStream: %v", i, err)

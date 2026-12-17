@@ -32,24 +32,13 @@ const testStreamMaxBytes = 8 << 20
 
 // startClusterJetStream starts a three-server cluster and returns it with a JetStream context
 // connected to whichever running member answers (testnats.Cluster.JetStream), each request of
-// which nats.go ends at ten seconds (jetStreamWait). Its rows hand the context to a start or a
-// keeper's pass (ensureStreamWithConfig, EnsureKeyValue, keepStream) and to polls of the stream
-// (awaitKept, answeredRead). A create or a poll's read that the server leaves unanswered ends at
-// that wait and is sent again (sentAgain, the poll's next ask), and an update it leaves unanswered
-// ends there and is read back, then sent again only if the stream does not yet hold the change
-// (updateStream), rather than holding its caller to the test's give-up. awaitKept also asks again
-// after an answer that does not yet show what it waits for; answeredRead returns the first answer,
-// an error included. Other rows count a publish nats.go ends at that wait as one that failed
-// (TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage, whose publish would
-// otherwise wait out the run). A row whose requests are positive setup alone takes
+// which nats.go ends at ten seconds. A row whose requests are positive setup alone takes
 // clusterJetStream instead.
 func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamContext) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	// No shared wait: a create, an update or a poll's read that the server leaves unanswered ends
-	// at this wait; the create and the read are sent again, and the update is read back and sent
-	// again only if the stream does not yet hold it (updateStream), rather than holding the row to
-	// its give-up.
+	// No shared wait: a per-send wait; the starts, keeper passes and polls the rows hand it to go on
+	// past a send left unanswered, and a row counts a publish it ends as failed.
 	return cluster, cluster.JetStream(t)
 }
 
@@ -64,11 +53,8 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 }
 
 // clusterJetStream is a JetStream context on a connection to url, a cluster's or one member's,
-// closed when the test ends, whose requests each wait the span testnats.MaxWait reads once, as the
-// context is opened, to the end of a wait on the server's own fact: for a row whose requests
-// through it are positive setup or reads it needs answered, in place of
-// testnats.Cluster.JetStream's ten seconds, which a loaded runner can pass. A row that hands its
-// context to a start or to a read it asks again keeps a per-send wait (startClusterJetStream).
+// closed when the test ends, whose requests each wait the span testnats.MaxWait reads once: for a
+// row whose requests through it are positive setup or reads it needs answered.
 func clusterJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -80,19 +66,12 @@ func clusterJetStream(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options.
-// While the test's give-up is still ahead, its start hang guard is the time left to that give-up
-// (answered), so a cluster a loaded runner makes slow to elect fails no start on the bus's 36 s
-// guard, and each of its JetStream requests keeps the bus's own wait (sendsAgain), at whose end a
-// create a member leaves unanswered is sent again and an unanswered update is read back and sent
-// again only if the stream does not hold it, unless options set a wait or a guard of their own. A
-// row that needs a single request answered through the client's own context (client.JS()) takes a
-// context of its own (clusterJetStream).
+// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options,
+// through answered and sendsAgain. A row that needs a single request answered through the client's
+// own context (client.JS()) takes a context of its own (clusterJetStream).
 func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
-	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	client, err := ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(options...)...)...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
@@ -507,9 +486,7 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// No shared wait: once nats.go ends an unanswered send at the request wait, the start
-			// sends a create again (sentAgain) and reads the stream back after an update, sending
-			// it again only if the stream does not hold it (updateStream).
+			// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 			client, err := ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(3))...)...)
 			if err != nil {
 				errs[i] = err
@@ -544,9 +521,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	// through the cluster, which comes back only once every member answers for the bucket.
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
-	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	client, err := ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(5))...)...)
 	if err == nil {
 		client.Close()
@@ -649,10 +624,8 @@ func TestOneServerStoppedAStartOfAThreeCopyDeploymentWritesNothing(t *testing.T)
 	testnats.AwaitSettledStream(t, js, "KV_"+bucket)
 
 	stopped := stopAFollower(t, cluster)
-	// No shared wait: the starts below (ensureStreamWithConfig, EnsureKeyValue) are handed this
-	// context, and once nats.go ends an unanswered send at its wait they send a create again
-	// (sentAgain) and read the stream back after an update, sending it again only if the stream
-	// does not hold it (updateStream).
+	// No shared wait: a per-send wait; the starts below, which are handed this context, go on past
+	// a send left unanswered.
 	js = cluster.JetStream(t)
 	testnats.AwaitStreamLeader(t, js, Stream, cluster.Name(stopped))
 	testnats.AwaitStreamLeader(t, js, "KV_"+bucket, cluster.Name(stopped))
@@ -696,9 +669,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	stopped := stopAFollower(t, cluster)
-	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	client, err := ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
@@ -730,9 +701,7 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	// No shared wait: once nats.go ends an unanswered send at the request wait, the start sends a
-	// create again (sentAgain) and reads the stream back after an update, sending it again only if
-	// the stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	client, err := ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(5))...)...)
 	if err == nil {
 		client.Close()

@@ -454,9 +454,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	wait := rowWait(t)
 	conn := clusterConn(t, cluster)
-	// No shared wait: once nats.go ends an unanswered send at this wait, the start sends a create
-	// again (sentAgain) and reads the stream back after an update, sending it again only if the
-	// stream does not hold it (updateStream).
+	// No shared wait: a per-send wait; the start goes on past a send left unanswered.
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -580,14 +578,8 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
-	// The poll below reads the stream until the lone member answers it with no leader, and asks
-	// again after any other answer. A read that member leaves unanswered, as one that does not yet
-	// see the stream's group leaderless does, ends at the client's request wait, so the client keeps
-	// the bus's own request wait (sendsAgain), and only its start hang guard is answered's, the time
-	// left to the test's give-up while that give-up is still ahead.
-	// No shared wait: a read of the poll or a create of the start that the server leaves unanswered
-	// ends at the bus's own request wait and is sent again; an update of the start is read back
-	// first and sent again only if the stream does not yet hold it (updateStream).
+	// No shared wait: a per-send wait; the start and the poll below go on past a send left
+	// unanswered.
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)

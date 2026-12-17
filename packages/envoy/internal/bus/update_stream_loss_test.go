@@ -58,8 +58,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	// No shared wait: once nats.go ends an unanswered update at this wait, updateStream reads the
-	// stream back and sends the update again only if the stream does not hold it (stream.go).
+	// No shared wait: a per-send wait; updateStream goes on past an update left unanswered.
 	js, err := JetStreamOn(conn, nats.MaxWait(jetStreamPlaceWait))
 	if err != nil {
 		t.Fatal(err)
