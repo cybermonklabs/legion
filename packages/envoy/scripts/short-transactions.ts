@@ -12802,7 +12802,7 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
  * to come through; the three budget drives (budgetDrive: the renewal, the retry and the owed
  * retry), each BUDGET_ATTEMPTS stagings of two budget waits with their claim's 30 s, a hold, and
  * a claim's lapse between, then its writer's bound and the commit's; B1's span with one kind's
- * cold reset and settling reads past it; B2's copy and graph build, each under its own bound, its
+ * cold reset and settling reads past it; B2's taking of the staged graph under one statement's bound, its
  * cold reset, its PATCH and the wait for its write; B6's cold reset and span; B3's cold reset and
  * span; B5's span (B7 runs beside it, within it) with the longest writer's bound past it, B7's
  * cold reset, and the commit's for the last write to come through; for each of the eleven statement
@@ -12837,7 +12837,7 @@ export function meaningCasesLimitS(): number {
     budget(BUDGET_WAIT_S, "owed-retry") +
     MEANING_FILL_SPAN_S +
     cold +
-    2 * MEANING_INDEX_BUILD_LIMIT_S +
+    statement +
     cold +
     request +
     MEANING_WRITE_AFTER_S +
@@ -29467,8 +29467,6 @@ const MEANING_FILL_SPAN_S = 1_200;
 const MEANING_KIND_SPAN_S = 240;
 /** Each statement's bound in the cases (their sessions' statement_timeout). */
 const MEANING_STATEMENT_LIMIT_S = 60;
-/** The bound of B2's copy of its project's vectors and of its partition graph's build, each. */
-const MEANING_INDEX_BUILD_LIMIT_S = 1_800;
 /** How long a cold reset may take: the buffers' eviction and the database's page-cache hint. */
 const MEANING_COLD_LIMIT_S = 300;
 /** How long a holder holds past a server writer's reach: past 5 s. */
@@ -32831,6 +32829,32 @@ export function commitWrote(tx: ServerTransaction): boolean {
   );
 }
 
+/**
+ * The fixture's staged copy of its project's partition (short-transactions.sh stage-meaning-graph):
+ * meaning_vectors' columns, its key and its two btree indexes, a check on the project, and the
+ * project's HNSW graph (STAGED_GRAPH_hnsw), built once with the fixture.
+ */
+export const STAGED_GRAPH = "short_transactions_meaning_graph";
+
+/**
+ * stagedGraphSwap is B2's taking of the staged copy (STAGED_GRAPH) as project's partition (part), in
+ * one transaction under the attach key: the server's partition of the project dropped, the
+ * project's rows a writer outside Dispatch left in the default partition deleted (the copy holds
+ * every vector of the project), the copy and its graph given the server's names, and the copy
+ * attached, which its check spares the scan of its rows and its indexes spare their builds.
+ */
+export function stagedGraphSwap(project: string, part: string): string[] {
+  const literal = `'${project.replaceAll("'", "''")}'`;
+  const table = `"${part.replaceAll('"', '""')}"`;
+  return [
+    `drop table if exists public.${table}`,
+    `delete from only public.meaning_vectors_default where project_key = ${literal}`,
+    `alter table public.${STAGED_GRAPH} rename to ${table}`,
+    `alter index public.${STAGED_GRAPH}_hnsw rename to "${part.replaceAll('"', '""')}_hnsw"`,
+    `alter table public.meaning_vectors attach partition public.${table} for values in (${literal})`,
+  ];
+}
+
 /** partitionOf is a project's meaning vector partition's name (meaning_vectors_partition_name). */
 async function partitionOf(sql: SQL, project: string): Promise<string> {
   const rows: { name: string }[] =
@@ -33238,40 +33262,42 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     }
 
     // B2: the server's own embedding commit of one issue of the fixture's project, cold, the
-    // project's partition holding all its vectors and its graph: the issue's title PATCH owes its
-    // vector again, the server's queue embeds it, and its commit writes the vector, both HNSW
-    // inserts and, through its trigger, the issue's copy.
+    // project's partition holding all its vectors and its graph: the fixture's staged copy of both
+    // (STAGED_GRAPH) taken in as the partition under the attach key, so the case builds nothing;
+    // the issue's title PATCH owes its vector again, the server's queue embeds it, and its commit
+    // writes the vector, both HNSW inserts and, through its trigger, the issue's copy.
     const project = fixture.project;
     const part = await partitionOf(stage, project);
     const b2Started = nowMicros();
     try {
-      await stage.unsafe(`set statement_timeout = '${MEANING_INDEX_BUILD_LIMIT_S}s'`);
-      await stage.unsafe(
-        `insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
-         select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
-         from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
-         where e.project_key = $1 and e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-           and e.embedding is not null and e.model is not null and o.project_key = $1
-         on conflict (project_key, kind, id) do update
-           set model = excluded.model, embedding = excluded.embedding,
-               owner_id = excluded.owner_id, author_kind = excluded.author_kind
-         where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
-               (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind)`,
-        [project]
-      );
-      await stage.unsafe(
-        `create index concurrently if not exists "${part}_hnsw" on public."${part}"
-         using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)`
-      );
-      await stage.unsafe(`set statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
+      const stagedRows: { rows: number | null }[] = await stage`
+        select (select c.reltuples::float8 from pg_class c
+                where c.oid = to_regclass(${`public.${STAGED_GRAPH}`})) as rows`;
+      if (stagedRows[0]?.rows === null || stagedRows[0]?.rows === undefined)
+        throw new Error(
+          `the fixture carries no staged graph of ${project} (public.${STAGED_GRAPH}): stage it with short-transactions.sh stage-meaning-graph`
+        );
+      await keyHolder`select pg_advisory_lock(${MEANING_ATTACH_KEY}::bigint)`;
+      try {
+        await stage.unsafe("begin");
+        await stage.unsafe(`set local statement_timeout = '${MEANING_STATEMENT_LIMIT_S}s'`);
+        for (const statement of stagedGraphSwap(project, part)) await stage.unsafe(statement);
+        await stage.unsafe("commit");
+      } catch (error) {
+        await stage.unsafe("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        await keyHolder`select pg_advisory_unlock(${MEANING_ATTACH_KEY}::bigint)`;
+      }
       const graphs: { valid: boolean }[] = await stage`
         select coalesce((select i.indisvalid from pg_index i
                          where i.indexrelid = to_regclass(${`public."${part}_hnsw"`})), false) as valid`;
       const graph = {
         index: `${part}_hnsw`,
         valid: graphs[0]?.valid === true,
+        staged_rows: stagedRows[0]?.rows ?? null,
         built_by:
-          "the case's own CREATE INDEX CONCURRENTLY before its cold reset, since the server builds a partition's graph only once the fill is done and unpaused",
+          "the fixture's staged copy of the project's partition, its graph built once with the fixture (short-transactions.sh stage-meaning-graph) and taken in under the attach key, since the server builds a partition's graph only once the fill is done and unpaused, and a build takes 45 to 50 minutes on 8 CPUs",
       };
       const issue = await embeddedIssue(stage, project);
       const cold = await makeCold(stage, tools, [`public."${part}"`, "public.embeddings"], []);

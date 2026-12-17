@@ -1976,6 +1976,82 @@ CONF
     "command:s=restore" "status:n=0" "completed_us:n=$(st_now_us)"
 }
 
+# st_stage_meaning_graph stages in a restored fixture, running as postgres-start left it, its
+# project's meaning vector partition as the meaning cases' B2 takes it in (short-transactions.ts
+# STAGED_GRAPH, stagedGraphSwap), so no case builds the project's graph, a build of 45 to 50
+# minutes on 8 CPUs for SEED1's 569,046 vectors: public.short_transactions_meaning_graph with
+# meaning_vectors' columns as the head's migration makes them (--migrations, the tested tree's
+# store/migrations), the project's vectors with each owner as meaning_vectors_owner resolves it
+# (that migration's function, made in a schema of the stage's own and dropped after), the key and
+# the two btree indexes the attach takes as the partition's, a check on the project, so the attach
+# scans none of its rows, and the HNSW graph the server builds (m 48, ef_construction 400). It
+# writes nothing else in the fixture database and gives it back to its template state; the
+# fixture's fingerprint comment stands, so every drive takes the staged fixture as the fixture
+# fixture.json describes. checkpoint then packs it.
+st_stage_meaning_graph() {
+  local admin_env="" fixture_dir="" migrations="" memory="2560MB" workers=7
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
+      --fixture-dir) fixture_dir=${2:-}; st_value "$1" "$fixture_dir"; shift 2 ;;
+      --migrations) migrations=${2:-}; st_value "$1" "$migrations"; shift 2 ;;
+      --maintenance-work-mem) memory=${2:-}; st_value "$1" "$memory"; shift 2 ;;
+      --workers) workers=${2:-}; st_value "$1" "$workers"; shift 2 ;;
+      *) st_refuse "stage-meaning-graph does not take $1" ;;
+    esac
+  done
+  [[ -n "$admin_env" && -n "$fixture_dir" && -n "$migrations" ]] ||
+    st_refuse "stage-meaning-graph needs --admin-dsn-env, --fixture-dir and --migrations"
+  [[ "$memory" =~ ^[1-9][0-9]*(kB|MB|GB)$ ]] || st_refuse "--maintenance-work-mem takes a size such as 2560MB"
+  st_positive --workers "$workers"
+  require_commands bun psql
+  local dsn="${!admin_env:-}" source="$migrations/20261212052520_meaning_vectors.up.sql" database project owner
+  [[ -n "$dsn" ]] || st_refuse "--admin-dsn-env $admin_env names no set variable"
+  [[ -f "$fixture_dir/fixture.json" ]] || st_refuse "--fixture-dir holds no fixture.json"
+  [[ -f "$source" ]] || st_refuse "--migrations holds no $(basename -- "$source")"
+  database="$(bun "$st_ts" get --file "$fixture_dir/fixture.json" --key database)" || st_die "could not read fixture.json"
+  project="$(bun "$st_ts" get --file "$fixture_dir/fixture.json" --key project)" || st_die "could not read fixture.json"
+  owner="$(sed -n '/^create function public\.meaning_vectors_owner(/,/^\$\$;$/p' "$source")"
+  [[ -n "$owner" ]] || st_die "$source holds no meaning_vectors_owner function"
+  owner="${owner/create function public.meaning_vectors_owner(/create function short_transactions_stage.meaning_vectors_owner(}"
+  st_log "staging $project's meaning vector partition and graph in the fixture $database"
+  psql "$dsn" -X -v ON_ERROR_STOP=1 -v db="$database" -v project="$project" -v memory="$memory" \
+    -v workers="$workers" <<SQL || st_die "could not stage $project's meaning vector graph in $database"
+alter database :"db" with allow_connections true;
+\connect :"db"
+create schema short_transactions_stage;
+$owner
+create table public.short_transactions_meaning_graph (
+  project_key text not null,
+  kind text not null,
+  id text not null,
+  owner_id text not null,
+  author_kind text,
+  model text not null,
+  embedding public.halfvec(1536) not null,
+  embedding_prefix public.halfvec(1024) not null
+    generated always as (public.subvector(embedding, 1, 1024)::public.halfvec(1024)) stored,
+  primary key (project_key, kind, id),
+  constraint short_transactions_meaning_graph_project_check check (project_key = :'project')
+);
+insert into public.short_transactions_meaning_graph (project_key, kind, id, owner_id, author_kind, model, embedding)
+select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
+from public.embeddings e cross join lateral short_transactions_stage.meaning_vectors_owner(e.kind, e.id) o
+where e.project_key = :'project' and e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+  and e.embedding is not null and e.model is not null and o.project_key = :'project';
+create index short_transactions_meaning_graph_owner on public.short_transactions_meaning_graph (kind, owner_id);
+create index short_transactions_meaning_graph_id on public.short_transactions_meaning_graph (kind, id);
+set maintenance_work_mem = :'memory';
+set max_parallel_maintenance_workers = :workers;
+create index short_transactions_meaning_graph_hnsw on public.short_transactions_meaning_graph
+  using hnsw (embedding_prefix public.halfvec_cosine_ops) with (m = 48, ef_construction = 400);
+drop schema short_transactions_stage cascade;
+analyze public.short_transactions_meaning_graph;
+select count(*) as staged_rows from public.short_transactions_meaning_graph;
+alter database :"db" with allow_connections false;
+SQL
+}
+
 # --- drive -----------------------------------------------------------------------------------------
 
 # st_meaning_catalog_wrapper TEST_BINARY SCRIPT LIST_LOG: where TEST_BINARY, the api package's
@@ -3712,6 +3788,7 @@ case "$st_command" in
   fixture) st_fixture "$@" ;;
   checkpoint) st_checkpoint "$@" ;;
   restore) st_restore "$@" ;;
+  stage-meaning-graph) st_stage_meaning_graph "$@" ;;
   drive) st_drive "$@" ;;
   cold-case) st_cold_case "$@" ;;
   analyze) st_analyze "$@" ;;
