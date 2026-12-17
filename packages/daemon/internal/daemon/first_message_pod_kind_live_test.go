@@ -425,19 +425,20 @@ func podTCPForward(t *testing.T, host, target string) string {
 	return net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 }
 
-// firstMessagePodTokens gives the real worker a usable jj identity while retaining the rig's fake leases.
+// firstMessagePodTokens gives the real worker a usable jj identity while retaining the rig's fake
+// leases. It hands each mint's repositories to the recorder as they came.
 type firstMessagePodTokens struct {
 	*workflowTokenRecorder
 }
 
-func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
+func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner, repositories)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
 
-func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner)
+func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner, repositories)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
