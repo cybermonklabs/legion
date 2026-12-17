@@ -2187,6 +2187,9 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 // user_issue_state's (login, issue_key) for the issue a me-marks item names
 // (api/state.go:251-259 at B b8d58194).
 func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFacts) bool {
+	if row.table != "" {
+		return false
+	}
 	key, ok := identifierPrimaryKeyValues(row)
 	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
 		return !facts.identifiers[part.value] && !facts.sent[part.value] && !facts.logins[part.value]
