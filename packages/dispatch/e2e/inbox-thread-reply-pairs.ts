@@ -19,8 +19,10 @@ import {
   type ReplyPairKind,
   type ReplyUpdate,
   type ReplyUpdatePair,
+  type RetiredThreadStage,
   type RowResult,
   replyPairDifferences,
+  retiredThreadDifferences,
   type Surface,
   summarizeCalibration,
   type Turn,
@@ -626,6 +628,8 @@ interface ReplyFixture {
   aliases: Record<string, string>;
   pair: ControlledPaintPair;
   events: readonly [EventHold, EventHold];
+  /** Each page's main-frame navigations since the thread was open. */
+  navigations: () => { selected: number; control: number };
 }
 
 interface ReplyChange {
@@ -744,6 +748,20 @@ async function writeChange(
     return (await createArtifactComment(thread.artifact, input, writer)).id;
   if (thread.issue === null) throw new Error("a comment thread has no owner");
   return (await createComment(thread.issue, input, writer)).id;
+}
+
+/** The entries the parity snapshot's read gives a question's own card and a decision's block, not
+ *  a reply: retirement draws them otherwise by design. */
+const DECISION_ENTRIES: Record<string, true> = { question: true, block: true };
+
+/** What the parity snapshot's watch of the opened thread (`openPairedParityThreads`) reads of it
+ *  now: its turns, ids named as the seed named them, and its folds. */
+function readThreadSurface(page: Page): Promise<Surface> {
+  return page.evaluate(() => {
+    const watch = Reflect.get(window, "__threadParity") as { read: () => Surface } | undefined;
+    if (watch === undefined) throw new Error("the opened thread is not watched");
+    return watch.read();
+  });
 }
 
 /** The page's turns once two reads agree, with the page's API reads in flight at the read that
@@ -963,7 +981,9 @@ async function prepareReplyWitness(
 /** Measures one reply update on both pages. A step that fails after both pages' drawn turns were
  *  read does not end the measurement: the pair records the error as `crashedAfterRead` and keeps
  *  its content result, and `failure` holds the error for the caller to raise once the pair is
- *  recorded. */
+ *  recorded. In a retired question's pair against the base's live control, `thread` holds where
+ *  the retired page's folds, replies and New marks differ from the live control's at either
+ *  stage. */
 async function measureReplyUpdate(
   info: TestInfo,
   opened: ReplyFixture,
@@ -974,6 +994,7 @@ async function measureReplyUpdate(
   ids: readonly [string, string];
   replyPair: ReplyUpdatePair;
   evidence: ParityRecord["evidence"];
+  thread: string[];
   failure?: { error: unknown };
 }> {
   const { pair, events, thread, controlThread, aliases } = opened;
@@ -1001,6 +1022,15 @@ async function measureReplyUpdate(
       )
     )
   );
+  const retiredVersusLive =
+    opened.kind === "retired-decision" &&
+    opened.seats.selected === "a" &&
+    opened.seats.control === "b";
+  const threadBefore = retiredVersusLive
+    ? await pair.stages.run(`${stage}/thread-before`, () =>
+        Promise.all(pair.pages.map(readThreadSurface))
+      )
+    : undefined;
   const retiredReadiness = opened.retiredReadiness;
   const retiredBefore =
     retiredReadiness === undefined
@@ -1215,6 +1245,13 @@ async function measureReplyUpdate(
         )
       )
     );
+    const threadAfter =
+      threadBefore === undefined
+        ? undefined
+        : await pair.stages.run(`${stage}/thread-after`, () =>
+            Promise.all(pair.pages.map(readThreadSurface))
+          );
+    const navigations = opened.navigations();
     for (const id of ids) aliases[id] = `${opened.kind}/paired-${opened.fixture}`;
     let retiredAfter: Awaited<ReturnType<typeof captureRetiredQuestion>> | undefined;
     let stored: unknown[] | undefined;
@@ -1267,6 +1304,21 @@ async function measureReplyUpdate(
         id: aliases[turn.id] ?? turn.id,
         text: ids.reduce((text, id) => text.replaceAll(id, aliases[id]), turn.text),
       }));
+    const threadStages = (side: 0 | 1): RetiredThreadStage[] =>
+      threadBefore === undefined || threadAfter === undefined
+        ? []
+        : (
+            [
+              ["before", threadBefore[side]],
+              ["after", threadAfter[side]],
+            ] as const
+          ).map(([name, surface]) => ({
+            stage: name,
+            turns: named_(surface.turns.filter((turn) => DECISION_ENTRIES[turn.id] !== true)),
+            folds: surface.folds,
+          }));
+    const retiredThread =
+      threadBefore === undefined ? undefined : { retired: threadStages(0), live: threadStages(1) };
     return {
       ids,
       replyPair: {
@@ -1295,6 +1347,7 @@ async function measureReplyUpdate(
               },
             }
           : {}),
+        navigations,
         beforeSettledMs:
           settledBefore === null || before.some(({ quiet }) => !quiet)
             ? null
@@ -1323,12 +1376,23 @@ async function measureReplyUpdate(
               },
         crashedAfterRead: failure === undefined ? undefined : String(failure.error),
       },
+      thread:
+        retiredThread === undefined
+          ? []
+          : retiredThreadDifferences(
+              retiredThread.retired,
+              retiredThread.live,
+              `reply-pair/${opened.kind}/${update}.thread`
+            ),
       evidence: {
         focus: normalizedJson(focus, aliases),
         held: normalizedJson(held, aliases),
         latest: normalizedJson(measured.states, aliases),
         ...delivery,
         stored: normalizedJson(stored ?? null, aliases),
+        ...(retiredThread === undefined
+          ? {}
+          : { retiredThread: normalizedJson(retiredThread, aliases) }),
       },
       failure,
     };
@@ -1480,6 +1544,13 @@ async function withReplyFixture<T>(
           })
         )
       );
+    // From the open on, every main-frame navigation, a history push included, is one a change
+    // made: a reload, or a navigation away and back.
+    const navigated = [0, 0];
+    for (const [side, page] of pages.entries())
+      page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame()) navigated[side] += 1;
+      });
     outcome = {
       value: await run({
         kind,
@@ -1491,6 +1562,7 @@ async function withReplyFixture<T>(
         aliases: { ...seed.aliases },
         pair,
         events,
+        navigations: () => ({ selected: navigated[0], control: navigated[1] }),
       }),
     };
     // A read after the pairs were measured is the row's check, so a failure there reaches each
@@ -1564,12 +1636,21 @@ export async function recordReplyPairs(
               key: `reply-pair/${kind}/${update}`,
               replyPair: measured.replyPair,
               evidence: measured.evidence,
+              // What the retired page drew of its thread unlike the live control is content.
+              ...(measured.thread.length === 0
+                ? {}
+                : { row: { content: measured.thread, oracle: [], checks: [] } }),
             });
             if (measured.failure !== undefined) throw measured.failure.error;
           }
         },
         (row) => {
-          for (const record of records) record.row = row;
+          for (const record of records)
+            record.row = {
+              content: [...(record.row?.content ?? []), ...row.content],
+              oracle: [...(record.row?.oracle ?? []), ...row.oracle],
+              checks: [...(record.row?.checks ?? []), ...row.checks],
+            };
         }
       );
     });

@@ -4,12 +4,21 @@ import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
-import type { Browser, BrowserContext, Page, Request, Response, TestInfo } from "@playwright/test";
+import type {
+  Browser,
+  BrowserContext,
+  Page,
+  Request,
+  Response,
+  Route,
+  TestInfo,
+} from "@playwright/test";
 import {
   aliasConversationDrawn,
   type CalibrationPair,
   type ConversationObservation,
   type ConversationStage,
+  conversationFailureView,
   conversationNameSelector,
   conversationStageDifferences,
   FROZEN_THREAD_BASE,
@@ -29,7 +38,9 @@ import {
   retentionRowFailures,
   reversePinDifferences,
   rowRecord,
+  SELECTED_FAILURES,
   type SelectedConversationProof,
+  type Surface,
   seatDifferences,
   selectedProofPartDifferences,
   splitRowFailures,
@@ -39,7 +50,7 @@ import {
   type WitnessDrawn,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
-import { baseUrl, replyToMessageDelivery, rotateLiveSockets } from "./api";
+import { baseUrl, dismissInbox, replyToMessageDelivery, rotateLiveSockets } from "./api";
 import {
   apiPinCookie,
   binaryB,
@@ -65,9 +76,9 @@ import { BASE_BASE, CANDIDATE_BASE, pairSeatsOf, seatOf } from "./inbox-thread-p
 import {
   agentRootWindow,
   evictAgentRoot,
-  PARITY_KINDS,
   type ParitySeed,
   type ParityThread,
+  SEED_KINDS,
   seedConversationControl,
   seedThreadParity,
 } from "./inbox-thread-parity-seed";
@@ -113,7 +124,7 @@ import {
   writeParity,
 } from "./inbox-thread-parity-snapshot";
 import { calibrateReplyPairs, recordReplyPairs } from "./inbox-thread-reply-pairs";
-import { sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { agentRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
@@ -129,8 +140,8 @@ test.setTimeout(180_000);
 // takes of each open page when a context closes (the configuration's `screenshot`) waits for a
 // frame that never comes, and every close times out.
 test.use({ trace: "off", screenshot: "off" });
-for (const kind of PARITY_KINDS) {
-  // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A.
+for (const kind of SEED_KINDS) {
+  // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A, and a retired decision's open again against B.
   test(`the base client opens ${kind} against the candidate server`, async ({ browser }, info) => {
     test.skip(
       binaryB === undefined,
@@ -150,55 +161,151 @@ for (const kind of PARITY_KINDS) {
       ]);
       await signIn(context, "alice");
       const seed = await seedThreadParity(context, baseUrl);
-      const page = await context.newPage();
-      const errors: string[] = [];
-      page.on("pageerror", (error) => errors.push(error.message));
-      const failedReads: string[] = [];
-      page.on("response", (response) => {
-        if (new URL(response.url()).pathname.startsWith("/api/") && response.status() >= 400)
-          failedReads.push(`${response.status()} ${new URL(response.url()).pathname}`);
-      });
-      await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });
-      await page.goto("/?assignee=everyone");
-      const surface = await openParityThread(page, seed, seed.threads[kind]);
-      expect(surface.turns.length).toBeGreaterThan(0);
-      await expect(inboxPane(page)).not.toContainText(/Could not load|Something went wrong/);
-      await expect
-        .poll(async () => {
-          const sockets = (await (
-            await fetch(new URL("/_proxy/sockets", baseUrl))
-          ).json()) as ProxiedSocket[];
-          return sockets.some(
-            (socket) => socket.upstream === "a" && socket.path.startsWith("/ws/live")
-          );
-        })
-        .toBe(true);
-      const requests = (await (
-        await fetch(new URL("/_proxy/requests", baseUrl))
-      ).json()) as ProxiedRequest[];
-      const pages = requests.filter(
-        (request) => request.path.startsWith("/?") || request.path.startsWith("/assets/")
-      );
-      const api = requests.filter(
-        (request) => request.path.startsWith("/api/") || request.path.startsWith("/auth")
-      );
-      expect(pages.length).toBeGreaterThan(0);
-      expect(pages.every((request) => request.upstream === "b")).toBe(true);
-      expect(api.length).toBeGreaterThan(0);
-      expect(api.every((request) => request.upstream === "a")).toBe(true);
-      expect(errors).toEqual([]);
-      expect(failedReads).toEqual([]);
+      const thread = seed.threads[kind];
+      const opened = await openWithBaseClient(context, seed, thread, "a");
+      // The base never completes a retired question's open (`PARITY_KINDS`), so the base bundle
+      // is held to what it draws, and to the rooms it is refused, against its own server.
+      const own =
+        kind === "retired-decision" ? await openWithBaseClient(context, seed, thread, "b") : null;
       await writeParity(info, [
         {
           key: `old-client/${kind}`,
-          surface,
-          evidence: { base: commit, api: "a", page: "b", errors, failedReads },
+          ...(opened.surface === null ? {} : { surface: opened.surface }),
+          evidence: normalizedJson(
+            {
+              base: commit,
+              api: "a",
+              page: "b",
+              errors: opened.errors,
+              failedReads: opened.failedReads,
+              drawn: opened.drawn,
+              rooms: opened.rooms,
+              againstBase: own,
+            },
+            seed.aliases
+          ) as { [key: string]: Json },
         },
       ]);
+      expect(opened.errors).toEqual([]);
+      if (own === null) {
+        expect(opened.surface?.turns.length ?? 0).toBeGreaterThan(0);
+        expect(opened.failedReads).toEqual([]);
+      } else {
+        expect(own.errors).toEqual([]);
+        expect(opened.rooms).toEqual(own.rooms);
+        expect(opened.drawn).toEqual(own.drawn);
+        expect(opened.failedReads).toEqual(own.failedReads);
+      }
     } finally {
       await context.close();
     }
   });
+}
+
+/** One open of `thread` by the base bundle, its pages served by B and its API by `api`: the
+ *  completed surface, or, for a retired decision, whose open the base never completes, the pane's
+ *  words once they hold still and the document rooms it asked for; with the page's errors and its
+ *  refused API reads. Every page and asset must come from B and every API read from `api`. */
+async function openWithBaseClient(
+  context: BrowserContext,
+  seed: ParitySeed,
+  thread: ParityThread,
+  api: "a" | "b"
+): Promise<{
+  surface: Surface | null;
+  drawn: string | null;
+  rooms: { path: string; held: boolean }[];
+  errors: string[];
+  failedReads: string[];
+}> {
+  await apiPin(context, api);
+  const page = await context.newPage();
+  try {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const failedReads: string[] = [];
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname.startsWith("/api/") && response.status() >= 400)
+        failedReads.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    });
+    await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" });
+    await page.goto("/?assignee=everyone");
+    let surface: Surface | null = null;
+    let drawn: string | null = null;
+    let rooms: { path: string; held: boolean }[] = [];
+    if (thread.kind === "retired-decision") {
+      await selectRow(page, thread.row);
+      await expect
+        .poll(async () => documentRooms(await proxiedSockets()).length, {
+          timeout: 15_000,
+          message: "the base bundle asks for the retired document's room",
+        })
+        .toBeGreaterThan(0);
+      drawn = await stillPaneWords(page, seed.aliases);
+      rooms = documentRooms(await proxiedSockets());
+    } else {
+      surface = await openParityThread(page, seed, thread);
+      await expect(inboxPane(page)).not.toContainText(/Could not load|Something went wrong/);
+    }
+    await expect.poll(() => liveOn(api), { timeout: 15_000 }).toBe(true);
+    const requests = await proxied();
+    const pages = requests.filter(
+      (request) => request.path.startsWith("/?") || request.path.startsWith("/assets/")
+    );
+    const reads = requests.filter(
+      (request) => request.path.startsWith("/api/") || request.path.startsWith("/auth")
+    );
+    expect(pages.length).toBeGreaterThan(0);
+    expect(pages.every((request) => request.upstream === "b")).toBe(true);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((request) => request.upstream === api)).toBe(true);
+    return { surface, drawn, rooms, errors, failedReads };
+  } finally {
+    await page.close();
+  }
+}
+
+async function proxiedSockets(): Promise<ProxiedSocket[]> {
+  return (await fetch(new URL("/_proxy/sockets", baseUrl))).json();
+}
+
+/** The document rooms among `sockets`, by path, each with whether one of its sockets has stayed
+ *  open for over a second, as an admitted room's does: a refused room's sockets close at once. */
+function documentRooms(sockets: readonly ProxiedSocket[]): { path: string; held: boolean }[] {
+  const now = Date.now();
+  const rooms = new Map<string, boolean>();
+  for (const socket of sockets) {
+    const [path] = socket.path.split("?");
+    if (!path.startsWith("/ws/doc/")) continue;
+    rooms.set(path, (rooms.get(path) ?? false) || (socket.open && now - socket.openedAt > 1_000));
+  }
+  return [...rooms]
+    .map(([path, held]) => ({ path, held }))
+    .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+/** The pane's words, times left out and ids named as the seed named them, once they have held
+ *  still for a second. */
+async function stillPaneWords(page: Page, aliases: Record<string, string>): Promise<string> {
+  let previous: string | null = null;
+  let words = "";
+  await expect
+    .poll(
+      async () => {
+        const text = await inboxPane(page).evaluate((pane) => {
+          const copy = pane.cloneNode(true) as Element;
+          for (const time of copy.querySelectorAll("time")) time.remove();
+          return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
+        });
+        words = String(normalizedJson(text, aliases));
+        const still = words === previous;
+        previous = words;
+        return still;
+      },
+      { intervals: [1_000], timeout: 15_000, message: "the pane's words hold still" }
+    )
+    .toBe(true);
+  return words;
 }
 
 async function apiPin(context: BrowserContext, upstream: "a" | "b"): Promise<void> {
@@ -669,12 +776,14 @@ interface SelectedFixture {
 
 /** Seeds the evicted agent root and runs `run` on a candidate page, or, with a `pair`, on a page
  *  of `pair.selected`'s build beside a control page of `pair.control`'s build on a cloned
- *  conversation in B's window, each page in its seat's paint browser. */
+ *  conversation in B's window, each page in its seat's paint browser, or in `browser` where
+ *  `nativePaint` is false. */
 async function withSelectedFixture(
   browser: Browser,
   info: TestInfo,
   pair: PairSeats | null,
-  run: (fixture: SelectedFixture) => Promise<void>
+  run: (fixture: SelectedFixture) => Promise<void>,
+  nativePaint = true
 ): Promise<void> {
   if (binaryB === undefined) throw new Error("the selected proof requires the frozen B build");
   expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
@@ -687,7 +796,8 @@ async function withSelectedFixture(
   let paintBrowsers: readonly [Browser, Browser] | null = null;
   let paint: ControlledPaintPair | null = null;
   let fixture: SelectedFixture | null = null;
-  const nativeStages = withControl ? paintStages(info, "native-paint-stages", 120_000) : null;
+  const nativeStages =
+    withControl && nativePaint ? paintStages(info, "native-paint-stages", 120_000) : null;
   const step = <T>(
     name: string,
     operation: () => Promise<T>,
@@ -920,6 +1030,20 @@ async function writeUnrelated(writer: BrowserContext, body: string): Promise<str
   return message.id;
 }
 
+/** The message of `root`'s conversation, at any depth, whose words are `body`. */
+async function conversationReply(root: string, body: string): Promise<string> {
+  const id = (
+    await sql(`with recursive conversation as (
+      select id from messages where id = ${sqlLiteral(root)}::uuid
+      union all
+      select child.id from messages child join conversation parent on child.in_reply_to = parent.id
+    ) select messages.id from messages join conversation using (id)
+      where messages.body = ${sqlLiteral(body)} limit 1`)
+  ).trim();
+  if (id === "") throw new Error(`no message of ${root}'s conversation holds ${body}`);
+  return id;
+}
+
 async function keepDraft(page: Page, draft: string): Promise<void> {
   const input = await showReplyBox(page);
   await input.fill(draft);
@@ -976,6 +1100,171 @@ async function sendKeptDraft(
   };
 }
 
+/** Every read mark of the session `page` sends from now on: the replies it names, and when its
+ *  answer reached the page, since a held mark lands on the state of its release. */
+function watchReadMarks(page: Page): { at: number; ids: string[] }[] {
+  const marks: { at: number; ids: string[] }[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (
+      request.method() !== "PUT" ||
+      new URL(response.url()).pathname !== `/api/v1/me/agents/${THREAD_SESSION.session_id}/state`
+    )
+      return;
+    const ids: unknown = request.postDataJSON()?.read_replies;
+    if (Array.isArray(ids)) marks.push({ at: Date.now(), ids: ids.map(String) });
+  });
+  return marks;
+}
+
+/** Where a read mark names a reply that the frozen oracle's last read of the selected
+ *  conversation before the mark landed did not hold unread. */
+function readMarkFailures(
+  marks: readonly { at: number; ids: string[] }[],
+  reads: readonly { at: number; read: ConversationStage["authoritative"] }[],
+  aliases: Record<string, string>
+): string[] {
+  return marks.flatMap((mark, index) => {
+    const before = reads.filter((entry) => entry.at <= mark.at).at(-1);
+    if (before === undefined)
+      return [`row: read mark ${index} landed before any frozen read of the conversation`];
+    const unread = new Set(before.read.turns.filter((turn) => turn.unread).map((turn) => turn.id));
+    const outside = mark.ids.map((id) => aliases[id] ?? id).filter((id) => !unread.has(id));
+    return outside.length === 0
+      ? []
+      : [
+          `row: read mark ${index} names replies the frozen read before it held read: ${outside.join(", ")}`,
+        ];
+  });
+}
+
+/** The reader's agent Inbox rows, each root with its unread replies, and the session's window,
+ *  each root with its unread mark, as the frozen base answers them, labelled `at`. */
+interface FrozenInbox {
+  at: string;
+  members: Record<string, string[]>;
+  window: Record<string, boolean>;
+}
+
+async function frozenInbox(
+  context: BrowserContext,
+  aliases: Record<string, string>,
+  at: string
+): Promise<FrozenInbox> {
+  const read = async (path: string): Promise<unknown> => {
+    const response = await context.request.get(path, { headers: { [processPinHeader]: "b" } });
+    expect(response.status()).toBe(200);
+    expect(
+      JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "null")?.process,
+      "the Inbox is read from the frozen base"
+    ).toBe("b");
+    return response.json();
+  };
+  const listed = (await read("/api/v1/me/replies?kind=agent&state=inbox")) as {
+    rows?: { thread_id: string; unread_reply_ids?: string[] | null }[];
+  };
+  const window = (await read(`/api/v1/agents/${THREAD_SESSION.session_id}/messages`)) as {
+    message: { id: string };
+    unread?: boolean;
+  }[];
+  const alias = (id: string) => aliases[id] ?? id;
+  return {
+    at,
+    members: Object.fromEntries(
+      (listed.rows ?? []).map((row) => [
+        alias(row.thread_id),
+        (row.unread_reply_ids ?? []).map(alias).sort(),
+      ])
+    ),
+    window: Object.fromEntries(window.map((row) => [alias(row.message.id), row.unread === true])),
+  };
+}
+
+/** Where a root the row did not write changed its Inbox admission or its unread replies, or, while
+ *  it stayed in the window, its unread mark, from one frozen read of the Inbox to the next. */
+function unrelatedRootFailures(
+  states: readonly FrozenInbox[],
+  written: ReadonlySet<string>
+): string[] {
+  return states.slice(1).flatMap((after, index) => {
+    const before = states[index];
+    const roots = new Set([...Object.keys(before.members), ...Object.keys(after.members)]);
+    return [
+      ...[...roots].flatMap((root) =>
+        written.has(root) ||
+        JSON.stringify(before.members[root] ?? null) === JSON.stringify(after.members[root] ?? null)
+          ? []
+          : [
+              `row: unrelated root ${root}'s Inbox row went from ${JSON.stringify(before.members[root] ?? null)} to ${JSON.stringify(after.members[root] ?? null)} between ${before.at} and ${after.at}`,
+            ]
+      ),
+      ...Object.entries(after.window).flatMap(([root, unread]) =>
+        written.has(root) || !(root in before.window) || before.window[root] === unread
+          ? []
+          : [
+              `row: unrelated root ${root}'s unread mark went from ${before.window[root]} to ${unread} between ${before.at} and ${after.at}`,
+            ]
+      ),
+    ];
+  });
+}
+
+/** Opens the session's live view from the selected conversation's name in the pane, in the app,
+ *  with the session's window read held unanswered, so the view draws the app's own list of the
+ *  session's conversations. Answers the roots of `known` it draws, once they are `expected` or the
+ *  wait ends, and how many documents the page loaded on the way. */
+async function liveViewRoots(
+  page: Page,
+  aliases: Record<string, string>,
+  known: readonly string[],
+  expected: readonly string[]
+): Promise<{ roots: string[]; documents: number }> {
+  const windowPath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+  const released = Promise.withResolvers<void>();
+  const isWindow = (url: URL) => url.pathname === windowPath && url.search === "";
+  const hold = async (route: Route) => {
+    await released.promise;
+    await route.fallback();
+  };
+  await page.route(isWindow, hold);
+  let documents = 0;
+  const loaded = () => {
+    documents += 1;
+  };
+  page.on("domcontentloaded", loaded);
+  let roots: string[] = [];
+  try {
+    await inboxPane(page)
+      .locator(conversationNameSelector(THREAD_SESSION.session_id))
+      .first()
+      .click();
+    await expect(page).toHaveURL(new RegExp(`/agents/${THREAD_SESSION.session_id}/live`));
+    await expect
+      .poll(async () => {
+        const ids = await page.evaluate(() =>
+          [...document.querySelectorAll("[data-message-id], [data-dispatch-turn]")].flatMap(
+            (node) =>
+              [
+                node.getAttribute("data-message-id"),
+                node.getAttribute("data-dispatch-turn"),
+              ].filter((id): id is string => id !== null)
+          )
+        );
+        roots = [...new Set(ids.map((id) => aliases[id] ?? id))]
+          .filter((id) => known.includes(id))
+          .sort();
+        return roots;
+      })
+      .toEqual([...expected].sort())
+      .catch(() => undefined);
+    return { roots, documents };
+  } finally {
+    page.off("domcontentloaded", loaded);
+    released.resolve();
+    await page.unroute(isWindow, hold);
+  }
+}
+
 // SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control, or two pages of one build take the same updates.
 test("selected conversation: frozen oracle, scoped reads and equal-delivery updates", async ({
   browser,
@@ -997,6 +1286,17 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const capture = watchConversationReads(page, shown[0], seed.aliases);
     const controlCapture = watchConversationReads(control.page, shown[1], seed.aliases);
     const windows = [await frozenConversationWindow(context, seed.aliases)];
+    const sentMarks = watchReadMarks(page);
+    const oracleReads: { at: number; read: ConversationStage["authoritative"] }[] = [];
+    const noteRead = (read: ConversationStage["authoritative"]) => {
+      oracleReads.push({ at: Date.now(), read });
+      return read;
+    };
+    const written = new Set([
+      seed.aliases[thread.id] ?? thread.id,
+      seed.aliases[control.thread.id] ?? control.thread.id,
+    ]);
+    let sentMembers: string[] = [];
     const initial = await agentRootWindow(thread.id, "b");
     expect(initial.position).toBeGreaterThanOrEqual(50);
     expect(initial.unread).toBe(true);
@@ -1059,6 +1359,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       )
     );
     const stages: ConversationStage[] = [await currentStage("selected", view)];
+    noteRead(stages[0].authoritative);
     const selectedPayload = (await paint.stages.run("retention/selected-read-mark-arrival", () =>
       paint.whilePumping(() => selectedMark.arrived)
     )) as { read_replies: string[] };
@@ -1084,11 +1385,13 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         .map((turn) => turn.id)
         .sort()
     );
+    const inboxes = [await frozenInbox(context, seed.aliases, "before the first read mark")];
     await Promise.all([selectedMark.release(), controlMark.release()]);
     await paint.stages.run("retention/read-mark-unroute", () =>
       Promise.all([selectedMark.stop(), controlMark.stop()])
     );
     stages.push(await currentStage("read", view));
+    noteRead(stages[stages.length - 1].authoritative);
     if (seats.selected === "a") expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
     windows.push(await frozenConversationWindow(context, seed.aliases));
     // The edit attempt goes to the selected seat's server on the conversation the selected page
@@ -1115,6 +1418,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     expect(refused.status()).toBe(409);
     expect(await refused.json()).toMatchObject({ code: "NOT_AN_ISSUE_MESSAGE" });
     stages.push(await currentStage("edit-refused", view));
+    noteRead(stages[stages.length - 1].authoritative);
     const draft = "Draft kept through selected conversation updates.";
     if (process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1")
       await paint.stages.run("retention/trace-start", () =>
@@ -1150,7 +1454,10 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
     const row: RowResult = { content: [], oracle: [], checks: [...editSeat] };
     const writeRetention = async (finished: boolean): Promise<SelectedConversationProof> => {
       const members = [
-        ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
+        ...new Set([
+          ...stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id)),
+          ...sentMembers,
+        ]),
       ];
       const proof: SelectedConversationProof = {
         kind: "retention",
@@ -1185,13 +1492,14 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       return proof;
     };
     try {
-      for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+      for (const kind of ["refresh", "withdrawal", "registry-rename", "reply"] as const) {
         let selectedKeys: string[] = [];
         let controlKeys: string[] = [];
         const receiptIds: [string[], string[]] = [[], []];
         let mutatedAt: number;
         let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
         let title: string | undefined;
+        let replies: readonly [string, string] | undefined;
         expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
         expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
         await Promise.all(
@@ -1216,8 +1524,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           controlEvents.hold();
           mutatedAt = Date.now();
           let eventType: string;
-          let selectedMessage: string;
-          let controlMessage: string;
+          let selectedMessages: string[];
+          let controlMessages: string[];
           if (kind === "refresh") {
             const changed = [thread.members[6], control.thread.members[6]];
             await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
@@ -1226,10 +1534,11 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
               writer,
               "An unrelated event refreshes both windows."
             );
+            written.add(trigger);
             eventType = "message.created";
-            selectedMessage = trigger;
-            controlMessage = trigger;
-          } else {
+            selectedMessages = [trigger];
+            controlMessages = [trigger];
+          } else if (kind === "withdrawal") {
             await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
             where id in (${[thread.members[7], control.thread.members[7]].map(sqlLiteral).join(",")})`);
             await interruptThreads(
@@ -1240,47 +1549,57 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
               seed.aliases
             );
             eventType = "message.withdrawn";
-            selectedMessage = shown[0].id;
-            controlMessage = shown[1].id;
+            selectedMessages = [shown[0].id];
+            controlMessages = [shown[1].id];
+          } else {
+            // The session answers each conversation's delivery, as its own callback does; a pair
+            // of one build shows one conversation on both pages, which takes one reply.
+            const body = "A reply to the selected conversation under equal delivery.";
+            for (const root of new Set(shown.map((entry) => entry.id)))
+              await replyToMessageDelivery(root, { attempt: 1, body }, sessionActor(), {
+                followUp: true,
+              });
+            const answers = [
+              await conversationReply(shown[0].id, body),
+              await conversationReply(shown[1].id, body),
+            ] as const;
+            replies = answers;
+            for (const [side, id] of answers.entries())
+              seed.aliases[id] =
+                shown[side].id === thread.id ? "agent/selected-reply" : "control/selected-reply";
+            eventType = "message.answered";
+            selectedMessages = [shown[0].id, answers[0]];
+            controlMessages = [shown[1].id, answers[1]];
           }
+          const ofUpdate =
+            (messages: string[]) => (event: { type: string; message: string | null }) =>
+              event.type === eventType && messages.includes(event.message ?? "");
           await expect
-            .poll(() =>
-              selectedEvents
-                .events()
-                .some((event) => event.type === eventType && event.message === selectedMessage)
-            )
+            .poll(() => selectedEvents.events().some(ofUpdate(selectedMessages)))
             .toBe(true);
           await expect
-            .poll(() =>
-              controlEvents
-                .events()
-                .some((event) => event.type === eventType && event.message === controlMessage)
-            )
+            .poll(() => controlEvents.events().some(ofUpdate(controlMessages)))
             .toBe(true);
           selectedKeys = selectedEvents
             .events()
-            .filter((event) => event.type === eventType && event.message === selectedMessage)
+            .filter(ofUpdate(selectedMessages))
             .map((event) => `${event.type}:corresponding-message`);
           controlKeys = controlEvents
             .events()
-            .filter((event) => event.type === eventType && event.message === controlMessage)
+            .filter(ofUpdate(controlMessages))
             .map((event) => `${event.type}:corresponding-message`);
           receiptIds[0] = selectedEvents
             .events()
-            .filter((event) => event.type === eventType && event.message === selectedMessage)
+            .filter(ofUpdate(selectedMessages))
             .map((event) => event.id);
           receiptIds[1] = controlEvents
             .events()
-            .filter((event) => event.type === eventType && event.message === controlMessage)
+            .filter(ofUpdate(controlMessages))
             .map((event) => event.id);
           windows.push(await frozenConversationWindow(context, seed.aliases));
         }
-        const expected = await readAuthoritativeConversation(
-          context,
-          "alice",
-          shown[0],
-          seed.aliases,
-          BASE
+        const expected = noteRead(
+          await readAuthoritativeConversation(context, "alice", shown[0], seed.aliases, BASE)
         );
         const baseControl = await readAuthoritativeConversation(
           control.context,
@@ -1307,7 +1626,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           controlKeys,
           receiptIds,
           seats,
-          title
+          title,
+          replies
         );
         if (rename !== undefined) {
           const held = rename;
@@ -1363,7 +1683,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
                   ? "withdrawn"
                   : kind === "registry-rename"
                     ? "registry-updated"
-                    : "refresh",
+                    : kind === "reply"
+                      ? "replied"
+                      : "refresh",
                 view.page,
                 view.context,
                 "alice",
@@ -1377,6 +1699,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         quiet.push(afterRead.quiet);
         const after = afterRead.value;
         stages.push(after.stage);
+        noteRead(after.stage.authoritative);
         // A control read that fails after the selected page's stage was read keeps that stage's
         // content result: the pair enters the record with the failure, and the row ends.
         let controlFailure: unknown;
@@ -1434,6 +1757,7 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         }
         updates.push(update);
         windows.push(await frozenConversationWindow(context, seed.aliases));
+        inboxes.push(await frozenInbox(context, seed.aliases, `after the ${kind}`));
       }
       const interaction = await conversationInteraction(page);
       if (JSON.stringify(interaction) !== JSON.stringify(before))
@@ -1441,6 +1765,45 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
           `row: the selected page's draft, caret or fold changed: ${JSON.stringify(before)} -> ${JSON.stringify(interaction)}`
         );
       if (reloads !== 0) row.checks.push(`row: the pages reloaded ${reloads} times`);
+      // After the rename and the reply, the kept draft still goes to the selected conversation,
+      // under its newest message.
+      const lastRead = noteRead(
+        await readAuthoritativeConversation(context, "alice", shown[0], seed.aliases, BASE)
+      );
+      const sent = await paint.stages.run(
+        "retention/send-kept-draft",
+        () => paint.whilePumping(() => sendKeptDraft(view, draft, lastRead)),
+        30_000
+      );
+      sentMembers = sent.members;
+      inboxes.push(await frozenInbox(context, seed.aliases, "after the kept draft was sent"));
+      row.content.push(
+        ...readMarkFailures(sentMarks, oracleReads, seed.aliases),
+        ...unrelatedRootFailures(inboxes, written)
+      );
+      windows.push(await frozenConversationWindow(context, seed.aliases));
+      const lastWindow = windows[windows.length - 1];
+      const live = await paint.stages.run(
+        "retention/live-view",
+        () =>
+          paint.whilePumping(() =>
+            liveViewRoots(
+              page,
+              seed.aliases,
+              [...new Set([...windows.flat(), seed.aliases[shown[0].id] ?? shown[0].id])],
+              lastWindow
+            )
+          ),
+        30_000
+      );
+      if (JSON.stringify(live.roots) !== JSON.stringify([...lastWindow].sort()))
+        row.content.push(
+          `row: the live view drew the roots ${JSON.stringify(live.roots)} from the app's own list, not the frozen window's ${JSON.stringify([...lastWindow].sort())}`
+        );
+      if (live.documents !== 0)
+        row.checks.push(
+          `row: the page loaded ${live.documents} documents on its way to the live view`
+        );
       // The other reader opens the conversation the selected page shows, on the selected page's
       // build, so each pairing's other-reader stage is read on its own builds.
       const bob = await browser.newContext();
@@ -1530,11 +1893,22 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
       const windows = [await frozenConversationWindow(context, seed.aliases)];
       const events = await holdConversationEvents(page);
       const marks = await holdAgentReadMark(page);
+      const sentMarks = watchReadMarks(page);
+      const oracleReads: { at: number; read: ConversationStage["authoritative"] }[] = [];
+      const noteRead = (read: ConversationStage["authoritative"]) => {
+        oracleReads.push({ at: Date.now(), read });
+        return read;
+      };
+      const written = new Set([
+        seed.aliases[thread.id] ?? thread.id,
+        ...(kind === "stale-selected" ? fixture.newer : []),
+      ]);
       await openSelected(fixture);
-      await currentStage("selected", fixture);
+      noteRead((await currentStage("selected", fixture)).authoritative);
       await marks.arrived;
+      const inboxes = [await frozenInbox(context, seed.aliases, "before the first read mark")];
       const firstMarkedAt = await marks.release();
-      await currentStage("read", fixture);
+      noteRead((await currentStage("read", fixture)).authoritative);
       expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
       windows.push(await frozenConversationWindow(context, seed.aliases));
       const messagePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
@@ -1547,29 +1921,33 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
       let computed: { value: unknown; computedAt: number };
       if (kind === "stale-selected") {
         held = await holdComputedConversationRead(page, isSelected);
-        await writeUnrelated(writer, "Refresh the omitted root before computing its old answer.");
+        written.add(
+          await writeUnrelated(writer, "Refresh the omitted root before computing its old answer.")
+        );
         computed = await held.arrived();
-        old = await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE);
+        old = noteRead(
+          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+        );
         windows.push(await frozenConversationWindow(context, seed.aliases));
       } else {
         await whileObservingResponse(
           page,
           (response) => response.request().method() === "GET" && isWindow(new URL(response.url())),
-          () => writeUnrelated(writer, "Prepare a cached window that omits the selected root.")
+          async () => {
+            written.add(
+              await writeUnrelated(writer, "Prepare a cached window that omits the selected root.")
+            );
+          }
         );
-        await currentStage("prepared", fixture);
+        noteRead((await currentStage("prepared", fixture)).authoritative);
         const nextMark = await holdAgentReadMark(page);
         events.hold();
         const body = "An unread reply before the computed old list.";
         await replyToMessageDelivery(thread.id, { attempt: 1, body }, sessionActor(), {
           followUp: true,
         });
-        const unread = await readAuthoritativeConversation(
-          context,
-          "alice",
-          thread,
-          seed.aliases,
-          BASE
+        const unread = noteRead(
+          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
         );
         const reply = unread.turns.find((turn) => turn.body === body);
         if (reply === undefined) throw new Error("the frozen oracle has no new unread reply");
@@ -1591,7 +1969,9 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         windows.push(await frozenConversationWindow(context, seed.aliases));
         events.release();
         computed = await held.arrived();
-        old = await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE);
+        old = noteRead(
+          await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
+        );
         const nextPayload = (await nextMark.arrived) as { read_replies: string[] };
         expect(nextPayload.read_replies.map((id) => seed.aliases[id] ?? id).sort()).toEqual(
           old.turns
@@ -1628,12 +2008,8 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         });
         expect(response.status()).toBe(201);
       }
-      const current = await readAuthoritativeConversation(
-        context,
-        "alice",
-        thread,
-        seed.aliases,
-        BASE
+      const current = noteRead(
+        await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
       );
       windows.push(await frozenConversationWindow(context, seed.aliases));
       const applied = await applyWithoutInteraction(
@@ -1655,9 +2031,11 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         await sql(`update messages set created_at = now() + interval '1 minute'
           where id in (${fixture.newer.map(sqlLiteral).join(",")})`);
         windows.push(await frozenConversationWindow(context, seed.aliases));
-        await writeUnrelated(
-          writer,
-          "Read the same bounded window after the root leaves it again."
+        written.add(
+          await writeUnrelated(
+            writer,
+            "Read the same bounded window after the root leaves it again."
+          )
         );
         await expect
           .poll(() => events.events().some((event) => event.type === "message.created"))
@@ -1674,16 +2052,13 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         current,
         deliveredAt
       );
+      inboxes.push(await frozenInbox(context, seed.aliases, "after the late delivery"));
       const after = await conversationInteraction(page);
       const finishedAt = Date.now();
       const observations = await conversationObservations(page);
       const sent = await sendKeptDraft(fixture, draft, current);
-      const sentState = await readAuthoritativeConversation(
-        context,
-        "alice",
-        thread,
-        seed.aliases,
-        BASE
+      const sentState = noteRead(
+        await readAuthoritativeConversation(context, "alice", thread, seed.aliases, BASE)
       );
       await applyWithoutInteraction(
         info,
@@ -1695,6 +2070,11 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         finishedAt
       );
       windows.push(await frozenConversationWindow(context, seed.aliases));
+      inboxes.push(await frozenInbox(context, seed.aliases, "after the kept draft was sent"));
+      const failures = [
+        ...readMarkFailures(sentMarks, oracleReads, seed.aliases),
+        ...unrelatedRootFailures(inboxes, written),
+      ];
       const final = {
         key: kind,
         authoritative: current,
@@ -1730,9 +2110,293 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
           observations,
         },
       };
-      await writeParity(info, [{ key: `agent/selected-proof/${kind}`, selectedProof: proof }]);
+      const lastWindow = windows[windows.length - 1];
+      const live = await liveViewRoots(
+        page,
+        seed.aliases,
+        [...new Set([...windows.flat(), seed.aliases[thread.id] ?? thread.id])],
+        lastWindow
+      );
+      if (JSON.stringify(live.roots) !== JSON.stringify([...lastWindow].sort()))
+        failures.push(
+          `row: the live view drew the roots ${JSON.stringify(live.roots)} from the app's own list, not the frozen window's ${JSON.stringify([...lastWindow].sort())}`
+        );
+      if (live.documents !== 0)
+        failures.push(
+          `row: the page loaded ${live.documents} documents on its way to the live view`
+        );
+      await writeParity(info, [
+        {
+          key: `agent/selected-proof/${kind}`,
+          selectedProof: proof,
+          evidence: normalizedJson({ marks: sentMarks, inboxes, live, failures }, seed.aliases) as {
+            [key: string]: Json;
+          },
+        },
+      ]);
       expect(selectedProofPartDifferences(proof)).toEqual([]);
+      expect(failures).toEqual([]);
     });
+  });
+}
+
+for (const form of SELECTED_FAILURES) {
+  // SLOW(>=2s): real marks evict an unread root beside a base page's control, both pages' refresh is held and sampled, the read then fails on both, and an answer computed before the failure is delivered last.
+  test(`selected conversation: a held refresh draws as the base control does, a ${form} read then draws as the base control does, and an older answer delivered last changes neither`, async ({
+    browser,
+  }, info) => {
+    test.skip(binaryB === undefined, "the selected proof requires the frozen B content oracle");
+    await withSelectedFixture(
+      browser,
+      info,
+      CANDIDATE_BASE,
+      async (fixture) => {
+        const { page, context, writer, seed, thread, control } = fixture;
+        if (control === null) throw new Error("the failure proof needs its base control");
+        const sides = [
+          { page, context, thread },
+          { page: control.page, context: control.context, thread: control.thread },
+        ] as const;
+        const messagePath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+        // The candidate draws the evicted root from its read by root, the base its control from
+        // the window.
+        const reads = [
+          (url: URL) => url.pathname === messagePath && url.searchParams.get("root") === thread.id,
+          (url: URL) => url.pathname === messagePath && url.search === "",
+        ] as const;
+        let unavailable = false;
+        for (const [side, entry] of sides.entries())
+          await entry.page.route(reads[side], (route) =>
+            unavailable && route.request().method() === "GET"
+              ? route.fulfill({
+                  status: 503,
+                  contentType: "application/json",
+                  body: JSON.stringify({
+                    code: "ENVOY_UNAVAILABLE",
+                    error: "Envoy is unavailable",
+                  }),
+                })
+              : route.fallback()
+          );
+        const answers: number[][] = [[], []];
+        for (const [side, entry] of sides.entries())
+          entry.page.on("response", (response) => {
+            if (reads[side](new URL(response.url()))) answers[side].push(response.status());
+          });
+        const capture = watchConversationReads(page, thread, seed.aliases);
+        const windows = [await frozenConversationWindow(context, seed.aliases)];
+        const marks = await Promise.all(sides.map((entry) => holdAgentReadMark(entry.page)));
+        await openSelected(fixture);
+        await control.page.goto("/?assignee=everyone");
+        await watchConversation(control.page, control.thread, seed.aliases);
+        await openParityThread(control.page, seed, control.thread);
+        await expandThread(control.page, control.thread);
+        await inboxPane(control.page)
+          .locator("[data-inbox-thread-turn]")
+          .last()
+          .scrollIntoViewIfNeeded();
+        const stagesOf = (key: string) =>
+          Promise.all(
+            sides.map((entry) =>
+              recordConversationStage(
+                key,
+                entry.page,
+                entry.context,
+                "alice",
+                entry.thread,
+                seed.aliases,
+                BASE
+              )
+            )
+          );
+        const agreements: [string, boolean][] = [];
+        const note = (key: string, read: Awaited<ReturnType<typeof stagesOf>>) => {
+          for (const [side, entry] of read.entries())
+            agreements.push([`${key}/${side === 0 ? "candidate" : "control"}`, entry.agreed]);
+          return read;
+        };
+        note("selected", await stagesOf("selected"));
+        await Promise.all(marks.map((mark) => mark.arrived));
+        await Promise.all(marks.map((mark) => mark.release()));
+        await Promise.all(marks.map((mark) => mark.stop()));
+        const read = note("read", await stagesOf("read"));
+        expect((await agentRootWindow(thread.id, "b")).position).toBe(-1);
+        expect((await agentRootWindow(control.thread.id, "b")).position).toBeGreaterThanOrEqual(0);
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        const draft = "Draft kept through the failed read.";
+        for (const entry of sides) await keepDraft(entry.page, draft);
+        const before = await conversationInteraction(page);
+        // Each page's refresh is held unanswered, and the older answer it computes kept.
+        const held = await Promise.all(
+          sides.map((entry, side) => holdComputedConversationRead(entry.page, reads[side]))
+        );
+        await writeUnrelated(writer, "A newer unrelated conversation refreshes both pages.");
+        const computed = await Promise.all(held.map((hold) => hold.arrived()));
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        const heldView = (observation: ConversationObservation) =>
+          JSON.stringify({
+            pending: observation.drawn.pending,
+            unavailable: observation.drawn.unavailable,
+            turns: observation.drawn.turns.map(({ id: _id, ...turn }) => turn),
+            interaction: observation.interaction ?? null,
+          });
+        let heldSamples: ConversationObservation[] = [];
+        await expect
+          .poll(async () => {
+            heldSamples = await Promise.all(
+              sides.map((entry) => conversationObservation(entry.page))
+            );
+            return heldView(heldSamples[0]) === heldView(heldSamples[1]);
+          })
+          .toBe(true)
+          .catch(() => undefined);
+        // The current read fails in the form under test.
+        const roots = [thread.id, control.thread.id];
+        const bodies = await Promise.all(
+          roots.map((root) => sql(`select body from messages where id = ${sqlLiteral(root)}::uuid`))
+        );
+        const oracleBefore = await readAuthoritativeConversation(
+          context,
+          "alice",
+          thread,
+          seed.aliases,
+          BASE
+        );
+        const changedAt = Date.now();
+        if (form === "unavailable") unavailable = true;
+        else if (form === "deleted")
+          await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
+            where id in (${roots.map(sqlLiteral).join(",")})`);
+        else expect((await dismissInbox({ threads: roots.map(agentRowId) })).dismissed).toBe(2);
+        const oracle = await Promise.all(
+          sides.map((entry) =>
+            readAuthoritativeConversation(entry.context, "alice", entry.thread, seed.aliases, BASE)
+          )
+        );
+        const rootRead = await context.request.get(`${messagePath}?root=${thread.id}`, {
+          headers: { [processPinHeader]: "b", "Dispatch-Trees": "1" },
+        });
+        const rootAnswer = {
+          status: rootRead.status(),
+          roots: conversationMembership(
+            rootRead.status() === 200 ? await rootRead.json() : []
+          ).roots.map((id) => seed.aliases[id] ?? id),
+        };
+        if (
+          form === "access-lost" &&
+          oracle[0].status === oracleBefore.status &&
+          JSON.stringify(oracle[0].turns) === JSON.stringify(oracleBefore.turns)
+        ) {
+          await attachJson(
+            info,
+            "access-lost-read-unchanged",
+            normalizedJson({ before: oracleBefore, after: oracle[0], rootAnswer }, seed.aliases)
+          );
+          throw new Error(
+            "removing alice's Inbox admission left the root's read unchanged; ruling Q6 takes this evidence to the architect before another form is used"
+          );
+        }
+        const counted = answers.map((statuses) => statuses.length);
+        await writeUnrelated(writer, "Read the conversation again once its read fails.");
+        // A refused read is asked twice more before the page shows an error (`queryRetry`).
+        for (const side of [0, 1] as const)
+          await expect
+            .poll(() => answers[side].length - counted[side], { timeout: 15_000 })
+            .toBeGreaterThanOrEqual(form === "unavailable" ? 3 : 1);
+        let failedViews = [
+          conversationFailureView(heldSamples[0].drawn),
+          conversationFailureView(heldSamples[1].drawn),
+        ];
+        await expect
+          .poll(async () => {
+            const observed = await Promise.all(
+              sides.map((entry) => conversationObservations(entry.page))
+            );
+            failedViews = observed.map((list) =>
+              conversationFailureView((list.at(-1) ?? heldSamples[0]).drawn)
+            );
+            return JSON.stringify(failedViews[0]) === JSON.stringify(failedViews[1]);
+          })
+          .toBe(true)
+          .catch(() => undefined);
+        // The older answers each page computed before the failure arrive last.
+        const releasedAt = Date.now();
+        const deliveredAt = Math.max(...(await Promise.all(held.map((hold) => hold.release()))));
+        await expect
+          .poll(async () =>
+            (await conversationObservations(page)).some(
+              (observation) => observation.frame === true && observation.at >= deliveredAt
+            )
+          )
+          .toBe(true);
+        const after = await conversationInteraction(page);
+        const finishedAt = Date.now();
+        const observations = await conversationObservations(page);
+        // The failure ends, a member is edited, and each page draws the frozen oracle's read again.
+        if (form === "unavailable") unavailable = false;
+        else if (form === "deleted")
+          for (const [index, root] of roots.entries())
+            await sql(`update messages set body = ${sqlLiteral(bodies[index])}, deleted_at = null,
+              deleted_by = null where id = ${sqlLiteral(root)}::uuid`);
+        else await dismissInbox({ restore: true, threads: roots.map(agentRowId) });
+        await sql(`update messages set body = 'A member edited after the failure.', edited_at = now()
+          where id in (${sides.map((entry) => sqlLiteral(entry.thread.members[6])).join(",")})`);
+        await writeUnrelated(writer, "Read the conversation once its failure ends.");
+        const recovered = note("recovered", await stagesOf("recovered"));
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        const old = sides.map((entry, side) =>
+          returnedConversation(
+            computed[side].value,
+            entry.thread.id,
+            read[side].stage.authoritative,
+            seed.aliases
+          )
+        );
+        const proof: SelectedConversationProof = {
+          kind: form,
+          reader: "alice",
+          root: seed.aliases[thread.id],
+          stages: [recovered[0].stage],
+          scope: await capture.finish(
+            [
+              ...new Set(
+                [read[0], recovered[0]].flatMap((entry) =>
+                  entry.stage.authoritative.turns.map((turn) => turn.id)
+                )
+              ),
+            ],
+            windows
+          ),
+          failure: {
+            held: { selected: heldSamples[0], control: heldSamples[1] },
+            old: { selected: old[0], control: old[1] },
+            oracle: { selected: oracle[0], control: oracle[1] },
+            rootAnswer,
+            answered: { selected: failedViews[0], control: failedViews[1] },
+            computedAt: Math.max(computed[0].computedAt, computed[1].computedAt),
+            changedAt,
+            releasedAt,
+            deliveredAt,
+            finishedAt,
+            before,
+            after,
+            observations,
+          },
+        };
+        await writeParity(info, [
+          {
+            key: `agent/selected-proof/${form}`,
+            selectedProof: proof,
+            evidence: normalizedJson({ agreements, answers }, seed.aliases) as {
+              [key: string]: Json;
+            },
+          },
+        ]);
+        expect(agreements.filter(([, agreed]) => !agreed).map(([key]) => key)).toEqual([]);
+        expect(selectedProofPartDifferences(proof)).toEqual([]);
+      },
+      false
+    );
   });
 }
 
@@ -1766,23 +2430,36 @@ async function measureConversationUpdate(
   controlEvents: string[],
   receiptIds: readonly [string[], string[]],
   seats: PairSeats,
-  title?: string
+  title?: string,
+  replies?: readonly [string, string]
 ): Promise<RelativeConversationUpdate> {
   const censuses: (() => Promise<Json>)[] = [];
   for (const side of [0, 1] as const) {
-    const turn = kind === "withdrawal" ? threads[side].members[7] : threads[side].members[6];
+    const turn =
+      kind === "withdrawal"
+        ? threads[side].members[7]
+        : kind === "reply" && replies !== undefined
+          ? replies[side]
+          : threads[side].members[6];
+    const pane = inboxPane(paint.pages[side]);
+    // A reply lands after the conversation's last turn, so that turn is brought to the top of the
+    // pane, as a reply pair's addition's is, to give the reply room in view.
     const target =
-      title === undefined
-        ? inboxPane(paint.pages[side]).locator(`[data-inbox-thread-turn="${turn}"]`)
-        : inboxPane(paint.pages[side])
-            .locator(conversationNameSelector(THREAD_SESSION.session_id))
-            .first();
+      title !== undefined
+        ? pane.locator(conversationNameSelector(THREAD_SESSION.session_id)).first()
+        : kind === "reply"
+          ? pane.locator("[data-inbox-thread-turn]").last()
+          : pane.locator(`[data-inbox-thread-turn="${turn}"]`);
     paint.stages.observe(`${key}/${side}/target`, {
       turn: aliases[turn] ?? turn,
       ...(await drawnThreadIds(paint.pages[side], aliases)),
     });
     await paint.stages.run(`${key}/${side}/focus-scroll`, () =>
-      paint.whilePumping(() => target.scrollIntoViewIfNeeded())
+      paint.whilePumping(() =>
+        kind === "reply"
+          ? target.evaluate((node) => node.scrollIntoView({ block: "start", behavior: "instant" }))
+          : target.scrollIntoViewIfNeeded()
+      )
     );
     await paint.stages.run(`${key}/${side}/witness-install`, () =>
       paint.whilePumping(() =>
@@ -2275,11 +2952,12 @@ for (const kind of REPLY_PAIR_KINDS) {
     expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
     const records = await recordReplyPairs(browser, info, kind, SEATS);
     expect(
-      records.flatMap((record) =>
-        record.replyPair === undefined
+      records.flatMap((record) => [
+        ...(record.replyPair === undefined
           ? [`${record.key}: missing reply pair`]
-          : replyPairDifferences(record.replyPair, record.key, SEATS.selected === SEATS.control)
-      )
+          : replyPairDifferences(record.replyPair, record.key, SEATS.selected === SEATS.control)),
+        ...(record.row?.content ?? []),
+      ])
     ).toEqual([]);
   });
 

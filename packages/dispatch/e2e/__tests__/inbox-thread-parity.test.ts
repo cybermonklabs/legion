@@ -57,8 +57,10 @@ import {
   retiredThreadDifferences,
   reversePinDifferences,
   rowRecord,
+  SELECTED_FAILURES,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
+  type SelectedFailure,
   seatDifferences,
   selectedProofDifferences,
   splitRowFailures,
@@ -924,6 +926,7 @@ function frozenProofs(): SelectedConversationProof[] {
     "refresh",
     "withdrawn",
     "registry-updated",
+    "replied",
   ].map((key) => {
     const value = { ...structuredClone(stage), key };
     if (key === "selected" || key === "read" || key === "edit-refused" || key === "refresh") {
@@ -931,6 +934,10 @@ function frozenProofs(): SelectedConversationProof[] {
         message("agent/root", "Root current"),
         message("agent/reply", "Reply current", key === "selected"),
       ];
+      value.drawn.turns = structuredClone(value.authoritative.turns);
+    }
+    if (key === "replied") {
+      value.authoritative.turns.push(message("agent/answer", "Answer current", true));
       value.drawn.turns = structuredClone(value.authoritative.turns);
     }
     return value;
@@ -946,7 +953,7 @@ function frozenProofs(): SelectedConversationProof[] {
     root: null,
     turns: [],
   };
-  const updates = (["refresh", "withdrawal", "registry-rename"] as const).map((kind) => ({
+  const updates = (["refresh", "withdrawal", "registry-rename", "reply"] as const).map((kind) => ({
     kind,
     reader: "alice",
     mutatedAt: 50,
@@ -1038,6 +1045,14 @@ function frozenProofs(): SelectedConversationProof[] {
     },
   }));
   const common = { reader: "alice", root: "agent/root", scope };
+  const failed = { pending: false, unavailable: true, turns: 0 };
+  const held = { at: 15, drawn: structuredClone(stage.drawn), interaction };
+  const oracleOf = (kind: SelectedFailure): ConversationStage["authoritative"] => {
+    const read = structuredClone(stage.authoritative);
+    if (kind === "deleted") read.turns[0] = { ...read.turns[0], deleted: true, body: "" };
+    if (kind === "access-lost") read.admitted = false;
+    return read;
+  };
   return [
     { ...structuredClone(common), kind: "retention", stages: [...stages, other], updates },
     ...(["stale-selected", "stale-list"] as const).map((kind) => ({
@@ -1062,6 +1077,32 @@ function frozenProofs(): SelectedConversationProof[] {
         expectedParent: "agent/reply",
         actualParent: "agent/reply",
         observations: [{ at: 65, drawn: structuredClone(stage.drawn) }],
+      },
+    })),
+    ...SELECTED_FAILURES.map((kind) => ({
+      ...structuredClone(common),
+      kind,
+      stages: [{ ...structuredClone(stage), key: "recovered" }],
+      failure: {
+        held: { selected: structuredClone(held), control: structuredClone(held) },
+        old: { selected: structuredClone(old.turns), control: structuredClone(old.turns) },
+        oracle: { selected: oracleOf(kind), control: oracleOf(kind) },
+        rootAnswer: { status: 200, roots: [] },
+        answered: { selected: { ...failed }, control: { ...failed } },
+        computedAt: 10,
+        changedAt: 30,
+        releasedAt: 50,
+        deliveredAt: 60,
+        finishedAt: 70,
+        before: interaction,
+        after: interaction,
+        observations: [
+          {
+            at: 65,
+            drawn: { ...structuredClone(stage.drawn), unavailable: true, root: null, turns: [] },
+            interaction,
+          },
+        ],
       },
     })),
   ];
@@ -1211,6 +1252,7 @@ function replyPair(key: ReplyPairKey): ReplyUpdatePair {
     witness: { selected: structuredClone(after), control: structuredClone(after) },
     settledMs: 3_200,
     beforeSettledMs: 900,
+    navigations: { selected: 0, control: 0 },
     nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
   };
 }
@@ -1231,6 +1273,90 @@ describe("the frozen selected-conversation proof", () => {
   test("accepts independent content, bounded reads, late stale answers and relative updates", () => {
     expect(selectedProofDifferences(frozenProofs())).toEqual([]);
   });
+
+  test("refuses a retention proof without a reply to the selected conversation under equal delivery, or without the stage read after it", () => {
+    const unreplied = frozenProofs();
+    unreplied[0].updates = unreplied[0].updates?.filter((update) => update.kind !== "reply");
+    expect(selectedProofDifferences(unreplied)).toEqual([
+      "selected-proof:retention.updates.length: 4 -> 3",
+      'selected-proof:retention.updates.3: "reply" -> undefined',
+    ]);
+    const unread = frozenProofs();
+    unread[0].stages = unread[0].stages.filter((stage) => stage.key !== "replied");
+    const failures = selectedProofDifferences(unread);
+    expect(failures).toContain("selected-proof:retention: the frozen oracle observed no reply");
+    expect(failures.some((failure) => failure.startsWith("selected-proof:retention.stages"))).toBe(
+      true
+    );
+  });
+
+  for (const form of SELECTED_FAILURES)
+    test(`refuses a ${form} proof whose candidate drew otherwise than the base control while held or once failed, whose older answer drew over the failure, or whose form did not take`, () => {
+      const at = `selected-proof:${form}`;
+      const failing = (
+        change: (failure: NonNullable<SelectedConversationProof["failure"]>) => void
+      ) => {
+        const proofs = frozenProofs();
+        const proof = proofs.find((entry) => entry.kind === form);
+        if (proof?.failure === undefined) throw new Error(`missing ${form} fixture`);
+        change(proof.failure);
+        return selectedProofDifferences(proofs);
+      };
+      expect(failing(() => undefined)).toEqual([]);
+      expect(
+        failing((failure) => {
+          failure.held.selected.drawn.pending = true;
+        })
+      ).toEqual([`${at}.held.pending: false -> true`]);
+      expect(
+        failing((failure) => {
+          failure.answered.selected = { pending: false, unavailable: false, turns: 2 };
+          failure.observations[0].drawn = structuredClone(failure.held.selected.drawn);
+        })
+      ).toEqual([`${at}.answered.unavailable: true -> false`, `${at}.answered.turns: 0 -> 2`]);
+      expect(
+        failing((failure) => {
+          failure.observations[0].drawn = structuredClone(failure.held.selected.drawn);
+        })
+      ).toEqual([
+        `${at}.late-response.unavailable: true -> false`,
+        `${at}.late-response.turns: 0 -> 2`,
+      ]);
+      expect(
+        failing((failure) => {
+          failure.observations[0].interaction = { ...failure.before, draft: "" };
+        })
+      ).toEqual([`${at}.interaction-after-delivery.draft: "Kept draft" -> ""`]);
+      expect(
+        failing((failure) => {
+          failure.oracle.selected = structuredClone(failure.oracle.selected);
+          failure.oracle.selected.status = 404;
+          failure.oracle.selected.code = "NOT_FOUND";
+          failure.oracle.selected.turns = [];
+        })
+      ).toEqual([`${at}.oracle.status: 200 -> 404`, `${at}.oracle.code: null -> "NOT_FOUND"`]);
+      expect(
+        failing((failure) => {
+          failure.deliveredAt = failure.finishedAt + 1;
+        })
+      ).toEqual([`${at}: invalid failure delivery order`]);
+      if (form === "deleted")
+        expect(
+          failing((failure) => {
+            for (const read of [failure.oracle.selected, failure.oracle.control])
+              read.turns[0] = { ...read.turns[0], deleted: false, body: "Root current" };
+          })
+        ).toEqual([`${at}: the frozen oracle does not read the root as deleted`]);
+      if (form === "access-lost")
+        expect(
+          failing((failure) => {
+            failure.oracle.selected.admitted = true;
+            failure.oracle.control.admitted = true;
+          })
+        ).toEqual([`${at}: the frozen oracle still admits the reader`]);
+      const uncovered = frozenProofs().filter((proof) => proof.kind !== form);
+      expect(selectedProofDifferences(uncovered)[0]).toStartWith("selected-proof:coverage");
+    });
 
   test("records a retention update's drawn content failure as its pair's content result, and an oracle read that failed, was refused or answered another reader or conversation, or a name not read, as none", () => {
     const [retention] = frozenProofs();
@@ -1711,7 +1837,7 @@ describe("the frozen selected-conversation proof", () => {
         },
       ]
     );
-    expect(pairs).toHaveLength(3);
+    expect(pairs).toHaveLength(4);
     for (const pair of pairs) {
       expect(pair.checks).toContain(wrong[0]);
       expect(pairState(pair, "none")).toBe("check failed");
@@ -1752,13 +1878,9 @@ describe("the frozen selected-conversation proof", () => {
       ).map((pair) => pairState(pair, "none"));
     };
     const clean = { content: [], oracle: [], checks: [] };
-    expect(states(rowRecord(clean, true))).toEqual(["not later", "not later", "not later"]);
+    expect(states(rowRecord(clean, true))).toEqual(Array(4).fill("not later"));
     expect(rowRecord(clean, false).checks).toEqual([ROW_UNFINISHED]);
-    expect(states(rowRecord(clean, false))).toEqual([
-      "check failed",
-      "check failed",
-      "check failed",
-    ]);
+    expect(states(rowRecord(clean, false))).toEqual(Array(4).fill("check failed"));
     const failed: { content: string[]; oracle: string[]; checks: string[] } = {
       content: [],
       oracle: [],
@@ -1768,11 +1890,7 @@ describe("the frozen selected-conversation proof", () => {
     expect(failed.checks).toEqual([
       "row: the row failed after its pairs were recorded: Error: the other reader's page never drew",
     ]);
-    expect(states(rowRecord(failed, true))).toEqual([
-      "check failed",
-      "check failed",
-      "check failed",
-    ]);
+    expect(states(rowRecord(failed, true))).toEqual(Array(4).fill("check failed"));
   });
 
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {
@@ -1993,6 +2111,23 @@ describe("equal-delivery reply pairs", () => {
       const pair = paintedLater(replyPair(key), 1);
       expect(replyPairDifferences(pair, key), key).toEqual([]);
       expect(paintFramesFromRelease(pair), key).toEqual({ selected: 3, control: 2 });
+    }
+  });
+
+  test("reject a reply pair whose page navigated between the open and the settle, or whose navigations were not counted, for every kind", () => {
+    for (const key of replyPairKeys()) {
+      for (const side of ["selected", "control"] as const) {
+        const reloaded = replyPair(key);
+        reloaded.navigations = { selected: 0, control: 0, [side]: 1 };
+        expect(replyPairDifferences(reloaded, key), key).toEqual([
+          `${key}.navigations.${side}: 0 -> 1`,
+        ]);
+      }
+      const uncounted = replyPair(key);
+      delete uncounted.navigations;
+      expect(replyPairDifferences(uncounted, key), key).toEqual([
+        `${key}: the pages' navigations from the open to the settle were not counted`,
+      ]);
     }
   });
 

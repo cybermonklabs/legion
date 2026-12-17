@@ -271,7 +271,7 @@ export interface PaintedPair {
   settledMs?: number | null;
 }
 export interface RelativeConversationUpdate extends PaintedPair {
-  kind: "refresh" | "withdrawal" | "registry-rename";
+  kind: "refresh" | "withdrawal" | "registry-rename" | "reply";
   reader: string;
   mutatedAt?: number;
   selectedContent: ConversationStage["authoritative"];
@@ -393,6 +393,9 @@ export interface ReplyUpdatePair extends PaintedPair {
    *  flight at the read of the turns before it; null, missing or over `SETTLE_BOUND_MS` where they
    *  did not, so the pair has no usable answer. */
   beforeSettledMs?: number | null;
+  /** How many times each page's main frame navigated from the thread's open to the settle after
+   *  this change: a reload, or a navigation away and back, neither of which the change may need. */
+  navigations?: { selected: number; control: number };
   retired?: RetiredTimingProof;
   /** The error of a step after both pages' drawn turns were read (the retired oracle after the
    *  change, the stored reply's check): the pair keeps its content result. */
@@ -502,14 +505,60 @@ export interface CalibrationSummary {
   comparativeProofAvailable: boolean;
   byKind: Record<string, CalibrationKindSummary>;
 }
+/** The forms of a selected conversation's current read that fail (ruling Q6): its reads by root
+ *  answered `503 ENVOY_UNAVAILABLE`, its root soft-deleted, or the reader's Inbox admission of it
+ *  removed. */
+export const SELECTED_FAILURES = ["unavailable", "deleted", "access-lost"] as const;
+export type SelectedFailure = (typeof SELECTED_FAILURES)[number];
 export interface SelectedConversationProof {
-  kind: "retention" | "stale-selected" | "stale-list";
+  kind: "retention" | "stale-selected" | "stale-list" | SelectedFailure;
   reader: string;
   root: string;
   stages: ConversationStage[];
   scope: ConversationReadScope;
   stale?: StaleConversationResponse;
   updates?: RelativeConversationUpdate[];
+  failure?: SelectedFailureResponse;
+}
+/** What a failure proof compares of a drawn conversation: whether it waits, whether it says the
+ *  conversation could not be drawn, and how many messages it draws. */
+export interface ConversationFailureView {
+  pending: boolean;
+  unavailable: boolean;
+  turns: number;
+}
+export function conversationFailureView(
+  drawn: ConversationStage["drawn"]
+): ConversationFailureView {
+  return { pending: drawn.pending, unavailable: drawn.unavailable, turns: drawn.turns.length };
+}
+/** The selected conversation's read failing, in one of `SELECTED_FAILURES`, on the candidate's
+ *  page and on a base page holding the same reader's control conversation, while each page holds
+ *  an older answer computed before the failure, delivered once the failure is drawn. */
+export interface SelectedFailureResponse {
+  /** Each page's drawn conversation and interaction while its read was held unanswered. */
+  held: { selected: ConversationObservation; control: ConversationObservation };
+  /** The messages of the older answer each page's held read computed before the failure. */
+  old: { selected: ConversationTurn[]; control: ConversationTurn[] };
+  /** The frozen oracle's read of each page's conversation once the failure was current. */
+  oracle: {
+    selected: ConversationStage["authoritative"];
+    control: ConversationStage["authoritative"];
+  };
+  /** What the frozen base answered the selected root's read by root once the failure was
+   *  current. */
+  rootAnswer: { status: number; roots: string[] };
+  /** What each page drew once its reads of the failure were answered. */
+  answered: { selected: ConversationFailureView; control: ConversationFailureView };
+  computedAt: number;
+  changedAt: number;
+  releasedAt: number;
+  deliveredAt: number;
+  finishedAt: number;
+  before: ConversationInteraction;
+  after: ConversationInteraction;
+  /** The selected page's observations, the late delivery's among them. */
+  observations: ConversationObservation[];
 }
 /** A row's own failures after its pairs were measured, recorded on each of its records:
  *  `content` where a drawn state the row read differs, `oracle` where a stage's frozen oracle
@@ -1349,6 +1398,11 @@ export function replyPairDifferences(
   }
   if (pair.crashedAfterRead !== undefined)
     out.push(`${at}: a step after the drawn turns were read failed: ${pair.crashedAfterRead}`);
+  if (pair.navigations === undefined)
+    out.push(`${at}: the pages' navigations from the open to the settle were not counted`);
+  else
+    for (const side of ["selected", "control"] as const)
+      differences(0, pair.navigations[side], `${at}.navigations.${side}`, out);
   if (!settledInTime(pair.beforeSettledMs))
     out.push(
       `${at}: the pages' reads before the change did not settle within ${SETTLE_BOUND_MS} ms of the wait's start`
@@ -1551,9 +1605,11 @@ const RETENTION_UPDATE_PATHS = [
   "selected-proof:retention.refresh",
   "selected-proof:retention.withdrawal",
   "selected-proof:retention.registry-rename",
+  "selected-proof:retention.reply",
   "selected-agent-current:refresh",
   "selected-agent-current:withdrawn",
   "selected-agent-current:registry-updated",
+  "selected-agent-current:replied",
 ];
 
 /** The retention proof's failures that belong to its row, not to one update's pair: each
@@ -1626,11 +1682,95 @@ export function failRow(row: RowResult, error: unknown): void {
   row.checks.push(`row: the row failed after its pairs were recorded: ${String(error)}`);
 }
 
+/** A failure proof's own rules: while each page's read was held, the candidate drew what the base
+ *  control drew; once the read failed, both frozen oracle reads gave the same outcome, the form
+ *  took (a root read as deleted, a reader no longer admitted), and the candidate drew what the
+ *  control drew; and every observation from the late delivery of the older answer to the end
+ *  still drew the failure, with the draft, caret and focus kept. The stage read after recovery is
+ *  judged with every other stage. */
+function selectedFailureDifferences(
+  proof: SelectedConversationProof,
+  form: SelectedFailure,
+  path: string
+): string[] {
+  const failure = proof.failure;
+  if (failure === undefined) return [`${path}: missing failure evidence`];
+  const out: string[] = [];
+  const held = (observation: ConversationObservation) => ({
+    pending: observation.drawn.pending,
+    unavailable: observation.drawn.unavailable,
+    turns: observation.drawn.turns.map(({ id: _id, ...turn }) => turn),
+    interaction: observation.interaction ?? null,
+  });
+  differences(held(failure.held.control), held(failure.held.selected), `${path}.held`, out);
+  if (failure.old.selected.length === 0 || failure.old.control.length === 0)
+    out.push(`${path}: an older answer computed before the failure holds no messages`);
+  frozenOracleDifferences(failure.oracle.selected, `${path}.oracle.selected`, out);
+  frozenOracleDifferences(failure.oracle.control, `${path}.oracle.control`, out);
+  const outcome = ({ admitted, status, code }: ConversationStage["authoritative"]) => ({
+    admitted,
+    status,
+    code,
+  });
+  differences(
+    outcome(failure.oracle.control),
+    outcome(failure.oracle.selected),
+    `${path}.oracle`,
+    out
+  );
+  if (
+    form === "deleted" &&
+    failure.oracle.selected.status === 200 &&
+    failure.oracle.selected.turns[0]?.deleted !== true
+  )
+    out.push(`${path}: the frozen oracle does not read the root as deleted`);
+  if (form === "access-lost" && failure.oracle.selected.admitted)
+    out.push(`${path}: the frozen oracle still admits the reader`);
+  differences(failure.answered.control, failure.answered.selected, `${path}.answered`, out);
+  if (
+    ![
+      failure.computedAt,
+      failure.changedAt,
+      failure.releasedAt,
+      failure.deliveredAt,
+      failure.finishedAt,
+    ].every(Number.isFinite) ||
+    failure.computedAt >= failure.changedAt ||
+    failure.changedAt > failure.releasedAt ||
+    failure.releasedAt > failure.deliveredAt ||
+    failure.deliveredAt > failure.finishedAt
+  )
+    out.push(`${path}: invalid failure delivery order`);
+  differences(failure.before, failure.after, `${path}.interaction`, out);
+  const late = failure.observations.filter(
+    (observation) => observation.at >= failure.releasedAt && observation.at <= failure.finishedAt
+  );
+  if (late.length === 0) out.push(`${path}: no observation after late delivery`);
+  for (const observation of late) {
+    differences(
+      failure.answered.selected,
+      conversationFailureView(observation.drawn),
+      `${path}.late-response`,
+      out
+    );
+    if (observation.interaction !== undefined)
+      differences(
+        failure.before,
+        observation.interaction,
+        `${path}.interaction-after-delivery`,
+        out
+      );
+  }
+  if (!proof.stages.some((stage) => stage.key === "recovered"))
+    out.push(`${path}: missing recovered stage`);
+  return out;
+}
+
 function selectedProofChecks(proofs: SelectedConversationProof[], complete: boolean): string[] {
   const out: string[] = [];
   if (complete)
     differences(
-      ["retention", "stale-list", "stale-selected"],
+      ["retention", "stale-list", "stale-selected", ...SELECTED_FAILURES].sort(),
       proofs.map((proof) => proof.kind).sort(),
       "selected-proof:coverage",
       out
@@ -1655,6 +1795,7 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
           "refresh",
           "withdrawn",
           "registry-updated",
+          "replied",
           "other-reader",
         ],
         proof.stages.map((stage) => stage.key),
@@ -1664,6 +1805,8 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
       const initial = proof.stages.find((stage) => stage.key === "selected")?.authoritative;
       const read = proof.stages.find((stage) => stage.key === "read")?.authoritative;
       const withdrawn = proof.stages.find((stage) => stage.key === "withdrawn")?.authoritative;
+      const renamed = proof.stages.find((stage) => stage.key === "registry-updated")?.authoritative;
+      const replied = proof.stages.find((stage) => stage.key === "replied")?.authoritative;
       if (!initial?.turns.some((turn) => turn.unread))
         out.push(`${path}: the selected fixture has no unread content`);
       if (read?.turns.some((turn) => turn.unread))
@@ -1672,14 +1815,20 @@ function selectedProofChecks(proofs: SelectedConversationProof[], complete: bool
         out.push(`${path}: the frozen oracle observed no withdrawal`);
       if (!withdrawn?.turns.some((turn) => turn.deleted))
         out.push(`${path}: the frozen oracle observed no deletion`);
+      if ((replied?.turns.length ?? 0) <= (renamed?.turns.length ?? 0))
+        out.push(`${path}: the frozen oracle observed no reply`);
       differences(
-        ["refresh", "withdrawal", "registry-rename"],
+        ["refresh", "withdrawal", "registry-rename", "reply"],
         proof.updates?.map((update) => update.kind),
         `${path}.updates`,
         out
       );
       for (const update of proof.updates ?? [])
         out.push(...relativeUpdateDifferences(update, proof.reader, `${path}.${update.kind}`));
+      continue;
+    }
+    if (proof.kind !== "stale-selected" && proof.kind !== "stale-list") {
+      out.push(...selectedFailureDifferences(proof, proof.kind, path));
       continue;
     }
     const stale = proof.stale;

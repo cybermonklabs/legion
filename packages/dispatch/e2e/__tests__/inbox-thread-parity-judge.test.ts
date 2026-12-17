@@ -4,7 +4,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { seededDelay } from "../../web/src/lib/seeded-delay";
 import {
+  type PaintedPair,
   type ParitySnapshot,
+  paintFramesFromRelease,
+  type RelativeConversationUpdate,
+  relativeUpdateSettled,
   replyPairKeys,
   SEAT_CHECK,
 } from "../acceptance/inbox-thread-parity-compare";
@@ -58,6 +62,7 @@ const configSha256 = createHash("sha256").update(configText).digest("hex");
 
 const REFRESH = "selected-conversation/refresh";
 const WITHDRAWAL = "selected-conversation/withdrawal";
+const REPLY = "selected-conversation/reply";
 
 /** The fixed inputs with every pairing at 270 pairs, which the judge's rows below were written
  *  for: the rules do not depend on the counts. */
@@ -122,6 +127,7 @@ describe("the fixed inputs", () => {
       REFRESH,
       WITHDRAWAL,
       "selected-conversation/registry-rename",
+      REPLY,
       ...replyPairKeys(),
     ]);
     expect(config.pairs).toEqual({
@@ -881,7 +887,7 @@ describe("the two-build judge", () => {
     expect(markdown).toContain("Verdict: **pass**.");
     expect(markdown).toContain("## Pair states");
     expect(markdown).toContain(
-      `| later by one frame | ${4 * config.kinds.length} | ${4 * config.kinds.length} | ${4 * config.kinds.length} | 278 | 27 | 8 |`
+      `| later by one frame | ${4 * config.kinds.length} | ${4 * config.kinds.length} | ${4 * config.kinds.length} | 282 | 27 | 12 |`
     );
     expect(markdown).toContain("## The positive control's chosen pairs");
     expect(markdown).toContain(`| 1 | ${"c".repeat(64)} |`);
@@ -945,13 +951,36 @@ describe("the two-build judge", () => {
       {
         step: "witness",
         reason:
-          "issue-comment/add: the candidate's and the base's pages drew different content in the frame both had painted in more often than two base pages beyond chance (p 0.000215 at Holm threshold 0.000270)",
+          "issue-comment/add: the candidate's and the base's pages drew different content in the frame both had painted in more often than two base pages beyond chance (p 0.000215 at Holm threshold 0.000263)",
       },
     ]);
     expect(report.verdict).toBe("fail");
     expect(judgeMarkdown(report)).toContain(
-      "| issue-comment/add | 12 of 270 | 0 of 270 | 0 of 270 | 0.000215 | 0.000270 | differs |"
+      "| issue-comment/add | 12 of 270 | 0 of 270 | 0 of 270 | 0.000215 | 0.000263 | differs |"
     );
+  });
+
+  test("scores a retention row's reply to the selected conversation in a kind of its own, where a launch without it in its fixed list counted it in no test", () => {
+    const { launch, blocks } = launchOf(healthy);
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(rowKinds(UNIFORM, "selected-conversation")).toEqual([
+      REFRESH,
+      WITHDRAWAL,
+      "selected-conversation/registry-rename",
+      REPLY,
+    ]);
+    expect(report.outsideKinds).toEqual([]);
+    expect(judged(report, "candidate", REPLY).pairings.ab).toMatchObject({
+      later: 4,
+      notLater: 266,
+    });
+    expect(report.verdict).toBe("pass");
+    const unlisted = { ...UNIFORM, kinds: UNIFORM.kinds.filter((kind) => kind !== REPLY) };
+    const earlier = launchOf(healthy, { config: unlisted });
+    const [first] = earlier.blocks;
+    first.pairs.push({ ...first.pairs[0], kind: REPLY, run: "reply" });
+    const unscored = judgeLaunch(earlier.launch, earlier.blocks, BUILDS, startedOf(earlier.blocks));
+    expect(unscored.outsideKinds).toEqual([REPLY]);
   });
 
   test("passes a witness count that the frame tests' level 0.05 would fail but the witness family's 0.01 does not", () => {
@@ -1375,6 +1404,71 @@ describe("the two-build judge", () => {
     ]);
   });
 
+  /** The seeded launch as its Jobs store it: each block's `pairs.json` as `--pairs-of` writes it,
+   *  read back as the judge reads it, with the first `count` candidate/base refresh pairs as a
+   *  record whose candidate page painted no frame of the refresh and whose reads did not settle
+   *  within the bound summarizes them: no frames, unsettled, no witness, the settle check failed. */
+  const neverPaintedLaunch = (count: number) => {
+    const { launch, blocks } = seededLaunch(isChosen);
+    const stored = blocks.map(
+      (entry) => JSON.parse(`${JSON.stringify(entry, null, 2)}\n`) as BlockPairs
+    );
+    const never = stored
+      .filter(({ block }) => block.arm === "candidate" && block.pairing === "ab")
+      .flatMap(({ pairs }) => pairs)
+      .filter((pair) => pair.kind === REFRESH)
+      .slice(0, count);
+    for (const pair of never) {
+      pair.frames = null;
+      pair.unsettled = true;
+      pair.witness = null;
+      pair.checks = [`${pair.run}: the pages' reads did not settle within 15000 ms of the release`];
+    }
+    return { launch, blocks: stored, never };
+  };
+
+  test("fails refresh on a stored launch whose candidate/base refresh pairs never paint and never settle, each counted later for the candidate, within the caps", () => {
+    const record = {
+      selected: { paintedFrame: null, releaseFrame: 4 },
+      control: { paintedFrame: 6, releaseFrame: 4 },
+      settledMs: null,
+    };
+    expect(paintFramesFromRelease(record as unknown as PaintedPair)).toBeNull();
+    expect(relativeUpdateSettled(record as unknown as RelativeConversationUpdate)).toBe(false);
+    const { launch, blocks, never } = neverPaintedLaunch(12);
+    expect(never).toHaveLength(12);
+    const report = judgeLaunch(launch, blocks, BUILDS, startedOf(blocks));
+    expect(never.map((pair) => pairState(pair, "none"))).toEqual(Array(12).fill("unsettled"));
+    expect(judged(report, "candidate", REFRESH).pairings.ab).toMatchObject({
+      later: 12,
+      notLater: 438,
+      excluded: 0,
+      capped: 12,
+      unavailable: { unsettled: 12 },
+    });
+    expect(
+      report.unmeasured
+        .filter((pair) => pair.kind === REFRESH && pair.column === "candidate/base")
+        .map(({ state, outcome }) => `${state}: ${outcome}`)
+    ).toEqual(Array(12).fill("unsettled: later"));
+    // 12 later of 450 against none of base/base's 450, under the 22 pairs one kind's cap allows.
+    expect(judged(report, "candidate", REFRESH).p).toBeCloseTo(fisherOneSided(12, 450, 0, 450), 15);
+    expect(judged(report, "candidate", REFRESH).later).toBe(true);
+    expect(report.capsExceeded).toEqual([]);
+    expect(report.verdict).toBe("fail");
+    expect(report.findings.map(({ step }) => step)).toEqual(["frames"]);
+    expect(report.reasons[0]).toStartWith(
+      `${REFRESH}: the candidate paints later than the base beyond chance`
+    );
+  });
+
+  test("says in its report that the settle bound is the instrument's limit for both builds, that base/base shows its rate, that it compares rates, and that a pair missing it counts as later on the build that missed it", () => {
+    const { launch, blocks } = neverPaintedLaunch(1);
+    expect(judgeMarkdown(judgeLaunch(launch, blocks, BUILDS, startedOf(blocks)))).toContain(
+      "The 15 s settle bound (`SETTLE_BOUND_MS`) is the instrument's limit, not a deadline on the product, and it holds both builds alike: base/base shows how often two base pages miss it, and the judge compares rates, never one pair's time. A pair that misses it counts as later on the build that missed it: the record reads the bound for both pages together, so a candidate/base pair that misses it counts as later for the candidate, and a base/base pair that misses it leaves the count and is listed as unavailable."
+    );
+  });
+
   /** The seeded launch with the first `other` chosen pairs painting in the base's frame and the
    *  next `far` two frames later; every other chosen pair paints exactly one frame later. */
   const offLagLaunch = (other: number, far: number) => {
@@ -1756,7 +1850,7 @@ describe("a block's pairs", () => {
 
   test("hold one unrecorded pair for each run that recorded none of a kind, at that run's index", () => {
     const pairs = summarizeBlock(config, block, []);
-    expect(pairs).toHaveLength(6);
+    expect(pairs).toHaveLength(8);
     expect(pairs.every((pair) => !pair.recorded && pair.frames === null)).toBe(true);
     expect(pairs.filter((pair) => pair.kind === REFRESH).map((pair) => pair.index)).toEqual([4, 5]);
   });
@@ -1793,6 +1887,6 @@ describe("a block's pairs", () => {
     });
     const read = await blockPairsOf(config, block, async () => []);
     expect(read.refused).toBeUndefined();
-    expect(read.pairs).toHaveLength(6);
+    expect(read.pairs).toHaveLength(8);
   });
 });

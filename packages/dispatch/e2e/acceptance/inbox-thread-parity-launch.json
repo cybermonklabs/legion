@@ -3,6 +3,7 @@
     "selected-conversation/refresh",
     "selected-conversation/withdrawal",
     "selected-conversation/registry-rename",
+    "selected-conversation/reply",
     "issue-comment/add",
     "issue-comment/edit",
     "issue-comment/delete",
