@@ -135,7 +135,12 @@ test("the PR drill-down names the issue, its resolved P0, and its source as text
 
 // The list's Lead time cell and this row read one duration rule, so a PR reads the same in both.
 test("the drill-down writes the lead time as the PR list does", () => {
-  renderDrillDown([], { ...pr, deployed_at: "2024-06-01T03:00:00Z", deployed_status: "deployed" });
+  renderDrillDown([], {
+    ...pr,
+    deployed_at: "2024-06-01T03:00:00Z",
+    deployed_status: "deployed",
+    lead_timed: true,
+  });
   try {
     expect(detail("Lead time (merge→prod)").textContent).toBe("2.0h");
   } finally {
@@ -145,7 +150,7 @@ test("the drill-down writes the lead time as the PR list does", () => {
 
 // A pull request merged before its repository's first recorded deploy reads deployed, but the
 // server sends `lead_timed: false`, so its drill-down shows no minutes. One not yet deployed
-// still says so, and a deployed one the server sends no `lead_timed` for shows its duration.
+// still says so, and a deployed one the server says is lead-timed shows its duration.
 test("the PR drill-down says a lead time is not measured for a pull request merged before the first recorded deploy", () => {
   const deployed: DeliveryPR = {
     ...pr,
@@ -156,7 +161,7 @@ test("the PR drill-down says a lead time is not measured for a pull request merg
   for (const [row, want] of [
     [{ ...deployed, lead_timed: false }, "not measured: merged before the first recorded deploy"],
     [{ ...pr, lead_timed: false }, "not yet deployed"],
-    [deployed, "2.0h"],
+    [{ ...deployed, lead_timed: true }, "2.0h"],
   ] as const) {
     renderDrillDown([], row);
     try {

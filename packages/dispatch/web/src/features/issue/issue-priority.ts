@@ -4,7 +4,9 @@ import type { IssuePriority } from "../../api/types";
  *  of issues, an Inbox row, a reply row, an `issue.*` event's issue - read as one object, so that
  *  every surface that draws a priority hands `issuePriority` all three and none draws the issue's
  *  own value where it works at an inherited one. `resolved_priority` and `priority_from` are
- *  optional because a Dispatch of the release before the one that added them answers neither. */
+ *  optional because a view the page makes with no issue row behind it carries neither - an Inbox
+ *  Agent row (`rowPriority`) and an issue page whose issue is not read yet hand it
+ *  `{ priority: null }` - and because `Issue` declares both optional. */
 interface PriorityFields {
   /** The issue's own priority, null where it sets none; a row that carries none reads as none. */
   readonly priority?: number | null;
@@ -44,7 +46,7 @@ function priorityLevel(value: number | null | undefined): IssuePriority | null {
  * Dispatch resolves an issue's own first, and a pick writes the own priority alone (`pickLook`),
  * so a row that holds a new own priority beside the inherited one Dispatch last answered shows
  * the new one. An issue with none of its own works at `resolved_priority`, from
- * `priority_from`; from a Dispatch that answers no `resolved_priority`, at none.
+ * `priority_from`; a view that carries no `resolved_priority` works at none.
  *
  * It stands here rather than beside the write hook (`useIssuePriority.ts`) because every surface
  * that only draws a priority reads it - the Inbox's row rule among them - and that hook's module
