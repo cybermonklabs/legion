@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -122,25 +123,62 @@ func (p *Pool) Logger() *slog.Logger { return p.logger() }
 // changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
 // plain string in text format as it is, without asking the codec of its parameter's type, and a
 // *string reaches that codec (the codec rule, registerStorableCodecs), which knows whether the
-// parameter is text or jsonb and applies that type's rule. Every other argument stays as it is,
-// and so does a leading pgx option such as pgx.QueryExecModeSimpleProtocol. A call whose strings
-// the rule keeps gets args itself back, with no allocation.
+// parameter is text or jsonb and applies that type's rule. A pgx.NamedArgs or pgx.StrictNamedArgs
+// gets the same rule on its values, in a copy of the map, since pgx binds those values as it binds
+// positional ones. Every other argument stays as it is, and so does a leading pgx option such as
+// pgx.QueryExecModeSimpleProtocol. A call whose strings the rule keeps gets args itself back, with
+// no allocation.
 func storableArgs(args []any) []any {
 	var storable []any
 	for i, arg := range args {
-		s, ok := arg.(string)
-		if !ok || !storetext.Changes(s) {
+		var replaced any
+		switch arg := arg.(type) {
+		case string:
+			if !storetext.Changes(arg) {
+				continue
+			}
+			replaced = new(arg)
+		case pgx.NamedArgs:
+			named, changed := storableNamed(arg)
+			if !changed {
+				continue
+			}
+			replaced = named
+		case pgx.StrictNamedArgs:
+			named, changed := storableNamed(arg)
+			if !changed {
+				continue
+			}
+			replaced = named
+		default:
 			continue
 		}
 		if storable == nil {
 			storable = slices.Clone(args)
 		}
-		storable[i] = new(s)
+		storable[i] = replaced
 	}
 	if storable == nil {
 		return args
 	}
 	return storable
+}
+
+// storableNamed is named with the argument rule on its string values, in a copy, and whether the
+// rule changed any.
+func storableNamed[M ~map[string]any](named M) (M, bool) {
+	var storable M
+	for name, value := range named {
+		s, ok := value.(string)
+		if !ok || !storetext.Changes(s) {
+			continue
+		}
+		if storable == nil {
+			storable = maps.Clone(named)
+		}
+		storable[name] = new(s)
+	}
+	return storable, storable != nil
 }
 
 // guard refuses a connection to a caller that already holds one, and logs the stack that asked

@@ -158,7 +158,8 @@ func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
 	if err := t.admitStatement(s); err != nil {
 		return errRows{err}, err
 	}
-	return t.raw.Query(ctx, s.sql, s.args...)
+	rows, err := t.raw.Query(ctx, s.sql, s.args...)
+	return connless(rows), err
 }
 
 func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
@@ -172,7 +173,7 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 	if err := t.admit(b.Kind(), b.fact, b.err, "a batch that holds a write"); err != nil {
 		return errBatch{err: err}
 	}
-	return t.raw.SendBatch(ctx, &b.queued)
+	return typedResults{t.raw.SendBatch(ctx, &b.queued)}
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
@@ -198,6 +199,27 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 func (t *typedTx) Class() Class { return t.class }
 
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
+
+// typedRows is pgx's rows of a typed statement with no connection: a statement sent on Conn would
+// pass none of the typed transaction's rules, and a commit sent there would end it.
+type typedRows struct{ pgx.Rows }
+
+func (typedRows) Conn() *pgx.Conn { return nil }
+
+func connless(rows pgx.Rows) Rows {
+	if rows == nil {
+		return nil
+	}
+	return typedRows{rows}
+}
+
+// typedResults is pgx's results of a typed batch, whose rows give no connection (typedRows).
+type typedResults struct{ pgx.BatchResults }
+
+func (r typedResults) Query() (Rows, error) {
+	rows, err := r.BatchResults.Query()
+	return connless(rows), err
+}
 
 // errBatch carries a batch's refusal to each read of its results, as errRow carries a row's: no
 // statement of the batch was sent.

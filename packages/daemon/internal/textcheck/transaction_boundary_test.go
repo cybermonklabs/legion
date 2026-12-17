@@ -30,6 +30,7 @@ import (
 const (
 	modulePath = "github.com/sjawhar/legion/daemon"
 	pgxPath    = "github.com/jackc/pgx/v5"
+	typedPath  = modulePath + "/internal/platform/pg"
 )
 
 // transactionOpeners are the functions of pgx that open a transaction by hand (R1), named through
@@ -41,10 +42,11 @@ var transactionOpeners = []string{"BeginFunc", "BeginTxFunc"}
 var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "AcquireFunc", "Conn"}
 
 // statementRunners are the methods that run a statement (R3), a read included, database/sql's
-// included.
+// included, and pgconn's pipeline, which sends statements with no further context.
 var statementRunners = []string{"Exec", "ExecParams", "ExecPrepared", "ExecBatch", "SendBatch", "CopyFrom", "CopyTo",
 	"Prepare", "Deallocate", "DeallocateAll", "Query", "QueryRow", "QueryFunc",
-	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
+	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext",
+	"StartPipeline"}
 
 // allowance is one function's calls the guard admits, by rule, with their exact count.
 type allowance struct {
@@ -180,6 +182,10 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
+	typed, err := typedTx(loaded)
+	if err != nil {
+		return nil, fmt.Errorf("UNKNOWN: %w", err)
+	}
 	named := namedBodies(loaded)
 	calls := map[allowanceKey][]string{}
 	var lines []string
@@ -203,7 +209,7 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 							rule = "R3"
 						}
 					case *ast.SelectorExpr:
-						rule, at = checkedRule(pkg.TypesInfo, node, tx), node.Pos()
+						rule, at = checkedRule(pkg.TypesInfo, node, tx, typed), node.Pos()
 					case *ast.CallExpr:
 						rule, at = sessionLockRule(pkg.TypesInfo, node, tx), node.Pos()
 					}
@@ -261,6 +267,19 @@ func pgxTx(loaded []*packages.Package) (*types.Interface, error) {
 		}
 	}
 	return nil, errors.New("no loaded package imports pgx, so the guard cannot tell a transaction from a pool")
+}
+
+// typedTx is platform/pg's Tx, the typed transaction: each statement it sends is inside the
+// boundary, as one a pgx.Tx sends is.
+func typedTx(loaded []*packages.Package) (*types.Interface, error) {
+	for _, pkg := range loaded {
+		if obj := pkg.Types.Scope().Lookup("Tx"); pkg.PkgPath == typedPath && obj != nil {
+			if tx, ok := obj.Type().Underlying().(*types.Interface); ok {
+				return tx, nil
+			}
+		}
+	}
+	return nil, errors.New("platform/pg's Tx is not loaded, so the guard cannot tell a typed transaction from a pool")
 }
 
 // mixedContexts is every call inside a transaction body whose context argument is not the body's
@@ -370,17 +389,18 @@ func namedBodies(loaded []*packages.Package) map[*types.Func]bool {
 }
 
 // isBodyType reports whether t is a transaction body's type: it takes (context.Context, pgx.Tx)
-// and its last result is an error. That is the body store.TransactWith runs,
-// func(context.Context, pgx.Tx) error, and the one store.ReadOnly runs,
-// func(context.Context, pgx.Tx) (T, error).
+// or (context.Context, pg.Tx) and its last result is an error. That is the body
+// store.TransactWith runs, func(context.Context, pgx.Tx) error, the one store.ReadOnly runs,
+// func(context.Context, pgx.Tx) (T, error), and the typed one pg.Pool.Write and Read run.
 func isBodyType(t types.Type) bool {
 	signature, ok := t.(*types.Signature)
 	if !ok || signature.Params().Len() != 2 || signature.Results().Len() == 0 {
 		return false
 	}
 	results := signature.Results()
+	second := signature.Params().At(1).Type().String()
 	return signature.Params().At(0).Type().String() == "context.Context" &&
-		signature.Params().At(1).Type().String() == pgxPath+".Tx" &&
+		(second == pgxPath+".Tx" || second == typedPath+".Tx") &&
 		results.At(results.Len()-1).Type().String() == "error"
 }
 
@@ -536,12 +556,12 @@ func openerRule(info *types.Info, ident *ast.Ident) string {
 }
 
 // checkedRule is the rule a selector breaks, or "" for one the guard does not check: a method of
-// the checked surface on a receiver whose static type does not implement pgx.Tx (R2, R3), called,
-// taken as a method value, or named in a method expression. A method of the surface is one of the
-// names above whose signature takes a context.Context first, whatever the caller passes there. A
-// method of an interface is checked as one of a pool, since the guard cannot see what the
-// interface holds.
-func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interface) string {
+// the checked surface on a receiver whose static type implements none of inside, pgx.Tx and pg.Tx
+// (R2, R3), called, taken as a method value, or named in a method expression. A method of the
+// surface is one of the names above whose signature takes a context.Context first, whatever the
+// caller passes there. A method of an interface is checked as one of a pool, since the guard
+// cannot see what the interface holds.
+func checkedRule(info *types.Info, selector *ast.SelectorExpr, inside ...*types.Interface) string {
 	selection := info.Selections[selector]
 	if selection == nil {
 		return ""
@@ -558,8 +578,10 @@ func checkedRule(info *types.Info, selector *ast.SelectorExpr, tx *types.Interfa
 		return ""
 	}
 	receiver := selection.Recv()
-	if types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx) {
-		return ""
+	for _, tx := range inside {
+		if types.Implements(receiver, tx) || types.Implements(types.NewPointer(receiver), tx) {
+			return ""
+		}
 	}
 	switch name := method.Name(); {
 	case slices.Contains(connectionTakers, name):
@@ -670,7 +692,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, q interface {
+func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, typed pg.Tx, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }, db *sql.DB) {
 	_ = pgx.BeginFunc(ctx, raw, func(pgx.Tx) error { return nil })  // L1 reported: R1
@@ -701,6 +723,9 @@ func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn
 	})
 	_, _ = tx.Begin(ctx)                                 // a savepoint
 	_, _ = tx.Exec(ctx, "update issues set title = 'x'") // a statement in a transaction
+	_, _ = typed.Exec(ctx, pg.Write("update issues set title = 'x'")) // a typed statement
+	_, _ = typed.Query(ctx, pg.Read("select 1"))                       // a typed read
+	_ = conn.PgConn().StartPipeline(ctx)                               // L31 reported: R3, pgconn's pipeline
 }
 
 func apply(ctx context.Context, raw *pgxpool.Pool) error { // a name the allowlist holds, in another package
@@ -758,6 +783,15 @@ func plantedMixed(ctx context.Context, pool *store.Pool, r *http.Request) error 
 		var n int
 		err := tx.QueryRow(listing, "select 1").Scan(&n) // L20 reported: R4, a context from outside a ReadOnly body
 		return n, err
+	}); err != nil {
+		return err
+	}
+	if err := pool.PG().Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(listing, pg.Read("select 1")); err != nil { // L32 reported: R4, a context from outside a typed body
+			return err
+		}
+		_, err := tx.Exec(ctx, pg.Read("select 1")) // a typed body's own context
+		return err
 	}); err != nil {
 		return err
 	}
@@ -845,14 +879,14 @@ var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
 
 // TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
 // files added. The production code must add no line; the planted files must add exactly their
-// thirty marked lines. A real call outside the boundary fails by being listed, a guard blind
+// thirty-two marked lines. A real call outside the boundary fails by being listed, a guard blind
 // to a receiver kind, a method, a method value, a method expression, a context of another type,
-// database/sql, a dot import, a context from outside a transaction's body, a local that holds one,
-// a body a wrapper runs, a body that returns a value, a literal nested in a body, a named function
-// given where a body goes, or a package fails by a missing marked line, and a guard that reaches
-// into the boundary fails by listing the TransactWith body, the savepoint, the statement in a
-// transaction, a context the body derived, a nested body's own context, a nested literal that
-// passes the body's own context or a hook.
+// database/sql, a dot import, pgconn's pipeline, a context from outside a transaction's body, a
+// local that holds one, a body a wrapper runs, a body that returns a value, a typed body, a literal
+// nested in a body, a named function given where a body goes, or a package fails by a missing
+// marked line, and a guard that reaches into the boundary fails by listing the TransactWith body,
+// the savepoint, the statement in a transaction, a typed statement, a context the body derived, a
+// nested body's own context, a nested literal that passes the body's own context or a hook.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 	dir := moduleDir(t)
 	overlay := map[string][]byte{}
@@ -871,8 +905,8 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
 		}
 	}
-	if len(want) != 30 {
-		t.Fatalf("the planted files mark %d lines, want 30", len(want))
+	if len(want) != 32 {
+		t.Fatalf("the planted files mark %d lines, want 32", len(want))
 	}
 	slices.Sort(want)
 
