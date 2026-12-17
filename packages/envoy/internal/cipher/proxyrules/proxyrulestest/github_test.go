@@ -1081,3 +1081,47 @@ func TestGitHubStandAnswersGhsRepositoryQuery(t *testing.T) {
 		t.Errorf("another query answered %d %s; want 400", status, body)
 	}
 }
+
+// TestGitHubStandAnswersTheAppsIdentity: GET /app answers the App's JSON Web Token with the App's
+// slug, GitHubAppSlug, and GET /users/{slug}[bot] answers a token the stand minted with that bot
+// user's id: the two reads a key-mode mint makes for the git identity it writes beside a lease
+// (packages/daemon's appauth, fetchIdentity). The bot user refuses a credential the stand never
+// minted 401, and each call is recorded.
+func TestGitHubStandAnswersTheAppsIdentity(t *testing.T) {
+	appKey, _ := githubtest.Key(t)
+	service := newService(t, ServiceOptions{Plain: true})
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme": 7}, AppKey: &appKey.PublicKey, DistinctTokens: true})
+	service.AnswerWith(stand.Answer)
+	signed, err := githubappjwt.Sign("123456", appKey, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := standCall(t, service, stand, http.MethodGet, "/app", "Bearer "+signed, "")
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &app) != nil || app.Slug != GitHubAppSlug {
+		t.Fatalf("GET /app answered %d %s; want 200 and the slug %s", status, body, GitHubAppSlug)
+	}
+	minted := standToken(t, service, map[string]string{"contents": "read"})
+	login := GitHubAppSlug + "[bot]"
+	status, body, _ = standCall(t, service, stand, http.MethodGet, "/users/"+login, "token "+minted, "")
+	var bot struct {
+		ID    json.Number `json:"id"`
+		Login string      `json:"login"`
+		Type  string      `json:"type"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	if status != http.StatusOK || decoder.Decode(&bot) != nil || bot.Login != login || bot.Type != "Bot" {
+		t.Fatalf("GET /users/%s answered %d %s; want 200 and the bot user", login, status, body)
+	}
+	if id, err := bot.ID.Int64(); err != nil || id <= 0 {
+		t.Errorf("the bot user's id is %q; want a whole number above 0", bot.ID)
+	}
+	for _, credential := range []string{"token ghs_minted_by_nobody", ""} {
+		if status, body, _ := standCall(t, service, stand, http.MethodGet, "/users/"+login, credential, ""); status != http.StatusUnauthorized {
+			t.Errorf("GET /users/%s with [%s] answered %d %s; want 401", login, credential, status, body)
+		}
+	}
+}

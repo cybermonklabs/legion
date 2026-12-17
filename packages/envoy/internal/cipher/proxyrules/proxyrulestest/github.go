@@ -176,7 +176,15 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves fifteen routes. A github-app profile's installation token is made and spent
+// GitHubAppSlug is the slug GET /app answers for the App, and GitHubAppBotID the id GET
+// /users/{GitHubAppSlug}[bot] answers for its bot user: a key-mode mint reads both for the git
+// identity it writes beside a lease.
+const (
+	GitHubAppSlug  = "airlock-stand"
+	GitHubAppBotID = 41898282
+)
+
+// GitHubStand serves sixteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
@@ -186,13 +194,16 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // gave that request's own token (conditional); DELETE /installation/token, the revoke the minter
 // makes of a token it minted and will not release; and the three routes a check reads what a
 // token holds at (answerHeld): GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations and
-// POST /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token,
-// and so does GET /app/installations/{id}, the installation's grant a key-mode mint reads before
-// each exchange (answerInstallation); GET /installation/repositories lists the repositories an
-// installation token reaches. git's smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
-// /repos/{owner}/{repo}/actions/jobs/{id}/logs, which redirects (answerLogs), serve the two
-// reads of a pod that leave the API, and GET / (answerRoot) and the GraphQL repository query
-// (answerGraphQL) the two reads gh makes before it shows a token and before it clones.
+// POST /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token
+// and answer its slug (GitHubAppSlug), and GET /app/installations/{id}, the installation's grant a
+// key-mode mint reads before each exchange (answerInstallation), takes it too; GET
+// /users/{login} answers a minted token with the App's bot user (GitHubAppBotID), the other read
+// of the git identity a key-mode mint writes; GET /installation/repositories lists the
+// repositories an installation token reaches. git's smart HTTP under /{owner}/{repo}.git/
+// (answerGit) and GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, which redirects (answerLogs),
+// serve the two reads of a pod that leave the API, and GET / (answerRoot) and the GraphQL
+// repository query (answerGraphQL) the two reads gh makes before it shows a token and before it
+// clones.
 // Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one makes a github-app
 // secret mint against this process.
 //
@@ -377,7 +388,7 @@ func (g *GitHubStand) forget(token string) bool {
 	return minted
 }
 
-// Answer is GitHub's answer to each of the fifteen routes, and a 404 naming anything else: a caller
+// Answer is GitHub's answer to each of the sixteen routes, and a 404 naming anything else: a caller
 // that called a route this stand-in does not serve reads which one rather than an empty answer.
 // Each answer is recorded as a GitHubCall.
 func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
@@ -419,7 +430,14 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
 			break
 		}
-		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]string{"slug": GitHubAppSlug, "name": GitHubAppSlug})
+	case "user":
+		if _, minted := g.scopeOf(githubCredential(seen)); !minted {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+			break
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": GitHubAppBotID, "login": route.owner, "type": "Bot"})
 	case "installation":
 		g.answerInstallation(w, seen, route.owner)
 	case "root":
@@ -453,7 +471,7 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	case "logs":
 		g.answerLogs(w, seen, route)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, GET /app/installations/{id}, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/, GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, GET / and POST /graphql of a repository, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, GET /app/installations/{id}, POST /app/installations/{id}/access_tokens, GET /users/{login}, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/, GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, GET / and POST /graphql of a repository, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 }
 
@@ -952,7 +970,7 @@ type githubRoute struct {
 	permission, level           string
 }
 
-// route identifies one of the stand's fifteen routes, with its account, repository or required
+// route identifies one of the stand's sixteen routes, with its account, repository or required
 // permission where it has one. A token request, or the App's read of an installation, for an
 // installation id no owner holds is unrecognized, so the minter reads a 404 rather than a token or
 // a grant belonging to nobody.
@@ -965,6 +983,9 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 	}
 	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
 		return githubRoute{name: "graphql"}
+	}
+	if login, isUser := strings.CutPrefix(seen.Path, "/users/"); isUser && seen.Method == http.MethodGet && login != "" && !strings.Contains(login, "/") {
+		return githubRoute{name: "user", owner: login}
 	}
 	if id, isInstallation := strings.CutPrefix(seen.Path, "/app/installations/"); isInstallation && seen.Method == http.MethodGet && !strings.Contains(id, "/") {
 		if owner := g.installationOwner(id); owner != "" {
