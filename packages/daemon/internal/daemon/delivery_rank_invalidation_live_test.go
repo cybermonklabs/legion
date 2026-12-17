@@ -20,7 +20,7 @@ import (
 func (p *deliveryRankProof) linkDuringRead() {
 	board := p.board()
 	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	b.boot()
@@ -96,7 +96,7 @@ func (p *deliveryRankProof) linkDuringRead() {
 func (p *deliveryRankProof) holderDuringRead() {
 	board := p.board()
 	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: only slot holder")
@@ -146,7 +146,7 @@ func (p *deliveryRankProof) holderDuringRead() {
 func (p *deliveryRankProof) waitingDuringRead() {
 	board := p.board()
 	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: sole slot occupant")

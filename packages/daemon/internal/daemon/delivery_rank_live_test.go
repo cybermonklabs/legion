@@ -450,7 +450,7 @@ func (p *deliveryRankProof) oldestReturn(setting string) {
 func (p *deliveryRankProof) orderHolders(setting string) {
 	board := p.board()
 	r := board.project("A", setting, 2)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	proxy := board.dispatchProxy(nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
 	h := r.putHolder("H: prerequisite holding a slot")
