@@ -25,7 +25,7 @@ func TestTheMaintenancePassInstallsTheWriteCountsTriggersOnceNoLockHoldsThem(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { holder.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
 	tx, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

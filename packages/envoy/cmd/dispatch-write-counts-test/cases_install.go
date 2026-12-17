@@ -55,11 +55,11 @@ func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		conn.Close(context.Background())
+		_ = conn.Close(context.Background())
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share update exclusive mode`); err != nil {
-		conn.Close(context.Background())
+		_ = conn.Close(context.Background())
 		return nil, err
 	}
 	var once sync.Once
@@ -67,7 +67,7 @@ func holdEmbeddings(ctx context.Context, c *caseRun) (func() error, error) {
 	return func() error {
 		once.Do(func() {
 			released = tx.Commit(context.Background())
-			conn.Close(context.Background())
+			_ = conn.Close(context.Background())
 		})
 		return released
 	}, nil
@@ -86,7 +86,7 @@ func removeTheCounts(ctx context.Context, c *caseRun) error {
 			return err
 		}
 		_, err = conn.Exec(ctx, string(script))
-		conn.Close(context.Background())
+		_ = conn.Close(context.Background())
 		if err == nil {
 			return nil
 		}

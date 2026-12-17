@@ -109,7 +109,7 @@ func run(ctx context.Context, args []string) int {
 	if code != 0 {
 		return code
 	}
-	defer admin.Close(context.Background())
+	defer func() { _ = admin.Close(context.Background()) }()
 	if err := os.MkdirAll(o.output, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -173,12 +173,12 @@ func connectAdmin(ctx context.Context) (url.URL, *pgx.Conn, int) {
 	var version int
 	if err := admin.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		admin.Close(context.Background())
+		_ = admin.Close(context.Background())
 		return url.URL{}, nil, 1
 	}
 	if version < 180000 || version >= 190000 {
 		fmt.Fprintln(os.Stderr, "the check requires PostgreSQL 18, as production runs")
-		admin.Close(context.Background())
+		_ = admin.Close(context.Background())
 		return url.URL{}, nil, 2
 	}
 	say("record=server version=%d", version)
@@ -444,7 +444,7 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 	cmd.Dir = home
 	cmd.Stdout, cmd.Stderr = log, log
 	if err = cmd.Start(); err != nil {
-		log.Close()
+		_ = log.Close()
 		return serverProcess{}, err
 	}
 	s := supervise(cmd, func() { _ = log.Close() })
@@ -495,7 +495,7 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 			return false, nil
 		}
 		_, _ = io.Copy(io.Discard, response.Body)
-		response.Body.Close()
+		_ = response.Body.Close()
 		return response.StatusCode == http.StatusOK, nil
 	})
 	if err != nil {

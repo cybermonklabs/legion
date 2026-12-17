@@ -48,7 +48,7 @@ func holdEmbeddings(t *testing.T, database *Store) pgx.Tx {
 	if err != nil {
 		t.Fatal(err)
 	}
-	testcleanup.Add(t, func() { holder.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
 	tx, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -523,7 +523,7 @@ func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	scriptStarted := time.Now()
 	_, err = conn.Exec(ctx, string(script))
 	if took := time.Since(scriptStarted); err == nil || !strings.Contains(err.Error(), "lock timeout") || took > 2*time.Second {
