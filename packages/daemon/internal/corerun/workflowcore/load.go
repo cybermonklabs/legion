@@ -23,7 +23,8 @@ import (
 // Load builds the State of issue subject in tx: the issue's row and what the tree, the owner and
 // the deployment hold of it, the plan of its generation with each task's line, standing, counts,
 // attestation and pull request, its phases rows, the runs whose start raised each place's latest
-// entry, the evidence and the marks of what the attestation told, the open children, the work
+// entry and the latest run of each owner's acceptance, the evidence and the marks of what the
+// attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
 // request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
@@ -507,10 +508,14 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 }
 
 // runs is each run of issue's generation whose start raised the latest entry of its role at its
-// place (record.Store.EntryRuns), and, for a report of claim, the claim's run as the engine's
-// completion reads it (record.Store.RunOfClaim: its open run, else its latest, whatever its entry,
-// entry 0 of a run no start raised among them), at a place of its task's line, in the order of
-// task, place, role and entry.
+// place (record.Store.EntryRuns); the latest run of each place of the owner's acceptance, which
+// raises no entry, so EntryRuns holds none of its runs, while the core keeps that run with no entry
+// (its enter at an accepting place): the read of the task's head at its acceptance names that run,
+// and without it the core reads the task there as one the current generation cannot read
+// (unreadable); and, for a report of claim, the claim's run as the engine's completion reads it
+// (record.Store.RunOfClaim: its open run, else its latest, whatever its entry, entry 0 of a run no
+// start raised among them), at a place of its task's line, in the order of task, place, role and
+// entry.
 func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, token string) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -520,6 +525,20 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	for _, run := range entries {
 		if read, ok := c.runOf(issue, lines, run); ok && run.Entry.Entry > 0 {
 			runs = append(runs, read)
+		}
+	}
+	for _, l := range lines {
+		for i, p := range l.phases {
+			if p != phase.Accepting {
+				continue
+			}
+			run, ran, err := c.store.LatestRun(ctx, tx, issue.Key, l.taskPlace(int64(i+1)).StepPlace(l.runTask()))
+			if err != nil {
+				return nil, err
+			}
+			if read, ok := c.runOf(issue, lines, run); ran && ok && run.Entry.Entry == 0 {
+				runs = append(runs, read)
+			}
 		}
 	}
 	if token != "" {
