@@ -1555,10 +1555,17 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
 	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
+	// A row's GitHub answers a page 502 or 500 on purpose: the read's waits between its tries run on
+	// a fake of their own that moves to each wait as the read arms it (clocktest.Fake.MoveAtEachArm),
+	// so the read asks again at once rather than after githubPageBackoff's seconds, whose spans
+	// delivery's own tests hold (TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock).
+	pageWaits := clocktest.New(time.Now())
+	pageWaits.MoveAtEachArm(t)
 	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
 		documentClock: stack.documentClock,
+		pageWaits:     pageWaits,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)

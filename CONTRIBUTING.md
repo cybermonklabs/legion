@@ -10,10 +10,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
-  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
+  A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it; the tag alone places the test, and no step holds the tag to the table.
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
@@ -33,9 +32,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
-  When it names one, wait for that pull request to merge.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
+- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
+  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
+  After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

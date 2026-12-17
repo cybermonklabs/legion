@@ -299,6 +299,18 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},
+		{
+			// The service-account token of the reader the tour's server lists reads the repositories
+			// of a project of its own.
+			Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					As:   tourBearer(tour.serviceTokens.mintAs(t, projectRepositoryReader)),
+				}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
 	}
 }
 

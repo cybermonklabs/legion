@@ -27,7 +27,7 @@ go_test(
         "print_test.go",
         "store_test.go",
     ],
-    tags = ["native-envoy-go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":secretstore",
         "//packages/envoy/cipheraddr",
