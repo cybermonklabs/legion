@@ -157,7 +157,9 @@ go_test(
 )
 
 # The real-tmux tests' `legion`: cmd/legion linked with leakguardtest.NoCurl as its guards' curl,
-# the value leakguardtest.NoCurlLinked links, which standins finds in its bytes.
+# the value leakguardtest.NoCurlLinked links, which standins finds in its bytes. Bazel cannot read a
+# Go constant, so the path is written here too, and NoCurl's doc names this target: change both
+# together.
 # keep
 go_binary(
     name = "legion",

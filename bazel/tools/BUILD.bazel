@@ -92,11 +92,11 @@ go_module_command(
     x_defs = {"main.Version": "0.24.0"},
 )
 
-# go-licenses at the release go-licenses-module/go.mod pins (v2.0.1, GO_LICENSES_VERSION of
-# scripts/go-third-party-notices.sh), with the module versions `go install
-# github.com/google/go-licenses/v2@v2.0.1` selects (CGO off), from the modules of that go.mod and
-# go.sum alone: the go_licenses tool of defs.bzl, which the notices script runs in place of
-# installing its own. Its release publishes no binary.
+# go-licenses at the release go-licenses-module/go.mod pins (v2.0.1, the release
+# tools/pinned/go-licenses/go.mod requires, to which scripts/go-third-party-notices.sh holds it),
+# with the module versions `go install github.com/google/go-licenses/v2@v2.0.1` selects (CGO off),
+# from the modules of that go.mod and go.sum alone: the go_licenses tool of defs.bzl, which the
+# notices script runs in place of building its own. Its release publishes no binary.
 go_module_proxy(
     name = "go_licenses_modules",
     srcs = [

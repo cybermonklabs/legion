@@ -304,7 +304,7 @@ go_test_part(
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
-# sources replay.sh.
+# sources replay.sh and scripts/e2e/lib/nats-server.sh.
 # keep
 filegroup(
     name = "common_scripts",
@@ -312,6 +312,7 @@ filegroup(
         "common.sh",
         "replay.sh",
         "stack.sh",
+        "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
 )
 
@@ -335,10 +336,10 @@ harness_test(
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
 # nats.yaml with a fresh render by the declared helm (bazel/tools/defs.bzl's helm tool), first on
-# PATH, which answers the version render-nats.sh pins, so the render runs no go and fetches
-# nothing. Part open-docs reads two files of this directory outside cluster/: the reading
-# cluster.sh copies into the drive's pod, and the cgroup sample it parses. It reads only the files
-# declared here and reaches no network, so it runs in the sandbox and Bazel can reuse its result.
+# PATH, which answers the version render-nats.sh pins, so the render fetches nothing. Part
+# open-docs reads two files of this directory outside cluster/: the reading cluster.sh copies into
+# the drive's pod, and the cgroup sample it parses. It reads only the files declared here and
+# reaches no network, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 tool_harness_test(
     name = "cluster_test",

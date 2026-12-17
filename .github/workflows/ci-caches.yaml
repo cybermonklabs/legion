@@ -225,21 +225,20 @@ jobs:
         working-directory: packages/envoy
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
-      # image, for ci-results.yaml's go-checks, whose host go runs `go test` on the packages a spec
-      # check names, and the package objects of the test-x86_64 legs' command builds. No reader
-      # makes a natslive host build.
+      # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
+      # natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
-      # arm64: the plain build of its two readers' commands, no test binary: readme_guard's
-      # Dispatch server in the test-arm64 legs and formal-models' spec-check in ci-results.yaml.
-      # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers
-      - name: Build the Dispatch server and spec-check of the envoy module
+      # arm64: the plain build of its one reader's command, no test binary: readme_guard's
+      # Dispatch server in the test-arm64 legs.
+      # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader
+      - name: Build the Dispatch server of the envoy module
         if: runner.arch == 'ARM64'
-        run: go build -o /dev/null ./cmd/dispatch ./cmd/spec-check
+        run: go build -o /dev/null ./cmd/dispatch
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -607,8 +606,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
 
-  # The elan home ci.yaml's test legs and ci-results.yaml's job formal-models restore, keyed on the
-  # airlock model's Lean toolchain pin.
+  # The elan home ci.yaml's test legs restore, keyed on the airlock model's Lean toolchain pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -632,7 +630,7 @@ jobs:
         uses: ./.github/actions/install-elan
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
-      # formal-models will find rather than elan alone.
+      # the test legs will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
         run: lake build

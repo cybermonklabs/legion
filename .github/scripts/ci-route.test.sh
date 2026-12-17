@@ -606,6 +606,8 @@ def quality_kind(job, step):
     if job in {"targets", "pr-title"} and action == "./.github/actions/setup-bun":
         return "setup-bun"
     if job == "pr-title":
+        if "fetch-main-history.sh" in command:
+            return "history"
         if "edited-migrations-base.sh" in command:
             return "base"
         if action == "actions/setup-go":
@@ -630,7 +632,11 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
             active.append((index, kind, step))
             refused = step.get("name") == "Refuse a re-run attempt of a merge-group run"
             outcome = "failure" if kind in failed or refused else "success"
-            failure |= outcome == "failure" and step.get("continue-on-error") is not True
+            # continue-on-error is a boolean or an expression, as GitHub reads it.
+            spared = step.get("continue-on-error", False)
+            if isinstance(spared, str):
+                spared = truthy(interpolate(spared, evaluator))
+            failure |= outcome == "failure" and spared is not True
         else:
             outcome = "skipped"
         if "id" in step:
@@ -651,10 +657,12 @@ class QualityReport(unittest.TestCase):
                 continue
             self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
                               if quality_kind(name, step)], [], name)
+        # The one fetch of history comes first wherever pr-title reads history: a pull request's
+        # report reads its base, and a merge group's text check reads the group's range.
         if case.event == "pull_request":
-            expected = self.REPORT if case.draft else ["title", *self.REPORT]
+            expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
         elif case.event in {"merge_group", "push"} and case.attempt == "1":
-            expected = ["title"]
+            expected = ["history", "title"]
         else:
             expected = []
         self.assertEqual(self.trace(document, case), expected, case.name)
@@ -669,8 +677,27 @@ class QualityReport(unittest.TestCase):
     def test_failed_title_does_not_suppress_report(self):
         document = load(CI_TEXT)
         case = next(case for case in CASES if case.name == "pull request")
-        self.assertEqual(self.trace(document, case, failed={"title"}), ["title", *self.REPORT])
+        self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.REPORT])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
+
+    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
+        # On a pull request the fetch feeds the report alone, which never fails the job; on a
+        # merge group the text check reads the group's range from it, so a failed fetch fails the
+        # job before the check runs on a history it could not read.
+        document = load(CI_TEXT)
+        pull = next(case for case in CASES if case.name == "pull request")
+        active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
+        self.assertFalse(failure)
+        self.assertIn("title", [kind for _, kind, _ in active])
+        group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
+        active, failure = walked_steps(document, group, "pr-title", failed={"history"})
+        self.assertTrue(failure)
+        self.assertNotIn("title", [kind for _, kind, _ in active])
+        # The control: without its continue-on-error a pull request's failed fetch would fail it.
+        step = next(step for step in document["jobs"]["pr-title"]["steps"]
+                    if quality_kind("pr-title", step) == "history")
+        step.pop("continue-on-error")
+        self.assertTrue(walked_steps(document, pull, "pr-title", failed={"history"})[1])
 
     def test_report_and_setup_failures_do_not_fail_a_valid_title(self):
         document = load(CI_TEXT)
@@ -986,12 +1013,13 @@ class Shape(unittest.TestCase):
 
 
 def leg_own(step):
-    """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, ci-leg.sh's subcommands, which decide an empty part themselves, and
-    group-held.sh's checks that the queue still holds the run's group."""
+    """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which
+    validate reads the change base in, its selection's download, its evidence's upload,
+    ci-leg.sh's subcommands, which decide an empty part themselves, and group-held.sh's checks
+    that the queue still holds the run's group."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
-    return "ci-leg.sh" in run or "group-held.sh" in run or action in (
+    return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
 
 

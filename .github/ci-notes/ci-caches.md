@@ -84,8 +84,8 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 - go-envoy: ci.yaml's pull-request quality report, the browser embedder and nightly re-record jobs,
   and release-envoy-listener.yaml's build, docker and dispatch_grant jobs.
 - go-envoy-test: ci.yaml's test-x86_64 legs, for targets that run host Go, and its test-arm64 leg
-  whose part holds readme_guard; ci-results.yaml's go-checks and formal-models; and the browser
-  multiprocess job, which builds the previous release's Dispatch server with cgo enabled.
+  whose part holds readme_guard; and the browser multiprocess job, which builds the previous
+  release's Dispatch server with cgo enabled.
 - go-envoy-race: ci.yaml's arm64 test legs, for the connection sizing program
   (#the-go-envoy-race-family).
 - go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
@@ -109,8 +109,8 @@ objects. So a family is filled on the architectures its readers run on: go-envoy
 ubuntu-24.04-arm alone, go-daemon and go-envoy-infra on ubuntu-24.04 alone, and go-envoy and
 go-envoy-test on each runner of their fill job's matrix. A leg builds what that runner's readers
 build: go-daemon builds the daemon module's test binaries (#what-the-go-daemon-fill-builds);
-go-envoy-test's arm64 leg builds only its two readers' commands and no test binary
-(#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers);
+go-envoy-test's arm64 leg builds only its one reader's command and no test binary
+(#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader);
 and go-envoy-infra builds the release's vet and test binaries
 (#the-go-envoy-infra-fill-and-the-hash-in-its-key). The three darwin vets
 (bazel/go/defs.bzl, go_vet_darwin) read no family: they run the declared Go SDK in the sandbox with
@@ -217,8 +217,8 @@ leg (jobs 138290290861, 138290290676). Cold, from an empty module and build cach
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then on x86_64
 builds the listener, natsd and fixturebuckets as the envoy job does and starts the test binary of
-every package, on arm64 builds the Dispatch server and spec-check alone
-(#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers), and saves. The x86_64 entry holds
+every package, on arm64 builds the Dispatch server alone
+(#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader), and saves. The x86_64 entry holds
 go-envoy's objects too, built in that job on its own entry: the pi-legion suite of the test-x86_64
 legs builds the listener and the Dispatch server with the host go, and the browser lane's jobs
 that restore this family build commands of the same module. In one job with the envoy fill, this
@@ -271,7 +271,7 @@ cache output, where on an empty cache it wrote 371 files.
 
 ## Why the go-envoy-test fill starts each test binary
 
-The x86_64 leg builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`; the arm64 leg builds none ([why](#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers)).
+The x86_64 leg builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`; the arm64 leg builds none ([why](#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader)).
 A `go test -c -o /dev/null ./...` would leave out one compile per package that a `go test` which runs the binary makes: the compile of the package's test main.
 go test compiles the test main of a binary it runs and then deletes without DWARF, and the test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the test main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of the build cache.
 `-run '^$'` builds and starts each binary as a `go test` that runs it does, to the last cached action, and runs no test, since `^$` matches none.
@@ -290,7 +290,6 @@ The fill makes no natslive build: the natslive targets are `go_tagged_test` targ
 Who reads what.
 The test legs read this fill's package objects and modules through the targets that run the host go in the checkout, with the `GOCACHE` and `GOMODCACHE` that `.bazelrc`'s `test:ci --test_env` passes them.
 In test-x86_64 they are the builds of the pi-legion suite, docs/site's build, smoke_test and the two-build wrappers ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)).
-The test variants this `go test` compiles have one reader, the `go-checks` job of ci-results.yaml, which runs a host `go test` on any package a `.dispatch/spec` check names (none is named today).
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`: the counted coverage builds of internal/dispatch/api, specform and pmdoc, cmd/cipher's agent-secrets builds (cipher_modules_test), the envoy module's textcheck targets, tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`), gofmt targets and pack_envoy_binaries are such targets, so the fill builds none of them.
 
@@ -299,23 +298,23 @@ A fill of only what the readers above are known to read, a `go build -buildvcs=f
 The trial's total build time was 450 s.
 What the trial leaves out is the compile of every other package's test variant and test main.
 The download the smaller entry would save on a runner remains unmeasured.
-That smaller plain-fill trial still waits for runner evidence before replacing the broad build on x86_64, whose go-checks reader runs `go test`.
+That smaller plain-fill trial still waits for runner evidence before replacing the broad build on x86_64.
 So the x86_64 leg stays one `go test` of every package.
 
-## What the arm64 go-envoy-test fill builds for its two readers
+## What the arm64 go-envoy-test fill builds for its one reader
 
-The arm64 leg builds the plain build of two commands, `go build -o /dev/null ./cmd/dispatch ./cmd/spec-check`, and builds and starts no test binary.
-Its two readers each build one command of the module with the host go and run no `go test` or `go vet` of it:
+The arm64 leg builds the plain build of one command, `go build -o /dev/null ./cmd/dispatch`, and builds and starts no test binary.
+Its one reader builds that command with the host go and runs no `go test` or `go vet` of the module:
 
 - readme_guard (//packages/envoy/cmd/dispatch-readme-guard), in the test-arm64 leg whose part holds it, the only arm64 leg that restores the entry (`ci-leg.sh restores` writes go-envoy-test=true there alone). Where the server README changed since the base, it builds the Dispatch server at the base commit in a git worktree and at the head, and compares their settings, routes and mounted paths. The base's source is git history, which no Bazel input holds, so that build stays a host-go build; it runs in the checkout (no-sandbox), and its result is never reused.
-- formal-models (ci-results.yaml, also on ubuntu-24.04-arm), whose step select runs `go run ./packages/envoy/cmd/spec-check`. The job runs no Bazel, so there is no Bazel-built spec-check for it to take.
 
+The leg built spec-check too while ci-results.yaml's formal-models job ran `go run ./packages/envoy/cmd/spec-check` on ubuntu-24.04-arm; that workflow is gone, and no other arm64 job builds spec-check with the host go.
 The other arm64 tests that built the envoy module's commands with the host go run what Bazel built now, so they read no entry: e2e_local runs //packages/envoy/scripts:e2e_local_binaries (e2e-local.sh --binaries), callout_check_stack_test runs //packages/envoy/scripts:callout_check_binaries (dev-stack.sh --binaries), core_natslive_test and gcp_natslive_test take the Dispatch server and the listener from ENVOY_TEST_BINARIES, and gcp_natslive_test takes helm, nats-server, the config reloader and the exporter from bazel/tools/defs.bzl's clustered_hub tool, where it ran `go install` of each; with no host go and no network left, gcp_natslive_test runs in the sandbox and Bazel reuses its result.
 The envoy module's tag vets, which vetted each package with its tests and so read its test variant, run the declared Go SDK.
-A plain build compiles each package those commands import, and each command's main package, as the commands build them: cgo on, no `-trimpath`, no tag.
-Measured at d25b9ad6062 on a linux/amd64 devbox with `GOMAXPROCS=4`, not a runner, from an empty build cache: the two commands' build took 173 s and left 1,332 MB of build cache, where the `go build -o /dev/null ./...` the leg ran before took 192 s with `GOMAXPROCS=8` and left 1,732 MB (at 61f720e0f08).
-After it, readme_guard's `go build -o <file> ./cmd/dispatch` wrote no new build cache output, and spec-check's `go run` wrote 2, its link.
-Not measured: the arm64 entry's size and the leg's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
+A plain build compiles each package the command imports, and its main package, as the command builds them: cgo on, no `-trimpath`, no tag.
+Measured at d25b9ad6062 on a linux/amd64 devbox with `GOMAXPROCS=4`, not a runner, from an empty build cache, while the leg also built spec-check: the two commands' build took 173 s and left 1,332 MB of build cache, where the `go build -o /dev/null ./...` the leg ran before took 192 s with `GOMAXPROCS=8` and left 1,732 MB (at 61f720e0f08).
+After it, readme_guard's `go build -o <file> ./cmd/dispatch` wrote no new build cache output.
+Not measured: the Dispatch server's build alone, the arm64 entry's size and the leg's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
 
 
 
@@ -451,8 +450,8 @@ seven to ten minutes a leg.
 
 ## The entries that are no Go family
 
-The entries ci-caches.yaml fills outside the Go families include the elan home the formal-models
-job restores, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
+The entries ci-caches.yaml fills outside the Go families include the elan home the test-arm64 legs
+restore, keyed on the model's Lean toolchain pin, and the earlier Dispatch builds that the
 release-comparison targets use, each keyed on a release commit and the build script's hash.
 The prepush strace recorder is no entry: see [The prepush strace recorder](#the-prepush-strace-recorder).
 The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches).
@@ -589,15 +588,18 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run, and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
-restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
+run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
+ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
+key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use.
+The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
+
+The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
+nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a
+toolchain the pin moved off: GitHub evicts it once no run has read it for 7 days.
 
 ## The zsh packages
 
@@ -632,16 +634,6 @@ Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no r
 zsh stays on every leg, not only on the legs whose tests read it: it is on PATH, and
 `tools/bazelci/runtimeinputs/runner_tools.txt` names it, so its bytes are in every test's
 `LEGION_RUNNER_TOOLS` key. A leg without it would give its tests other keys than every other leg's.
-
-## The fuzz corpus family
-
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read.
-
-Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so the family holds about a week of entries for each ref
-that saves.
 
 ## The entry the targets job restores
 

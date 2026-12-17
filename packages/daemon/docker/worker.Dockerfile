@@ -109,12 +109,10 @@
 # headless, through Playwright's own host validation, so a Playwright whose WebKit needs a library
 # the image lacks fails the build. That download is checked against no hash, so it runs in a stage
 # of its own and only its one-line marker reaches the runtime stage, whose bind mount of it is what
-# makes BuildKit build that stage. The fifth prints and checks the marker of the build-only
-# codegraph-text-check stage, which tests the installed plugin's text against the CodeGraph CLI the
-# image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
-# the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
-# The sixth carries a branch's edits across a file split and a rename with the image's own
-# `legion-carry` from PATH, checking its merge parents and every path's bytes. The last
+# makes BuildKit build that stage. The fifth carries a branch's edits across a file split and a
+# rename with the image's own `legion-carry` from PATH, checking its merge parents and every path's
+# bytes. The build runs no test of the CodeGraph plugin's text: //packages/daemon:codegraph_text_test
+# runs those against the plugin and CLI installed from the same lockfiles. The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -424,8 +422,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 # plugin-deps: the workspace install, the playwright-core packages/dispatch locks, the Oh My Pi
 # plugins' frozen install and the CodeGraph CLI's frozen install: everything of the plugins' build
 # that reads dependency files and no application source. The runtime stage copies the CodeGraph
-# CLI and the Oh My Pi plugins from here. The webkit-check stage binds playwright-core from
-# here, and codegraph-text-check binds the installed plugin and CLI. A change to the plugins'
+# CLI and the Oh My Pi plugins from here, and the webkit-check stage binds playwright-core from
+# here. A change to the plugins'
 # source or to skills/ reruns none of those layers. BuildKit keys a layer copied from another
 # stage on that stage's own steps first, and reads the copied files only after it has run that
 # whole stage. When those files came from the plugin stage, which copies the source, every such
@@ -746,24 +744,35 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     sh /tmp/retry-fetch.sh apk add --no-cache git
 
 # ------------------------------------------------------------------------------------------------
-# go-licenses (pinned in go-third-party-notices.sh), for the go-notices stage, and gopls, for the
-# runtime stage, each in a stage of its own: neither reads this checkout's source or module files,
-# so neither a source change nor a dependency bump rebuilds them, and the two build beside each
-# other and beside go-modules, where one stage built them one after the other before the download.
+# go-licenses, for the go-notices stage, and gopls, for the runtime stage, each in a stage of its
+# own, built from its module under tools/pinned, whose go.mod and go.sum hold the tool's release
+# and every module it links: neither reads this checkout's source or the root workspace's module
+# files, so neither a source change nor a dependency bump rebuilds them, and the two build beside
+# each other and beside go-modules, where one stage built them one after the other before the
+# download. go-third-party-notices.sh finds its module at /usr/local/tools/pinned/go-licenses,
+# ../tools/pinned/go-licenses from /usr/local/bin, as it finds it from scripts/ in a checkout.
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
-# `go install pkg@version` builds the module at that tag with its own go.mod, whatever this
-# checkout's go.work says, so the binary changes only with GOPLS_VERSION (or GO_VERSION), never
-# with a commit.
+# gopls at the release tools/pinned/gopls/go.mod requires, built from that module, whose versions
+# are gopls's own go.mod's whatever this checkout's go.work says, so the binary changes only with
+# that module (or GO_VERSION), never with a commit. The stage refuses a module whose release is not
+# GOPLS_VERSION, which the image's notices name.
 FROM go-base AS gopls
 ARG GOPLS_VERSION
+COPY tools/pinned/gopls/go.mod tools/pinned/gopls/go.sum /src/gopls/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
+    pinned=$(GOWORK=off sh /tmp/retry-fetch.sh go -C /src/gopls list -m -f '{{.Version}}' golang.org/x/tools/gopls); \
+    if [ "$pinned" != "v${GOPLS_VERSION}" ]; then \
+      echo "tools/pinned/gopls/go.mod builds gopls $pinned, and ARG GOPLS_VERSION is ${GOPLS_VERSION}: move the two together" >&2; \
+      exit 1; \
+    fi; \
     mkdir -p /out; \
-    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+    GOWORK=off CGO_ENABLED=0 sh /tmp/retry-fetch.sh go -C /src/gopls build -o /out/gopls golang.org/x/tools/gopls
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -838,6 +847,7 @@ WORKDIR /src/packages/daemon
 # compile waits for neither the tool nor this step.
 FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
+COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
@@ -1907,34 +1917,6 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     rm -rf "$scratch"
 
 # ------------------------------------------------------------------------------------------------
-# codegraph-text-check (build only): packages/daemon/docker/omp-plugins/codegraph-text.test.ts
-# checks the patched Oh My Pi plugin and the CodeGraph CLI the runtime stage ships. A plugin bump
-# that drops the patch or a CLI bump that adds or changes an advice line fails the build. It reads
-# both installed trees, the pinned Bun and the two test files through read-only bind mounts. It
-# runs on runtime-base for the /usr/bin/git and /bin/sh its scratch fixtures use, and stays root
-# to make /out. HOME, TMPDIR and the cache directories point into scratch, which the RUN removes.
-# Only the marker crosses: /out/codegraph-text-check names the two versions that passed, and the
-# RUN prints it too. The runtime stage's bind mount of /out makes BuildKit build this stage;
-# neither the tests nor anything they write ships in the image.
-FROM runtime-base AS codegraph-text-check
-RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-plugins \
-    --mount=type=bind,from=plugin-deps,source=/out/codegraph,target=/opt/codegraph \
-    --mount=type=bind,from=bun,source=/usr/local/bin/bun,target=/usr/local/bin/bun \
-    --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text.test.ts,target=/tmp/codegraph-text/codegraph-text.test.ts \
-    --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text-forbidden.ts,target=/tmp/codegraph-text/codegraph-text-forbidden.ts \
-    set -eu; \
-    scratch="$(mktemp -d)"; \
-    trap 'rm -rf "$scratch"' EXIT; \
-    export TMPDIR="$scratch" HOME="$scratch" BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" XDG_CACHE_HOME="$scratch/cache"; \
-    plugin=/opt/omp-plugins/node_modules/@bopstack/pi-codegraph; cli=/opt/codegraph; \
-    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" bun test /tmp/codegraph-text/codegraph-text.test.ts; \
-    plugin_version="$(jq -er '.version | strings' "$plugin/package.json")"; \
-    cli_version="$(jq -er '.version | strings' "$cli/package.json")"; \
-    mkdir -p /out; \
-    printf 'codegraph-text: tests passed against @bopstack/pi-codegraph %s and CodeGraph %s\n' "$plugin_version" "$cli_version" > /out/codegraph-text-check; \
-    cat /out/codegraph-text-check
-
-# ------------------------------------------------------------------------------------------------
 # tar-control (build only): the Debian half of the tar checks' negative control, so that the build
 # that passes the runtime stage's tar gate also shows that the gate's checks can fail. Its
 # /usr/bin/tar is Debian's: runtime-base installs trixie's tar package, and no later layer installs
@@ -2422,19 +2404,6 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     case "$(cat /tmp/webkit-check/webkit-check)" in \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
-    esac
-# The codegraph-text-check stage's marker, bound from that stage's /out: the RUN prints the line
-# and fails unless it starts `codegraph-text: `. This mount is what makes BuildKit build that
-# stage at all, so it is the CodeGraph text gate; the RUN writes nothing into the image. It
-# follows the WebKit marker because its inputs (the plugin and CLI lockfiles, the patch and the
-# two test files) change about as often. BuildKit reads the mount by content, so a rerun that
-# prints the same line leaves this layer and every one after it cached.
-RUN --mount=type=bind,from=codegraph-text-check,source=/out,target=/tmp/codegraph-text-check \
-    set -eu; \
-    cat /tmp/codegraph-text-check/codegraph-text-check; \
-    case "$(cat /tmp/codegraph-text-check/codegraph-text-check)" in \
-      "codegraph-text: "*) ;; \
-      *) echo "the codegraph-text-check stage's marker does not start with 'codegraph-text: '" >&2; exit 1 ;; \
     esac
 # The notices stage's file, after the toolchain step so a notices change never reruns it, and before
 # `legion`, which changes on every commit while the notices change only with a dependency, a pin, or

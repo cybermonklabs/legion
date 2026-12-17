@@ -75,7 +75,7 @@ TOOLS = {
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     # go-licenses at the release bazel/tools/go-licenses-module/go.mod pins, built from its module
     # (//bazel/tools:go-licenses), in GO_LICENSES, which scripts/go-third-party-notices.sh runs in
-    # place of installing its own.
+    # place of building its own.
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
     # golangci-lint at the release bazel/tools/golangci-lint-module/go.mod pins, built from its module
     # (//bazel/tools:golangci-lint), first on PATH.
