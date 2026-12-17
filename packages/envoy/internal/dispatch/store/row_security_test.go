@@ -903,7 +903,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `create function public.`+rlsProbeFunction+`() returns boolean
-			language sql stable security definer set search_path = pg_catalog, public
+			language sql stable set search_path = pg_catalog, public
 			as $$ select true $$`); err != nil {
 			t.Fatalf("make the probe %s: %v", rlsProbeFunction, err)
 		}
