@@ -54,6 +54,20 @@ const GO_SETTINGS = [
   "GOWORK",
 ] as const;
 
+/** The programs a run of the rig takes Bazel's build of rather than linking its own
+ *  (packages/pi-legion/BUILD.bazel _ROW_PROGRAMS, test/prebuilt.ts), which the rig's children keep,
+ *  with the TEST_SRCDIR their runfiles paths are read under: a child that lost one links its own
+ *  with go, which compiles the daemon or envoy module from an empty cache and passes the row's
+ *  bound on a loaded machine, and one that kept a runfiles path without TEST_SRCDIR fails, naming
+ *  the variable. */
+const PREBUILT_PROGRAMS = [
+  "LEGION_TEST_DISPATCH_SERVER",
+  "LEGION_TEST_LEGION",
+  "SKILL_SCENARIOS_DAEMON_PANE",
+  "SKILL_SCENARIOS_SERVED_PARSERS",
+  "TEST_SRCDIR",
+] as const;
+
 /**
  * The work directory, the operator's home and the children's environment of one rig test file,
  * reserved and staged for that file: call it once, at the file's own module scope, since the work
@@ -101,7 +115,9 @@ const GO_SETTINGS = [
  * go (daemon-pane.ts's `go run`) under a fresh HOME without them takes go's defaults, a module cache
  * under that HOME and proxy.golang.org, so it downloads every module again, and under bazel test,
  * whose tests reach no network, it fails; with them it reads the modules bazel/tools' go tool
- * declares (GOPROXY=file://…) into the test's own caches.
+ * declares (GOPROXY=file://…) into the test's own caches. The programs a run takes Bazel's build of
+ * (PREBUILT_PROGRAMS) reach each child for the same reason: a child that lost one links its own,
+ * compiling the daemon or envoy module from the test's empty cache.
  */
 export function useRigChildren(file: string): RigChildren {
   const memory = memoryRoot({ need: 256 * 1024 * 1024 });
@@ -138,7 +154,7 @@ export function useRigChildren(file: string): RigChildren {
   const childEnv = {
     ...bunCacheOff,
     ...Object.fromEntries(
-      GO_SETTINGS.flatMap((name) => {
+      [...GO_SETTINGS, ...PREBUILT_PROGRAMS].flatMap((name) => {
         const value = process.env[name];
         return value === undefined ? [] : [[name, value]];
       })

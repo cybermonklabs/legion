@@ -3,8 +3,8 @@ import * as path from "node:path";
 
 /** The variables a row reads a build of its own by (packages/pi-legion/BUILD.bazel
  *  _ROW_PROGRAMS), and so the only names it reads one by: a misspelt name reads as unset, and the
- *  row builds its own again with no failure to show it. //packages/pi-legion:bun_test sets
- *  LEGION_TEST_DISPATCH_SERVER; no target sets the other three, so a row that reads one builds its
+ *  row builds its own again with no failure to show it. //packages/pi-legion:bun_test sets the
+ *  first three; no target sets SKILL_SCENARIOS_SERVED_PARSERS, so a row that reads it builds its
  *  own. */
 type PrebuiltVariable =
   | "LEGION_TEST_DISPATCH_SERVER"
