@@ -165,6 +165,8 @@ type testHooks struct {
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
 	holds  map[string]time.Time
 	pauses map[livePauseKey]*livePause
+	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
+	taskProgress *taskProgressWorker
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -194,6 +196,7 @@ func newTestHooks() *testHooks {
 		forLoads:      make(map[string]keptForLoad),
 		holds:         make(map[string]time.Time),
 		pauses:        make(map[livePauseKey]*livePause),
+		taskProgress:  newTaskProgressWorker(),
 	}
 }
 

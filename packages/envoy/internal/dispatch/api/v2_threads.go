@@ -643,12 +643,14 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list: the
 // issue, its created_at (so an issue key recycled across resets never shares a validator with the
 // issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, and the page, under a line naming the version, so no
-// validator one version gave matches the other's answer.
+// watermark with the transaction that raised it, the start of the database server and the storage
+// (so a database taken back under the server never shares one either, commentListStamp), the
+// issue's event sequence, and the page, under a line naming the version, so no validator one
+// version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
+		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	return s.listETag(hash, trees)
 }
 
@@ -692,18 +694,18 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	s.answerCommentPageV2(w, r, owner, artifact, query.pageQuery, kept, basis.ownerHeld)
+	s.answerCommentPageV2(w, r, owner, artifact, query.pageQuery, kept, basis.keeps())
 }
 
 // answerCommentPageV2 answers one page of owner's comments, as both /api/v2 comment lists answer
 // it: the page commentPageV2 reads, encoded and, at the present, written and kept under kept, the
-// key the route's validator gave it (writeListAnswer, which keeps nothing where ownerHeld is
-// false). At a cut each comment leaves out what the records at the cut do not give of it
+// key the route's validator gave it (writeListAnswer, which keeps nothing where keeps is false,
+// commentListBasis.keeps). At a cut each comment leaves out what the records at the cut do not give of it
 // (commentsAtTheCut), and the page goes out under an ETag over the cut and the bytes the answer
 // sends, kept under no key (writePastListAnswer), as /api/v1's lists at a cut go out
 // (answerCommentList).
 func (s *server) answerCommentPageV2(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter string, query pageQuery,
-	kept listAnswerKey, ownerHeld bool) {
+	kept listAnswerKey, keeps bool) {
 	trees := wantsDisplayTrees(r)
 	// The answer is kept and handed to every reader whose request names this owner and ETag
 	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
@@ -728,7 +730,7 @@ func (s *server) answerCommentPageV2(w http.ResponseWriter, r *http.Request, own
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, kept, encoded, ownerHeld)
+	s.writeListAnswer(w, kept, encoded, keeps)
 }
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter

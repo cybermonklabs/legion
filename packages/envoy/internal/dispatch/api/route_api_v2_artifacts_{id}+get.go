@@ -12,6 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Both retired and Dispatch-Document-Retired use the retirement record at that cut, not its current state. "+
 			"include=text answers the markdown and the document token of the document's newest version at the cut, "+
 			"and include=blocks the blocks of that version. "+asOfTypelessVersionV2AtACut+" "+asOfRemovedDocumentAtACut),
+		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +
 			artifactRowText + " " + artifactIncludeText +
 			" A successful retired-document read carries Dispatch-Document-Retired: ?1, including a 304. " +

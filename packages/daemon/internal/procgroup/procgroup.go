@@ -123,7 +123,15 @@ const stopPoll = 20 * time.Millisecond
 // job's Ctty, for one): it replaces cmd.SysProcAttr whole, and the caller's own fields need to
 // land on the same struct afterward.
 func Configure(cmd *exec.Cmd) (killed func() bool) {
-	return configure(cmd, time.Now, time.Sleep)
+	return ConfigureOn(cmd, time.Now)
+}
+
+// ConfigureOn is Configure whose grace reads the time from now rather than the wall clock, while
+// its polls of the group stay real sleeps. A test that holds now leaves the grace to end at the
+// group's departure, however long a loaded machine takes to run the command's SIGTERM handler, and
+// ends it for a group that ignores SIGTERM by moving now past StopGrace.
+func ConfigureOn(cmd *exec.Cmd, now func() time.Time) (killed func() bool) {
+	return configure(cmd, now, time.Sleep)
 }
 
 func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {

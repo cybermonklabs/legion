@@ -591,7 +591,7 @@ type issueChecksV2Query struct {
 // it is compared with is never nil at the present (comparison.bases).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string                        `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged"`
+	ComparedNothing string                        `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 	Version         *int                          `json:"version,omitempty"`
 	SHA256          *string                       `json:"sha256,omitempty"`
 	ComparedWith    []model.CheckBasis            `json:"compared_with,omitzero"`

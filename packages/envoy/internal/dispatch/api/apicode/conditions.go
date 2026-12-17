@@ -101,7 +101,7 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
@@ -143,12 +143,17 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
-	// writes under the name or the slug a deleted document holds.
+	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
+	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = Condition{"document deleted"}
-	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
-	// plays a role.
-	DocumentNotDeletable = Condition{"document not deletable"}
+	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
+	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
+	// is no document.
+	ArtifactTouched = Condition{"document touched"}
+	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
+	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
+	RestoreWithheld = Condition{"restore withheld"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -285,6 +290,9 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
+	// credential but its project's Legion daemon's and a person's.
+	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
 	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
@@ -417,6 +425,9 @@ var (
 	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
 	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
+	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
+	// branches attribute names no branch or a name git does not take as a branch name.
+	CheckBranchesInvalid = Condition{"check branches invalid"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
 	DocumentPastSizeBound = Condition{"document past its size bound"}
@@ -697,6 +708,15 @@ var (
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
 )
 
+// The condition of the routes that read a person's linked GitHub account, which belongs to the
+// immutable account a verified browser sign-in named.
+var (
+	// BrowserPrincipalMissing is a request whose credential names no verified browser principal: a
+	// machine credential (a personal or broker-issued token, the shared token), a header identity,
+	// or a session cookie no verified sign-in bound a principal to.
+	BrowserPrincipalMissing = Condition{"no verified browser principal"}
+)
+
 // The conditions of the refusals the secrets broker answers on the routes Dispatch's credential
 // routes call. Its
 // 404 NOT_FOUND is the condition of the object the route's path names.
@@ -826,6 +846,9 @@ var (
 	// QueryHandoffIDMalformed is an id of GET /api/v2/issues/{key}/handoffs/bodies's ids that is no
 	// uuid, which the read refuses as GET /api/v1/issues/{key}/handoffs/bodies refuses it.
 	QueryHandoffIDMalformed = Condition{"query handoff id malformed"}
+	// ReferenceReadsUnnamed is a read of several records that names no single read: GET
+	// /api/v2/reference-reads with no read.
+	ReferenceReadsUnnamed = Condition{"reference reads naming no read"}
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
@@ -838,6 +861,16 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
+	// repositories of private projects. The handler decides it from the caller it resolves, by
+	// the api package's provesServiceAlone, before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
+	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
+	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
+	// it reads anything.
+	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

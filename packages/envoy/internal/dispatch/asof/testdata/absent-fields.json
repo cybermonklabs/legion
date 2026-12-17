@@ -390,12 +390,14 @@
   "GET /api/v1/search": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v1/search/results": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v2/agents/{session_id}/answers": [
     "/items",
@@ -731,6 +733,7 @@
   "GET /api/v2/search-results": [
     "/items/*/href",
     "/items/*/snippet",
-    "/items/*/snippet_tree"
+    "/items/*/snippet_tree",
+    "/items/*/snippet_tree_task_comments"
   ]
 }

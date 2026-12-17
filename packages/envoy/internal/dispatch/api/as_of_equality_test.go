@@ -5,10 +5,9 @@
 // (writeAfterTheCut), and every route is read again with as_of at the cut. The second answer must
 // be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
 // document's negative control name (asOfComparison): the fields the answer names absent, the
-// posts deleted after the cut, which read as deleted, and the clocks of a window, which count from
-// the cut. A search route's two bodies are not held equal (asOfSearchRoutes says why), only the
-// rest of the comparison. A document deleted after the cut keeps its row and reads as it stood at
-// the cut, so it is held to the answer read at the cut as everything else is.
+// posts deleted after the cut, which read as deleted, the document removed after the cut, which is
+// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
+// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 //
 // The rows are one per route of kind answers (asOfEqualityRows), and
 // TestEveryAnswersRouteHasAnEqualityRow holds them to the routes' declarations (routeDecl.Read),
@@ -27,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -112,14 +112,14 @@ var asOfAgentSession = sessionActor()["id"].(string)
 type asOfWorld struct {
 	parent, child, other string
 	// The artifacts: the parent's spec, an issue document with versions, the Verification
-	// document, the empty document deleted after the cut and the project document, and the
+	// document, the empty document removed after the cut and the project document, and the
 	// slugs the rows read them by; and the blocker's spec, which holds its typed ask
 	// (asOfBlockAsk) and changes after the cut.
-	spec, notes, verification, deletedDocument, handbook, otherSpec string
-	notesSlug, handbookSlug, uploadSlug                             string
-	threadRoot, longComment                                         string
-	delivered, editedMessage                                        string
-	approval                                                        string
+	spec, notes, verification, removed, handbook, otherSpec string
+	notesSlug, handbookSlug, uploadSlug                     string
+	threadRoot, longComment                                 string
+	delivered, editedMessage                                string
+	approval                                                string
 	// since is the start of the answers row's own window: a time before the world, within the
 	// week the route reads back.
 	since string
@@ -192,7 +192,7 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 // after it, and one deleted after the cut whose reply froze a preview of it; a question answered
 // and one left open and snoozed, and an approval request answered with a reply and handed back;
 // the spec with two versions, an issue document with two versions, a Verification document with
-// a check and a result, and an empty document deleted after the cut; a project document with a
+// a check and a result, and an empty document removed after the cut; a project document with a
 // comment and an ask; and an agent upload. The answers row's since and the snooze's end are taken
 // from the database's clock, which stamps the world's writes and ends a snooze.
 func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
@@ -239,7 +239,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	if recordedResult.Code != http.StatusCreated {
 		t.Fatalf("record the check's result: status=%d body=%s", recordedResult.Code, recordedResult.Body.String())
 	}
-	w.deletedDocument = asOfUpload(t, handler, "/api/v1/issues/"+w.parent, "Scratch", "").ID
+	w.removed = asOfUpload(t, handler, "/api/v1/issues/"+w.parent, "Scratch", "").ID
 
 	// The parent's comments: a thread with a reply, an edit, a long body and a deleted one.
 	w.threadRoot = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
@@ -445,7 +445,7 @@ func (w *asOfWorld) seedAnsweredThenResolved(t *testing.T, handler http.Handler,
 
 // writeAfterTheCut makes every later write of the check t-routes' run text and the two the plan
 // adds: edits, new comments, messages, asks and answers, a closed ask, an issue status change, a
-// new document version, a new check result, a document deleted, a comment and an issue message
+// new document version, a new check result, a document removed, a comment and an issue message
 // deleted by their author, the issue message edited before the cut edited again, text that
 // matches the search queries, an advance asserted and one retracted, a project's default assignee
 // moved, and a version of the blocker's spec, whose typed ask a search hit links while its
@@ -481,6 +481,10 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	// A move between two unfinished statuses advances no rank revision, so the child's priority
+	// changes after the cut too: the child's rank_revision differs at the cut and now, and a read at
+	// the cut must answer the one it held then (deliveryRankIssueRevisionsShadow).
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfKeptPriority, asOfAddedPriority}}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfAddedPriority}}, "alice")
@@ -511,18 +515,19 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	if recorded := recordResult(t, handler, w.parent, resultBody("k1", "fail", newHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	if deleted := removeDocument(t, handler, w.deletedDocument); deleted.Code != http.StatusNoContent {
-		t.Fatalf("delete the empty document: status=%d body=%s", deleted.Code, deleted.Body.String())
+	if removed := removeDocument(t, handler, w.removed); removed.Code != http.StatusNoContent {
+		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
 	}
 }
 
-// asOfRead is one request of a row: its target, path and query; whether it names what the world
-// holds only after the cut, which answers 404 at the cut and so as of it; whether it is a search
-// whose query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which
-// must show that comment to its author and hide it from asOfOtherPerson (hiddenShown); whether it
-// is a search whose query matches the question of the ask answered and then resolved before the
-// cut (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its
-// answer (resolvedAnswerShown); and, on a row of a /api/v2 route, v1, the target of the /api/v1 read
+// asOfRead is one request of a row: its target, path and query; whether it names the document
+// removed after the cut, which answers 404 as of the cut; whether it names what the world holds
+// only after the cut, which answers 404 at the cut and so as of it; whether it is a search whose
+// query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
+// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); whether it is a
+// search whose query matches the question of the ask answered and then resolved before the cut
+// (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its answer
+// (resolvedAnswerShown); and, on a row of a /api/v2 route, v1, the target of the /api/v1 read
 // it answers for, whose answer at the same cut each member the read carries (asOfRow.carriedBy)
 // is held to. carried, where it is set, is the members the read carries in place of its row's: a
 // /api/v2 route that answers for two /api/v1 reads of two shapes carries each one's members from
@@ -532,6 +537,7 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 // no such case.
 type asOfRead struct {
 	target   string
+	removed  bool
 	missing  bool
 	hidden   bool
 	resolved bool
@@ -797,7 +803,7 @@ var asOfEqualityRows = []asOfRow{
 		return "/api/v1/agents/" + asOfAgentSession + "/artifacts/" + w.uploadSlug
 	})},
 	{route: "GET /api/v1/artifacts/{id}", reads: func(w *asOfWorld) []asOfRead {
-		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes}, {target: "/api/v1/artifacts/" + w.deletedDocument}}
+		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes}, {target: "/api/v1/artifacts/" + w.removed, removed: true}}
 	}},
 	{route: "GET /api/v1/artifacts/{id}/text", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.spec + "/text?blocks=true" })},
 	{route: "GET /api/v1/artifacts/{id}/versions/{number}", reads: func(w *asOfWorld) []asOfRead {
@@ -894,7 +900,7 @@ var asOfEqualityRows = []asOfRow{
 		spec := "/api/v2/artifacts/" + w.spec
 		return []asOfRead{
 			{target: "/api/v2/artifacts/" + w.notes, v1: "/api/v1/artifacts/" + w.notes},
-			{target: "/api/v2/artifacts/" + w.deletedDocument, v1: "/api/v1/artifacts/" + w.deletedDocument},
+			{target: "/api/v2/artifacts/" + w.removed, removed: true, v1: "/api/v1/artifacts/" + w.removed},
 			{target: spec + "?include=text", v1: "/api/v1/artifacts/" + w.spec + "/text", carried: asOfCarriedText},
 			{target: spec + "?include=blocks", v1: "/api/v1/artifacts/" + w.spec + "/text?blocks=true", carried: asOfCarriedBlocks},
 			{target: spec + "?include=text,blocks", v1: "/api/v1/artifacts/" + w.spec + "/text?blocks=true", carried: asOfCarriedText},
@@ -1010,8 +1016,15 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
+	return newAsOfRigLoggingTo(t, nil)
+}
+
+// newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger), for a test that reads them.
+func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	rig := newAsOfRigOnLoggingTo(t, storetest.TracedStore(t, storetest.Open(t), statements), logger)
 	rig.statements = statements
 	return rig
 }
@@ -1021,12 +1034,20 @@ func newAsOfRig(t *testing.T) *asOfRig {
 // TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 	t.Helper()
+	return newAsOfRigOnLoggingTo(t, database, nil)
+}
+
+// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger).
+func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
 	listener := newAsOfListener(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store:     database,
 		envoyURL:  listener,
 		testHooks: true,
+		logger:    logger,
 	})
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
@@ -1285,7 +1306,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					moved = moved || movedSinceTheCut(atTheCut, rig.read(t, caller, read.target, false))
 					rig.statements.take()
 					answer := rig.read(t, caller, withAsOf(t, read.target, cut), true)
-					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window}
+					comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 					problems := comparison.problems(atTheCut, answer)
 					problems = append(problems, asOfReadWrites(rig.statements.take())...)
 					problems = append(problems, absentUnnamed(read, answer)...)
@@ -1305,7 +1326,7 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				}
 				rig.statements.take()
 				answer := rig.read(t, cutCaller, read.target, true)
-				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window}
+				comparison := asOfComparison{route: row.route, cut: cut, world: world, window: row.window, removed: read.removed}
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(rig.statements.take())...)
 				problems = append(problems, absentUnnamed(read, answer)...)
@@ -1726,10 +1747,11 @@ func asOfReadWrites(statements []string) []string {
 
 // asOfComparison is what one as_of answer of route is held to beside the answer read at the cut.
 type asOfComparison struct {
-	route  string
-	cut    asof.Cut
-	world  *asOfWorld
-	window func(cut asof.Cut, then, asOf any) []string
+	route   string
+	cut     asof.Cut
+	world   *asOfWorld
+	window  func(cut asof.Cut, then, asOf any) []string
+	removed bool
 }
 
 // problems says each way asOf, the answer read with as_of at the cut, is not then, the answer
@@ -1740,6 +1762,8 @@ type asOfComparison struct {
 //
 //   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
 //     neither;
+//   - the document removed after the cut is in neither list, and the as_of answer must not hold
+//     it (its removal deleted its versions);
 //   - a post deleted after the cut must read as deleted, with its deleted_at and no body, and is
 //     compared without its body and its marks; its own events in the event logs carry no body;
 //   - the row's window, where it has one, counts from the cut;
@@ -1750,6 +1774,15 @@ type asOfComparison struct {
 // as_of answer may hold the word of a post deleted after the cut, but for the previews frozen in
 // another post's events (reply_body, reply_block.text).
 func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
+	if c.removed {
+		var refusal refusalAnswer
+		_ = json.Unmarshal(asOf.body, &refusal)
+		if asOf.status != http.StatusNotFound || refusal.Code != "ARTIFACT_NOT_FOUND" {
+			return []string{fmt.Sprintf("the document removed after the cut answers %d %s as of the cut, want 404 ARTIFACT_NOT_FOUND: its removal deleted its versions",
+				asOf.status, abbreviateAnswer(asOf.body))}
+		}
+		return nil
+	}
 	if asOf.status != then.status {
 		return []string{fmt.Sprintf("answers %d %s as of the cut, and answered %d at the cut", asOf.status, abbreviateAnswer(asOf.body), then.status)}
 	}
@@ -1786,6 +1819,13 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
 	dropFreshSearchMembers(thenDoc, asOfDoc)
+	if c.world.removed != "" {
+		var held int
+		thenDoc, _ = withoutElement(thenDoc, c.world.removed)
+		if asOfDoc, held = withoutElement(asOfDoc, c.world.removed); held > 0 {
+			problems = append(problems, fmt.Sprintf("it lists the document %s, removed after the cut, %d times: a document removed after the cut is absent", c.world.removed, held))
+		}
+	}
 	problems = append(problems, c.deletedPosts(thenDoc, asOfDoc, absent)...)
 	if c.window != nil {
 		problems = append(problems, c.window(c.cut, thenDoc, asOfDoc)...)

@@ -36,16 +36,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -94,6 +97,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
+// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
+// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
+type CIRecords = delivery.CIRecords
+
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
@@ -126,6 +134,13 @@ type Deps struct {
 	// settings it is built from. nil, where neither list is set or no router built the API, names
 	// none.
 	WhoamiOrigins []string
+	// ReferenceReadGate wraps each single read a read of several records runs
+	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
+	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
+	// beside endAPIV1), so a member is refused as its single read sent alone is - once /api/v1 has
+	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
+	// mounts the API with no router leaves it, wraps nothing.
+	ReferenceReadGate func(http.Handler) http.Handler
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -151,6 +166,12 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
+	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
+	GitHubConnections *store.GitHubConnections
+	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
+	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
+	// refreshes and revokes nothing.
+	GitHubOAuth *githuboauth.Client
 	// Architecture imports a project's architecture model from its configured
 	// sources; the ticker, the Refresh route, and the sync tool share it, so this process never
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
@@ -171,9 +192,9 @@ type Deps struct {
 	// checks include merge-window.
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	// MergeBot is the merge bot's records, which both merge-bot reads answer; nil where Deps has
-	// no Store, where both reads answer 404 FEATURE_OFF.
-	MergeBot mergebot.Store
+	// MergeBot is the read-only record surface for all four merge-bot reports.
+	// It is nil without a Store; those reports then answer 404 FEATURE_OFF.
+	MergeBot MergeBotRecords
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -200,6 +221,10 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders are the subjects of the verified service-account tokens that may read
+	// GET /api/v2/access/projects/{key}/repositories (cmd/dispatch:
+	// DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses every caller.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -307,6 +332,16 @@ type Deps struct {
 	// is ever sent, so there is no order to keep with them and the wait would never end: the send
 	// goes at once, as it does in every test of this package that runs no outbox.
 	OutboxPublishes bool
+	// CIRecords is the read interface of the listener's CI record bucket the check states settler
+	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
+	// nil where the process runs with no NATS, where each check CI proves reads unknown for
+	// read_failed. It writes nothing, and no other route reads it.
+	CIRecords delivery.CIRecords
+	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
+	// no GitHub App key), so no pass reads a current head again once its record expires: the
+	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
+	// a former head (recordCIExpiry).
+	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -375,7 +410,11 @@ type Deps struct {
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
 	// reader of those records counts them on. The merge window's tail read of both versions
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is
+	// queue are judged from (delivery.ReadWindowTail). The delivery timeline, measures and pipeline
+	// reads and the Legion board (getDeliveryTimeline, getDeliveryMeasures, getDeliveryPipeline and
+	// getLegionBoard, at /api/v1 and /api/v2) answer the computed_at of Clock's now, the pipeline
+	// the at of that now where the request names none and the board its facts as of it, as the
+	// delivery hub computing the same bodies does. Nil, which every deployment leaves it, is
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -383,6 +422,15 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// Logger is where the server writes the lines it writes through log: each request's access-log
+	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
+	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
+	// log, since a function that writes one line there writes all of its lines there. Nil means
+	// each of them goes to the handler slog.Default() has when the line is written, as every
+	// deployment runs; a line of any other function of the package, which writes through slog
+	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
+	// own, so it runs beside the others.
+	Logger *slog.Logger
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -467,9 +515,15 @@ type DepsInput struct {
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
 	App           *auth.AppConfig
 	GitHubAPIBase string
-	OIDC          ServiceTokenVerifier
+	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
+	GitHubTokenKeys auth.SigningKeys
+	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
+	// its GitHub-link settings (routes.GitHubLink) where they are complete; see Deps.GitHubOAuth.
+	GitHubOAuth *githuboauth.Client
+	OIDC        ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
-	// counts on (githubapp.WithRateCounter) and the rate reading reports; nil counts none.
+	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
+	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate *githubrate.Counter
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
@@ -486,6 +540,9 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
+	// Deps.ProjectRepositoryReaders.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -515,6 +572,10 @@ type DepsInput struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events; see
 	// Deps.OutboxPublishes.
 	OutboxPublishes bool
+	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
+	CIRecords delivery.CIRecords
+	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
+	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -533,6 +594,9 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
+	// it is at each line.
+	Logger *slog.Logger
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -592,6 +656,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if err != nil {
 		return Deps{}, err
 	}
+	var connections *store.GitHubConnections
+	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
@@ -618,6 +686,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
+		GitHubConnections:        connections,
+		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
@@ -629,6 +699,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
+		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
@@ -641,6 +712,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
+		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
@@ -649,6 +721,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+		Logger:                   input.Logger,
+
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
@@ -696,6 +771,12 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
+	// repository, commit and path, and shares its reads in flight, for the life of the process.
+	githubSnippets gitHubSnippetFiles
+	// commentLists keeps each comment list a read built, so the next build reads only the comments
+	// written since (comment_list_rows.go).
+	commentLists *commentListCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -744,7 +825,7 @@ type RouteMux interface {
 // GET /api/v1 and GET /api/v2, each with the routes of its own version.
 //
 // Every route is marked so the shared pool can refuse a second connection to a handler that
-// already holds one of its transactions (store.ErrNestedAcquire): one caller, one connection is
+// already holds one of its transactions (poolguard.ErrNestedAcquire): one caller, one connection is
 // what keeps the pool from deadlocking, and a handler that breaks it fails here instead of in
 // production.
 //
@@ -766,9 +847,10 @@ type RouteMux interface {
 // Every route outside the read class (routeDecl.Read) but the caller-introspection routes,
 // and GET /ws/live, answers a read-only token 403 READ_ONLY_TOKEN. A read-only token that carries a
 // cut is answered as of its cut on every row of kind answers (asOfGate); GET /api/v1/whoami and
-// GET /api/v2/me name its cut, and caller-introspection routes answer with no cut. Every other
-// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. The results list stamps ResultsScope
-// on each /api/v1 route whose file declares it and on its /api/v2 successor (results_policy.go).
+// GET /api/v2/me name its cut, caller-introspection routes answer with no cut, and the reads of
+// several records leave each member's route to answer the token. Every other read and GET
+// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. The results list stamps ResultsScope on each
+// /api/v1 route whose file declares it and on its /api/v2 successor (results_policy.go).
 // Every route that states neither ResultsScope nor CallerIntrospection answers a results token
 // 403 RESULTS_ONLY_TOKEN. These refusals precede every other route layer (refuseLimitedToken).
 // On a /api/v2 results write, gateResultsScope refuses every other credential before the body is
@@ -783,10 +865,11 @@ type RouteMux interface {
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler and every delivery a handler detached from its
-// request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
-// subscription it ran), the relay and the test hooks' listener have ended. Call it only after
-// lifetime has been cancelled and before the database pool closes.
+// Wait blocks until every keyed write's handler, every delivery a handler detached from its
+// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
+// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
+// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
+// database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -795,15 +878,24 @@ type RouteMux interface {
 // built the server, and the returned wait would block for ever once an events subscription had
 // started the relay, or at once under the test hooks.
 func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
-	s := register(mux, lifetime, deps)
+	return register(mux, lifetime, deps).background()
+}
+
+// background is the Background of s, which Register answers.
+func (s *server) background() Background {
 	return Background{
-		Wait:              s.waitBackground,
-		ArmExit:           s.natsExit.arm,
-		ResumeDeliveries:  s.resumeOwedDeliveries,
-		EventHead:         s.eventFeedHead,
-		EventHorizon:      s.horizon,
-		PostSystemMessage: s.postSystemMessage,
-		PrepareOpenAPI:    s.openAPI.load,
+		Wait:                      s.waitBackground,
+		ArmExit:                   s.natsExit.arm,
+		ResumeDeliveries:          s.resumeOwedDeliveries,
+		EventHead:                 s.eventFeedHead,
+		EventHorizon:              s.horizon,
+		RunCheckStates:            s.runCheckStates,
+		PostSystemMessage:         s.postSystemMessage,
+		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		PrepareOpenAPI:            s.openAPI.load,
+		WarmCommentLists: func() {
+			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
+		},
 	}
 }
 
@@ -829,6 +921,12 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// every process runs on its own reservation of the lease pool and its listener hub's wake on
+	// CheckStatesOwedChannel, until ctx ends: it stores each change of the state of a
+	// `before_merge` check at an open head, or at a head an open pull request has left, and
+	// appends no check.state_changed for it in this release (publish).
+	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
@@ -836,23 +934,32 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
+	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
+	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
+	// store.GitHubAuthorityChannel.
+	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
+	// readers (warmCommentLists). The process calls it once, as it starts serving.
+	WarmCommentLists func()
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
-// listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a
-// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
-// deadline changes the database work this wait holds the pool open for.
+// its client, and for the comment lists' warm-up, then for every live socket and the
+// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
+// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
+// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
+// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
+// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
+// wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
 	if count := s.natsExit.abandonedSubscriptions.Swap(0); count != 0 {
-		slog.Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
+		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
@@ -1046,12 +1153,18 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
-	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
-		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	memory := memorybudget.Limit()
+	s := &server{
+		deps: deps, lifetime: lifetime,
+		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
+		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
+		rosters: rosterCache{
+			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
+		}}
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
+	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
@@ -1138,17 +1251,20 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(v2Routes)
 	s.openAPI.routes = v2Routes
+	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
+	// (reference_reads.go); a read it names that the table does not hold refuses the table.
+	s.referenceReads = referenceReadsMux(s, routes)
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
-	if websocket, ok := deps.Docs.(interface {
-		ServeHTTP(http.ResponseWriter, *http.Request)
-	}); ok {
+	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// re-checks that cookie and nothing the request carries beside it, with the person's read
+		// of the document's project (signInStillReadsRoom), and the check of the document's project
+		// at the upgrade reads that same sign-in (seenDocumentSocket).
 		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1158,8 +1274,65 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // handler inside every layer the route runs, in the one order every route runs them. It is the one
 // place that order is written, so register, a test that mounts a made-up row to meet the chain a
 // real one meets, and a test that walks the table with each row's handler replaced
-// (read_only_token_test.go) build the same chain.
+// (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
+// parameter moves that kilobyte to the heap on every call, a call that answers the handler
+// unwrapped included, so refuseLimitedToken, which wraps every route, and the state gates and the
+// session check, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
+	handler := s.routeLayers(route)
+	// The row's request context is made once, with its transaction tracking and its calls to
+	// GitHub tagged as the API's (routeContext).
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	if route.Method+" "+route.Pattern == statusChangeRoute {
+		handler = addChangedToRefusals(handler)
+	}
+	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
+	// (linkSuccessor), which answers nothing itself, so it records what every layer
+	// answered - a keyed replay, a refused login, an early answer the drain held - and the
+	// caller the first of them resolved. Compression sits just inside it, with nothing between
+	// them but the conditional-read layer and the answers read's timing below, so every one of
+	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
+	// went on the wire. The two websockets register mounts beside the table carry no compressed
+	// answer: the upgrade is not a body, and the frames after it are the socket's
+	// (compressAnswers). The route and its version are put on the request before any of them, so
+	// every layer that refuses answers for the version, and the code behind reads the route rather
+	// than the path (withMountedRoute).
+	served := compressAnswers(handler)
+	if route.tagsItsAnswers() {
+		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
+		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
+		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
+		// line, so the line records the 304 a reader holding that tag is answered
+		// (conditional_reads.go).
+		served = tagAnswers(served)
+	}
+	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
+		// Just inside the access-log line, so the time of an answers read the keyword fill
+		// pauses on is the time the line records for it, every layer of the chain included. The
+		// line is timed on the server's clock, which a test hands the Latency too, so the two read
+		// one clock.
+		served = timedAnswersReads(s.deps.AnswersLatency, served)
+	}
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
+	if route.Version == apiV1 {
+		// Outermost of the writers, so the Link it sets when the status is written follows every
+		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
+		// reads whatever value the handler resolved for it (v1_successor.go).
+		served = linkSuccessor(route, served)
+	}
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+}
+
+// routeLayers is the part of routeHandler's chain that decides what one route answers: the
+// route's handler inside every layer that reads, gates or refuses its request, from the decoder
+// out to the Dispatch-Trees Vary and, for a write, the drain. It leaves out what routeHandler puts
+// around it, which reads a request's transport rather than what it asks: the request context's
+// transaction mark and its broker token's decision, compression, the ETag of a tagged read's
+// answer, the access-log line, the Link of a /api/v1 route and the mount. A read of several records
+// (reference_reads.go) runs each record's single read through this part alone, under the mount of
+// that read's route and on the context the read of several made, so each record is answered by
+// the layers and the handler that answer its single read.
+func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
 	//
@@ -1173,7 +1346,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	handler := s.withinSeenDocument(route, route.Handler)
+	if route.VariesOnAsks {
+		handler = varyOnAsks(handler)
+	}
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1278,7 +1454,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.asOfGate(route, handler)
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
-	// a cut on a read that answers no cut, a results token on a row the results list does not
+	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
 	// name, or an approve-only token on a row the approve list does not name, is refused before
 	// anything the row does: before the row's own scopes, which would name a scope to ask for
 	// where no scope makes the row its to call, or which an approve-only token would pass with its
@@ -1310,47 +1486,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
-	if route.Method+" "+route.Pattern == statusChangeRoute {
-		handler = addChangedToRefusals(handler)
-	}
-	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
-	// (linkSuccessor), which answers nothing itself, so it records what every layer
-	// answered - a keyed replay, a refused login, an early answer the drain held - and the
-	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the conditional-read layer and the answers read's timing below, so every one of
-	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
-	// went on the wire. The two websockets register mounts beside the table carry no compressed
-	// answer: the upgrade is not a body, and the frames after it are the socket's
-	// (compressAnswers). The route and its version are put on the request before any of them, so
-	// every layer that refuses answers for the version, and the code behind reads the route rather
-	// than the path (withMountedRoute).
-	served := compressAnswers(handler)
-	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
-		// read's, and each /api/v1 read's whose row names TaggedAtV1 - is the hash of the bytes
-		// sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the access-log
-		// line, so the line records the 304 a reader holding that tag is answered
-		// (conditional_reads.go).
-		served = tagAnswers(served)
-	}
-	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
-		served = timedAnswersReads(s.deps.AnswersLatency, served)
-	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
-	if route.Version == apiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
-		served = linkSuccessor(route, served)
-	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	return handler
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1374,39 +1510,46 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
-// (store.WithTransactionTracking), for a mount beside the route table: the websockets.
+// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(store.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
 	}
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
 // request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
+// own calls narrower (resultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
 	}
 }
 
-// GitHubCaller is the caller kind of every call to GitHub an API request makes
-// (githubrate.WithCaller), which the rate reading counts the process's own calls by: the rows of
-// the route table, and the GitHub proxy the routes package mounts beside them.
+// GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
+// (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
+// process's own calls by, unless a narrower kind tags the call: the results read's (resultsCaller).
 const GitHubCaller = "api"
 
-// TagGitHubCalls tags the request's calls to GitHub as the API's (GitHubCaller): the handler's
-// own, those of the keyed layer's run of it, which keeps the request's values past its cancel,
-// and those of an architecture sync a route starts, whose flight keeps its starter's values. The
-// route table's rows take it with their transaction tracking (routeContext); the routes package's
-// GitHub proxy, which is no row, takes it alone.
-func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
+// GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
+// (/api/github/rest/*), which the routes package mounts beside the route table and tags apart
+// from the API's (TagGitHubCalls).
+const GitHubProxyCaller = "proxy"
+
+// TagGitHubCalls tags the request's calls to GitHub as kind's (githubrate.WithCaller): the
+// handler's own, those of the keyed layer's run of it, which keeps the request's values past its
+// cancel, and those of an architecture sync a route starts, whose flight keeps its starter's
+// values. The route table's rows take GitHubCaller with their transaction tracking
+// (routeContext); the routes package's GitHub proxy, which is no row, takes GitHubProxyCaller
+// alone.
+func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), kind)))
 	}
 }
 
@@ -1416,14 +1559,21 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillResolves, the browser credential alone
+// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
 // (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by. A check that resolved anything the request carries would let a credential that
-// admitted nothing keep the socket open once the one that did had ended. The check runs beside
-// the handler, which holds pooled connections of its own while it admits the socket, so it marks a
-// context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
-// from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// admits it by, with that person's read of the document's project. A check that resolved anything
+// the request carries would let a credential that admitted nothing keep the socket open once the
+// one that did had ended. The check runs beside the handler, which holds pooled connections of its
+// own while it admits the socket, so it marks a context of its own for the pool
+// (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
+// which names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
+//
+// From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
+// document socket carries no room update, only the remaining payload of a frame already admitted
+// and, when the cause sends one, the close. No message its page completes reaches the room,
+// whenever it began: the document service reads this request's context itself, as well as the
+// socket's own, each time it decides a frame either way (docs/socket_end.go).
 //
 // Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
 // fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
@@ -1447,7 +1597,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(store.WithTransactionTracking(accesslog.Detached(ctx)))
+		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
@@ -1498,22 +1648,31 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
-// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
-// socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
-// asks the API's Identity the same question; cmd/dispatch hands the API and the document service
-// one Identity, so the two read one credential the same way. It reads no Authorization header. A
-// bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing open
-// either: resolved here, it would hold the socket open for the token's whole life after the cookie
-// ended, a read-only token's included, which may read a document through the API's reads and
-// never through this socket.
-func (s *server) signInStillResolves(r *http.Request) error {
+// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
+// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
+// and whether the person it names still reads the project of the room's document (roomReadBy), the
+// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on that socket's
+// every heartbeat. The document service admits a socket by that credential and nothing else
+// (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the same question;
+// cmd/dispatch hands the API and the document service one Identity, so the two read one credential
+// the same way. It reads no Authorization header. A bearer or a broker-issued token sent beside the
+// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the socket
+// open for the token's whole life after the cookie ended, a read-only token's included, which may
+// read a document through the API's reads and never through this socket. A person taken off a
+// private project's access list, or whose project is made private, is refused as a sign-in that no
+// longer resolves is, so the socket closes as it does then, with no close frame.
+func (s *server) signInStillReadsRoom(r *http.Request) error {
 	if s.deps.Identity == nil {
 		return errorf(apicode.IdentityError, "identity service unavailable")
 	}
-	_, err := s.deps.Identity.Login(r)
-	return err
+	login, err := s.deps.Identity.Login(r)
+	if err != nil {
+		return err
+	}
+	if !s.roomReadBy(r, login) {
+		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
+	}
+	return nil
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
@@ -1735,15 +1894,17 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 	return credentialPersonalToken, token
 }
 
-// The two credentials every request of their kind shares. Each is a fact of the deployment
+// The three credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve, p0 and issue-create), and the shared token and a service-account token hold none.
-// The cookie's credential is on the dashboard's hottest path, so allocating either per request
-// would be waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the slice header
-// onto the act it records, and tokenScopes builds a set of its own.
+// approve, p0 and issue-create), the shared agent token holds none, and a verified service-account
+// token holds none with ServiceAccount set — and the cookie's is on the dashboard's hottest path,
+// so allocating any of them per request would be waste. Nothing writes a Credential or appends to
+// its Scopes: Holds reads, actScopes copies the slice header onto the act it records, and
+// tokenScopes builds a set of its own.
 var (
-	scopelessCredential = &model.Credential{}
-	personCredential    = &model.Credential{Scopes: model.Scopes}
+	scopelessCredential      = &model.Credential{}
+	serviceAccountCredential = &model.Credential{ServiceAccount: true}
+	personCredential         = &model.Credential{Scopes: model.Scopes}
 )
 
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
@@ -1752,7 +1913,12 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused.
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
+// verified token resolves only as a listed subject on the project repositories route, and is
+// otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
+// errServiceTokenOffItsRoute): no other workload of the issuer's cluster is an unscoped caller,
+// and the broker's own credential reads nothing else. The access-log line still names its
+// subject.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -1770,9 +1936,12 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
+	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, claims.Subject) {
+		return model.Actor{}, false, errServiceTokenOffItsRoute
+	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
-	return model.Actor{Service: &claims.Subject, Credential: scopelessCredential}, false, nil
+	return model.Actor{Service: &claims.Subject, Credential: serviceAccountCredential}, false, nil
 }
 
 // actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer
@@ -2065,15 +2234,16 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
 // whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
 // and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
-// and the row, on GET /ws/live and on every read of kind asOfNoHistory: every read but GET
-// /api/v1/whoami and GET /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and
-// next does not run: such a row holds no answer at a past time, and it must not answer the token
-// with the present.
+// and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
+// such a row holds no answer at a past time, and it must not answer the token with the present.
+// The reads of several records (asOfMemberReads) admit that token, so each single read they run
+// answers it through its own limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
 // not a read (readWritesNothing), every live conversation read, and GET /ws/live.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
-// token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
-// marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
+// token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
+// leave each member's route to answer it. The broker's verifier marks a credential as at most one
+// of these three kinds (ciphertoken.shapeOf).
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
@@ -2090,23 +2260,26 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	}
 	// A cut holds no answer on the socket, nor on a read that holds no history (asOfNoHistory).
 	// whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of kind answers answers at it.
+	// The reads of several records (asOfMemberReads) leave each single read to answer that token.
 	refusesACut := name == liveSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
 	noPastAnswer := "; " + name + " holds no past answer"
+	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
-		if route.CallerIntrospection {
+		if introspection {
 			next(w, r)
 			return
 		}
-		if !route.ResultsScope && resultsOnlyRequest(r) {
+		if !resultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
 			return
 		}
-		if !route.ApproveOnly && approveOnlyRequest(r) {
+		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
 			return
 		}
-		if route.CreatesCredential && signInApproveRequest(r) {
+		if createsCredential && signInApproveRequest(r) {
 			writeCredentialNeedsBrowser(w, r)
 			return
 		}
@@ -2119,7 +2292,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			writeError(w, r, apicode.AsOfTokenNotServed, "this token reads Dispatch as of "+cutText(credential.Cut)+noPastAnswer)
 			return
 		}
-		if !read || route.Read.RefuseReadOnly {
+		if !read || refuseReadOnly {
 			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
 			return
 		}
@@ -2228,14 +2401,16 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // (apiRoute.decoded), it takes each pair that names as_of out of the request's query first, a
 // pair that does not decode among them, so the decoder reads no as_of of that request, as /api/v1
 // reads none. The limited-token gate has already refused such a caller every row but whoami, GET
-// /api/v2/me, the rows that answer as_of and caller-introspection routes. The caller is already
-// resolved: only a broker-issued token carries a cut, and decideBrokerToken resolves it before
-// the limited-token gate.
+// /api/v2/me, the rows that answer as_of, caller-introspection routes and the reads of several
+// records. The last run with no cut themselves, so each member's own gates answer the token as its
+// single read does. The caller is already resolved: only a broker-issued token carries a cut, and
+// decideBrokerToken resolves it before the limited-token gate.
 //
 // A row whose query the decoder reads and that does not answer as_of declares its query keys, and
 // as_of is none of them, so the layer reads no as_of of such a row's query, and the decoder
-// refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4). A row
-// of kind answers whose query the decoder reads declares as_of,
+// refuses one 400 QUERY_KEY_UNKNOWN as it refuses every key the row does not declare (R4); both
+// mounts of the read of several records (asOfMemberReads) are such rows, at /api/v1 as at
+// /api/v2. A row of kind answers whose query the decoder reads declares as_of,
 // and the layer reads it as below before the decoder, which would refuse an as_of sent twice, or a
 // query whose as_of pair does not decode, 400 INVALID_QUERY; the decoder then reads the as_of that
 // is left, a cut this layer has read. For every other caller on every other row:
@@ -2248,11 +2423,11 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 //     history.
 //   - A request with no as_of runs next as it always did, whatever else in its query does not
 //     decode. The layer reads no database and puts nothing on the context.
-//   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller, and
-//     every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED, naming the row, and next
-//     does not run. An as_of whose query does not decode gets the same answer: the row refuses
-//     every as_of whatever its value, and the answer tells the caller what to change, to send it
-//     no as_of.
+//   - A request that sends as_of to a row that does not answer it (asOfNoHistory, asOfCaller,
+//     and every row that is not a GET row) is answered 400 AS_OF_NOT_SERVED, naming the row, and
+//     next does not run. An as_of whose query does not decode gets the same answer: the row
+//     refuses every as_of whatever its value, and the answer tells the caller what to change, to
+//     send it no as_of.
 //   - On a row that answers as_of (asOfAnswers), a query that names as_of and does not decode is
 //     answered 400 INVALID_AS_OF: the pair that url.ParseQuery drops can be the as_of, or a second
 //     one, so the layer cannot know which cut the caller asks for. Otherwise asof.ParseCut reads
@@ -2664,12 +2839,13 @@ type actorInput struct {
 
 // decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
 // value does not declare is ignored, because two builds of Dispatch serve one database while a
-// release rolls out, and a body a newer build's client sends can reach the older build. A member
-// whose loss would change what a request does therefore ships as a new route, never as a member.
-// The ignored top-level members are logged at debug with the route (logUndeclaredMembers); the
-// test hooks, which no other build calls, refuse them instead (decodeJSONTestHook, and
-// refuseUndeclaredMembers for a hook that reads its body itself). A string the body holds
-// anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
+// release rolls out, and a body a newer build's client sends can reach the older build.
+// cmd/dispatch/README.md, "Two builds at once", "Request bodies", says how a member whose loss
+// would change what a request does ships, and its exceptions. The ignored top-level members are
+// logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
+// calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
+// reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming
+// where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
@@ -2933,6 +3109,19 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
+// the default logger as it is now when that is nil, so a server built with none writes exactly
+// where slog.Info would. It answers the logger rather than writing the line itself, so each line
+// still names its own call site as its source. Nothing keeps its answer: whatever writes later on
+// the server's behalf keeps Deps.Logger and calls this again at each line, since an answer kept
+// would hold the default as it was when kept.
+func (s *server) log() *slog.Logger {
+	if s.deps.Logger == nil {
+		return slog.Default()
+	}
+	return s.deps.Logger
 }
 
 // pollClock is what the server's polls and the retries of its background reads wait on

@@ -88,17 +88,19 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
-			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusOK,
+			// This Dispatch restores no document: a restore of a document a database holds marked
+			// deleted is refused 409 RESTORE_NOT_AVAILABLE, as one of a live document is below.
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusConflict,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Tour deleted notes")
 				awaitSettled(t, tour.database, document.ID)
-				removedDocument(t, tour.handler, document.ID)
+				markDeleted(t, tour.database, document.ID, 1)
 				return tourRequest{Path: map[string]string{"id": document.ID}, As: alice}
 			},
 			Missing: documentMissing,
 		},
 		{
-			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Name: "a live document", Status: http.StatusOK,
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Name: "a live document", Status: http.StatusConflict,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Tour live notes")
 				awaitSettled(t, tour.database, document.ID)

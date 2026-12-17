@@ -286,9 +286,6 @@ type askV2Read struct {
 	order      string
 	// markOf is the login whose snooze each row carries (include=mark), "" for none.
 	markOf string
-	// writeBack says the statement is a write's read-back (writtenAskRowsV2), whose answer
-	// (askWriteV2) drops the resolved priority, so it makes no priority walk and reads none.
-	writeBack bool
 }
 
 // argument binds value and answers its placeholder.
@@ -324,22 +321,19 @@ var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar
 // statement, and an order by the resolved priority (askListOrder) reads it on every row it sorts.
 // The clause is the read's own, askStateCondition's literal state in it, so the open asks' partial
 // index stays eligible inside `subjects` too. Every condition of a clause reads the ask, its
-// issue, its document and their project alone (askedOfPersonJoins). A write's read-back
-// (writeBack) makes no walk and reads both null, since its answer drops them.
+// issue, its document and their project alone (askedOfPersonJoins). A write's read-back makes no
+// walk and reads both null, since its answer drops them (askV2ByIDRead).
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
-	walk, priority, priorityJoin := ``, `null::int, null::text`, ``
-	if !read.writeBack {
-		walk = `with recursive subjects as (
+	walk := `with recursive subjects as (
 			select distinct i.key
 			from asks a` + askedOfPersonJoins + `
 			where ` + read.clause() + ` and i.key is not null
 		), ` + refs.IssuePriorityTerms + `
 		`
-		priority = refs.IssuePriorityColumns
-		priorityJoin = `
+	priority := refs.IssuePriorityColumns
+	priorityJoin := `
 		` + refs.IssuePriorityJoin
-	}
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
 		snooze = `sn.snoozed_until`
@@ -357,6 +351,12 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
+	return scanAskV2Rows(rows, read.markOf != "")
+}
+
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByIDRead selects
+// too; marked is whether it selects the caller's snooze.
+func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
 	for rows.Next() {
@@ -375,7 +375,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -524,12 +524,38 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-// askV2ByID is the ask id names as askV2Rows reads it on q under read, whose mark and write-back
-// it keeps, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id string, read askV2Read) ([]askV2, error) {
-	read.order = "a.id"
+// askV2WithPriorityByID is the ask id names as askV2Rows reads it on q, with the priority its
+// issue resolves to and the mark of markOf where it names one, or 404 ASK_NOT_FOUND.
+func (s *server) askV2WithPriorityByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
+	read := askV2Read{order: "a.id", markOf: markOf}
 	read.where("a.id = " + read.argument(id))
 	rows, err := s.askV2Rows(ctx, q, read, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, askNotFoundV2(id)
+	}
+	return rows, nil
+}
+
+// askV2ByIDRead is the statement a write's read-back (writtenAskRowsV2) sends for the one ask $1
+// names. The write's answer (askWriteV2) drops the resolved priority and the mark, so it makes no
+// priority walk and reads those columns null. It is named so the static guards read its text where
+// askV2ByID sends it.
+var askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::int, null::text, null::timestamptz
+		` + askReadFrom + askScopeJoin + `
+		where a.id = $1
+		order by a.id`
+
+// askV2ByID is the ask id names as a write's read-back reads it on q (askV2ByIDRead), or 404
+// ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id string) ([]askV2, error) {
+	held, err := q.Query(ctx, askV2ByIDRead, id)
+	if err != nil {
+		return nil, fmt.Errorf("read the asks: %w", err)
+	}
+	rows, err := scanAskV2Rows(held, false)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +575,7 @@ func askNotFoundV2(id string) *apiError {
 // members at the top of the answer and its thread at /thread, each leaving out what the records at
 // the cut do not give (asksV2AtTheCut).
 func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, askV2Read{markOf: include.markOf})
+	rows, err := s.askV2WithPriorityByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
 	}
@@ -568,7 +594,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor
 // completeWrittenAskV2 to complete. A write of the ask reads them on its own transaction before it
 // commits (writtenAskV2), so a read that fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, askV2Read{writeBack: true})
+	rows, err := s.askV2ByID(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -741,7 +767,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}

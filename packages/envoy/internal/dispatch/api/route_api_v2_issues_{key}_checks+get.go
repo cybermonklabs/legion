@@ -26,13 +26,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"The response is {items, total, limit, offset, issue, verification_artifact_id}, with limit 1 to 200, default 50. " +
 			"\n\ncompared_with lists comparison bases in read order: named, pull_request or branch, with applicable commit, branch, merge_commit, pull_request and learned_at. " +
 			"A linked repository's basis carries repo to distinguish it from the issue's own repository. A branch's merge_commit is the merge a result must contain there. " +
-			"For before_merge, bases are the current stored heads of the issue's attributed open or merged pull requests and eligible external pull request links. " +
+			"For before_merge, bases are the current stored heads of the issue's attributed open or merged pull requests and eligible external pull request links that match the check's branches if it names any. " +
 			"merged=true marks a merged pull request's final head. learned_at gives checked_at as kind read_at, or the later webhook event_at as kind updated_at. " +
 			"Links match repository and pull request number at https://github.com/<owner>/<repo>/pull/<n>. Unmerged closed pull requests are not bases. " +
 			"The owner must match " + refs.GitHubOwnerPattern + ". Repository names allow letters, digits, periods, hyphens and underscores, but not . or .. alone. " +
 			"A link in the issue's own repository adds no basis, where attribution alone selects pull requests. " +
-			"If any pull request is open, every open head across the applicable repositories is required, and merged heads are comparison bases only. " +
-			"Otherwise only the last merged pull request's final head is required. Merge time, then pull request number, selects the last merge. " +
+			"If any pull request in scope is open, every open head in scope across the applicable repositories is required, and merged heads are comparison bases only. " +
+			"Otherwise only the final head of the last pull request in scope to merge is required. Merge time, then pull request number, selects the last merge. " +
 			"Dispatch can ask GitHub once per pull request for needed missing merge times. If they remain unknown, the check has no known subject order and reads unknown with read_failed. " +
 			"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a parent's check basis through a recorded result. " +
 			"A push never rewrites stored results. An old head loses its basis unless another eligible basis still matches. " +
@@ -53,7 +53,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"\n\ncompared_nothing explains an empty basis list. V2 splits the shared no_pull_request_or_branch case into " +
 			"no_pull_request, when the issue resolves to a repository but holds no pull request, and no_repository, when it resolves to none. " +
 			"repository_unreadable means the App cannot read the repository and no usable branch basis exists, read_failed means a Dispatch read failed, " +
-			"and not_merged means an after_merge check has no attributed or linked merge. " +
+			"not_merged means an after_merge check has no attributed or linked merge, no_pull_request_on_branches means no pull request matches a before_merge check's branches, " +
+			"and not_yet_due means a before_merge check without branches waits while a pull request matching another check's branches, in that check's ci_repo repository where it names one, is open. " +
+			"A check that carries ci_repo is a check of that repository alone, compared with its heads alone, and waits only on such a pull request there. " +
+			"A not_yet_due check's pass_stands answers no with that reason. " +
+			"A branch name in branches matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. " +
+			"Repository names ignore case. Branch names match exactly. " +
 			"commit_stands is at_basis, other_commit or unknown, with basis or reason as applicable. " +
 			"A branch result must be on the branch and contain its required merge, meaning the merge is an ancestor or the same commit. Equality needs no GitHub read. " +
 			"Stored yes answers in branch_commits and commit_holds do not expire and remain usable without App access. A failed read is never stored as no. " +
@@ -114,8 +119,10 @@ var _ = declareRow(func(s *server) routeRow {
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
 			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
+			"A check that names branches takes these reads only at the heads on its branches, and a check that is not yet due carries no ci. " +
 			"ci_repo restricts bases, required heads and CI reads to that repository, and every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
+			"So a part open in another repository does not hold a ci_repo check back. " +
 			"Names compare without case and trim one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads or invalid nonempty scope " +
 			"do not fall back to the issue's repository. Without ci_repo, all applicable repositories participate in bases, required heads and CI reads, and a blank " +

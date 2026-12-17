@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -342,7 +343,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       n.res_priority, n.res_priority_source,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,
@@ -389,7 +390,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       n.adv_ids, n.adv_revision, n.adv_inherited,
 	       ` + priorityPageMovedColumns + `,
 	       ` + reads.values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then n.open_asks_total else 0 end,

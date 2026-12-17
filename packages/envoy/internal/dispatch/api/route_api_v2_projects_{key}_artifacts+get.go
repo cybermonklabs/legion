@@ -12,6 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Retirement filtering and each row's retired member use the retirement record at that cut. "+
 			asOfDocumentListV2AtACut+" A project made after the cut is 404 PROJECT_NOT_FOUND.",
 			"include=text", "issue=<value>"),
+		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
 			"but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=<key> one issue's. " +
 			artifactRowText + " Retired documents are excluded unless slug= names their exact slug. " +

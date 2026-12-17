@@ -11,6 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and slug= those at that slug or of that standing file name then. Retirement filtering and each row's retired member "+
 			"use the retirement record at that cut. "+asOfDocumentListV2AtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND.",
 			"include=text"),
+		VariesOnAsks: true,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +
 			" " + artifactSlugText + " " + artifactIncludeText + " A deleted document is left out; include_deleted=true " +
 			"lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a " +
