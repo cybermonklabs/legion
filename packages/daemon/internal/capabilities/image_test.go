@@ -514,7 +514,6 @@ func claudeCodePinWith(t *testing.T, change func(packages map[string]map[string]
 // missing, at another version or without a sha512 integrity, naming that package; a GOARCH with
 // no Claude Code package refuses every pin, naming the GOARCH.
 func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
-	t.Parallel()
 	for _, goarch := range []string{"amd64", "arm64"} {
 		own := capabilitiestest.ClaudeCodePlatforms[goarch].Package
 		other := capabilitiestest.ClaudeCodePlatforms["arm64"].Package
@@ -535,7 +534,6 @@ func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
 			}, "carries no sha512 integrity for " + own},
 		} {
 			t.Run(goarch+"/"+name, func(t *testing.T) {
-				t.Parallel()
 				version, err := readClaudeCodePin(claudeCodePinWith(t, testCase.change), goarch)
 				if testCase.want == "" {
 					if err != nil || version != capabilitiestest.ClaudeCodeVersion {
@@ -550,7 +548,6 @@ func TestTheClaudeCodePinLocksThePackageOfTheProbesMachine(t *testing.T) {
 		}
 	}
 	t.Run("riscv64", func(t *testing.T) {
-		t.Parallel()
 		pin := capabilitiestest.ClaudeCodePin(t)
 		if version, err := readClaudeCodePin(pin, "riscv64"); err == nil || !strings.Contains(err.Error(), "GOARCH riscv64") {
 			t.Errorf("readClaudeCodePin on riscv64 = %q, %v, want a refusal naming GOARCH riscv64", version, err)
