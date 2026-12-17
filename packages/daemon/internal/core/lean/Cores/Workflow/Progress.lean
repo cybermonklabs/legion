@@ -272,6 +272,16 @@ def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
 
+/-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
+generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
+`Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
+by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`), and a re-admission
+keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`): such a state is outside this contract, and
+`ProgressEvents.lean` shows the start it withdraws. -/
+def OwesApart (s : State) : Prop :=
+  ∀ o ∈ s.owed, ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
+    r.place = o.place ∧ r.generation = s.generation
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
@@ -281,7 +291,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/events.go:126-160`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    ∀ w ∈ s.agentWaiters, w.episode ≠ 0
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -321,6 +331,7 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed → onMainByOwnPullRequest t = false → Int64.ofNat t.line.length < t.«at» + 1) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
@@ -391,9 +402,12 @@ with their ids, lines, places, states and waits (`record/plan.go:1557-1571`), th
 new one's (`State.runs` holds the current generation's runs alone, `UnreadRules.lean:13-16`), and every other field is
 the old state's. -/
 def Readmitted (s s' : State) : Prop :=
-  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.map (·.id) = s.tasks.map (·.id) ∧
-    s'.tasks.map (·.line) = s.tasks.map (·.line) ∧ s'.tasks.map (·.«at») = s.tasks.map (·.«at») ∧
-    s'.tasks.map (·.state) = s.tasks.map (·.state) ∧ s'.tasks.map (·.wait) = s.tasks.map (·.wait) ∧
+  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
+    (∀ k, k < s.tasks.length →
+      let t := s.tasks.getD k default
+      let t' := s'.tasks.getD k default
+      t' = { t with pullState := t'.pullState, pullHead := t'.pullHead, pullMergeForward := t'.pullMergeForward,
+                    pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase }) ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
 
 /-- `s` with its task at index `i` written as `t`. -/
@@ -458,7 +472,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   id and line stay, and the move ends its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`). -/
   | engineMove (s : State) (i : Nat) (t : Task) :
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
-      (Finished t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+      (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
       EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
         (if Finished t = true then [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] else [])
   /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
@@ -486,17 +500,20 @@ def factOf (stepFn : State → Event → State × List Effect) (s : State) (acts
   closeFact stepFn (runActs stepFn s acts) «at»
 
 /-- The starts a fact still owes the core after the event `e`: a hand-off (`AwaitAgent`) gives the start of its task and
-place; a `SettleStart` ends the run of its place before the start it precedes in the same fact
-(`corerun/workflowcore/events.go:89-116`). -/
+place; a `SettleStart` ends the run of its place before the start it precedes in the same fact, which the engine's
+`StartRun` gives (`workflow/steps.go:344-369`, `corerun/workflowcore/events.go:89-116`). -/
 def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) :=
   if e.kind = EventAwaitAgent then P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place)
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
   else P
 
 /-- A start the engine hands the core is the start of the step at its place, as the core reads it, where its task runs
-there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-199`: `agentStart` of the line at that place). -/
+there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
+engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
+(`adoptWaits`, `events.go:120-160`). -/
 def StartMatches (s : State) (start : Owe) : Prop :=
-  ∀ t ∈ s.tasks, t.id = start.task → t.state = TaskRunning → t.«at» = start.place →
+  ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
+    t.state = TaskRunning ∧ (t.wait = "" ∨ t.wait = WaitAgent) ∧
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
@@ -513,7 +530,10 @@ def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
-    e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail)
+    e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
+  (e.kind = EventPullRequest → e.pullRequest.own = true → s.pullRequest.state = PullRequestMerged →
+    e.pullRequest.pullRequest.state = PullRequestMerged ∧
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
