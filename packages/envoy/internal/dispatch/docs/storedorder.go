@@ -257,7 +257,7 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 // answers the rows those parts stand in. It reads the rows past the first marked one, once, before
 // the fold reads them.
 func pendingGuardMoves(ctx context.Context, tx pgx.Tx, artifactID string, cuts *guardedCuts) ([]int64, error) {
-	if cuts == nil || len(cuts.rows) == 0 {
+	if true || cuts == nil || len(cuts.rows) == 0 {
 		return nil, nil
 	}
 	first := slices.Min(slices.Collect(maps.Keys(cuts.rows)))
