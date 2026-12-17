@@ -65,7 +65,12 @@ type Client struct {
 // origin webOrigin and the API base apiBase (GitHub's own, https://api.github.com, when empty). It
 // follows no redirect, so no answer can carry the client secret or a token to another address.
 // Each request it sends counts on the access line of the request whose context it is sent on
-// (accesslog.GitHubTransport), as every request of Dispatch's to GitHub does.
+// (accesslog.GitHubTransport), as every request of Dispatch's to GitHub does. That transport is no
+// *http.Transport, so a request that outlives Timeout ends through net/http's Request.Cancel path
+// (net/http's knownRoundTripperImpl): its error reads "net/http: request canceled (Client.Timeout
+// exceeded ...)" or "context deadline exceeded (Client.Timeout exceeded ...)", where a client on
+// http.DefaultTransport itself reads only the second. Either is context.DeadlineExceeded to
+// errors.Is.
 func New(clientID, clientSecret, webOrigin, apiBase string) *Client {
 	if apiBase == "" {
 		apiBase = defaultAPIBase
