@@ -599,31 +599,34 @@ type searchItemsWalk struct {
 	recordQuery, doneQuery, cursorQuery, moveQuery string
 }
 
-// newSearchItemsWalk is the walk whose record is table's one row.
-func newSearchItemsWalk(table, what string, gone error, beganLine, writingLine, finishedLine, nothingLine string) searchItemsWalk {
-	return searchItemsWalk{
-		gone: gone, what: what,
-		beganLine: beganLine, writingLine: writingLine, finishedLine: finishedLine, nothingLine: nothingLine,
-		recordQuery: "select kind, id, done from " + table,
-		doneQuery:   "select done from " + table,
-		cursorQuery: "select kind, id, done from " + table + " for update",
+// Each walk's queries are written out whole, not built from its table's name, so the source
+// guards that read every statement's table (api's item-writer census among them) read these too.
+var (
+	searchItemsFill = searchItemsWalk{
+		gone: ErrSearchItemsFillGone, what: "search items fill",
+		beganLine:    "dispatch: the search items fill began",
+		writingLine:  "dispatch: the search items fill is writing",
+		finishedLine: "dispatch: the search items fill finished",
+		nothingLine:  "dispatch: the search items fill has nothing to do: every searchable item has its row",
+		recordQuery:  `select kind, id, done from search_items_fill`,
+		doneQuery:    `select done from search_items_fill`,
+		cursorQuery:  `select kind, id, done from search_items_fill for update`,
 		moveQuery: `
-	update ` + table + `
+	update search_items_fill
 	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
 	}
-}
-
-var (
-	searchItemsFill = newSearchItemsWalk("search_items_fill", "search items fill", ErrSearchItemsFillGone,
-		"dispatch: the search items fill began",
-		"dispatch: the search items fill is writing",
-		"dispatch: the search items fill finished",
-		"dispatch: the search items fill has nothing to do: every searchable item has its row")
-	searchItemsRefresh = newSearchItemsWalk("search_items_refresh", "search items refresh", ErrSearchItemsRefreshGone,
-		"dispatch: the search items refresh began",
-		"dispatch: the search items refresh is writing",
-		"dispatch: the search items refresh finished",
-		"")
+	searchItemsRefresh = searchItemsWalk{
+		gone: ErrSearchItemsRefreshGone, what: "search items refresh",
+		beganLine:    "dispatch: the search items refresh began",
+		writingLine:  "dispatch: the search items refresh is writing",
+		finishedLine: "dispatch: the search items refresh finished",
+		recordQuery:  `select kind, id, done from search_items_refresh`,
+		doneQuery:    `select done from search_items_refresh`,
+		cursorQuery:  `select kind, id, done from search_items_refresh for update`,
+		moveQuery: `
+	update search_items_refresh
+	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
+	}
 )
 
 // SearchItemsFillDone answers whether the fill has recorded itself finished: the one column of

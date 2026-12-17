@@ -34,11 +34,11 @@ func TestSearchSlashWordsAreTheWordsOfTheParsersFileTokens(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
 	for body, want := range map[string]string{
-		`Write "The Spec" for Dispatch/Legion/Envoy`:      "Dispatch Legion Envoy",
-		"cybermonklabs/legion and move/restore":           "cybermonklabs legion move restore",
-		"read packages/envoy/internal/search.go first":    "packages envoy internal search.go",
-		"/usr/bin":                                        "usr bin",
-		"theorem-labs/agent-infra":                        "agent-infra",
+		`Write "The Spec" for Dispatch/Legion/Envoy`:   "Dispatch Legion Envoy",
+		"cybermonklabs/legion and move/restore":        "cybermonklabs legion move restore",
+		"read packages/envoy/internal/search.go first": "packages envoy internal search.go",
+		"/usr/bin":                 "usr bin",
+		"theorem-labs/agent-infra": "agent-infra",
 		"https://github.com/cybermonklabs/legion/pull/42": "",
 		"a well-known node.js note":                       "",
 		"half is 1/2":                                     "",
