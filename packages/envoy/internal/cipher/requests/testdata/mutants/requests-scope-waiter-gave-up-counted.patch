@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -165,7 +165,7 @@
+@@ -182,7 +182,7 @@
  			if c.fills[key] == fill {
  				// Still minting: this release takes no token, so it stops counting as one that
  				// holds it, and a mint nobody else holds is given back by the release that made it.

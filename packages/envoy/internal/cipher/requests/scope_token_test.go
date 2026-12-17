@@ -134,10 +134,14 @@ type scopeFixture struct {
 	*requests.Machine
 	store   *numberedVersions
 	service *proxyrulestest.Service
+	stand   *proxyrulestest.GitHubStand
+	// confirms counts the machine's asks whether GitHub still honours a token it refused.
+	confirms atomic.Int64
 
 	mu sync.Mutex
-	// gate, when set, holds every token request until it is closed.
-	gate chan struct{}
+	// gate, when set, holds every token request until it is closed, and confirmGate every ask
+	// whether a token still works.
+	gate, confirmGate chan struct{}
 }
 
 // newScopeFixture builds one, its store unversioned or not.
@@ -165,6 +169,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 	t.Cleanup(service.Close)
 	f.service = service
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{standInOwner: 42, otherOwner: 41}, DistinctTokens: true})
+	f.stand = stand
 	service.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
 		if isTokenRequest(seen) {
 			f.mu.Lock()
@@ -187,6 +192,16 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Replay:     replayer(st),
 		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
+		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
+			f.confirms.Add(1)
+			f.mu.Lock()
+			gate := f.confirmGate
+			f.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
+			return app.TokenLive(ctx, token)
+		},
 	}
 	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)
 	return f
@@ -559,5 +574,73 @@ func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	}
 	if token := f.token(t, grantID, "GITHUB_READ"); token == given[0] || f.mints() != 2 {
 		t.Errorf("the next release was served the dropped mint's token, or minted %d tokens over the row; want a new token", f.mints())
+	}
+}
+
+// TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce: GitHub ends every token of the
+// installation, as an uninstall and install again does, and twenty calls of the scope's token are
+// refused together. The broker asks GitHub once whether the token still works, held open until
+// all twenty have reported, drops the scope's token when GitHub answers 401, and the next release
+// of the scope mints one new token, which GitHub honours.
+//
+// The named reverts: drop nothing, and the next release is served the ended token; confirm for
+// each refusal rather than once for the scope, and the twenty refusals ask GitHub more than once.
+func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	ended := f.token(t, grantID, "GITHUB_READ")
+	f.stand.EndTokens()
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.confirmGate = gate
+	f.mu.Unlock()
+	var reported atomic.Int64
+	dropped := make([][]string, 20)
+	var refusals sync.WaitGroup
+	for i := range dropped {
+		refusals.Go(func() {
+			reported.Add(1)
+			dropped[i] = f.ScopeTokenRefused(t.Context(), ended)
+		})
+	}
+	testwait.Until(t, "all twenty refusals to report and the first to ask GitHub", func() (int64, bool) {
+		return reported.Load(), reported.Load() == 20 && f.confirms.Load() >= 1
+	})
+	close(gate)
+	refusals.Wait()
+	if got := f.confirms.Load(); got != 1 {
+		t.Errorf("twenty refusals of one scope's token asked GitHub %d times; want once", got)
+	}
+	if !slices.ContainsFunc(dropped, func(names []string) bool { return slices.Contains(names, "GITHUB_READ") }) {
+		t.Errorf("no refusal answered GITHUB_READ among the names it dropped: %v", dropped)
+	}
+	if token := f.token(t, grantID, "GITHUB_READ"); token == ended || f.mints() != 2 || !f.live(t, token) {
+		t.Errorf("the release after the drop was served the ended token, or minted %d tokens over the row, or one GitHub does not honour; want one new live token", f.mints())
+	}
+}
+
+// TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing: GitHub refuses a call that carried the
+// scope's token for a reason of the call's own, and answers the broker's confirm 200, so nothing
+// is dropped and the next release is served the same token. A second refusal within
+// ConfirmAgainAfter asks GitHub nothing.
+//
+// The named revert: drop on GitHub's 401 without the confirm, and the token GitHub still honours
+// is dropped and minted again.
+func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	token := f.token(t, grantID, "GITHUB_READ")
+	for range 2 {
+		if names := f.ScopeTokenRefused(t.Context(), token); names != nil {
+			t.Errorf("a refusal of a token GitHub honours dropped %v; want nothing", names)
+		}
+	}
+	if got := f.confirms.Load(); got != 1 {
+		t.Errorf("two refusals within a minute asked GitHub %d times; want once", got)
+	}
+	if again := f.token(t, grantID, "GITHUB_READ"); again != token || f.mints() != 1 {
+		t.Errorf("the release after the refusal was served another token, or minted %d tokens; want the scope's one token", f.mints())
 	}
 }

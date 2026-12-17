@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
 // scopeAllow is the profile's own allow in these rows: every GET under /repos/.
@@ -240,5 +241,55 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 	}
 	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) != token {
 		t.Errorf("the holding grant's read after the refused revoke reached the service as %+v; want it under the scope's token", carried)
+	}
+}
+
+// TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm: a grant reads through the proxy
+// under its scope's token, and then GitHub ends every token of the installation, as an uninstall
+// and install again does. The next read is carried and answered GitHub's 401, after which the
+// broker asks GitHub once whether the token still works, drops it on GitHub's 401, and the proxy
+// drops the grant's values: the read after that reads the grant again, is served one token minted
+// anew, and GitHub answers it.
+//
+// The named revert: drop nothing on GitHub's 401, and every later read of the scope carries the
+// ended token until its refresh.
+func TestAScopeWhoseAppIsInstalledAgainIsMintedAnewAfterOneConfirm(t *testing.T) {
+	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{})
+	pr.grants.machine.Load().ScopeTokenCheck = secrets.GitHubApp{Base: pr.minting.URL()}.TokenLive
+	_, released := pr.grant(t, profileName, profileTarget)
+	repository := "https://" + boundHost + profileRepository
+	read := func() (*http.Response, string) {
+		t.Helper()
+		return pr.get(pr.client(released.ProxyPassword), repository, "Authorization", "Bearer "+placeholderOf(t, released, profileName, requests.SlotValue))
+	}
+	if answer, body := read(); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the read before the reinstall = %d %s; want 200", answer.StatusCode, body)
+	}
+	ended := carriedToken(t, pr.upstream(0)[0])
+	minted := len(pr.mintsAsked(t))
+
+	pr.stand.EndTokens()
+	if answer, body := read(); answer.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the read after the reinstall = %d %s; want GitHub's 401, carried", answer.StatusCode, body)
+	}
+	pr.logs.linesAtLeast(t, scopeTokenDroppedMessage, 1)
+	confirms := 0
+	for _, seen := range pr.minting.Requests() {
+		if seen.Method == http.MethodGet && seen.Path == "/installation/repositories" {
+			confirms++
+		}
+	}
+	if confirms != 1 {
+		t.Errorf("GitHub's 401 made the broker ask GitHub %d times whether the token works; want once", confirms)
+	}
+	from := len(pr.requests())
+	if answer, body := read(); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the read after the drop = %d %s; want 200 under a token minted anew", answer.StatusCode, body)
+	}
+	if got := len(pr.mintsAsked(t)) - minted; got != 1 {
+		t.Errorf("the reads after the reinstall minted %d tokens; want one", got)
+	}
+	if carried := pr.upstream(from); len(carried) != 1 || carriedToken(t, carried[0]) == ended {
+		t.Errorf("the read after the drop reached the service as %+v; want it under a new token", carried)
 	}
 }
