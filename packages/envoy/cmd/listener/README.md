@@ -70,6 +70,7 @@ A pod that delivered without a lease and stands by once its join reads another p
 `standby.<durable>.<holder boot>` (`bus.ListenerStandbyPrefix`), the standby mark, named for the `boot` of the record it stood by for.
 Its value is JSON: `instance`, `boot` and `holder_boot`.
 The holder takes it only when it names its own boot and the bucket wrote it after that holder's acquiring write, so a mark an earlier term of the same process was given is not read as this term's (`lease.StandbyMarked`); the bucket's `MaxAge` drops it.
+One key per holder boot is one mark for the one pod without a lease that can receive beside a holder; two that receive at once, which the one-pod rule excludes, write the same key, and "Without the grant: no-lease mode" below says what that leaves uncovered.
 
 | Constant (`lease.go`) | Value | What it does |
 | --- | --- | --- |
@@ -306,8 +307,11 @@ The start waits only for the loop's first try to end, whatever it came to, befor
 Each try that fails is tried again by the rule above:
 
 - a grant that refuses the bucket logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`logGrantRefusal`);
+
 - an answer of the cluster's state logs `start refused by the NATS cluster's state; retrying` as above, with the `bucket`;
+
 - an account at one of its JetStream limits, or a server that fails the request, logs `last-seen bucket refused by the NATS account's limits or the server's state; keeping last-seen in process and retrying` at ERROR at each try, with the `bucket`, the answer's `code`, the server's text in `error` and `retry_in`, which starts at 1 s and doubles up to 30 s (`logAccountState`);
+
 - any other failure, a try that drew no answer within its 6 s included, logs `last-seen bucket open failed; retrying` at WARN, with the `bucket`, `retry_in` 2 s and the `error`.
 
 None of them keeps the pod unready, and none ends it: the pod serves, keeps last-seen times in its own process meanwhile, and opens the bucket with no restart once the grant, the cluster or the account takes it, logging `last-seen bucket opened: recording each session's last-seen time in it` at INFO.
@@ -573,6 +577,13 @@ One case the listener cannot cover breaks it, a pod whose grant lacks the bucket
 that holder's relays restart the session consumers once its cap passes (below), and this pod's relays act on the same consumers until its join can read the record, up to the 30 s retry of the bucket later, so a session can be handed a message twice, or after a later one.
 Covering it would hold every holder that receives beside a binding it cannot name, a lost node's lingering connection among them, for about 35 s (the 30 s retry, the join's try, a renewal, a poll and the 800 ms hand-over bound) before its relays restart a session's consumer, past the 15 s a hard take-over is bounded at.
 A pod that finds it was in that case says so at its decision: the record its join first read already named, receiving, the holder it stands by for, and it logs `listener delivered without a lease beside another pod that held the lease and received: both pods' relays may have acted on the same session consumers; run one pod per machine id while its NATS grant lacks the listener state bucket` at ERROR (`lease.StoodByForAnEarlierReceiver`).
+A second pod run without a lease breaks the rule in another way the listener does not cover, once both receive at once:
+two pods that read the durable before either's subscription reached the server both subscribe, and one whose connection was replaced subscribes again on the new one with no read of the binding (`durableReceiver.resubscribe`), beside a pod that bound the durable in the gap.
+Their relays then act on the same session consumers as each other, each restarting a consumer at its ack floor under the other's pull, so a session can be handed a message twice, or after a later one, before any pod holds the lease.
+A holder that settles beside the two does not make that whole, and adds a window of its own: each pod writes a standby mark at its decision, under the one key the holder's boot names, and the holder's relays restart a session's consumer `relayFormerSettle` after the first mark they read, which can fall inside the later pod's 800 ms hand-over bound.
+The holder cannot wait for every such mark: nothing tells it how many pods stand by, since a pod's join writes nothing to the bucket before its decision.
+So neither a take-over's delivery of each message once and in stream order ("Take-over" above) nor a join's hand-over to the holder below holds for two pods without a lease that receive at once.
+A second pod without a lease that waits out the first one's binding, as a pod without a lease does whenever it finds the durable push-bound (`durableReceiver.serve`), is no such pod: its relays follow no term until it subscribes (`durableReceiver.begin`), so it acts on no session's consumer, and its join, finding another pod holding the lease, stands it by with no term to clear and writes no mark.
 
 The pod tries the bucket again on the lease's own connection by the start rule ("Start" above), logging `listener state bucket refused by the NATS grant; delivering without a lease and retrying` at ERROR at each try, with the `bucket`, the `grant` it lacks, the refused `subject`, the server's text in `error` and `retry_in`, which starts at 2 s (the pod waits 1 s before its first try) and doubles up to 30 s (`joinDeliveryLease`).
 A grant applied after the pod started is so taken within one wait, with no restart, and the pod joins the lease:

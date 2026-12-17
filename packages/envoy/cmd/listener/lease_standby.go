@@ -43,6 +43,21 @@ import (
 // lease record shares), so a mark an earlier term of the same process was given is not read as
 // this term's. Nothing removes a mark: the bucket's MaxAge (listenerStateMaxAge, 20 minutes) drops
 // it.
+//
+// One key per holder boot is one mark, and the holder's relays wait relayFormerSettle from the
+// first they read. That covers every pod that can act on a session's consumer beside the holder
+// while at most one pod without a lease receives, as the README's one-pod rule has it: a second
+// pod without a lease waits out the first one's push binding before it subscribes
+// (durableReceiver.serve), and its relays follow no term until it does (durableReceiver.begin), so
+// it acts on no consumer and its join, finding the holder's record, stands it by with no term to
+// clear and writes no mark (joinTerm runs only for a term that received). Two pods without a lease
+// that receive at once, both having read the durable unbound or one resubscribing after a replaced
+// connection (durableReceiver.resubscribe), each write the mark at their decisions, and the
+// holder's relays can restart a consumer inside the later pod's hand-over bound. The holder cannot
+// wait for every such mark: nothing tells it how many pods stand by, since a join writes nothing to
+// the bucket before its decision. That configuration is outside what the listener covers, and not
+// for the holder's sake alone: those two pods' relays already act on the same consumers as each
+// other before any pod holds the lease.
 type standbyMark struct {
 	Instance   string `json:"instance"`
 	Boot       string `json:"boot"`

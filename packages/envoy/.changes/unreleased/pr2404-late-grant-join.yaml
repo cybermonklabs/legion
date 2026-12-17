@@ -25,7 +25,10 @@ body: |-
     still relayed, so a session could be handed a message twice or after a later one. A pod whose
     join first reads a holder that already received beside it, a second pod run while its own
     grant lacked the bucket, which nothing covers, logs `listener delivered without a lease beside
-    another pod that held the lease and received: ...` at ERROR. Then, 1 s
+    another pod that held the lease and received: ...` at ERROR. Nor is a holder beside two pods
+    without a lease that receive at once, which the one-pod rule excludes too: both write the one
+    mark the holder's boot names, the holder restarts 1 s after the first it reads, and the two
+    pods' relays act on the same session consumers as each other anyway. Then, 1 s
     after the decision, its subscription goes, which ends at its next poll the wait of a holder
     that waits the binding out; the pod stands by. Either way
     the bucket is kept at the deployment's copies, the role-claim grace counts from the lease's
