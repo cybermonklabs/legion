@@ -425,13 +425,14 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 // writeHandoff takes the daemon's write of key's handoff record of phase word, as Dispatch's keyed
 // POST /api/v1/issues/{key}/handoffs/{phase} does: under an Idempotency-Key the board holds, the
 // same body replays the record it answered first and another body is refused 422 KEY_REUSED;
-// under a new key the record is the next version of key's records of word, written for the actor
-// the body names, and answered 201. Every answer names the key back, as Dispatch's keyed layer
-// does.
+// under a new key the record is the next version of key's records of word, whose author is the
+// daemon of key's project (dispatch.DaemonSession, the session the daemon's token proves) and
+// whose step_session is the one the body names, and answered 201. Every answer names the key back,
+// as Dispatch's keyed layer does.
 func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.ResponseWriter) {
 	var write struct {
-		Actor map[string]any `json:"actor"`
-		Body  string         `json:"body"`
+		StepSession string `json:"step_session"`
+		Body        string `json:"body"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the handoff write of %s %s: %v", key, word, err)
@@ -462,7 +463,8 @@ func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.
 	}
 	record := map[string]any{
 		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
-		"created_at": "2026-10-27T00:00:00Z", "author": write.Actor, "body": write.Body,
+		"created_at": "2026-10-27T00:00:00Z", "author": map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)},
+		"step_session": write.StepSession, "body": write.Body,
 	}
 	b.handoffs[idempotencyKey] = record
 	w.WriteHeader(http.StatusCreated)
