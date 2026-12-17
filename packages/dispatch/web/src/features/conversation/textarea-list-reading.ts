@@ -632,8 +632,18 @@ export function withProbes(text: string, probes: readonly Probe[]) {
     const index = low - 1;
     return Math.max(probes[index].at, offset - shifts[index]);
   };
-  const inserted = (offset: number) =>
-    starts.some((start, index) => start <= offset && offset < start + probes[index].text.length);
+  // The probes go in at rising offsets, so their spans in the source stand in order, apart: only
+  // the last one that starts at or before `offset` can hold it.
+  const inserted = (offset: number) => {
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (starts[mid] <= offset) low = mid + 1;
+      else high = mid;
+    }
+    return low > 0 && offset < starts[low - 1] + probes[low - 1].text.length;
+  };
   return { inserted, original, source: pieces.join("") };
 }
 
