@@ -4,7 +4,9 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "edits.go",
+        "giveway.go",
         "identity.go",
+        "index_session.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
@@ -43,6 +45,8 @@ go_test(
         "context_cut_test.go",
         "edits_test.go",
         "identity_test.go",
+        "index_drop_test.go",
+        "index_session_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
         "lock_test.go",

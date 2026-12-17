@@ -128,7 +128,9 @@ func (h *harness) call(name string) CleanupResult {
 
 // waitingCall starts a CleanupVacuum of public.<name> on ctx, which a holder of the table's lock
 // slows, and answers its backend's pid, once that backend waits for the table's lock, and the
-// channel its answer comes on.
+// channel its answer comes on. A call that answers before its VACUUM waits, as one that sent no
+// VACUUM does, fails the test at once with its answer: the holder keeps any VACUUM of the table
+// waiting, so an answer first means no VACUUM was sent behind it.
 func (h *harness) waitingCall(ctx context.Context, name string) (uint32, <-chan called) {
 	h.t.Helper()
 	done := make(chan called, 1)
@@ -141,6 +143,13 @@ func (h *harness) waitingCall(ctx context.Context, name string) (uint32, <-chan 
 		err := h.db.Pool.QueryRow(h.ctx, `select a.pid from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = $1 and not l.granted
 			  and l.relation = $2::regclass`, store.MaintenanceCleanupApplication, "public."+name).Scan(&pid)
+		if err != nil {
+			select {
+			case answer := <-done:
+				h.t.Fatalf("the call on %s answered %+v, %v before its VACUUM waited behind the table's holder", name, answer.result, answer.err)
+			default:
+			}
+		}
 		return pid, err == nil
 	})
 	return pid, done
@@ -165,12 +174,15 @@ func (h *harness) lastRun() (outcome, errText string) {
 	return outcome, errText
 }
 
-// keyHolders counts the backends that hold the maintenance key.
+// keyHolders counts the backends that hold the maintenance key in h's database. An advisory key
+// is a database's own, so the tests beside this one, each on a database of its own, hold theirs
+// apart from it.
 func (h *harness) keyHolders() int {
 	h.t.Helper()
 	var n int
 	if err := h.db.Pool.QueryRow(h.ctx, `select count(*) from pg_locks where locktype = 'advisory' and classid = $1
-		and objid = 0 and objsubid = 2 and granted`, uint32(KeyNamespace)).Scan(&n); err != nil {
+		and objid = 0 and objsubid = 2 and granted
+		and database = (select oid from pg_database where datname = current_database())`, uint32(KeyNamespace)).Scan(&n); err != nil {
 		h.t.Fatal(err)
 	}
 	return n
@@ -494,11 +506,22 @@ func TestCleanupVacuumRecordsTheRemovableCutoff(t *testing.T) {
 }
 
 // TestCleanupVacuumHoldsNoLockBetweenCalls: after a call completes, is refused or fails, no backend
-// holds UPKP and this Upkeep's slot is free.
+// holds UPKP and this Upkeep's slot is free. The control holds the key from a session of the test's
+// own and reads one holder, so the count can see a holder at all.
 func TestCleanupVacuumHoldsNoLockBetweenCalls(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{CleanupVacuumBound: time.Second})
 	h.table("free_t")
+	holder := h.connect()
+	if _, err := holder.Exec(h.ctx, `select pg_advisory_lock($1, 0)`, KeyNamespace); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.keyHolders(); n != 1 {
+		t.Fatalf("control: with a session of the test's holding UPKP the count reads %d holder(s), want 1", n)
+	}
+	if _, err := holder.Exec(h.ctx, `select pg_advisory_unlock($1, 0)`, KeyNamespace); err != nil {
+		t.Fatal(err)
+	}
 	check := func(what string) {
 		t.Helper()
 		if n := h.keyHolders(); n != 0 || len(h.upkeep.slot) != 0 {

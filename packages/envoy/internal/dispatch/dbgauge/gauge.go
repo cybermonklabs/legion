@@ -1,14 +1,17 @@
 // Package dbgauge reads the database instance's disk and CPU behind one interface, Gauge, so the
-// index upkeep's guards judge one reading whatever platform answers it.
+// index upkeep's guards judge one reading whatever answers it: the Cloud SQL gauge in a deployment,
+// or a fixed file under the test hooks.
 package dbgauge
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
 // Gauge answers one reading of the instance, or an error. A reading it cannot make whole is an
-// error, never a zero.
+// error, never a zero: a guard that read zero busy cores from a missing series would admit a
+// statement on a loaded instance.
 type Gauge interface {
 	Read(ctx context.Context) (Reading, error)
 }
@@ -35,17 +38,40 @@ type Sample struct {
 // Window is how far back the CPU samples of one reading reach.
 const Window = 15 * time.Minute
 
-// Summarize gives the mean busy cores of samples and the end of the newest one.
+// errNoSample is Summarize's answer for a window with no sample.
+var errNoSample = errors.New("the CPU window holds no sample, so the busy cores are unknown")
+
+// Summarize gives the mean, over samples, of each sample's utilization times that sample's own
+// reserved cores, so a window that spans a resize counts each minute at the cores the instance had
+// then, and the end of the newest sample. A window with no sample is an error, never zero busy cores.
 func Summarize(samples []Sample) (busy float64, newest time.Time, err error) {
-	return 0, time.Time{}, nil
+	if len(samples) == 0 {
+		return 0, time.Time{}, errNoSample
+	}
+	var sum float64
+	for _, sample := range samples {
+		sum += sample.Utilization * sample.ReservedCores
+		if sample.End.After(newest) {
+			newest = sample.End
+		}
+	}
+	return sum / float64(len(samples)), newest, nil
 }
 
-// Provisioned is the smaller of the two disk sizes.
+// Provisioned is the smaller of the disk quota Cloud Monitoring reads and the disk size the
+// instance's settings hold, which differ after a resize, or either alone where the other is 0.
 func Provisioned(quotaBytes, settingsBytes int64) int64 {
-	return 0
+	switch {
+	case quotaBytes == 0:
+		return settingsBytes
+	case settingsBytes == 0:
+		return quotaBytes
+	}
+	return min(quotaBytes, settingsBytes)
 }
 
-// ReserveBytes is the disk Cloud SQL keeps free.
+// ReserveBytes is the disk Cloud SQL keeps free for a disk of provisionedBytes: its automatic
+// storage increase's threshold, MIN(5 + provisioned GB / 25, 25) GB, in bytes of 2^30.
 func ReserveBytes(provisionedBytes int64) int64 {
-	return 0
+	return min(5<<30+provisionedBytes/25, 25<<30)
 }

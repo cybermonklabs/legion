@@ -44,7 +44,7 @@ func TestAPinnedReindexSessionTakesTheBuildsMemoryAndWorkers(t *testing.T) {
 	url := testpg.URL(t)
 	locking := Locking{IndexBuildTimeout: 400 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
 	unpinned := map[string]string{
-		"maintenance_work_mem": "64MB", "max_parallel_maintenance_workers": "2", "lock_timeout": "7s",
+		"maintenance_work_mem": "64MB", "max_parallel_maintenance_workers": "1", "lock_timeout": "7s",
 		"statement_timeout": "9s", "transaction_timeout": "11s", "client_min_messages": "notice",
 		"client_connection_check_interval": "1s",
 	}
@@ -103,7 +103,7 @@ func TestAPinnedReindexSessionTakesTheBuildsMemoryAndWorkers(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "9") {
 			t.Fatalf("PinConcurrentIndexSession with 9 workers = %v, want a refusal naming 9", err)
 		}
-		if got := readBuildSession(t, ctx, conn); got["lock_timeout"] != "7s" || got["max_parallel_maintenance_workers"] != "2" {
+		if got := readBuildSession(t, ctx, conn); got["lock_timeout"] != "7s" || got["max_parallel_maintenance_workers"] != "1" {
 			t.Errorf("after the refusal the session reads %v, want it as it was", got)
 		}
 	})

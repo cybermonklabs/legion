@@ -1,36 +1,127 @@
 package indexupkeep
 
 import (
+	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables"
 )
 
-// Config is the upkeep's configuration.
+// Config is the upkeep's configuration, which the server's settings fill. A field documented with a
+// zero default takes that default where it is zero.
 type Config struct {
-	Tables             []namedtables.Match
-	CPUBar             float64
-	BuildWorkers       int
-	BuildMemory        string
-	BuildMemoryBytes   int64
-	BytesPerElement    int64
-	NewIndexRatio      float64
-	WALRatio           float64
-	GrowthRatio        float64
-	RestartWindow      time.Duration
-	OverdueAge         time.Duration
-	FailingAge         time.Duration
-	Interval           time.Duration
-	RebuildWait        time.Duration
-	OptionWait         time.Duration
-	FreezeThreshold    int64
-	NearLimit          int64
-	ExtraRetired       []string
+	Tables []namedtables.Match
+	// CPUBar is the load guard's bar, a fraction in (0, 1]; 0 = DefaultCPUBar.
+	CPUBar float64
+	// BuildWorkers is a parallel build's max_parallel_maintenance_workers: 0 (serial only) or 2 to 4.
+	BuildWorkers int
+	// BuildMemory is every build's maintenance_work_mem in PostgreSQL units, and BuildMemoryBytes
+	// the same in bytes; New fills whichever is missing, and both missing are DefaultBuildMemory.
+	BuildMemory      string
+	BuildMemoryBytes int64
+	// BytesPerElement is an HNSW graph's bytes per element, for the spill check.
+	BytesPerElement int64
+	// NewIndexRatio, WALRatio and GrowthRatio are the disk guard's three terms, each a multiple of
+	// the index's present size: the new index, the write-ahead log its build writes, and the
+	// table's growth over the build.
+	NewIndexRatio float64
+	WALRatio      float64
+	GrowthRatio   float64
+	// RestartWindow is how long after its last rebuild a cycle whose cleanup has not started starts
+	// again.
+	RestartWindow time.Duration
+	// OverdueAge and FailingAge are R11's ages, from a cycle's due time and from the gauge's last
+	// good reading.
+	OverdueAge time.Duration
+	FailingAge time.Duration
+	// Interval is a test override of the loop's cadence; 0 = Interval.
+	Interval time.Duration
+	// RebuildWait is a rebuild's lock_timeout; 0 = RebuildWait.
+	RebuildWait time.Duration
+	// OptionWait is an option change's lock wait; 0 = OptionWait.
+	OptionWait time.Duration
+	// FreezeThreshold is the freezing guard's age; 0 = hnswfreeze.Threshold's server value.
+	FreezeThreshold int64
+	// NearLimit is R10's near-limit age, absolute; 0 = hnswfreeze.FreezeMaxAge − NearLimitMargin.
+	NearLimit int64
+	// ExtraRetired is a test hook: names treated as retired beside store.RetiredIndexes().
+	ExtraRetired []string
+	// CleanupVacuumBound is CleanupVacuum's statement_timeout; 0 = DefaultCleanupVacuumBound.
 	CleanupVacuumBound time.Duration
 }
 
-const BuildMemoryCeiling int64 = 0
+const (
+	// CleanupVacuumLockWait is how long a CleanupVacuum call's VACUUM waits for its table's lock.
+	CleanupVacuumLockWait = 30 * time.Second
+	// DefaultCleanupVacuumBound is a CleanupVacuum call's statement_timeout: a cleanup of a
+	// 1.69M-row meaning-vector partition took 2,656 s after 2,000 re-embedded rows.
+	DefaultCleanupVacuumBound = 2 * time.Hour
+	// NearLimitMargin is how far below autovacuum_freeze_max_age R10 cancels a running rebuild,
+	// whose snapshot holds back the freeze: about a day and a half at 16M transaction IDs a day.
+	NearLimitMargin int64 = 25_000_000
+	// RebuildWait is a rebuild's lock_timeout.
+	RebuildWait = time.Hour
+	// OptionWait is an option change's lock wait.
+	OptionWait = 30 * time.Second
+	// LoadFreshness is the age past which the load guard refuses a reading's newest sample.
+	LoadFreshness = 6 * time.Minute
+	// RunRetention is how long a CleanupVacuum call's row is kept after it ended.
+	RunRetention = 90 * 24 * time.Hour
+)
 
-func ParseMemory(raw string) (int64, error) { return 0, nil }
+// The defaults of the settings whose values R9's measurements give.
+const (
+	DefaultCPUBar          = 0.6
+	DefaultBuildWorkers    = 2
+	DefaultBuildMemory     = "44GB"
+	DefaultBytesPerElement = 6940
+	DefaultNewIndexRatio   = 1.0
+	DefaultWALRatio        = 0.83
+	DefaultGrowthRatio     = 0.2
+	DefaultRestartWindow   = 12 * time.Hour
+	DefaultOverdueAge      = 48 * time.Hour
+	DefaultFailingAge      = time.Hour
+)
 
-func ValidateBuildMemory(bytes int64) error { return nil }
+// BuildMemoryCeiling is the most build memory configuration takes: 44 GiB, below the 47 GiB the
+// production tier's shared-memory segment allowed and the 47.25 GiB it refused, which keeps about
+// 3 GiB for the other shared-memory users of the instance at the same time.
+const BuildMemoryCeiling int64 = 44 << 30
+
+// maxMemoryKB is PostgreSQL's largest maintenance_work_mem, in kB.
+const maxMemoryKB = 2147483647
+
+var memoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+
+// memoryUnits is each unit memoryPattern takes, in kB: PostgreSQL's units are 1024-based.
+var memoryUnits = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+
+// ParseMemory reads a size as PostgreSQL writes maintenance_work_mem: a whole number followed at
+// once by kB, MB, GB or TB, 1024-based, at most 2147483647kB. It answers bytes.
+func ParseMemory(raw string) (int64, error) {
+	parts := memoryPattern.FindStringSubmatch(raw)
+	if parts == nil {
+		return 0, fmt.Errorf("the build memory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", raw)
+	}
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > maxMemoryKB/memoryUnits[parts[2]] {
+		return 0, fmt.Errorf("the build memory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", raw, int64(maxMemoryKB))
+	}
+	return number * memoryUnits[parts[2]] << 10, nil
+}
+
+// ValidateBuildMemory refuses a build memory above BuildMemoryCeiling, and one that is not
+// positive.
+func ValidateBuildMemory(bytes int64) error {
+	switch {
+	case bytes <= 0:
+		return fmt.Errorf("the build memory is %d bytes; it must be positive", bytes)
+	case bytes > BuildMemoryCeiling:
+		return fmt.Errorf("the build memory is %d bytes, more than 44 GiB: on the production tier a parallel HNSW build's "+
+			"shared-memory segment of 47 GiB was allocated at 2 and 4 workers and one of 47.25 GiB was refused with "+
+			"SQLSTATE 53100, and 44 GiB keeps about 3 GiB for the instance's other shared-memory users", bytes)
+	}
+	return nil
+}

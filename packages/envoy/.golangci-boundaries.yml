@@ -209,6 +209,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/upkeeptest/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/dbgaugetest/**.go'
+            - '**/packages/envoy/cmd/dispatch-upkeep-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-gauge-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-cycle-acceptance/**.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/loadtest$
@@ -1280,10 +1285,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-readme-guard$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vacuumreport$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
@@ -1480,10 +1489,14 @@ linters:
             - github.com/sjawhar/envoy/cmd/dispatch-readme-guard$
             - github.com/sjawhar/envoy/cmd/dispatch-grant$
             - github.com/sjawhar/envoy/internal/tests3$
+            - github.com/sjawhar/envoy/internal/dispatch/dbgauge$
             - github.com/sjawhar/envoy/internal/dispatch/duty$
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
+            - github.com/sjawhar/envoy/internal/dispatch/vacuumreport$
+            - github.com/sjawhar/envoy/internal/dispatch/indexupkeep$
+            - github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
@@ -1644,10 +1657,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-readme-guard$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vacuumreport$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
@@ -1856,10 +1873,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-readme-guard$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-grant$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/vacuumreport$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
@@ -1905,16 +1926,21 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/internal/dispatch/vacuumreport/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
+            - '!**/packages/envoy/internal/dispatch/indexupkeep/upkeeptest/**.go'
+            - '!**/packages/envoy/internal/dispatch/dbgauge/dbgaugetest/**.go'
             - '!**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!$test'
@@ -2327,6 +2353,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/upkeeptest/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/dbgaugetest/**.go'
+            - '**/packages/envoy/cmd/dispatch-upkeep-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-gauge-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-cycle-acceptance/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
@@ -2435,10 +2466,13 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/internal/dispatch/vacuumreport/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
@@ -2486,6 +2520,11 @@ linters:
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '**/packages/envoy/cmd/dispatch-freeze-test/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/upkeeptest/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/dbgaugetest/**.go'
+            - '**/packages/envoy/cmd/dispatch-upkeep-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-gauge-test/**.go'
+            - '**/packages/envoy/cmd/dispatch-cycle-acceptance/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/**.go'
             - '**/packages/envoy/dispatchwire/architecture/**.go'
             - '**/packages/envoy/dispatchwire/events/architecture.go'
@@ -2594,10 +2633,13 @@ linters:
             - '**/packages/envoy/cmd/dispatch-readme-guard/**.go'
             - '**/packages/envoy/cmd/dispatch-grant/**.go'
             - '**/packages/envoy/internal/tests3/**.go'
+            - '**/packages/envoy/internal/dispatch/dbgauge/**.go'
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
+            - '**/packages/envoy/internal/dispatch/vacuumreport/**.go'
+            - '**/packages/envoy/internal/dispatch/indexupkeep/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
             - '**/packages/envoy/internal/dispatch/store/**.go'
