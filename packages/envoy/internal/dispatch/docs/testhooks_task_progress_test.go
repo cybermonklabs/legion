@@ -193,19 +193,21 @@ func TestAWakeThatCameWithAPauseIsRunOnceTheLoopIsResumed(t *testing.T) {
 }
 
 // A signal a round already served earns no second round. While a pause holds the loop, an issue is
-// owed and the loop's wake signalled; the signal waits in the merged wake, since the loop is held in
-// a pass. The resume ends that pass, which asks to run again at once, so the loop holds both a timer
-// that has fired (the service's clock is a fake, which fires a timer armed for a moment it has
-// reached at once) and the waiting signal, and takes them in an order Go's select picks at random.
-// When it takes the timer first, the round it runs counts the issue and the signal is left for the
-// pass after it, whose round would read nothing new. Each turn waits for the loop's first rest after
-// the round that counted its issue, and requires one round for each turn there: RunWoken reports a
-// rest only once no wake waits in the merged wake. A signal still inside a forwarding goroutine at
-// that rest earns its pass later, so the test also holds the real clock after the last turn and
-// requires one round for each turn once more.
+// owed and the loop's wake signalled; the signal is forwarded towards the merged wake while the
+// loop is held in a pass. The resume ends that pass, which asks to run again at once, so the loop
+// can hold both a timer that has fired (the service's clock is a fake, which fires a timer armed
+// for a moment it has reached at once) and the signal, and takes them in an order Go's select picks
+// at random. When it takes the timer first, the round it runs counts the issue and the signal is
+// left for the pass after it, whose round would read nothing new. Each turn waits for the loop's
+// first rest after the round that counted its issue, and requires one round for each turn there:
+// RunWoken reports a rest only once no wake waits in the merged wake. A signal still inside a
+// forwarding goroutine at that rest earns its pass later, so the test also holds the real clock
+// after the last turn and requires one round for each turn once more.
 //
-// Control: with every pass after the boot running a round, a turn whose timer is taken before its
-// signal ends a round more, which the test finds at that turn's rest, at a later turn, or at its end.
+// Control: with every pass after the boot running a round, a left signal that earns a pass of its
+// own ends a round more, which the test finds at that turn's rest, at a later turn, or at its end.
+// A left signal still being forwarded when the next turn asks its pause can merge with the pause's
+// signal and earn no pass, so one run of the control can miss.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -235,8 +237,8 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	}
 	before := counter.Count()
 	testwait.Span(t, 2*time.Second,
-		"a round a left signal ran starts at once, before the rest the turns wait for; the span holds "+
-			"the real clock long past the first statement of any round after the last rest")
+		"a signal still being forwarded at the last rest earns its pass after that rest; the span "+
+			"gives that pass and any round it runs the real clock to start and end in")
 	if made := counter.Count() - before; made != 0 {
 		t.Errorf("the loop made %d statements after its last rest, with nothing owed, want none", made)
 	}
