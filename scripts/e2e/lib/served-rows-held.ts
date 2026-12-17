@@ -298,10 +298,19 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
   }
   await view.shot("held-a");
   await view.reload();
-  const reloaded = {
-    row: await view.rowOf(sent.id),
-    line: await view.sessionLine(),
-  };
+  // The reload's thread loads its rows and their delivery lines after the page's frame, so S's
+  // row is waited for until it shows its held line, and judged as it stands at the cap.
+  const keptRow = await view
+    .until(
+      "S's row to show its held line after the reload",
+      async () => {
+        const row = await view.rowOf(sent.id);
+        return row?.notices.some((n) => n.includes(RECORD_LINE)) ? row : undefined;
+      },
+      30_000
+    )
+    .catch(() => view.rowOf(sent.id));
+  const reloaded = { row: keptRow, line: await view.sessionLine() };
   ctx.facts.sent = sent;
   ctx.facts.seen = seen;
   ctx.facts.reloaded = reloaded;
@@ -343,7 +352,15 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
     )
     .catch(() => undefined);
   await view.reload();
-  const afterReload = { row: await view.rowOf(sent.id), line: await view.sessionLine() };
+  // S's answer drawn on the reloaded page shows its thread and their delivery lines are loaded.
+  const answerDrawn = await view
+    .until("S's answer on the reloaded page", () => view.drawn(s), 30_000)
+    .catch(() => undefined);
+  const afterReload = {
+    answerDrawn,
+    row: await view.rowOf(sent.id),
+    line: await view.sessionLine(),
+  };
   await view.shot("held-a-cleared");
   ctx.facts.takenAt = takenAt;
   ctx.facts.clearedAt = clearedAt;
@@ -354,7 +371,8 @@ export async function heldRecordUnsaved(ctx: RowContext): Promise<void> {
     { takenAt, clearedAt }
   );
   check(
-    !(afterReload.row?.notices ?? []).some((n) => n.includes(RECORD_LINE)) &&
+    afterReload.row !== undefined &&
+      !afterReload.row.notices.some((n) => n.includes(RECORD_LINE)) &&
       afterReload.line === null,
     "M3: after a reload the held line and the session line stay gone",
     afterReload
@@ -501,49 +519,60 @@ export async function heldOutputCount(ctx: RowContext): Promise<void> {
 }
 
 /**
- * Event: the live view is open and its page reads hidden, so the agents list's poll pauses; the
+ * Event: the live view is open and visible with the agent registry's poll paused (the browser
+ * suite's `window.__dispatchAgentRegistryPollMs`, set to an hour before the page loads); the
  * session's held count then changes (S refused because the journal cannot record it), and the
- * open view shows the session line within 30 s of S's wait start, drawn from the event Dispatch
- * sends for that change.
+ * open view shows the session line within 30 s of S's wait start, read after the event Dispatch
+ * sends for that change. The page stays visible because a hidden page fetches nothing on an event
+ * (`api/query-refresh.ts`), so hiding it would pause the event's path with the poll.
  */
 export async function heldEvent(ctx: RowContext): Promise<void> {
   const { session, view } = await storeDownAtStart(ctx);
-  const agentReads: number[] = [];
+  const registryReads: { at: number; path: string }[] = [];
   view.page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/agents") agentReads.push(Date.now());
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/agents/states" || path === "/api/v1/agents")
+      registryReads.push({ at: Date.now(), path });
   });
-  await view.page.evaluate(() => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
-    document.dispatchEvent(new Event("visibilitychange"));
+  await view.page.addInitScript(() => {
+    Reflect.set(window, "__dispatchAgentRegistryPollMs", 3_600_000);
   });
-  const hiddenAt = Date.now();
-  // No event comes in this window, so a read of the agents list in it is the poll's own.
-  await sleep(15_000);
-  const readsWhileQuiet = agentReads.filter((at) => at >= hiddenAt).length;
-  check(readsWhileQuiet === 0, "Event: the agents list's poll pauses while the page reads hidden", {
-    reads: agentReads.filter((at) => at >= hiddenAt),
-  });
+  await view.reload();
+  await sleep(5000);
+  const quietFrom = Date.now();
+  // Longer than the poll's own 15 s cadence, with nothing changing the session, so a registry
+  // read in this window would be the poll's.
+  await sleep(20_000);
+  const quietReads = registryReads.filter((read) => read.at >= quietFrom);
+  check(quietReads.length === 0, "Event: the agent registry's poll is paused", { quietReads });
   const s = token("S");
   const sent = await view.send(`Held row Event, S: reply with ${s}.`);
   const lineAt = await view
     .until(
-      "the session line while the page reads hidden",
+      "the session line with the registry's poll paused",
       async () => ((await view.sessionLine()) === recordUnsavedLine(1) ? Date.now() : undefined),
       45_000
     )
     .catch(() => undefined);
   await view.shot("held-event");
-  ctx.facts.hiddenAt = hiddenAt;
-  ctx.facts.readsWhileQuiet = readsWhileQuiet;
-  ctx.facts.agentReads = agentReads.filter((at) => at >= hiddenAt);
+  const eventReads = registryReads.filter(
+    (read) => read.at >= sent.clickedAt && (lineAt === undefined || read.at <= lineAt)
+  );
+  ctx.facts.quietFrom = quietFrom;
+  ctx.facts.quietReads = quietReads;
   ctx.facts.sent = sent;
   ctx.facts.lineAt = lineAt;
+  ctx.facts.eventReads = eventReads;
   ctx.facts.stored = await ctx.dispatch.held(session.id);
   check(
     lineAt !== undefined && lineAt <= sent.answeredAt + 30_000,
     "Event: with the poll paused, the open view shows the session line within 30 s of S's wait start",
     { lineAt, deadline: sent.answeredAt + 30_000, stored: ctx.facts.stored }
+  );
+  check(
+    eventReads.length > 0,
+    "Event: the view read the registry after the Send and before it drew the line, with no poll to read it",
+    { eventReads }
   );
 }
 

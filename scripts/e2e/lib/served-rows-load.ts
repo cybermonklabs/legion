@@ -2,6 +2,7 @@
 // delivery stays owed and 200 Sends are taken by their echo, and the never-written variant.
 import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { UNDECIDED_LINE } from "./served-rows-held";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
@@ -102,15 +103,17 @@ async function stream(
 
 /**
  * Load (b): F is handed over and the session is killed once the store holds F's handover; the
- * restart keeps F owed, since its recovery read of the restored transcript fails: a project
- * directory planted beside the session's that no one may enter, which that read stats and opens
- * as it does every project, makes every read of it fail for the whole run. The stand-in still
- * holds the answer of any request that carries F, so F never runs. Then 200 Sends go through the
- * live view, each once the turn before has ended, so each is taken by its echo. Every 10 s the run
- * samples the local file, the store row and the bridge's RSS, and every 50 ms the file's inode,
- * which a rewrite replaces. The size stays bounded while F stays owed: after the first rewrite
- * point no rewrite leaves more records than the first left plus one turn's, and F's records are in
- * every sample; the file and the store row hold the same records.
+ * restart keeps F owed, since its read of the restored transcript fails: a project directory
+ * planted beside the session's that no one may enter, which that read stats and opens as it does
+ * every project, makes every read of it fail until the run lifts it. The stand-in still holds the
+ * answer of any request that carries F, so F never runs. F stays undecided and held, its row
+ * showing the undecided input's line, and the Sends after it go past it at its 30 s bound: 200
+ * Sends go through the live view, each once the turn before has ended, so each is taken by its
+ * echo. Every 10 s the run samples the local file, the store row and the bridge's RSS, and every
+ * 50 ms the file's inode, which a rewrite replaces. The size stays bounded while F stays owed:
+ * after the first rewrite point no rewrite leaves more records than the first left plus one turn's,
+ * and F's records are in every sample; the file and the store row hold the same records. Then the
+ * directory is made readable, and a later read of the restored transcript succeeds and decides F.
  */
 export async function loadStream(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -145,7 +148,18 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       60_000
     ).catch(() => undefined);
     await view.reload();
+    const heldF = await view
+      .until(
+        "F's row to show the undecided input's line",
+        async () => {
+          const row = await view.rowOf(sentF.id);
+          return row?.notices.some((n) => n.includes(UNDECIDED_LINE)) ? row : undefined;
+        },
+        60_000
+      )
+      .catch(() => undefined);
     const watch = sampler(session, (record) => record.id === fId);
+    const streamFrom = Date.now();
     let sent = 0;
     try {
       sent = await stream(ctx, session, view, "load", 200);
@@ -153,29 +167,55 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       await watch.stop();
     }
     await view.shot("load-stream");
+    const firstHanded = session.lines(
+      /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
+      streamFrom
+    )[0];
+    const decidedBefore = session
+      .lines(/a read of the restored transcript succeeded/, restartedAt)
+      .map((line) => line.line);
+    chmodSync(poison, 0o700);
+    const liftedAt = Date.now();
+    const decided = await waitFor(
+      "a read of the restored transcript to succeed once the directory is readable",
+      () => session.lines(/a read of the restored transcript succeeded/, liftedAt)[0],
+      180_000,
+      500
+    ).catch(() => undefined);
     const { samples, rewrites } = watch;
     const after = (at: number) => samples.find((s) => s.at > at + 1000);
     const postRewrite = rewrites.map(after).filter((s): s is LoadSample => s !== undefined);
     const first = postRewrite[0];
     const last = samples.at(-1);
-    const decidedF = session
-      .lines(/a read of the restored transcript succeeded/, restartedAt)
-      .map((line) => line.line);
     ctx.facts.owed = owed;
+    ctx.facts.heldF = heldF;
+    ctx.facts.firstHanded = firstHanded;
+    ctx.facts.firstHandedAfterMs =
+      firstHanded === undefined ? undefined : firstHanded.at - streamFrom;
     ctx.facts.sent = sent;
     ctx.facts.rewrites = rewrites.length;
     ctx.facts.postRewrite = postRewrite;
     ctx.facts.samples = samples;
-    ctx.facts.restoredReadSucceeded = decidedF;
+    ctx.facts.decidedBefore = decidedBefore;
+    ctx.facts.liftedAt = liftedAt;
+    ctx.facts.decided = decided;
     check(owed !== undefined, "the restart keeps F owed", { owed });
     check(
-      decidedF.length === 0,
-      "F stays owed for the whole run: no read of the restored transcript succeeds",
+      heldF !== undefined,
+      "F stays undecided and held, its row showing the undecided input's line",
       {
-        decidedF,
+        heldF,
       }
     );
-    check(sent === 200, "200 Sends go through, each taken", { sent });
+    check(
+      decidedBefore.length === 0,
+      "F stays owed while the directory is planted: no read of the restored transcript succeeds",
+      { decidedBefore }
+    );
+    check(sent === 200, "200 Sends go through past F at its 30 s bound, each taken", {
+      sent,
+      firstHandedAfterMs: ctx.facts.firstHandedAfterMs,
+    });
     check(rewrites.length >= 4, "the stream crosses the 256-append rewrite points", {
       rewrites: rewrites.length,
     });
@@ -193,6 +233,11 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       last !== undefined && last.fileRecords === last.storeRecords,
       "the local file and the store row hold the same records",
       last
+    );
+    check(
+      decided !== undefined,
+      "once the directory is readable, a later read of the restored transcript succeeds and decides F",
+      { liftedAt, decided }
     );
   } finally {
     chmodSync(poison, 0o700);
@@ -230,10 +275,12 @@ function keptOf(journal: Record<string, unknown>[], id: string, line: unknown): 
  * Load (b)'s never-written variant: every append Claude Code makes to its transcript fails while
  * N's turn runs, so N's take rests on its echo and its row is never written; writes then go on.
  * Sends stream until two periodic rewrites have passed, the session is killed and restarted, and
- * Sends stream again until a periodic rewrite after the restart's own. At every rewrite N's take,
- * its exact frame and its output records survive, in the local file and in the store row, also
- * after the restart, while the journal stays bounded otherwise: each later take whose row a read
- * found and synced settles its attempt.
+ * Sends stream again until a periodic rewrite after the restart's own. Appends to the transcript
+ * fail again from just before the kill to the end of the run, so the start's repair cannot write
+ * N's rows back from the bridge's observed rows and N's row stays never written. At every rewrite
+ * N's take, its exact frame and its output records survive, in the local file and in the store
+ * row, also after the restart, while the journal stays bounded otherwise before the restart: each
+ * later take whose row a read found and synced settles its attempt.
  */
 export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -289,13 +336,16 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
   } finally {
     await before.stop();
   }
-  await session.relaunch("crash");
-  await view.reload();
-  const openRewriteDone = Date.now() + 5000;
-  await sleep(5000);
+  const restartedAt = Date.now();
+  const writesKept = session.failTranscriptWrites();
   const after = sampler(session, (record) => record.id === id);
   let sentAfter = 0;
+  let openRewriteDone = 0;
   try {
+    await session.relaunch("crash");
+    await view.reload();
+    openRewriteDone = Date.now() + 5000;
+    await sleep(5000);
     sentAfter = await stream(ctx, session, view, "nwafter", 60, () =>
       after.rewrites.some((at) => at > openRewriteDone)
     );
@@ -303,13 +353,26 @@ export async function loadNeverWritten(ctx: RowContext): Promise<void> {
     await atRewrite("after restart");
   } finally {
     await after.stop();
+    writesKept();
   }
+  // What the start did with N: with appends failing it writes no lost row of N and leaves N's
+  // take as it was; where it could append, it wrote N back and settled N's take.
+  ctx.facts.restart = session
+    .lines(
+      /the start writes (no lost row|\d+ lost rows)|the restart (takes|keeps) attempt|the lost rows are repaired/,
+      restartedAt
+    )
+    .map((line) => line.line);
   ctx.facts.sentBefore = sentBefore;
   ctx.facts.sentAfter = sentAfter;
   ctx.facts.rewritesBefore = before.rewrites.length;
   ctx.facts.rewritesAfter = after.rewrites.filter((at) => at > openRewriteDone).length;
   ctx.facts.checks = checks;
   ctx.facts.samples = { before: before.samples, after: after.samples };
+  check(session.userRows(n).length === 0, "N's row stays never written across the restart", {
+    rows: session.userRows(n).length,
+    restart: ctx.facts.restart,
+  });
   const keeps = (kept: KeptTake) => kept.frame && kept.take && kept.output > 0;
   const rewritesAfter = after.rewrites.filter((at) => at > openRewriteDone).length;
   check(

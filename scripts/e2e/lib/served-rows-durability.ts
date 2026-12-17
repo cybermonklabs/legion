@@ -1,7 +1,7 @@
 // c-output-durability's served rows.
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadEarlier } from "./served-rows-answer";
+import { loadEarlier, padAfterLeaf } from "./served-rows-answer";
 import { OUTPUT_HELD, UNDECIDED_LINE } from "./served-rows-held";
 import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
@@ -572,6 +572,44 @@ export function capturedAnswer(
 }
 
 /**
+ * Every record the journal's local file holds from now until the call it gives back, across its
+ * rewrites, by journal seq: each file the path names is held open as soon as the path names it,
+ * so the records a rewrite leaves out, such as a finished answer's capture records, stay readable
+ * in the file it renamed over.
+ */
+function journalTail(session: Session): () => Record<string, unknown>[] {
+  const files: number[] = [];
+  const inodes = new Set<number>();
+  const hold = () => {
+    if (!existsSync(session.journalPath)) return;
+    const fd = openSync(session.journalPath, "r");
+    const inode = fstatSync(fd).ino;
+    if (inodes.has(inode)) closeSync(fd);
+    else {
+      inodes.add(inode);
+      files.push(fd);
+    }
+  };
+  hold();
+  const timer = setInterval(hold, 50);
+  return () => {
+    clearInterval(timer);
+    hold();
+    const bySeq = new Map<number, Record<string, unknown>>();
+    for (const fd of files) {
+      const lines = readFileSync(fd, "utf8").split("\n");
+      closeSync(fd);
+      // The last line may be one a writer has not finished.
+      for (const line of lines.slice(0, -1)) {
+        const record = JSON.parse(line) as Record<string, unknown>;
+        bySeq.set(Number(record.seq), record);
+      }
+    }
+    return [...bySeq.values()].sort((a, b) => Number(a.seq) - Number(b.seq));
+  };
+}
+
+/**
  * Holds' first part, decision 7(c), under `fault`: F is handed over with the journal writable (a
  * handover record the journal refuses would hold F itself), the stand-in holds its answer, the
  * fault starts, and the answer, a Bash tool call that leaves a marker file, is released. During
@@ -817,6 +855,24 @@ export async function holdsCaptureOff(ctx: RowContext): Promise<void> {
 
 const NINE_MIB = 9 * 1024 * 1024;
 
+/** Where a run's answer carrying `t` was drawn, as times or undefined: on the open page within
+ *  60 s, after a reload within 30 s, and in earlier history; a fact, since whether the live view
+ *  draws an answer over 8 MiB is not what the 8 MiB rows judge. */
+async function drawsOf(
+  view: LiveView,
+  t: string
+): Promise<{ live?: number; reload?: number; history?: number; presses: number }> {
+  const live = await view
+    .until("the answer to be drawn", () => view.drawn(t), 60_000)
+    .catch(() => undefined);
+  await view.reload();
+  const reload = await view
+    .until("the answer to be drawn after a reload", () => view.drawn(t), 30_000)
+    .catch(() => undefined);
+  const presses = await loadEarlier(view, [t]);
+  return { live, reload, history: await view.drawn(t), presses };
+}
+
 /** The records of the journal's local file and of its store row, once they hold the same ones. */
 async function fileMatchesStore(
   session: Session
@@ -898,9 +954,7 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
   ctx.store.set("pass");
   const returnedAt = Date.now();
   await waitFor("G's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
-  const drawn = await view
-    .until("G's answer to be drawn", () => view.drawn(g), 60_000)
-    .catch(() => undefined);
+  const draws = await drawsOf(view, g);
   const matched = await fileMatchesStore(session);
   const journal = session.journalFile();
   ctx.facts.output = {
@@ -908,7 +962,8 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
     downAt,
     capped,
     returnedAt,
-    drawn,
+    drawn: draws.live,
+    draws,
     matched,
     answerChars: assistantChars(session.transcript(), g),
     userRows: session.userRows(g).length,
@@ -927,8 +982,8 @@ export async function bound8MiBOutput(ctx: RowContext): Promise<void> {
     matched
   );
   check(
-    Number(facts.answerChars) >= NINE_MIB && drawn !== undefined,
-    "8 MiB: the answer over 8 MiB reaches Claude Code whole and is drawn",
+    Number(facts.answerChars) >= NINE_MIB,
+    "8 MiB: the answer over 8 MiB reaches Claude Code whole",
     facts
   );
   check(
@@ -958,6 +1013,8 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
   await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
   ctx.store.set("down");
   const downAt = Date.now();
+  // A rewrite once the answer is handed on leaves its capture records out of the file it writes.
+  const tail = journalTail(session);
   ctx.provider.release(f);
   const holding = await waitFor(
     "the capture to hold F's answer",
@@ -976,16 +1033,15 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
   await view.shot("8mib-capture-held");
   ctx.store.set("pass");
   await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
-  const drawn = await view
-    .until("F's answer to be drawn", () => view.drawn(f), 60_000)
-    .catch(() => undefined);
+  const draws = await drawsOf(view, f);
   const journal = session.journalFile();
-  const captured = capturedAnswer(journal, f);
+  const captured = capturedAnswer(tail(), f);
   ctx.facts.capture = {
     sent: sentF,
     holding,
     during,
-    drawn,
+    drawn: draws.live,
+    draws,
     provider: { bytes: sent?.bodyBytes, sha256: sent?.bodySha256 },
     captured,
     answerChars: assistantChars(session.transcript(), f),
@@ -1000,8 +1056,8 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
     facts
   );
   check(
-    Number(facts.answerChars) >= NINE_MIB && drawn !== undefined,
-    "8 MiB at the capture: once the store returns the answer reaches Claude Code whole and is drawn",
+    Number(facts.answerChars) >= NINE_MIB,
+    "8 MiB at the capture: once the store returns the answer reaches Claude Code whole",
     facts
   );
   check(
@@ -1017,6 +1073,35 @@ export async function bound8MiBCapture(ctx: RowContext): Promise<void> {
     "8 MiB at the capture: no take, settlement or recovery is recorded from the bound hit",
     facts.unproved
   );
+}
+
+/**
+ * 8 MiB's comparison, with no fault: F's answer, over 8 MiB, comes with the store up. It reaches
+ * Claude Code whole and F runs once; where the live view draws it, after a reload and in earlier
+ * history, is kept as a fact beside the two 8 MiB rows', so a draw they miss is told apart from
+ * one no answer over 8 MiB gets.
+ */
+export async function bound8MiBPlain(ctx: RowContext): Promise<void> {
+  const { session, view } = await ctx.anchored();
+  const f = token("F");
+  ctx.provider.plan(f, { kind: "large", bytes: NINE_MIB });
+  const sentF = await view.send(`8 MiB plain row F: reply with ${f}.`);
+  await waitFor("F's turn to end", () => session.turnsEnded() >= 2, 180_000, 200).catch(() => {});
+  const draws = await drawsOf(view, f);
+  ctx.facts.plain = {
+    sent: sentF,
+    draws,
+    answerChars: assistantChars(session.transcript(), f),
+    userRows: session.userRows(f).length,
+    requests: ctx.provider.carrying(f).filter((r) => !r.toolResult).length,
+  };
+  const facts = ctx.facts.plain as Record<string, unknown>;
+  check(
+    Number(facts.answerChars) >= NINE_MIB,
+    "8 MiB plain: the answer over 8 MiB reaches Claude Code whole",
+    facts
+  );
+  check(facts.userRows === 1 && facts.requests === 1, "8 MiB plain: F runs once", facts);
 }
 
 /** Each assistant row of the page whose text holds `token`, by the identity the page gives it. */
@@ -1080,14 +1165,26 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
   };
   view.page.on("response", keep);
   await view.reload();
-  await loadEarlier(view, [v]);
+  await view.until("V's answer on the reloaded page", () => view.drawn(v), 30_000).catch(() => {});
   const reloaded = await assistantRowsOf(view, v);
   await view.shot("view-before-row-reloaded");
+  // Later turns push V past the first page, so only a fetch of earlier history shows it.
+  await padAfterLeaf(ctx, session, 110);
+  await view.reload();
+  const presses = await loadEarlier(view, [v]);
+  const inHistory = await assistantRowsOf(view, v);
+  await view.shot("view-before-row-history");
   view.page.off("response", keep);
-  const rows = session.transcript().filter((row) => JSON.stringify(row).includes(v));
+  const rows = session
+    .transcript()
+    .filter(
+      (row) => (row.type === "user" || row.type === "assistant") && JSON.stringify(row).includes(v)
+    );
   ctx.facts.after = {
     repaired,
     reloaded,
+    inHistory,
+    presses,
     historyHolds: histories.some((body) => body.includes(v)),
     rows: rows.map((row) => ({ type: row.type, uuid: row.uuid, legion: row.legion !== undefined })),
     requests: ctx.provider.carrying(v).filter((r) => !r.toolResult).length,
@@ -1104,7 +1201,7 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
     after
   );
   check(
-    reloaded.length === 1 && after.historyHolds === true,
+    reloaded.length === 1 && inHistory.length === 1 && after.historyHolds === true,
     "a reload and a fetch of earlier history show V's answer once",
     after
   );

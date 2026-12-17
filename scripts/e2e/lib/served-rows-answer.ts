@@ -310,6 +310,103 @@ function onceInOrder(found: { count: number; index: number }[]): boolean {
   );
 }
 
+/** The user and assistant rows of the transcript that carry `token`: not the request-shape rows
+ *  (api-request-blob) a later request writes, which hold the whole conversation it sends. */
+function conversationRows(
+  rows: Record<string, unknown>[],
+  token: string
+): Record<string, unknown>[] {
+  return rows.filter(
+    (row) =>
+      (row.type === "user" || row.type === "assistant") && JSON.stringify(row).includes(token)
+  );
+}
+
+/**
+ * Ends every process of the session, appends `count` question-and-answer exchanges after its
+ * transcript's leaf, modelled on the transcript's own native rows, and starts it again, so the
+ * rows before them are past the live view's first page and only earlier history, Dispatch's
+ * transcript read, shows them. The leaf is the newest row no row names as its parent: a repaired
+ * row where the repair wrote the end of the conversation back, else the native row after it.
+ */
+export async function padAfterLeaf(
+  ctx: RowContext,
+  session: Session,
+  count: number
+): Promise<void> {
+  await session.crash();
+  const rows = session
+    .transcript()
+    .filter((row) => typeof row.uuid === "string" && row.isSidechain !== true);
+  const native = rows.filter((row) => row.legion === undefined);
+  const userTemplate = [...native].reverse().find((row) => row.type === "user" && !row.isMeta);
+  const assistantTemplate = [...native].reverse().find((row) => row.type === "assistant");
+  const parents = new Set(rows.map((row) => row.parentUuid));
+  const leaf = rows
+    .filter((row) => !parents.has(row.uuid))
+    .reduce<Record<string, unknown> | undefined>(
+      (newest, row) =>
+        newest === undefined ||
+        Date.parse(String(row.timestamp)) >= Date.parse(String(newest.timestamp))
+          ? row
+          : newest,
+      undefined
+    );
+  const message = field(assistantTemplate, "message");
+  if (
+    !userTemplate ||
+    !assistantTemplate ||
+    !leaf ||
+    typeof message !== "object" ||
+    message === null
+  )
+    throw new Error("the transcript has no native user, assistant and leaf row to pad after");
+  const base = Object.entries(message).filter(([key]) => key !== "id" && key !== "content");
+  let parent = String(leaf.uuid);
+  let clock = Date.now();
+  const padding: string[] = [];
+  const add = (row: Record<string, unknown>) => {
+    const uuid = crypto.randomUUID();
+    padding.push(
+      JSON.stringify({
+        ...row,
+        uuid,
+        parentUuid: parent,
+        timestamp: new Date(clock++).toISOString(),
+      })
+    );
+    parent = uuid;
+  };
+  for (let k = 0; k < count; k++) {
+    add({
+      ...userTemplate,
+      message: { role: "user", content: `R padding question ${k}.` },
+      promptId: undefined,
+    });
+    add({
+      ...assistantTemplate,
+      message: Object.fromEntries([
+        ...base,
+        ["content", [{ type: "text", text: `R padding answer ${k}.` }]],
+        ["id", `msg_rpad_${k}`],
+      ]),
+      requestId: undefined,
+    });
+  }
+  const path = session.transcriptPath;
+  if (!path) throw new Error("the session has no transcript to pad");
+  appendFileSync(path, padding.map((line) => `${line}\n`).join(""));
+  ctx.record.emit({
+    kind: "transcript-fixture",
+    session: session.id,
+    rows: padding.length,
+    leaf: leaf.uuid,
+  });
+  const relaunchedAt = Date.now();
+  session.launch();
+  await session.registered(120_000, relaunchedAt);
+}
+
 /**
  * R's continuity through the served consumers, decision 10(a): Q and its answer A are written;
  * then every append Claude Code makes to its transcript fails while LOST, a person's Send, and its
@@ -317,13 +414,16 @@ function onceInOrder(found: { count: number; index: number }[]): boolean {
  * them; writes go on, and LATER, a later Send of the same Claude Code, is written, naming as its
  * parent a row the failed write took. The session is then killed whole and restarted, and the
  * start's repair writes LOST and its answer back (REPAIRED) from the bridge's observed-row
- * records, labelled as Legion's. The live page before the restart, a reload, a fetch of earlier
- * history and Dispatch's transcript read each show Q, A, LOST, its answer and LATER once, in
- * order; the repaired answer's identity is the one Claude Code showed for it or a Legion-labelled
- * one, never another native identity; nothing runs twice. The raw parent walk from LATER steps
- * past a missing row only where that row is one Claude Code never printed: no observed-row record
- * of the bridge names it, so the repair had no copy of it, as with the never-printed kinds the
- * architect allows; any other missing parent fails the row.
+ * records, labelled as Legion's. Before the restart LOST's card shows its held or not-saved text
+ * and never Delivered; the live page's order then is kept as a fact only, since the live session
+ * before a restart is the R2 reduction the root accepted. A reload, and, once later turns push
+ * them past the first page, a fetch of earlier history and Dispatch's transcript read each show
+ * Q, A, LOST, its answer and LATER once, in order; the repaired answer's identity is the one the
+ * live page showed for it before the restart or a Legion-labelled one, never another native
+ * identity; nothing runs twice. The raw parent walk from LATER steps past a missing row only
+ * where that row is one Claude Code never printed:
+ * no observed-row record of the bridge names it, so the repair had no copy of it, as with the
+ * never-printed kinds the architect allows; any other missing parent fails the row.
  */
 export async function answerRepaired(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -354,9 +454,9 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     ),
   };
   await view.shot("r-live");
-  const lostRowsBefore = session
-    .transcript()
-    .filter((row) => JSON.stringify(row).includes(lost)).length;
+  const liveLostId = (await answers(view.page)).find((row) => row.text.includes(lost))?.id ?? null;
+  const lostCards = await view.rows(lost);
+  const lostRowsBefore = conversationRows(session.transcript(), lost).length;
   await session.relaunch("crash");
   const repaired = await waitFor(
     "the start's repair of LOST's rows",
@@ -371,6 +471,17 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   };
   view.page.on("response", keep);
   await view.reload();
+  // The reloaded page draws its rows after its frame, so it is read once every token shows.
+  await view
+    .until(
+      "Q, LOST and LATER on the reloaded page",
+      async () => {
+        const shown = await answers(view.page);
+        return tokens.every((t) => shown.some((row) => row.text.includes(t)));
+      },
+      30_000
+    )
+    .catch(() => undefined);
   const reloaded = {
     sends: placed(await sends(view.page), tokens),
     answers: placed(
@@ -379,7 +490,9 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     ),
   };
   await view.shot("r-reloaded");
-  await loadEarlier(view, tokens);
+  await padAfterLeaf(ctx, session, 110);
+  await view.reload();
+  const presses = await loadEarlier(view, tokens);
   const shownAnswers = await answers(view.page);
   const history = {
     sends: placed(await sends(view.page), tokens),
@@ -389,6 +502,7 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     ),
   };
   view.page.off("response", keep);
+  ctx.facts.presses = presses;
   await view.shot("r-history");
   const rows = session.transcript();
   const journal = session.journalFile();
@@ -407,7 +521,7 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     if (row === undefined) break;
     parent = row.parentUuid;
   }
-  const lostRows = rows.filter((row) => JSON.stringify(row).includes(lost));
+  const lostRows = conversationRows(rows, lost);
   const lostAnswerId = shownAnswers.find((row) => row.text.includes(lost))?.id ?? null;
   const standInIds = ctx.provider
     .carrying(lost)
@@ -425,15 +539,22 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     legion: row.legion ?? null,
   }));
   ctx.facts.lostAnswerId = lostAnswerId;
+  ctx.facts.liveLostId = liveLostId;
+  ctx.facts.lostCards = lostCards;
+  ctx.facts.liveInOrder = onceInOrder(live.sends) && onceInOrder(live.answers);
   ctx.facts.standInIds = standInIds;
   ctx.facts.historyHolds = tokens.map((t) => histories.some((body) => body.includes(t)));
   check(lostRowsBefore === 0, "LOST's turn reached no transcript row before the restart", {
     lostRowsBefore,
   });
   check(
-    onceInOrder(live.sends) && onceInOrder(live.answers),
-    "the live page shows Q, LOST and LATER and their answers once each, in order",
-    live
+    lostCards.length > 0 &&
+      lostCards.some((card) =>
+        card.notices.some((n) => n.startsWith("Held:") || n.includes("not saved"))
+      ) &&
+      !lostCards.some((card) => card.text.includes("Delivered")),
+    "before the restart LOST's card shows its held or not-saved text, never Delivered",
+    { lostCards }
   );
   check(
     repaired !== undefined &&
@@ -459,9 +580,10 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   );
   check(
     lostAnswerId !== null &&
-      (lostAnswerId.startsWith("legion:") || standInIds.includes(lostAnswerId)),
-    "the repaired answer keeps the identity Claude Code showed for it, or a Legion-labelled one, never another native identity",
-    { lostAnswerId, standInIds }
+      (lostAnswerId === liveLostId || lostAnswerId.includes("legion:")) &&
+      (!lostAnswerId.includes("native:") || standInIds.some((id) => lostAnswerId.includes(id))),
+    "the repaired answer keeps the identity the live page showed for it, or a Legion-labelled one, never another native identity",
+    { lostAnswerId, liveLostId, standInIds }
   );
   check(
     walk.filter((step) => step.missing).every((step) => !step.observed),

@@ -23,6 +23,7 @@ import {
 import {
   bound8MiBCapture,
   bound8MiBOutput,
+  bound8MiBPlain,
   clock,
   holds,
   holdsCaptureOff,
@@ -291,6 +292,14 @@ const ROWS: Row[] = [
     procedure: "8 MiB: a model response over 8 MiB held at the capture",
     hooks: "no: the hold is the capture's",
     run: bound8MiBCapture,
+  },
+  {
+    name: "bound-8mib-plain",
+    check: "c-output-durability",
+    procedure:
+      "8 MiB's comparison: an answer over 8 MiB with no fault, where the live view draws it",
+    hooks: "no: no fault, and the row's draws are facts",
+    run: bound8MiBPlain,
   },
   {
     name: "stop-writable",

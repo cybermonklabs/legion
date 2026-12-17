@@ -180,8 +180,23 @@ export class LiveView {
       { timeout: 30_000 }
     );
     const clickedAt = Date.now();
-    await composer.getByRole("button", { name: "Send", exact: true }).click();
-    const response = await answer;
+    const button = composer.getByRole("button", { name: "Send", exact: true });
+    const clicked = button.click({ timeout: 30_000 });
+    clicked.catch(() => undefined);
+    const response = await answer.catch(async (error: unknown) => {
+      // A Send that never reached Dispatch says what the composer held, so the run tells a draft
+      // the page lost from a press that did not land.
+      const draft = await composer
+        .locator("textarea")
+        .inputValue()
+        .catch(() => null);
+      const enabled = await button.isEnabled().catch(() => null);
+      const shot = await this.shot("send-not-posted").catch(() => null);
+      throw new Error(
+        `${String(error)}; the composer held ${JSON.stringify(draft)} with Send ${enabled ? "enabled" : "disabled"} (${shot})`
+      );
+    });
+    await clicked;
     const answeredAt = Date.now();
     if (!response.ok()) throw new Error(`the browser Send got ${response.status()} from Dispatch`);
     const id = String(field(await response.json(), "id"));
