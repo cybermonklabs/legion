@@ -26,6 +26,9 @@ async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Prom
   await expect(connectedDot(page)).toHaveText("connected");
 }
 
+/** How many rows of the document `artifactId` the browser's store holds, in either key form: a
+ *  build before the kept rows keys a row by the document's id, and this tree's pages by `"\u0001"`
+ *  and the id (`packages/proof-editor/src/pending-edits.ts`). */
 async function pendingEditCount(page: Parameters<typeof documentTransport>[0], artifactId: string) {
   return page.evaluate(async (id) => {
     const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
@@ -46,14 +49,15 @@ async function pendingEditCount(page: Parameters<typeof documentTransport>[0], a
       if (!database.objectStoreNames.contains("edits")) {
         return 0;
       }
-      return await new Promise<number>((resolve, reject) => {
-        const request = database
-          .transaction("edits", "readonly")
-          .objectStore("edits")
-          .count(IDBKeyRange.bound([id], [id, []]));
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result);
+      const store = database.transaction("edits", "readonly").objectStore("edits");
+      const counts = [id, `\u0001${id}`].map((storedId) => {
+        const counted = Promise.withResolvers<number>();
+        const request = store.count(IDBKeyRange.bound([storedId], [storedId, []]));
+        request.onerror = () => counted.reject(request.error);
+        request.onsuccess = () => counted.resolve(request.result);
+        return counted.promise;
       });
+      return (await Promise.all(counts)).reduce((sum, count) => sum + count, 0);
     } finally {
       database.close();
     }

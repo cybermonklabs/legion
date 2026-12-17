@@ -170,6 +170,10 @@ Moved to [`docs/kubernetes/cutting-over-to-the-pod-owned-disk.md`](kubernetes/cu
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-this-release.md`](rollbacks/sections/rolling-back-this-release.md#rolling-back-this-release).
 
+#### Rolling back the release that lists a head's checks in its CI wake
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md`](rollbacks/sections/rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake.md#rolling-back-the-release-that-lists-a-heads-checks-in-its-ci-wake).
+
 #### Rolling back the release whose check report names its check
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md`](rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md#rolling-back-the-release-whose-check-report-names-its-check).
@@ -442,7 +446,7 @@ Moved to [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kube
 
 ### Saving every issue pod's unpushed work before a project moves
 
-Moved to [`docs/kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md`](kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md#saving-every-issue-pods-unpushed-work-before-a-project-moves).
+No command saves every issue pod's work at once: carry each pod's work out by hand, the issue's working copy and each task's, as [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) says.
 
 ### Running a workload in the cluster from a role
 

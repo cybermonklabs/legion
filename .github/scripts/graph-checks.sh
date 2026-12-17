@@ -15,6 +15,12 @@
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
 #
+# The inventory, graph_inputs.py and go_name_lists.py read one answer of `bazel query //...`
+# (bazel/bazel_patterns.py's RuleGraph): this command hands each of them the same new file in its
+# --rules option, the first of them to read the graph asks Bazel and writes its answer there, and
+# the others read it, so one run enumerates the graph once. A check whose query fails writes
+# nothing, and the next asks Bazel itself. Run by itself, a check asks Bazel.
+#
 # --execution FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` printed for this
 # checkout, which the targets job wrote before its selection and keeps in the ci-targets artifact
 # the legs download; without it the command runs that tool itself. BAZEL names the Bazel command (default: bazel). It exits 1 when any check failed or ran
@@ -32,9 +38,10 @@ case "${1:-}" in
   "") ;;
   *) echo "usage: graph-checks.sh [--execution FILE]" >&2; exit 2 ;;
 esac
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+rules=$scratch/rules.jsonl
 if [ -z "$execution" ]; then
-  scratch=$(mktemp -d)
-  trap 'rm -rf "$scratch"' EXIT
   execution=$scratch/ci-executed.json
   if ! "$bazel" run //tools/bazelci/cmd/ci-executed -- --workspace "$PWD" > "$execution"; then
     echo "::error::bazel run //tools/bazelci/cmd/ci-executed failed, so the graph-input audit has no list of what CI executes" >&2
@@ -62,6 +69,6 @@ check() {
 
 export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
-check "the test inventory" 360 bazel/test-inventory.sh
-check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" && python3 .github/scripts/go_name_lists.py' graph-input-audit "$execution"
+check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
+check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
 exit "$failed"

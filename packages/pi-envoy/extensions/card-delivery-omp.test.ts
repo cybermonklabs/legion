@@ -96,8 +96,8 @@ import { readCardLines } from "../test/card-entries";
 // LEGION_TEST_OMP names the binary, as in dispatch-first-omp.test.ts, and LEGION_TEST_NATS_URL a
 // NATS server for the frames: core NATS alone, a server started without JetStream, since the
 // stand-in listener relays every frame itself (`sendRelayFrame`) and no case reads a stream. A run
-// without both skips, except on GitHub Actions, where the pi-envoy job supplies both
-// (`ompNatsGuard`).
+// without both skips, except on GitHub Actions, where ci.yaml's test-x86_64 leg supplies both to
+// //packages/pi-envoy:bun_test_delivery_omp (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 /** The Dispatch token the session is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");

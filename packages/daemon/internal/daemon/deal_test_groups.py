@@ -147,7 +147,7 @@ def main():
     declared = declared_tests()
     # STEP_MODELS_CHAIN names e2e tests, which a default build does not declare.
     default_build = {name for group in four_slot for name in group}
-    default_build |= set(lists["PLUGIN_PACK"] + lists["KEPT_PROPERTY"])
+    default_build |= set(lists["PLUGIN_PACK"] + lists["KEPT_PROPERTY"] + lists["NATS_GRANT_SERVERS"])
     unknown = sorted(default_build - declared)
     if unknown:
         raise SystemExit(
@@ -201,6 +201,7 @@ def main():
         [name for group in four_slot + dealt[:-1] for name in group]
         + lists["PLUGIN_PACK"]
         + lists["KEPT_PROPERTY"]
+        + lists["NATS_GRANT_SERVERS"]
     )
     skip_bytes = len("^(" + "|".join(skip) + ")$")
     if skip_bytes >= ARG_MAX:
