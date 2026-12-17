@@ -1187,8 +1187,11 @@ def instant(text):
 
 
 def non_takes(c, rows, after=0):
+    """The records after seq after that say Claude Code did not take the attempt: a refusal or a
+    not-taken decision. An owed or undecided mark only makes a later take owe its client a line
+    (Journal.Receipts) and leaves the take standing."""
     return [r for r in rows if r.get('uuid') == c.uuid and r['seq'] > after and
-            (r.get('kind') in NON_TAKES or r.get('kind') == 'decided' and r.get('outcome') == 'not_taken')]
+            (r.get('kind') == 'refused' or r.get('kind') == 'decided' and r.get('outcome') == 'not_taken')]
 
 
 def first_restart_line(c, label):
@@ -1500,8 +1503,10 @@ def failed_read_replay(c):
 
     def read_fails():
         first = first_restart_line(c, 'first restart decision of the attempt')
-        c.last_answer = c.answer(c.send())
+        # Checked before the redelivery, which waits while a frame the restart queued cannot be
+        # written for want of a native read.
         require('read of the restored transcript failed' in first, 'the first restart did not keep the attempt owed on its failed read: ' + first)
+        c.last_answer = c.answer(c.send())
         require(c.last_answer.get('code') == 'transcript_unread', 'a restart whose read failed did not answer transcript_unread: ' + repr(c.last_answer))
         require(not c.appended_handovers() and not c.own(), 'a restart whose read failed handed the frame over')
         return first
@@ -1524,7 +1529,10 @@ def failed_read_replay(c):
     refuted(c, 'failed-read-as-empty', 'a restart whose read failed decides the attempt on that read as on an empty transcript',
             'a restart whose read failed hands nothing over and keeps the attempt owed', read_fails,
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
-    wait_for(c.appended_handovers, 'the control hands the frame over during the failed read', 20)
+    # The read keeps failing, so the frame the control queued is never written: its restart line is
+    # the outcome.
+    control_restart = c.restart_lines()
+    require(control_restart and 'over once more' in control_restart[0], 'the control did not hand the frame over: ' + repr(control_restart))
 
 
 def failed_read_take(c):
@@ -1765,10 +1773,10 @@ def failed_read_pending(c):
 
     def stays_pending():
         first = first_restart_line(c, 'restart decision of the attempt')
-        answers = [c.answer(c.send())]
-        c.last_answer = answers[0]
         require('keeps attempt' in first and 'read of the restored transcript failed' in first,
                 'the restart did not keep the attempt owed on its failed read: ' + first)
+        answers = [c.answer(c.send())]
+        c.last_answer = answers[0]
         require(answers[0].get('code') == 'transcript_unread', 'the redelivery was not answered transcript_unread: ' + repr(answers[0]))
         require(not c.appended_handovers() and not c.own(), 'a restart whose read failed handed the frame over')
         wait_for(lambda: 'the read of the restored transcript failed again' in c.stderr(), 'a later read of the restored transcript', 20)
@@ -1799,7 +1807,8 @@ def failed_read_pending(c):
     refuted(c, 'failed-read-as-empty', 'a restart whose read failed decides the attempt on that read as on an empty transcript',
             'a Send whose restored transcript cannot be read stays owed, answered transcript_unread', stays_pending,
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines()))
-    wait_for(c.appended_handovers, 'the control hands the frame over during the failed read', 20)
+    control_restart = c.restart_lines()
+    require(control_restart and 'over once more' in control_restart[0], 'the control did not hand the frame over: ' + repr(control_restart))
 
 
 def capture_off(c, how):
@@ -2180,8 +2189,9 @@ def refused_fold(c):
     """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
     after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
     hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
-    nothing descends from D2. With the transcript as Claude Code left it, the restart does not take
-    D2 from P1's output: it answers undecided and hands nothing over."""
+    nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
+    drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
+    handed over once and its turn writes one row of it."""
     runs, once = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once'
     (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once)))
     dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}]}]}})
@@ -2221,18 +2231,30 @@ def refused_fold(c):
     setup(not c.own(authentic) and not c.fold_of(authentic) and not any(r.get('parentUuid') == c.uuid for r in rows),
           'a row of D2 or descending from it survived')
     setup(all(c.uuid not in chain(r['uuid']) for r in after), "P1's output descends from D2")
+    setup(drops, 'the transcript holds no drop of D2, so no positive non-take evidence')
     c.restore_projects(authentic)
 
-    def not_taken_from_output():
-        c.assert_pending()
-        restart = c.restart_lines()
-        require(restart and 'a model response of its capture after its handover' in restart[0], 'undecided for another reason: ' + repr(restart))
+    def safe_handoff():
+        restart = first_restart_line(c, 'restart decision of D2')
+        require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
+        c.last_answer = c.answer(c.send())
+        require(not c.committed('decided', uuid=c.uuid, outcome='taken'), 'the restart recorded D2 taken')
+        try:
+            wait_for(c.appended_handovers, "D2's handoff after the restart", 20)
+        except TimeoutError:
+            raise AssertionError("D2 was not handed over after the restart, though the transcript holds the hook's drop of it and "
+                                 'nothing descending from it; the restart logged: ' + restart) from None
+        wait_for(c.own, "D2's own row")
+        wait_for(c.idle, "D2's turn ends")
+        require(len(c.appended_handovers()) == 1, f'D2 was handed over {len(c.appended_handovers())} times after the restart')
+        require(len(c.own_rows()) == 1, f'the transcript holds {len(c.own_rows())} rows of D2')
         return restart
-    c.start()
-    restart = not_taken_from_output()
     c.fact(p1_request=own['number'], p1_result=dict(subtype=result.get('subtype'), uuids=result.get('user_message_uuids')),
            drop_rows=drops, p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
-           hook_runs=records(runs), restart_log=restart[0], absent_context_answer=c.last_answer)
+           hook_runs=records(runs))
+    c.start()
+    restart = safe_handoff()
+    c.fact(restart_log=restart, handoff_answer=c.last_answer)
     c.crash()
 
     c.journal.write_bytes(durable)
@@ -2240,7 +2262,7 @@ def refused_fold(c):
     c.start(control='output-takes')
     c.last_answer = None
     refuted(c, 'output-takes', "a restart takes an attempt the journal holds output or a model response after",
-            "a frame another turn's output follows, refused by a hook, is not taken from that output", not_taken_from_output,
+            "a frame another turn's output follows, refused by a hook, is not taken from that output", safe_handoff,
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
                          decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
     require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))

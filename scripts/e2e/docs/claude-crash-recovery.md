@@ -111,7 +111,7 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 - `failed-read-pending`: `healthy-replay`'s cut with a read that keeps failing: the restart, a later read on its clock and another restart each keep the attempt owed, answer `transcript_unread` and hand nothing over.
 
 - `refused-fold`: as in `fold-attachment`, the Send D2 is handed over into Claude Code's own turn P1 after a background task, with the bridge's reader held; a hook of the person's settings refuses D2 once, P1's output follows D2's hand-over, and no row of D2 or descending from it survives.
-  With the transcript as Claude Code left it, the restart does not take D2 from P1's output: it answers `undecided`, logs the model response after the hand-over as why, and hands nothing over.
+  With the transcript as Claude Code left it, which holds the hook's drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe hand-over: it is handed over once and its turn writes one row of it.
 
 - `auxiliary-count-tokens`, `auxiliary-models`, `auxiliary-me`, `auxiliary-oauth` and `auxiliary-model-answer`: `healthy-replay`'s cut, then the fixture sends one request through the capture's listener, as Claude Code sends one of its kind: a token count, the model list, the account, the sign-in token exchange, or a model message.
   After an auxiliary answer, which the capture tells apart by method and path, the restart hands the frame over once with one row of it; after the model answer it answers `undecided` and logs that answer as why.
