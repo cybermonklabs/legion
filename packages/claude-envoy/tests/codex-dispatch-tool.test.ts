@@ -32,7 +32,11 @@ import {
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -516,6 +520,17 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
 
 describe("Codex MCP server dispatch tool end-to-end", () => {
   const root = temporaryDirectory("codex-dispatch-e2e")
+  // A proxy row's socket path must fit the 107 bytes a unix socket path holds on Linux, or a proxy
+  // the tool failed to refuse would fail on the path and the row would pass on nothing; a long
+  // TMPDIR passes that. So the row's sockets go in a directory of its own, made under TMPDIR when
+  // its longest path fits there and under /tmp otherwise, which says so (`socketRoot`). The maker
+  // names a directory <prefix>-XXXXXX.
+  const proxySocketPrefix = "codex-dispatch-sock"
+  const proxySockets = temporaryDirectories(proxySocketPrefix, {
+    root: socketRoot("codex-dispatch-tool.test.ts's proxy sockets", (parent) =>
+      socketPathRefusal(join(parent, `${proxySocketPrefix}-XXXXXX`, "a1.sock")),
+    ),
+  })
   const brokerTrades: RecordedBrokerTrade[] = []
   const brokerOtherRequests: { method: string; path: string }[] = []
   const dispatchRequests: RecordedDispatchRequest[] = []
@@ -531,7 +546,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
   let workDir = ""
   let runsFile = ""
   let loginFile = ""
-  let socketDir = ""
 
   beforeAll(async () => {
     pluginRoot = join(root, "plugin")
@@ -540,7 +554,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     workDir = join(root, "work")
     runsFile = join(root, "child-runs.jsonl")
     loginFile = join(root, "shared-signin", "device-login.json")
-    socketDir = join(root, "s")
     const podTokenFile = join(root, "pod-token")
 
     await Promise.all([
@@ -548,7 +561,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
       mkdir(join(homeDir, ".config", "legion"), { recursive: true }),
       mkdir(stateDir, { recursive: true }),
       mkdir(workDir, { recursive: true }),
-      mkdir(socketDir, { recursive: true }),
     ])
     await writeFile(podTokenFile, `${fixtureSecret("pod")}\n`)
 
@@ -845,7 +857,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("refuses dispatch proxy (host-process rule) and starts no host process", async () => {
     const marker = join(workDir, "proxy-ran")
-    const socket = join(socketDir, "p.sock")
+    const socket = join(proxySockets(), "p.sock")
     expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(107)
 
     const result = await dispatchAnswer(server?.client, [
@@ -867,7 +879,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("refuses dispatch proxy (host-file rule) and creates no caller-named host socket", async () => {
     const socketSeen = join(workDir, "socket-created")
-    const socket = join(socketDir, "f.sock")
+    const socket = join(proxySockets(), "f.sock")
     expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(107)
 
     const result = await dispatchAnswer(server?.client, [
@@ -916,6 +928,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
   test("attribution: no proxy argument, stdin, or file can override CODEX_THREAD_ID to post as another session", async () => {
     const scriptFile = join(workDir, "spoof.sh")
+    const socketDir = proxySockets()
     await writeFile(
       scriptFile,
       `#!/bin/sh
