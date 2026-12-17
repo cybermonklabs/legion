@@ -55,7 +55,7 @@ func refreshHoldTaskEventID(token claim.Token, generation uint64, since time.Tim
 // keyed by this daemon's project, naming the held issue, which the alert route delivers. Its acts
 // are the operator's commands (heldOperatorActs), since its reader runs the daemon. The start, the
 // decision, the once-only marks (of the launch, and of the task a telling names), the told mark and
-// the telling are one transaction (enqueueOutboxOnceWith, markHeldTelling), so no restart and no
+// the telling are one transaction (enqueueOutboxDecided, heldOwed.mark), so no restart and no
 // second teller tells anyone twice. A deployment with no workflow has no outbox: its telling is a
 // line of the daemon's log (logHeldRefresh).
 //
@@ -73,7 +73,7 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 	if held.Hold == supervise.HoldNone {
 		return
 	}
-	queue := s.plan.enqueueOnceWith
+	queue := s.plan.enqueueDecided
 	if queue == nil {
 		s.logHeldRefresh(ctx, c, held, now)
 		return
@@ -101,7 +101,7 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		if err != nil {
 			return nil, err
 		}
-		if fresh, err := markHeldTelling(ctx, tx, records, owed, c.Token, held.Generation, now); err != nil || !fresh {
+		if fresh, err := owed.mark(ctx, tx, records, now); err != nil || !fresh {
 			return nil, err
 		}
 		since := owed.hold.HeldSince
@@ -177,24 +177,23 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
 		actions: actions}}, nil
 }
 
-// markHeldTelling writes through tx and records the once-only mark owed goes under and, where that
-// mark is fresh, each mark it covers (processed_events, under terminalSource), and the told mark of
-// token's launch generation at now where the hold was not told yet (store.MarkStaleRefreshHoldTold).
-// It answers whether the mark was fresh: a telling whose mark a restart or a second teller wrote
-// already marks nothing more and is not told again.
-func markHeldTelling(ctx context.Context, tx pgx.Tx, records record.Store, owed *heldOwed, token claim.Token, generation uint64,
-	now time.Time) (bool, error) {
-	fresh, err := records.MarkProcessed(ctx, tx, terminalSource, owed.eventID)
+// mark writes through tx and records the once-only mark o goes under and, where that mark is
+// fresh, each mark it covers (processed_events, under terminalSource), and the told mark of o's
+// launch at now where the hold was not told yet (store.MarkStaleRefreshHoldTold). It answers
+// whether the mark was fresh: a telling whose mark a restart or a second teller wrote already marks
+// nothing more and is not told again.
+func (o *heldOwed) mark(ctx context.Context, tx pgx.Tx, records record.Store, now time.Time) (bool, error) {
+	fresh, err := records.MarkProcessed(ctx, tx, terminalSource, o.eventID)
 	if err != nil || !fresh {
 		return false, err
 	}
-	for _, covered := range owed.covers {
+	for _, covered := range o.covers {
 		if _, err := records.MarkProcessed(ctx, tx, terminalSource, covered); err != nil {
-			return false, fmt.Errorf("mark %s covered by %s: %w", covered, owed.eventID, err)
+			return false, fmt.Errorf("mark %s covered by %s: %w", covered, o.eventID, err)
 		}
 	}
-	if owed.hold.ToldAt.IsZero() {
-		if err := store.MarkStaleRefreshHoldTold(ctx, tx, token, generation, now); err != nil {
+	if o.hold.ToldAt.IsZero() {
+		if err := store.MarkStaleRefreshHoldTold(ctx, tx, o.hold.Token, o.hold.Generation, now); err != nil {
 			return false, err
 		}
 	}
@@ -210,7 +209,7 @@ const heldRefreshOperatorLine = "supervise: a held stale-plugin refresh has pass
 // (heldRefreshOperatorLine), for the operator who runs the daemon, the one reader left, with the
 // operator's commands as its acts (heldOperatorActs). The daemon's own store (the supervisor's)
 // keeps the hold's start, its told mark and the once-only marks of the launch and of the task a
-// line names, under the source a queued telling's marks take (markHeldTelling), all in one
+// line names, under the source a queued telling's marks take (heldOwed.mark), all in one
 // transaction, and the line is written only once that transaction commits, so no restart and no
 // second teller writes a line twice. A supervision with no store tells nothing.
 func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
@@ -225,7 +224,7 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
 		if err != nil || owed == nil {
 			return err
 		}
-		if fresh, err := markHeldTelling(ctx, tx, records, owed, c.Token, held.Generation, now); err != nil || !fresh {
+		if fresh, err := owed.mark(ctx, tx, records, now); err != nil || !fresh {
 			return err
 		}
 		fields := []any{"claim", c.Token, "issue", c.Issue, "role", c.Role, "generation", held.Generation, "hold", held.Hold,
@@ -257,10 +256,10 @@ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refre
 // process or no capability, and one in a pod update round, whose round serves it on its contract
 // and has a bound and a telling of its own; the sweep reads it again once that round ends. A read of
 // the lane's rule that fails tells nothing for that claim and writes one Warn line. A supervision
-// that neither queues a telling (plan.enqueueOnceWith) nor keeps a hold in the daemon's own store
+// that neither queues a telling (plan.enqueueDecided) nor keeps a hold in the daemon's own store
 // (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
 func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
-	if s.plan.enqueueOnceWith == nil && (s.supervisor == nil || s.supervisor.store == nil) {
+	if s.plan.enqueueDecided == nil && (s.supervisor == nil || s.supervisor.store == nil) {
 		return
 	}
 	for _, row := range claims {
@@ -293,7 +292,7 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 }
 
 // heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, the further
-// marks that telling covers (markHeldTelling), and the task it names, nil where none waits. A
+// marks that telling covers (heldOwed.mark), and the task it names, nil where none waits. A
 // hold not told yet owes its telling once now is past its start by more than limit, and that
 // telling covers the mark of the task it names. A hold told already owes one more for a waiting
 // task that no telling named, once it has waited past limit itself, under that task's own mark.

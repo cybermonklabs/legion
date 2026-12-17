@@ -35,12 +35,12 @@ func newHeldSweepRig(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *stal
 }
 
 // tellsHeldRefreshes gives rig's supervision the teller's answers of a workflow over the rig's own
-// store and engine, and the limit tellerLimit, as the daemon wires them (plan.enqueueOnceWith,
+// store and engine, and the limit tellerLimit, as the daemon wires them (plan.enqueueDecided,
 // plan.leaveKeeps, config.Config.WorkerBackground).
 func tellsHeldRefreshes(rig *podUpdateRig) {
 	w := &workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "LEGION", log: rig.log, engine: rig.engine}
 	rig.s.cfg.WorkerBackground = tellerLimit
-	rig.s.plan.enqueueOnceWith, rig.s.plan.leaveKeeps = w.enqueueOutboxOnceWith, rig.engine.LeaveKeeps
+	rig.s.plan.enqueueDecided, rig.s.plan.leaveKeeps = w.enqueueOutboxDecided, rig.engine.LeaveKeeps
 }
 
 // staleIdle is role's claim of the rig's issue, registered in its pod, idle, on a plugin contract
@@ -184,7 +184,7 @@ func TestATaskThatReachesAHeldIdleRoleWaitsAndTheSweepAloneTellsItsOwner(t *test
 	}
 }
 
-// A daemon with no workflow, whose supervision has no once-only queue of a workflow and keeps the
+// A daemon with no workflow, whose supervision has no workflow to queue a telling and keeps the
 // hold in the daemon's own store (its supervisor's), tells the operator of the same idle held role
 // whose task waits from the sweep alone, since no machine decision of this rig reaches the teller:
 // no line at the limit, then one line of its log past it, naming the task and the operator's

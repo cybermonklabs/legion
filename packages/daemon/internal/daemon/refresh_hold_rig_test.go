@@ -94,7 +94,7 @@ func (r *heldRig) engineChecking(check claim.Role) *workflow.Engine {
 }
 
 // daemon is a supervision over the rig's store and clock with the teller's two answers of the
-// workflow (enqueueOnceWith and leaveKeeps), as a daemon started over that store builds it: a
+// workflow (enqueueDecided and leaveKeeps), as a daemon started over that store builds it: a
 // second call is a restarted daemon, which keeps nothing of the first one's memory.
 func (r *heldRig) daemon() *supervision {
 	r.t.Helper()
@@ -106,11 +106,11 @@ func (r *heldRig) daemon() *supervision {
 func (r *heldRig) daemonWith(records record.Store, engine *workflow.Engine) *supervision {
 	w := &workflowRuntime{pool: r.pool, records: records, dispatchProject: "LEGION", log: quietLogger(), engine: engine}
 	return &supervision{cfg: config.Config{Project: "LEGION", WorkerBackground: tellerLimit, WorkerSilence: 30 * time.Minute},
-		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion", enqueueOnceWith: w.enqueueOutboxOnceWith, leaveKeeps: engine.LeaveKeeps}}
+		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion", enqueueDecided: w.enqueueOutboxDecided, leaveKeeps: engine.LeaveKeeps}}
 }
 
 // noWorkflow is a supervision over the rig's store and clock as a daemon with no workflow builds
-// it: no once-only queue of the workflow, and the daemon's own store, its supervisor's, for the
+// it: no workflow to queue a telling, and the daemon's own store, its supervisor's, for the
 // hold's start, its told mark and the telling's once-only marks. A second call is a restarted
 // daemon.
 func (r *heldRig) noWorkflow() *supervision {
@@ -429,8 +429,8 @@ type heldFaults struct {
 func (r *heldRig) faultyDaemon(faults heldFaults) *supervision {
 	r.t.Helper()
 	s := r.daemonWith(heldFaultRecords{Store: r.records, faults: faults}, r.engine)
-	queue := s.plan.enqueueOnceWith
-	s.plan.enqueueOnceWith = func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
+	queue := s.plan.enqueueDecided
+	s.plan.enqueueDecided = func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
 		return queue(ctx, issue, func(ctx context.Context, tx pgx.Tx, records record.Store) (record.OutboxPayload, error) {
 			return decide(ctx, heldFaultTx{Tx: tx, faults: faults}, records)
 		})

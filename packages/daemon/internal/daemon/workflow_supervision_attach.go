@@ -46,15 +46,15 @@ func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID 
 	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
 }
 
-// enqueueOutboxOnceWith runs decide in one transaction of its own, handing it the workflow's
+// enqueueOutboxDecided runs decide in one transaction of its own, handing it the workflow's
 // records, and queues on issue a row of the payload decide answers in that same transaction: a
 // caller whose row depends on what it reads and writes there (the teller of a held refresh,
 // supervision.refreshHeld, which writes the telling's once-only marks through records,
-// markHeldTelling) decides, marks and tells in one commit, so a restart or a second teller between
+// heldOwed.mark) decides, marks and tells in one commit, so a restart or a second teller between
 // its read and its telling tells nobody twice. decide answering nil queues nothing and commits
 // what decide wrote. It answers whether it queued the row: not for an issue of another project,
 // where decide does not run (enqueueOutbox), nor where decide answered nil.
-func (w *workflowRuntime) enqueueOutboxOnceWith(ctx context.Context, issue string,
+func (w *workflowRuntime) enqueueOutboxDecided(ctx context.Context, issue string,
 	decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil

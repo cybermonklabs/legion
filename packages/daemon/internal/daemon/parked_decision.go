@@ -234,14 +234,10 @@ const unheardTellingSource = "refresh-held-unheard"
 // for a kind that is no spec decision, so every place where a notice's delivery ends undelivered,
 // or waits on a suspended owner, calls it.
 //
-// The held claim is the one the telling names (record.Notice.Claim), else the role's own on issue.
-// The daemon refuses to stop a tree's root architect, so its commands name no stop: whether the held
-// claim is one is read from that claim as this daemon supervises it, as the stop's refusal reads
-// it, so a root the operator spawned on an issue no record holds is one
-// too, and only for a claim it does not supervise from the record of issue, in the same
-// transaction. Every outcome logs one line once the transaction has committed: written, or, at
-// Debug, written before under the same key, which a row that waits on a suspended owner meets at
-// each attempt.
+// The held claim is the one the telling names (record.Notice.Claim), else the role's own on issue;
+// its commands name no stop where it is a tree's root architect (heldIsRoot). Every outcome logs
+// one line once the transaction has committed: written, or, at Debug, written before under the same
+// key, which a row that waits on a suspended owner meets at each attempt.
 func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if notice.Kind != record.RefreshHeldNotice {
@@ -267,15 +263,9 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 		if !fresh {
 			return nil
 		}
-		root := false
-		if view := r.supervisedClaim(held); view.State != "" {
-			root = claim.IsTreeArchitect(view.Role, view.Issue, view.Tree)
-		} else {
-			recorded, err := r.records.Issue(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			root = recorded != nil && claim.IsTreeArchitect(notice.Role, issue, recorded.Tree)
+		root, err := r.heldIsRoot(ctx, tx, held, notice.Role, issue)
+		if err != nil {
+			return err
 		}
 		words := unheardTellingWords(notice.Reason, architect, why, heldOperatorActs(held, root))
 		now := r.now().UTC()
@@ -294,6 +284,22 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
 		return fmt.Errorf("write the %s notice of %s on the issue and alert it: %w", notice.Kind, issue, err)
 	}
 	return nil
+}
+
+// heldIsRoot is whether held, the claim a telling of a held refresh on issue names for role, is a
+// tree's root architect, whose stop the daemon refuses, so the telling's commands name no stop. It
+// is read from that claim as this daemon supervises it, as the stop's refusal reads it, so a root
+// the operator spawned on an issue no record holds is one too, and only for a claim the daemon does
+// not supervise from the record of issue, read through tx.
+func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {
+	if view := r.supervisedClaim(held); view.State != "" {
+		return claim.IsTreeArchitect(view.Role, view.Issue, view.Tree), nil
+	}
+	recorded, err := r.records.Issue(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	return recorded != nil && claim.IsTreeArchitect(role, issue, recorded.Tree), nil
 }
 
 // unheardTellingWords is the message and the alert of a telling of a held refresh that its owning

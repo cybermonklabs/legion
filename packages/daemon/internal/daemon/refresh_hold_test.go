@@ -677,7 +677,7 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIs
 				t.Errorf("no once-only mark of the alert of %s's launch 1", held.Token)
 			}
 
-			// The once-only queue stamps the row due on the wall clock (enqueueOutboxOnceWith), so the
+			// The workflow's queue stamps the row due on the wall clock (enqueueOutboxDecided), so the
 			// outbox that runs it reads that clock, not the rig's.
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
