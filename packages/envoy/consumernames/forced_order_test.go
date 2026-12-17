@@ -31,13 +31,15 @@ import (
 // its replicas clamp a start past their own last sequence
 // (TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream).
 //
-// Every JetStream call of these rows takes the test's own context (testwait.Context). A call given
-// context.Background runs under nats.go's own default instead, five seconds (jetstream.go:461,
-// "used if context.Background() or context.TODO() is passed to API calls"), which a create, a
-// delete or a publish on a three-member cluster under a held write passes on a loaded runner: on
-// 2026-12-17 the R3 topology of the replacement row failed in #8874's merge group with the bare
-// line "context deadline exceeded" (run 50010738902, job 154161324816), and the group behind it
-// was rebuilt. The bound a row needs instead is the test binary's, which testwait gives.
+// Every JetStream call of these rows takes the test's own context (testwait.Context). A call whose
+// context has no deadline (context.Background, t.Context, or testwait.Context under -timeout 0)
+// runs under nats.go's own default instead, five seconds (jetstream.go:1277-1280), which a publish,
+// a consumer create or an acknowledgement on a three-member cluster passes on a loaded runner: on
+// 2026-12-17 the R3 topology of the replacement row failed in #8874's merge group with the bare line
+// "context deadline exceeded" (run 50010738902, job 154161324816), before the control's write was
+// held, and the group behind it was rebuilt. The bound a row needs instead is the test binary's,
+// which testwait gives. A read a server can leave unanswered is sent again (readConsumer) under a
+// window of the row's own.
 
 const (
 	protocolMessages = 30
@@ -435,13 +437,20 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	if fresh == "" || sel.Record.Current != fresh {
 		t.Fatalf("Ensure answered %s, want a fresh candidate reserved in place of the held %s (reserved %q)", sel.Record.Current, held, fresh)
 	}
-	for deadline := time.Now().Add(protocolLed); ; time.Sleep(50 * time.Millisecond) {
-		if _, err = r.live.js.Consumer(ctx, testStream, held); err == nil {
+	// Each read is sent again while no member answers it (readConsumer), and the whole wait ends at
+	// protocolLed: nats-server 2.15.4 answers a CONSUMER.INFO of a consumer whose new group has no
+	// leader yet from no member, which is the window this loop polls in.
+	led, cancel := context.WithTimeout(ctx, protocolLed)
+	defer cancel()
+	reads := testnats.NewReadLimit()
+	for {
+		if _, err = r.readConsumer(led, reads, held); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
+		if led.Err() != nil {
 			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, protocolLed, err)
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
 		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
