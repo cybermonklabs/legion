@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A message delivery attempt carries handoff (pending or recorded) and handed_over_at, and
+  write_receipt takes taken, with the session's report of a take whose transcript record is missing
+  in taken (DeliveryTakeSchema: reason row_unsaved or turn_incomplete, tools, tool_record,
+  turn_ended, history_lost). The OpenAPI documents add the accept route's handoff=required, the
+  handoffs route and the write-receipts route's taken report.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: pr7226

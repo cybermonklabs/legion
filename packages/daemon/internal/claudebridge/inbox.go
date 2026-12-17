@@ -82,6 +82,11 @@ type InboxDelivery struct {
 	// such a row with no announcement, since its client keys nothing by the line's uuid
 	// (announceRehand).
 	RehandUUID bool `json:"rehand_uuid,omitempty"`
+	// HandoffRecord marks a person's Send its client accepted as its user's turn, with Dispatch
+	// keeping its handoff record: the bridge hands the line to Claude Code only once the client
+	// acknowledges the handoff line of it (receiptHandoff). A bridge that predates the mark hands
+	// the line over unasked, and Dispatch then reads the attempt by its receipts alone.
+	HandoffRecord bool `json:"handoff_record,omitempty"`
 }
 
 // InboxAnswer is the answer to one inbox line. RowUUID names, on a take, the row id of the bridge's
@@ -90,7 +95,9 @@ type InboxDelivery struct {
 // lasting drop Claude Code showed of it (droppedByHook, droppedAtPromptCheck), after which it never
 // runs the line: claude-envoy posts the Send's error reply that names it where Envoy gives the
 // frame up. It is left out where Claude Code showed none, and a client that predates it reads the
-// answer as a plain refusal.
+// answer as a plain refusal. Taken is, on a transcript_unread answer, the bridge's report of a take
+// that evidence other than its row proves (takenOf); a client that predates it posts the
+// cannot-tell reply.
 type InboxAnswer struct {
 	ID        string    `json:"id"`
 	OK        bool      `json:"ok"`
@@ -100,6 +107,8 @@ type InboxAnswer struct {
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
 	RowUUID   string    `json:"row_uuid,omitempty"`
 	Drop      string    `json:"drop,omitempty"`
+
+	Taken *takenReport `json:"taken,omitempty"`
 }
 
 const (
@@ -334,7 +343,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				}
 				// A row id of the bridge's own is announced, and its take named, only on the receipts
 				// wire, which a line marked take_receipts alone reads.
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
@@ -359,6 +368,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				receipts = newReceiptsWatch(d.ID)
 				receipts.unsynced = slices.Contains(d.Reads, JournalAckUnsynced)
 				receipts.rehand = slices.Contains(d.Reads, receiptRehand)
+				receipts.handoff = slices.Contains(d.Reads, receiptHandoff)
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}

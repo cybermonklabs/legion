@@ -23,6 +23,7 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   recoverMessageDelivery: "the plugins' recovery of an existing user-turn acceptance",
   confirmMessageDeliveryWritten: "the plugins' positive native transcript write confirmation",
+  recordMessageDeliveryHandoff: "the plugins' record of a Send's handoff before it happens",
   setMessageDeliveryHeld: "the plugins' held delivery report",
   setSessionHeld: "the plugins' own session backlog report",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",

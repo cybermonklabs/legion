@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Beside a Legion bridge that takes receipts, the plugin accepts a person's Send asking Dispatch
+  to keep its handoff record, marks the Send's line handoff_record, and lists handoff among the
+  receipts lines it reads. On the bridge's handoff line of that Send it records the handoff in
+  Dispatch, and acknowledges the line only once Dispatch has the record, so the bridge hands the
+  Send to Claude Code only after it; a record Dispatch does not take leaves the line
+  unacknowledged, and it comes again on the reopened receipts connection. A transcript_unread
+  answer or line that carries the bridge's report of the take, which evidence other than the
+  Send's row proves, posts that report as the attempt's taken receipt in place of the cannot-tell
+  reply, and the bridge's later settled line still posts the write receipt.
+time: 2026-12-17T03:00:00Z
+custom:
+  Issue: pr7226

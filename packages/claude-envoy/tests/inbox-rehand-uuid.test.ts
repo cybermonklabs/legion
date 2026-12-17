@@ -158,6 +158,7 @@ function recordingHost(events: string[], rowSaved?: Promise<void>): InboxReceipt
     settled: () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
+    handedOver: async () => undefined,
   }
 }
 

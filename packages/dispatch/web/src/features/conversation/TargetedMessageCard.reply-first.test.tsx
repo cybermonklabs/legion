@@ -501,3 +501,105 @@ test("a written receipt or a reply after a cannot-tell reply reads decided, not 
     view.unmount();
   }
 });
+
+const NOT_DELIVERED = /^Not delivered: the session ended without confirming a transcript write/;
+
+// A Send of a session that records its handoffs reads, once its session is gone, by that record
+// alone. Never handed over, as one queued behind the session's running turn is, it reads the
+// late-resume words, since it never left the session's host. Handed over, with no hold or awaiting
+// its take alike, it reads the undecided input's held line in the waiting line's place, since it
+// may already have arrived. A Send of a plugin that records no handoff and asks no write receipt,
+// as claude-envoy 7.3.0 to 10.0.6, queued and awaiting its take, keeps that held line. No Retry.
+test("a gone session's Send queued behind its running turn, its handoff never recorded, reads not delivered", () => {
+  const view = render(endedCard("gone", { handoff: "pending", held_reason: null }));
+  try {
+    expect(screen.getByText(NOT_DELIVERED)).toBeInTheDocument();
+    expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+    expect(screen.queryByText(UNDECIDED_INPUT)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const hold of [null, "awaiting_take"] as const) {
+  test(`a gone session's Send handed over${hold === null ? "" : " and awaiting its take"}, its handoff recorded, reads the undecided input's held line`, () => {
+    const view = render(
+      endedCard("gone", {
+        handoff: "recorded",
+        handed_over_at: "2026-10-12T01:00:06Z",
+        held_reason: hold,
+      })
+    );
+    try {
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(screen.queryByText(NOT_DELIVERED)).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a gone session's Send of a plugin that records no handoff, queued and awaiting its take, reads the undecided input's held line", () => {
+  const view = render(endedCard("gone", { write_receipt: null, held_reason: "awaiting_take" }));
+  try {
+    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+    expect(screen.queryByText(NOT_DELIVERED)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A take whose transcript record is missing reads the session's report of it, on a live session
+// and a gone one alike, above a cannot-tell reply, never "Delivered", and with no Retry.
+for (const [name, taken, words] of [
+  [
+    "a row not saved yet",
+    { reason: "row_unsaved" },
+    "Taken by the session; its transcript record is not saved yet. It was not sent again.",
+  ],
+  [
+    "its turn incomplete with the tools it recorded",
+    {
+      reason: "turn_incomplete",
+      tool_record: "named",
+      tools: ["Bash", "Read"],
+      history_lost: true,
+    },
+    "Taken by the session; the session stopped before this turn finished. It may have started these tools: Bash, Read. The restarted session's history does not hold this message.",
+  ],
+  [
+    "its turn incomplete with no tool use recorded",
+    { reason: "turn_incomplete", tool_record: "none" },
+    "Taken by the session; the session stopped before this turn finished. It recorded no tool use.",
+  ],
+  [
+    "its turn incomplete with tools it could not record",
+    { reason: "turn_incomplete", tool_record: "unknown", history_lost: true },
+    "Taken by the session; the session stopped before this turn finished. The session may have started tools that Legion could not record. The restarted session's history does not hold this message.",
+  ],
+  [
+    "its turn ended with its record not saved",
+    { reason: "turn_incomplete", tool_record: "named", tools: ["Bash"], turn_ended: true },
+    "Taken by the session; its transcript record was not saved. It may have started these tools: Bash.",
+  ],
+] as const) {
+  test(`a take with ${name} reads the session's report of it, with no Retry`, () => {
+    const taken_ = { write_receipt: "taken", taken, withdrawn_at: undefined } as const;
+    const view = render(card(deliveryAttempts([row(taken_)], "planner", "session:planner")));
+    try {
+      expect(screen.getByText(words)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      view.rerender(endedCard("gone", { ...taken_, reply_reason: "transcript_unread" }));
+      expect(screen.getByText(words)).toBeInTheDocument();
+      expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+      expect(screen.queryByText(NOT_DELIVERED)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}

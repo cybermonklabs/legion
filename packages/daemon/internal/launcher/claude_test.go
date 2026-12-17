@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -360,7 +361,9 @@ func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *t
 // A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
 // waits for before the daemon records it: while the session database refuses the save, here by
 // holding a lock the save waits on, no marker is written and the child runs on; once the save
-// commits the marker follows.
+// commits the marker follows. The saved length beside the transcript follows each commit the same
+// way, naming the transcript's file and the bytes the table holds, and never a save that waits:
+// a bridge whose pod's disk dies with the pod counts no row past it.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -392,6 +395,9 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
 	}
+	if _, err := os.Stat(c.transcript + claudelaunch.SavedLengthSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the transcript has a saved length while no save could commit (%v)", err)
+	}
 	if !alive(pid) {
 		t.Fatal("the child is not running while its save waits")
 	}
@@ -402,7 +408,47 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	if got, ok := c.row(c.transcript); !ok || got != "{\"n\":1}\n" {
 		t.Errorf("once the transcript is marked saved the table holds %q (row %t), want the transcript", got, ok)
 	}
+	savedLengthBecomes(t, c.transcript, 8)
+	// A second line whose save waits leaves the saved length at the first; its commit moves it.
+	if tx, err = locker.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "LOCK TABLE omp_session_files IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	time.Sleep(saveInterval + saveInterval/2)
+	savedLengthBecomes(t, c.transcript, 8)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	savedLengthBecomes(t, c.transcript, 16)
 	c.stop(1)
+}
+
+// savedLengthBecomes fails t unless the saved length beside transcript names transcript's file and
+// saved bytes within ten seconds, the most a save the database answers takes here.
+func savedLengthBecomes(t *testing.T, transcript string, saved int64) {
+	t.Helper()
+	info, err := os.Stat(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	want := claudelaunch.SavedLength{Dev: uint64(stat.Dev), Ino: stat.Ino, Saved: saved}
+	var got claudelaunch.SavedLength
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(transcript + claudelaunch.SavedLengthSuffix)
+		got = claudelaunch.SavedLength{}
+		if err == nil && json.Unmarshal(data, &got) == nil && got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the saved length beside the transcript is %+v (%q, %v), want %+v", got, data, err, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // sleeping is a child that writes its pid to file, then waits.

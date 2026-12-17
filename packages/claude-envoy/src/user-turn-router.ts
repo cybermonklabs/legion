@@ -76,6 +76,7 @@ import {
   type InboxHold,
   InboxLegacyConflictError,
   type InboxNotifier,
+  type InboxTakenReport,
   inboxLineUUID,
 } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
@@ -810,6 +811,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  (`answerUnknownWrite`). In memory, as the hold of the line it marks is
    *  (`UserTurnState.legacyConflict`). */
   const cannotTell = new Set<string>()
+  /** The bridge's report of each attempt's take whose transcript record is missing
+   *  (`InboxTakenReport`), which recovery posts as the attempt's taken receipt in place of the
+   *  cannot-tell reply (`answerUnknownWrite`). In memory, as `cannotTell` is: the bridge sends its
+   *  line again on each new receipts connection until it is acknowledged. */
+  const takenReports = new Map<string, InboxTakenReport>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
   options.inbox?.receipts?.bind({
@@ -834,8 +840,34 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     },
     refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
     saveRow: (hold, row) => rehanded(hold, row),
-    unread: (hold) => answerUnreadLine(hold),
+    unread: (hold, _reason, taken) => answerUnreadLine(hold, taken),
+    handedOver: (hold) => recordHandoff(hold),
   })
+
+  /** Records in Dispatch the handoff of the reserved attempt `hold` names, which the bridge asks
+   *  for before it writes the Send to Claude Code, so a gone session's Send reads as handed over.
+   *  It resolves once Dispatch holds the record, and the inbox acknowledges the bridge's line only
+   *  then; a record not taken rejects, and the line comes again. A hold that names no reserved
+   *  attempt has no record to make: it resolves at once, and stderr says so. */
+  const recordHandoff = async (hold: InboxHold): Promise<void> => {
+    const key = heldAttempt(hold)
+    const attempt = key === undefined ? undefined : parseAttemptKey(key)
+    if (attempt === undefined) {
+      warn(
+        `the Legion bridge asked for the handoff record of delivery ${hold[0]}, which names no attempt this session holds; it is handed over with none`,
+      )
+      return
+    }
+    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
+    const started = Date.now()
+    await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
+      actor: { kind: "session", id: options.sessionId() },
+    })
+    options.log?.(
+      `recorded the handoff of attempt ${key} in Dispatch in ${Date.now() - started} ms`,
+    )
+  }
 
   /** Takes the bridge's `transcript_unread` receipts line of the reserved attempt `hold` names, as
    *  that answer of its line is taken: its write is held unknown, a recorded one too
@@ -843,10 +875,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  watched for the bridge's `settled` line a later sync of its row sends (`LateWatch`), which
    *  posts the write receipt. It resolves once the reply is recorded, so the inbox acknowledges
    *  the line only then; a reply not recorded rejects, and the line comes again. */
-  const answerUnreadLine = async (hold: InboxHold): Promise<void> => {
+  const answerUnreadLine = async (
+    hold: InboxHold,
+    taken: InboxTakenReport | undefined,
+  ): Promise<void> => {
     const key = heldAttempt(hold)
     const attempt = key === undefined ? undefined : parseAttemptKey(key)
     if (key === undefined || attempt === undefined) return
+    if (taken !== undefined) takenReports.set(key, taken)
     const row = state.nativeWritten(key)
     await state.rowUnsyncedAtBridge(key)
     rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
@@ -1374,6 +1410,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       },
       rendered,
       receiptConfirmed: state.receiptConfirmed,
+      // The bridge asks this session to record each handoff in Dispatch before it writes the
+      // Send to Claude Code (`handedOver`), so a gone session's Send reads by that record.
+      recordsHandoff: receiptBridge,
       reservations: state,
       retireReservation: state.retireReservation,
       withdrawals,
@@ -1583,6 +1622,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             state.legacyConflict(key)
             if (error.code === "transcript_unread" || error.code === "legacy_unknown") {
               rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+            }
+            if (error.code === "transcript_unread" && error.taken !== undefined) {
+              takenReports.set(key, error.taken)
             }
             const uuid = started.expected.uuid
             if (
@@ -1929,6 +1971,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       state: { ...reconciled, receiptAttempts: attempts },
       recovery: { kind: "native-only" },
       withdrawals,
+      recordsHandoff: receiptBridge,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
@@ -1948,12 +1991,29 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (!state.writeUnknown(key)) return
-    await errorReplyRecorded(
-      delivery,
-      NATIVE_WRITE_UNKNOWN_REPLY,
-      recordReply,
-      cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
-    )
+    const taken = takenReports.get(key)
+    if (taken === undefined) {
+      await errorReplyRecorded(
+        delivery,
+        NATIVE_WRITE_UNKNOWN_REPLY,
+        recordReply,
+        cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
+      )
+    } else {
+      // Evidence other than the Send's row proves the take, so the person reads that the session
+      // took it, in the bridge's report, and never that it cannot be told.
+      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+      if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
+      await posted(
+        delivery,
+        dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+          actor: { kind: "session", id: options.sessionId() },
+          taken,
+        }),
+      )
+      await recordReply(key)
+      takenReports.delete(key)
+    }
     cannotTell.delete(key)
     for (const [uuid, late] of [...lateWrites]) {
       if (late.key === key) postLateWrite(uuid, late)
@@ -2032,6 +2092,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       },
       recovery: { kind: "handoff", handoff: answerUnknownWrite },
       withdrawals,
+      recordsHandoff: receiptBridge,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
@@ -2061,6 +2122,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         },
       },
       withdrawals,
+      recordsHandoff: receiptBridge,
       commandRunning: (key) => state.command(key) === "started",
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),

@@ -404,6 +404,9 @@ func commentDeliveriesShadow(cut string) string {
 //     reply at the cut answered.
 //   - held_reason, held_at and reply_reason: the newest receipt's at the cut. A reply's reason
 //     that changed appends a receipt, and every later receipt carries the row's.
+//   - taken: the newest receipt's at the cut, null once written_at is at or before it.
+//   - handoff and handed_over_at: recorded, and the row's time, once handed_over_at is at or
+//     before the cut; else pending for a handoff-recording accept at or before the cut.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
@@ -441,7 +444,11 @@ func messageDeliveriesShadow(cut string) string {
 			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at,
 		r.payload->>'held_reason' as held_reason,
 		(r.payload->>'held_at')::timestamptz as held_at,
-		r.payload->>'reply_reason' as reply_reason
+		r.payload->>'reply_reason' as reply_reason,
+		case when d.written_at <= ` + cut + ` then null else r.payload->'taken' end as taken,
+		case when d.handed_over_at <= ` + cut + ` then 'recorded'
+			when d.accepted_at <= ` + cut + ` and d.handoff is not null then 'pending' end as handoff,
+		case when d.handed_over_at <= ` + cut + ` then d.handed_over_at end as handed_over_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

@@ -108,7 +108,8 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // `legion probe-image` it is the daemon's boot run), the pod launcher's own (launcherOwned: the
 // bytecode pair of the shared leak check its install built, which it sets on every role it
 // starts), Claude Code's three
-// (claudelaunch.Environment) and the session its launcher keeps (claudelaunch.SessionVariable),
+// (claudelaunch.Environment), the session its launcher keeps (claudelaunch.SessionVariable) and its
+// bridge's save gate (claudelaunch.SaveGateVariable),
 // which it tells a Claude role alone, in its start command, what holds a resumed Oh My Pi to the
 // session it resumes (runtime.SessionExclusiveVariable), which it tells a launch that resumes a
 // recorded Oh My Pi session alone, in its start command, and the name the
@@ -160,6 +161,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, claude, false)
 	}
 	add(claudelaunch.SessionVariable, claude, false)
+	add(claudelaunch.SaveGateVariable, "Legion's runtime sets for a role it launches on Claude Code in a pod that keeps no volume, so its bridge waits for the launcher's committed save of each transcript row (worker_backends)", false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
 	// The operator sets each composed name in the pod's env (roleOperatorEnv builds the value a
 	// role is told from it), and a provider key of that name would be exported over the value

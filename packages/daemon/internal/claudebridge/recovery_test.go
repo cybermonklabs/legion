@@ -2247,6 +2247,13 @@ type advanceTimer struct {
 	fires chan time.Time
 }
 
+// Now is the clock's start plus how far it has advanced.
+func (c *advanceClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
+}
+
 func (c *advanceClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

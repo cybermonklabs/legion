@@ -123,8 +123,13 @@ func playScript(spec string, msg fakeClaudeInput, emit func(any), released func(
 			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant",
 				"content": []map[string]any{{"type": "text", "text": "done"}}}})
 		case "tool":
-			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "id": "msg_" + arg,
-				"content": []map[string]any{{"type": "tool_use", "id": arg, "name": arg, "input": map[string]any{}}}}})
+			// tool:<id> names its tool by its id; tool:<id>=<name> names it apart.
+			id, name, named := strings.Cut(arg, "=")
+			if !named {
+				name = id
+			}
+			emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "id": "msg_" + id,
+				"content": []map[string]any{{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}}}}})
 		case "blob", "toolblob", "errorblob", "responseblob":
 			n, err := strconv.Atoi(arg)
 			if err != nil || n < 0 {

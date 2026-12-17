@@ -379,6 +379,39 @@ for (const coded of [false, true]) {
   }
 }
 
+// A Send of a session that records its handoffs reads, once its session left the live list, by
+// that record alone in the live row: handed over, the undecided input's held line; never handed
+// over, as one queued behind the session's running turn is, the late-resume words. No Retry.
+for (const when of ["left", "unlisted"] as const) {
+  test(`a Send whose handoff is recorded reads the undecided input's held line in the live row ${WHEN[when]}`, async () => {
+    try {
+      await openSend(when, WAITING, {
+        handoff: "recorded",
+        handed_over_at: "2026-09-27T21:16:18Z",
+      });
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+  test(`a Send whose handoff was never recorded reads the late-resume words in the live row ${WHEN[when]}`, async () => {
+    try {
+      await openSend(when, WAITING, { handoff: "pending" });
+      expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+      expect(screen.queryByText(UNDECIDED_INPUT)).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+}
+
 // An attempt never accepted as a turn never waited on a transcript write, so a cannot-tell reply
 // to it reads alone in the live row, with no waiting line, while its session lives and once it is
 // gone.

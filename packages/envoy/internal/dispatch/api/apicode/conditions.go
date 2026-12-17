@@ -349,6 +349,12 @@ var (
 	// WriteReceiptNotTheAccepter is a write receipt from a cookie caller, or from a session that
 	// did not accept the attempt.
 	WriteReceiptNotTheAccepter = Condition{"write receipt from a caller other than the attempt's accepting session"}
+	// WriteReceiptTakenInvalid is a taken report whose reason, tool record or tool names break
+	// the route's rule.
+	WriteReceiptTakenInvalid = Condition{"taken report with an unknown reason, tool record or tool names"}
+	// HandoffNotTheAccepter is a handoff record from a cookie caller, or from a session that did
+	// not accept the attempt.
+	HandoffNotTheAccepter = Condition{"handoff record from a caller other than the attempt's accepting session"}
 )
 
 // The conditions of a write another write changed the ground under.
