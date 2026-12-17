@@ -82,10 +82,11 @@ func TestTheServiceKeysAnswerAsNkeysKeysDo(t *testing.T) {
 
 // The service's curve key refuses each server key nkeys' own Seal and Open refuse, and takes each
 // they take, with nkeys' errors: one whose prefix byte differs from a curve key's in its low 3
-// bits, under a CRC that holds (nkeys v0.4 took it, masking those bits; v0.5.1 reads them as the
-// key's algorithm and refuses it); the all-zero key, of low order, whose shared key with any key is
-// all zeros (nkeys v0.5.1 refuses it before nacl's box, through crypto/ecdh); and a server key
-// with a line break inside, which nkeys v0.5.1 drops before it reads the key.
+// bits, under a CRC that holds (nkeys v0.4's generic Decode took it, masking those bits, though
+// its Seal and Open compared the byte whole; v0.5.1 reads them as the key's algorithm and refuses
+// it); the all-zero key, of low order, whose shared key with any key is all zeros (nkeys v0.5.1
+// refuses it before nacl's box, through crypto/ecdh); and a server key with a line break inside,
+// which nkeys v0.5.1 drops before it reads the key.
 func TestTheServiceKeyRefusesAServerKeyNkeysRefuses(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -328,6 +329,14 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 	_, err = service.SealWithRand(plaintext, serverPublic, &failingReader{prefix: []byte{1, 2, 3}, err: io.EOF})
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	// A nil reader is crypto/rand's, as nkeys' own SealWithRand takes it: the server opens the box.
+	_, err = curve.SealWithRand(plaintext, serverPublic, nil)
+	require.NoError(t, err, "nkeys' SealWithRand refused a nil reader")
+	sealed, err := service.SealWithRand(plaintext, serverPublic, nil)
+	require.NoError(t, err, "the service's key refused a nil reader")
+	opened, err := server.Open(sealed, servicePublic)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, opened)
 
 	// Malformed recipient/sender keys match nkeys' error classification.
 	badCRC := []byte(serverPublic)

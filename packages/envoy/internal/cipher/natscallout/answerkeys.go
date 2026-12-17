@@ -14,13 +14,13 @@ import (
 )
 
 // The two keys answer uses on every request do, through nkeys, work whose result never changes
-// for the key: nkeys derives an account key's ed25519 private key from its seed at every Sign, and
-// its public key at every PublicKey, which jwt's Encode asks for each claim it signs; and it
-// computes the curve25519 shared key of the service's curve key and the server's at every Open
-// and every Seal. Each admitted request needs two service-side shared-key scalar multiplications
-// (one box.Open and one box.Seal) and four repeated issuer key derivations (two JWT encodes, each
-// calling PublicKey and Sign). issuerKey and curveKey cache those results until Wipe, after which
-// each answers as its nkeys key, wiped, does.
+// for the key: nkeys v0.5.1 encodes an account key's public key at every PublicKey, which jwt's
+// Encode asks for each claim it signs (keypair.go:212-229); and it computes the curve25519 shared
+// key of the service's curve key and the server's at every Open and every Seal, with a second
+// scalar multiplication through crypto/ecdh that refuses a key of low order (x25519SharedBoxKey).
+// Each admitted request needs one box.Open and one box.Seal, four scalar multiplications through
+// nkeys, and two public-key encodings (two JWT encodes). issuerKey and curveKey keep those results
+// until Wipe, curveKey once per server key, after which each answers as its nkeys key, wiped, does.
 
 // issuerKey is the account key the service signs every answer with, its ed25519 private key and
 // its public key derived once (newIssuerKey); every other method but Wipe is the nkeys key's own.
@@ -193,7 +193,8 @@ func (k *curveKey) Seal(input []byte, recipient string) ([]byte, error) {
 	return k.SealWithRand(input, recipient, rand.Reader)
 }
 
-// SealWithRand is Seal with the nonce read from random.
+// SealWithRand is Seal with the nonce read from random, or from crypto/rand when random is nil, as
+// nkeys' own SealWithRand does (sealV1, nkeys v0.5.1 xkeys.go:401-403).
 func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader) ([]byte, error) {
 	if k.wiped {
 		return k.KeyPair.SealWithRand(input, recipient, random)
@@ -201,6 +202,9 @@ func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader
 	shared, err := k.sharedWith(recipient)
 	if err != nil {
 		return nil, nkeys.ErrInvalidRecipient
+	}
+	if random == nil {
+		random = rand.Reader
 	}
 	var nonce [curveNonceBytes]byte
 	if _, err := io.ReadFull(random, nonce[:]); err != nil {

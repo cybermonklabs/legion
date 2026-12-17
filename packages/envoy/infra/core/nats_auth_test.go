@@ -144,6 +144,13 @@ func TestValidateRefuses(t *testing.T) {
 	accountKey, err := account.PublicKey()
 	require.NoError(t, err)
 	listenerKey := placeholder().Users[0].NKey
+	// The all-zero ed25519 key, of small order, spelled as nkeys writes a user key: canonical base32,
+	// the user prefix byte and a checksum that holds, so only nkeys' own check refuses it, as
+	// nats-server 2.15.4 does when it loads a configuration naming it.
+	smallOrder, err := nkeys.Encode(nkeys.PrefixByteUser, make([]byte, 32))
+	require.NoError(t, err)
+	require.True(t, nkeysV04AcceptsUserKey(string(smallOrder)), "the small-order key is not spelled as nkeys writes a key")
+	require.False(t, nkeys.IsValidPublicUserKey(string(smallOrder)), "nkeys takes the small-order key")
 
 	type row struct {
 		name   string
@@ -178,6 +185,7 @@ func TestValidateRefuses(t *testing.T) {
 		// The listener's key ends in O; the last character carries the checksum's high bits.
 		{"a key whose checksum fails", nkey(listenerKey[:55] + "A"), `users[0] "example-listener": nkey`},
 		{"a lower-case key", nkey(strings.ToLower(listenerKey)), `users[0] "example-listener": nkey`},
+		{"a key of small order", nkey(string(smallOrder)), `users[0] "example-listener": nkey`},
 		{"an empty publish allow", func(a *core.Authorization) { listener(a).Publish.Allow = nil }, `users[0] "example-listener": publish.allow`},
 		{"an empty subscribe allow", func(a *core.Authorization) { listener(a).Subscribe.Allow = []string{} }, `users[0] "example-listener": subscribe.allow`},
 		{"an empty entry", subscribe(""), `users[0] "example-listener": subscribe.allow[1]`},

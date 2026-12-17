@@ -314,6 +314,20 @@ func TestHoldsSeed(t *testing.T) {
 		{"a clean proxy host:port split across DNS labels", "abcdefgh.ijklmnop.example.test:1055", false},
 		{"a clean proxy host:port split by hyphens and underscores", "socks-proxy_east-1.example.test:1055", false},
 		{"a clean sentence", "failed to get shared config profile, example; set AWS_PROFILE", false},
+		// Post-quantum seeds, nkeys v0.5.1's own vectors (testvectors/nkeys_pq_vectors.json).
+		{"a post-quantum user seed", pqUserSeed, true},
+		{"a post-quantum operator seed", "SOPQ5ADAMFRGGZDFMZTWQ2LKNNWG23TPOBYXE43UOV3HO6DZPJ5XY7L6P4X2W", true},
+		{"a post-quantum curve seed", "SXPQWAEAQGBIHBEFQ2DYRCMKROGI3DUPSCIZFE4USWLJPGEZTKNZZHM6T6A26", true},
+		{"a post-quantum seed in an error message", "failed to get shared config profile, " + pqUserSeed, true},
+		{"a post-quantum seed, lowercase", strings.ToLower(pqUserSeed), true},
+		{"a post-quantum seed, percent-encoded", "https://example.invalid/" + percentEncoded(pqUserSeed), true},
+		{"a post-quantum proxy host:port, split across DNS labels", pqUserSeed[:30] + "." + pqUserSeed[30:] + ":1055", true},
+		{"a post-quantum seed inside a longer run of base32 letters", "AB" + pqUserSeed + "CD", true},
+		{"a post-quantum seed with its unused last bit set, which no nkeys reads", strings.TrimSuffix(pqUserSeed, "2") + "3", false},
+		{"a post-quantum seed with reserved header bits set", "SUPQ2AIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABLBK", false},
+		{"a post-quantum seed truncated", pqUserSeed[:60], false},
+		{"a post-quantum seed with one character changed", pqUserSeed[:10] + "A" + pqUserSeed[11:], false},
+		{"a post-quantum public key", "UPQ2AFJB57GGNOLTGJMQYZHRMCD3JGIRRFBHMSRHJM3EQHVY4EYXQATD5DKOHI35FJPR5H", false},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -322,15 +336,28 @@ func TestHoldsSeed(t *testing.T) {
 			}
 		})
 	}
-	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, so the window
-	// check's own letter and checksum tests are shown to keep every seed nkeys reads.
-	for name, create := range map[string]func() (nkeys.KeyPair, error){
-		"operator": nkeys.CreateOperator, "server": nkeys.CreateServer, "cluster": nkeys.CreateCluster,
-		"account": nkeys.CreateAccount, "user": nkeys.CreateUser, "curve": nkeys.CreateCurveKeys,
+	// Seeds of every type nkeys knows, as nkeys.DecodeSeed takes them, 100 of each, and
+	// post-quantum seeds of every type and algorithm nkeys v0.5.1 makes, 10 of each, so the window
+	// checks' own letter and checksum tests are shown to keep every seed nkeys reads.
+	pq := func(prefix nkeys.PrefixByte, alg nkeys.Alg) func() (nkeys.KeyPair, error) {
+		return func() (nkeys.KeyPair, error) { return nkeys.CreatePairWithAlg(prefix, alg) }
+	}
+	for name, generator := range map[string]struct {
+		create func() (nkeys.KeyPair, error)
+		count  int
+	}{
+		"operator": {nkeys.CreateOperator, 100}, "server": {nkeys.CreateServer, 100}, "cluster": {nkeys.CreateCluster, 100},
+		"account": {nkeys.CreateAccount, 100}, "user": {nkeys.CreateUser, 100}, "curve": {nkeys.CreateCurveKeys, 100},
+		"ML-DSA-44 user":         {pq(nkeys.PrefixByteUser, nkeys.AlgMLDSA44), 10},
+		"ML-DSA-65 account":      {pq(nkeys.PrefixByteAccount, nkeys.AlgMLDSA65), 10},
+		"ML-DSA-87 operator":     {pq(nkeys.PrefixByteOperator, nkeys.AlgMLDSA87), 10},
+		"ML-DSA-44 server":       {pq(nkeys.PrefixByteServer, nkeys.AlgMLDSA44), 10},
+		"ML-DSA-65 cluster":      {pq(nkeys.PrefixByteCluster, nkeys.AlgMLDSA65), 10},
+		"X-Wing ML-DSA-44 curve": {pq(nkeys.PrefixByteCurve, nkeys.AlgXWingMLDSA44), 10},
 	} {
 		t.Run("generated "+name+" seeds", func(t *testing.T) {
-			for range 100 {
-				kp, err := create()
+			for range generator.count {
+				kp, err := generator.create()
 				if err != nil {
 					t.Fatalf("create %s: %v", name, err)
 				}
@@ -345,6 +372,10 @@ func TestHoldsSeed(t *testing.T) {
 		})
 	}
 }
+
+// pqUserSeed is nkeys v0.5.1's ML-DSA-44 user seed vector (README.md line 91,
+// testvectors/nkeys_pq_vectors.json ml-dsa-44-user).
+const pqUserSeed = "SUPQ2ABAEERCGJBFEYTSQKJKFMWC2LRPGAYTEMZUGU3DOOBZHI5TYPJ6H6KR2"
 
 // nkeysV04Seed reads text as nkeys v0.4.16's DecodeSeed does (strkey.go:133-192): base32 with no
 // padding, which skips line breaks and ignores the unused bits of the last letter, a CRC-16/XMODEM
@@ -433,6 +464,7 @@ func costInputs() []struct{ name, text string } {
 		{"dash-joined base32 that starts like a seed", fill("s-u-", mib)},
 		{"a window that starts like a seed every third letter", fill("s-u-a-", mib)},
 		{"those windows beside nested percent signs", fill("SUA", mib/2) + "%" + fill("25", mib/2-1)},
+		{"a window that starts like a post-quantum seed every sixth letter", fill("SUPQ2A", mib)},
 		{"ordinary text", fill("the quick brown fox jumps over the lazy dog, so it was said. ", mib)},
 	}
 }

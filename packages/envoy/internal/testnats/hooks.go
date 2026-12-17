@@ -44,8 +44,9 @@ type Point string
 // The hold points: what the server is about to do when it reaches each one.
 const (
 	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState, and on
-	// nats-server v2.15.4 writeStateLocked, which every write of the store goes through) with the
-	// state encoded and the store's lock released, before the file is opened.
+	// nats-server v2.15.4 writeStateLocked, the path of every state write but the last one Stop
+	// makes directly, server/filestore.go:14954-14955) with the state encoded and the store's lock
+	// released, before the file is opened.
 	WritePreIO Point = "write.preIO"
 	// WritePreRename is that write with the new state complete in o.dat.tmp, before the rename
 	// puts it at o.dat. nats-server v2.10.29 writes o.dat in place and has no such point.
