@@ -79,7 +79,7 @@ The first issue gets the example plan:
 | `tasks-at-one-time` | first | `a` and `b` run at one time, each later task starts once its needs passed their own steps, and the issue merges with every launch in its one pod |
 | `steps-read` | first | `dispatch steps` prints each task, its needs and the state of each step, while `a` and `b` run and again once the issue is done |
 | `step-waits-for-agent` | second: `x` and `y` each `implementer:k`, `z` a `tester` that needs both | `y`'s step waits until the agent `k` is free, and then runs in `k`'s one session |
-| `later-version` | third | version 2 adds, changes and removes tasks that have not started, and is taken, and version 3 gives the running task `a`'s step 1 a role of another phase and is refused `409 PLAN_REFUSED` |
+| `later-version` | third | version 2 adds, changes and removes tasks that have not started, and is taken, and version 3 puts a tester before the running task `a`'s implementer, which gives `a`'s step 1 a role of another phase, and is refused `409 PLAN_REFUSED` |
 | `cycle-refused` | fourth | a plan where `a` needs `b` and `b` needs `a` is refused `409 PLAN_REFUSED`, and no plan row is written |
 
 ### The joined case

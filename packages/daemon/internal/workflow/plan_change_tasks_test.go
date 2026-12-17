@@ -117,7 +117,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	}
 
 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"tester:at", "reviewer:ar"}), fBlock, gChanged, zBlock))
+		keyed(t, "a", "", []string{"tester:at", "implementer:a", "reviewer:ar"}), fBlock, gChanged, zBlock))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("version 3, which gives the running a's step 1 a role of another phase, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)

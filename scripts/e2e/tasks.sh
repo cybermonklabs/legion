@@ -45,7 +45,8 @@
 #   - later-version: on the third issue, while a (`implementer:a reviewer:ar`) runs its first step,
 #     version 2 adds f, which needs nothing, changes the steps of g, which waits for a, and removes
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
-#     new steps, and k is gone, never started; version 3, which gives the running a's step 1 a role
+#     new steps, and k is gone, never started; version 3, which puts a tester before a's
+#     implementer (`tester:at implementer:a reviewer:ar`) and so gives the running a's step 1 a role
 #     of another phase, is refused 409 PLAN_REFUSED with the one reason `task a is running, so a
 #     later version can change only its text, its steps that have not started, and who runs its
 #     running step's next attempt in the same phase.`, and a keeps the steps it started with;
