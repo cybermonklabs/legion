@@ -339,6 +339,17 @@ func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Li
 	return nil
 }
 
+// judgeReleaseAfterDeadlock: a release that PostgreSQL ended in a deadlock with the rebuild of
+// backend pid is tried again under its lock watch, which then cancels that rebuild, and finishes.
+func judgeReleaseAfterDeadlock(releaseErr error, ended Line, gaveWay []Line, pid int32) error {
+	if releaseErr != nil || ended.Field("outcome") != string(indexupkeep.OutcomeCancelled) ||
+		!slices.ContainsFunc(gaveWay, func(l Line) bool { return l.Field("pid") == strconv.Itoa(int(pid)) }) {
+		return failed("release_after_deadlock", "the release ended %v, the rebuild of backend %d ended %q, give-ways %q",
+			releaseErr, pid, ended.Field("outcome"), gaveWay)
+	}
+	return nil
+}
+
 // judgeForeignLockKept: another program's transaction that holds a conflicting lock is not
 // cancelled by any give-way.
 func judgeForeignLockKept(commitErr error, gaveWay []Line, pid int32) error {

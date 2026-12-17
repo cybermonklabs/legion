@@ -86,16 +86,23 @@ func (h Harness) startedIndex(ctx context.Context, p Process, table string, pid 
 	return index, err
 }
 
-// atSnapshotWait waits for the rebuild that backend pid runs to wait for the harness's held
-// snapshot. A release that comes earlier, while the rebuild still builds, joins the transactions
-// that wait must outlast, and PostgreSQL's deadlock check ends the release with SQLSTATE 40P01
-// before any watch reads it; the release a case judges is one the rebuild holds up.
-func (h Harness) atSnapshotWait(ctx context.Context, pid int32) error {
-	return h.wait(ctx, fmt.Sprintf("backend %d to wait for old snapshots", pid), func() (bool, error) {
-		var waiting bool
+// The phases of a REINDEX CONCURRENTLY (pg_stat_progress_create_index) that a release meets.
+// A release that comes while the rebuild waits for the table's writers is among the transactions the
+// rebuild's later wait for old snapshots must outlast, while it waits for the rebuild's table lock:
+// a deadlock, deadlockArm's subject. One that comes once the rebuild waits for old snapshots is not,
+// and only the lock watch's give-way ends that wait, the release-first arms' subject.
+const (
+	phaseWritersBeforeBuild = "waiting for writers before build"
+	phaseOldSnapshots       = "waiting for old snapshots"
+)
+
+// atPhase waits for the rebuild that backend pid runs to reach phase.
+func (h Harness) atPhase(ctx context.Context, pid int32, phase string) error {
+	return h.wait(ctx, fmt.Sprintf("backend %d %s", pid, phase), func() (bool, error) {
+		var at bool
 		err := h.DB.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_stat_progress_create_index
-			where pid = $1 and phase = 'waiting for old snapshots')`, pid).Scan(&waiting)
-		return waiting, err
+			where pid = $1 and phase = $2)`, pid, phase).Scan(&at)
+		return at, err
 	})
 }
 
@@ -131,32 +138,40 @@ func (h Harness) slowVacuums(ctx context.Context, slow bool) error {
 
 // migrate runs sql as one migration through the migration runner's own watched path
 // (pgmigrate.Locking.Exec) on the harness's store, which is opened with the give-way as a server
-// opens its store, and returns how long the migration took.
+// opens its store, each attempt in a transaction of its own under the runner's retry
+// (RetryLockTimeouts), as the store applies a migration (Store.applyMigrationWith), and returns how
+// long the migration took.
 func (h Harness) migrate(ctx context.Context, name, sql string) (time.Duration, error) {
 	started := time.Now()
-	tx, err := h.DB.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	locking := h.DB.IndexBuildLocking()
 	migration := pgmigrate.Migration{Version: 1, Name: name, SQL: sql, Checksum: pgmigrate.Checksum([]byte(sql))}
-	if err = h.DB.IndexBuildLocking().Exec(ctx, tx, migration, nil); err != nil {
-		return time.Since(started), err
-	}
-	err = tx.Commit(ctx)
+	err := locking.RetryLockTimeouts(ctx, name, func(ctx context.Context) error {
+		tx, err := h.DB.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if err = locking.Exec(ctx, tx, migration, nil); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 	return time.Since(started), err
 }
 
 // dropRetired drops index, retired, through the store's own watched path for a retired index's drop
-// (IndexBuildLocking().ExecIndexDrop), and returns how long the drop took.
+// (IndexBuildLocking().ExecIndexDrop) under the runner's retry, and returns how long the drop took.
 func (h Harness) dropRetired(ctx context.Context, index string) (time.Duration, error) {
 	started := time.Now()
-	conn, err := h.DB.Pool.Acquire(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Release()
-	err = h.DB.IndexBuildLocking().ExecIndexDrop(ctx, conn.Conn(), pgmigrate.IndexDrop{Name: "retire " + index, Schema: schema, Index: index}, nil)
+	locking := h.DB.IndexBuildLocking()
+	err := locking.RetryLockTimeouts(ctx, "retire "+index, func(ctx context.Context) error {
+		conn, err := h.DB.Pool.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Release()
+		return locking.ExecIndexDrop(ctx, conn.Conn(), pgmigrate.IndexDrop{Name: "retire " + index, Schema: schema, Index: index}, nil)
+	})
 	return time.Since(started), err
 }
 

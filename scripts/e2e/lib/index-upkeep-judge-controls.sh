@@ -39,6 +39,7 @@ controls=(
   "judgeForeignBuildKept foreign_build_kept"
   "judgeLeftoverDropped leftover_dropped"
   "judgeReleaseFirst release_first"
+  "judgeReleaseAfterDeadlock release_after_deadlock"
   "judgeForeignLockKept foreign_lock_kept"
   "judgeCompletesAfterGiveWays completes_after_give_ways"
   "judgeFreezingCancel freezing_cancel"

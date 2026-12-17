@@ -85,7 +85,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err = h.atSnapshotWait(ctx, pid); err != nil {
+		if err = h.atPhase(ctx, pid, phaseOldSnapshots); err != nil {
 			return err
 		}
 		waited, waiterErr := waiter()
@@ -185,6 +185,9 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err = judgeCompletesAfterGiveWays(len(h.gaveWay()), after(p, 0, indexupkeep.LineCleanup, name)); err != nil {
 		return err
 	}
+	if err = h.deadlockArm(ctx, p, t, evidence); err != nil {
+		return err
+	}
 	// A rebuild whose server was killed gives way to a migration too: the watch reads the key and
 	// the name, never the process. The table grows under the pause, before the snapshot is held, as
 	// in case l: grow's ANALYZE would otherwise wait for a rebuild the snapshot holds.
@@ -208,7 +211,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = h.atSnapshotWait(orphanCtx, pid); err != nil {
+	if err = h.atPhase(orphanCtx, pid, phaseOldSnapshots); err != nil {
 		return err
 	}
 	if err = p.Kill(); err != nil {
@@ -231,6 +234,87 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	return h.record("g", evidence)
+}
+
+// deadlockArm is case g's deadlock arm. A migration that starts while the rebuild waits for the
+// table's writers waits for the rebuild's table lock, and is among the transactions the rebuild's
+// later wait for old snapshots must outlast. The writer commits as soon as the migration waits, so
+// the rebuild of the small partial graph reaches that wait within deadlock_timeout, and PostgreSQL's
+// deadlock check ends the migration with SQLSTATE 40P01. The runner tries it again; the harness's
+// held snapshot keeps the rebuild at its wait, so the retry waits under the lock watch, whose
+// give-way then cancels the rebuild.
+func (h Harness) deadlockArm(ctx context.Context, p Process, t table, evidence map[string]any) error {
+	name := qualified(t.name)
+	// The table grows under the pause, before the snapshot is held, as in case l.
+	if err := h.SetPaused(ctx, true); err != nil {
+		return err
+	}
+	if err := h.grow(ctx, t.name, 3, ` where id % 3 = 0`); err != nil {
+		return err
+	}
+	release, err := h.holdSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ignoreDone(release()) }()
+	writer, err := h.DB.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err = writer.Exec(ctx, `insert into `+name+` (id, kind, embedding) values (-3, 'out', '[1,0,0]')`); err != nil {
+		return err
+	}
+	mark := from(p)
+	if err = h.SetPaused(ctx, false); err != nil {
+		return err
+	}
+	armCtx, cancel := bounded(ctx, 5*time.Minute)
+	defer cancel()
+	pid, err := h.backendOf(armCtx, storeReindex, t.name)
+	if err != nil {
+		return err
+	}
+	index, err := h.startedIndex(armCtx, p, name, pid)
+	if err != nil {
+		return err
+	}
+	if err = h.atPhase(armCtx, pid, phaseWritersBeforeBuild); err != nil {
+		return err
+	}
+	type result struct {
+		took time.Duration
+		err  error
+	}
+	migrated := make(chan result, 1)
+	go func() {
+		took, err := h.migrate(armCtx, "g_alter_deadlock.up.sql", `alter table `+name+` add column g_deadlock integer`)
+		migrated <- result{took, err}
+	}()
+	waitErr := h.wait(armCtx, "the migration's wait for "+name, func() (bool, error) {
+		var waiting bool
+		err := h.DB.Pool.QueryRow(armCtx, `select exists (select from pg_catalog.pg_locks
+			where relation = $1::regclass and not granted and mode = 'AccessExclusiveLock' and pid <> $2)`, name, pid).Scan(&waiting)
+		return waiting, err
+	})
+	commitErr := writer.Commit(armCtx)
+	r := <-migrated
+	ended, endErr := h.endLine(armCtx, p, mark, name, index)
+	if err = judgeReleaseAfterDeadlock(errors.Join(r.err, waitErr, commitErr, endErr), ended, h.gaveWay(), pid); err != nil {
+		return err
+	}
+	atEnd, err := h.leftovers(ctx, name, []string{unqualified(index)})
+	if err != nil {
+		return err
+	}
+	if err = release(); err != nil {
+		return err
+	}
+	if err = h.waitNoLeftover(ctx, p, mark, name, []string{unqualified(index)}, atEnd); err != nil {
+		return err
+	}
+	evidence["deadlock"] = map[string]any{"index": index, "migration_seconds": r.took.Seconds(), "ended": ended}
+	return nil
 }
 
 // searchBuildArm is case g's search-index arm, on a server that names s alone.
