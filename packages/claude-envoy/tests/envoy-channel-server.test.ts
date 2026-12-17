@@ -348,12 +348,21 @@ function listenerSend(
  * Each harness is one channel-server process, so its Dispatch is its own: its envoy.json names its
  * server and token, and its working directory holds no checkout's file, rather than the
  * process-wide DISPATCH_URL the next harness would point at its own server. A refusal from a closed
- * relay can outlive `stop()`, whose shutdown waits for it at most SHUTDOWN_SETTLE_MS, and it reads
- * Dispatch's settings when it is sent (`postDispatchReply`). So `stop()` also empties the handle
- * of the settings file that the channel holds: a handle that names no file turns Dispatch off,
- * whatever DISPATCH_URL and DISPATCH_TOKEN say (`sessionDispatchSettings`). A later row may set
- * those variables, which outrank any envoy.json, and this harness's envoy.json is gone once its
- * row ends. Like a process that ended, a stopped harness reaches no Dispatch.
+ * relay can outlive `stop()`: shutdown waits for the closing relays at most SHUTDOWN_SETTLE_MS,
+ * then for the turn file's writes with no bound (`idle()`), but never for a refusal's POST, and
+ * the refusal reads Dispatch's settings when it is sent (`postDispatchReply`). A later row may set
+ * DISPATCH_URL and DISPATCH_TOKEN, which outrank any envoy.json, and this harness's envoy.json is
+ * gone once its row ends. Like a process that ended, a stopped harness reaches no Dispatch:
+ *
+ * - A refusal that reads its settings after `stop()` finds Dispatch off. `stop()` empties the
+ *   handle of the settings file that the channel holds, and a handle that names no file turns
+ *   Dispatch off whatever those variables say (`sessionDispatchSettings`).
+ * - A refusal that read them before posts to this harness's stopped server. On a slow disk its
+ *   turn-file write holds the shutdown in `idle()`, and it reads its settings as that write ends,
+ *   just before `stop()` empties the handle. It tries the closed port again for up to 30 s
+ *   (`DISPATCH_WRITE_RETRY`), and no later row's server can take that port meanwhile: the stopped
+ *   server's own TIME-WAIT socket holds it for 60 s, and a port-0 bind does not choose a port that
+ *   another socket holds (`ip_autobind_reuse` 0, the kernel's default).
  */
 async function paneSendHarness(
   options: {
