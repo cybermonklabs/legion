@@ -67,7 +67,8 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	if blob := gitBlobSHA(r.CIWorkflow.Text); blob != file.SHA {
 		return fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", ciWorkflowPath, blob, file.SHA)
 	}
-	return nil
+	r.RulesetHistory, err = c.readCutoverHistory(ctx, o.repo)
+	return err
 }
 
 // readMainProtection records GitHub's answer for main's classic branch protection. An answer
@@ -137,6 +138,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	checkBypassActors(&out, r.Ruleset)
 	checkMainRules(&out, r.MainRules)
 	checkMainProtection(&out, r.MainProtection)
+	checkRequiredSetHistory(&out, r.RulesetHistory)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
 	blob := gitBlobSHA(r.CIWorkflow.Text)
 	switch {
