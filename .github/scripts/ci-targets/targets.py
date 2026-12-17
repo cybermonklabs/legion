@@ -147,6 +147,10 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
+# The test that holds such a test runs it, so no route selects it.
+HELD_TAGS = ("ci-inner", "ci-service-inner")
+# The skill-scenario rig runs these executables with its own selection.
+RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
@@ -327,10 +331,28 @@ def population(universe):
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
-    return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
-                     'except attr(tags, "\\bci-service-inner\\b", $t) '
+    held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
+    return query_xml(f'let t = tests({pattern}) in $t {held}'
                      'except attr(tags, "\\bci-step\\b", $t) '
-                     'except labels(binaries, kind("^rig_binaries rule$", //...))')
+                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+
+
+def left_out(tags, route, job="", event=None):
+    """Why the route leaves out a test with these tags, or None where it selects it."""
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
+        if tag in tags:
+            return tag
+    if route == "pull_request":
+        for tag in ("slow", "merge-group-placement"):
+            if tag in tags:
+                return tag
+    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
+        return "merge-group-excluded"
+    if route == "release" and "release-comparison" not in tags:
+        return "no release-comparison tag"
+    if route == "named" and class_job(class_of(tags)) != job:
+        return f"the {class_of(tags)} class, not {job}'s"
+    return None
 
 
 def step_tests(universe):
@@ -431,6 +453,10 @@ def class_of(tags):
     if "browser" in tags:
         return "browser"
     return "x86_64" if "x86_64" in tags else "arm64"
+
+
+def class_job(klass):
+    return next(job for job, (name, _) in JOBS.items() if name == klass)
 
 
 def deadline_of(label, tags):
@@ -647,7 +673,7 @@ def select(args):
     for label in sorted(rules):
         tags = rules[label]["tags"]
         klass = class_of(tags)
-        job = next(job for job, (name, _) in JOBS.items() if name == klass)
+        job = class_job(klass)
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
@@ -660,21 +686,11 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        if AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
-        if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
-            continue
-        manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-        if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
-            continue
-        if args.route == "release":
-            if "release-comparison" not in tags:
-                continue
-            if klass != "x86_64":
-                raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
-                              f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
-        if args.route == "named" and job != args.job:
-            continue
+        if args.route == "release" and klass != "x86_64":
+            raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
+                          f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
         if label in steps:
             # A ci-step test the route keeps runs as a step of a leg of its class, never in a part:
             # the legs below give one of them the fact its tags name.
