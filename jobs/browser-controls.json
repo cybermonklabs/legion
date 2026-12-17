@@ -4,7 +4,9 @@
     "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
     "dist": "dist-nopaste",
     "expect": 0,
-    "titles": ["comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"]
+    "titles": [
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"
+    ]
   },
   {
     "label": "control-nopaste-paste",
@@ -17,7 +19,9 @@
     "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
     "dist": "dist-nodrop",
     "expect": 0,
-    "titles": ["comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"]
+    "titles": [
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"
+    ]
   },
   {
     "label": "control-nodrop-drop",
@@ -30,7 +34,9 @@
     "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
     "dist": "dist-blank",
     "expect": 0,
-    "titles": ["comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"]
+    "titles": [
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"
+    ]
   },
   {
     "label": "control-blank-paste",
@@ -49,7 +55,9 @@
     "entry": "e2e/textarea-list-typing.e2e.ts::words typed at the start of a line of two markers or before its inner marker go on the outer item.s line: pressSequentially$",
     "dist": "dist-r14",
     "expect": 0,
-    "titles": ["comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"]
+    "titles": [
+      "comment: words typed at the start of a line of two markers or before its inner marker go on the outer item's line: pressSequentially"
+    ]
   },
   {
     "label": "control-r14-under",
@@ -68,7 +76,9 @@
     "entry": "e2e/textarea-list-grid.e2e.ts::grid: comment: newline key by keydown$",
     "dist": "dist-marker-padding",
     "expect": 0,
-    "titles": ["grid: comment: newline key by keydown"]
+    "titles": [
+      "grid: comment: newline key by keydown"
+    ]
   },
   {
     "label": "control-marker-padding-enter-code",
@@ -147,7 +157,9 @@
     "entry": "e2e/new-item-marker.e2e.ts::new item marker keeps later blocks: task, tab, code$",
     "dist": "dist-new-item-marker",
     "expect": 0,
-    "titles": ["new item marker keeps later blocks: task, tab, code"]
+    "titles": [
+      "new item marker keeps later blocks: task, tab, code"
+    ]
   },
   {
     "label": "control-new-item-marker-outer-quote",
@@ -250,7 +262,9 @@
     "entry": "e2e/container-boundaries.e2e.ts::newline refuses only outside capture: V-child-moves$",
     "dist": "dist-reader-boundaries",
     "expect": 0,
-    "titles": ["newline refuses only outside capture: V-child-moves"]
+    "titles": [
+      "newline refuses only outside capture: V-child-moves"
+    ]
   },
   {
     "label": "control-reader-quote-html",
@@ -263,7 +277,9 @@
     "entry": "e2e/container-boundaries.e2e.ts::container boundary move: Tab writes a whole quote tab before HTML as the quote's space$",
     "dist": "dist-reader-boundaries",
     "expect": 0,
-    "titles": ["container boundary move: Tab writes a whole quote tab before HTML as the quote's space"]
+    "titles": [
+      "container boundary move: Tab writes a whole quote tab before HTML as the quote's space"
+    ]
   },
   {
     "label": "control-new-task-space",
@@ -854,5 +870,96 @@
     "entry": "e2e/list-keys-link-preview.e2e.ts::changes no list key: Tab$",
     "dist": "dist-no-link-preview",
     "expect": 1
+  },
+  {
+    "label": "v262c-list-tab-control-comment",
+    "entry": "e2e/textarea-list-tab.e2e.ts::comment: (bullet|numbered|task) list keys",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^e2e/textarea-list-tab\\.e2e\\.ts:137:"
+  },
+  {
+    "label": "v262c-list-tab-control-ask-answer",
+    "entry": "e2e/textarea-list-tab.e2e.ts::ask answer: (bullet|numbered|task) list keys",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^e2e/textarea-list-tab\\.e2e\\.ts:137:"
+  },
+  {
+    "label": "v262c-list-continue-control-comment",
+    "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-reply",
+    "entry": "e2e/textarea-list-continue.e2e.ts::reply: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-ask-answer",
+    "entry": "e2e/textarea-list-continue.e2e.ts::ask answer: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-decline-note",
+    "entry": "e2e/textarea-list-continue.e2e.ts::decline note: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-reason",
+    "entry": "e2e/textarea-list-continue.e2e.ts::reason: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-broadcast",
+    "entry": "e2e/textarea-list-continue.e2e.ts::broadcast: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-message",
+    "entry": "e2e/textarea-list-continue.e2e.ts::message: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-agent-live-composer",
+    "entry": "e2e/textarea-list-continue.e2e.ts::agent live composer: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262c-list-continue-control-issue-page-composer",
+    "entry": "e2e/textarea-list-continue.e2e.ts::issue page composer: the newline key continues each list item form",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key continues the list after \"- One\"$"
+  },
+  {
+    "label": "v262t-list-continue-timing-control",
+    "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key at the end of a long text's last list item answers within",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the newline key('s press \\d+ landed| answered within 200 ms)"
+  },
+  {
+    "label": "v262h-heights-at-main",
+    "entry": "e2e/textarea-box-heights.e2e.ts",
+    "dist": "dist-main",
+    "expect": 1,
+    "fail_at": "^Error: the boxes taller than at main"
   }
 ]

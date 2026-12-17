@@ -320,7 +320,6 @@ def row_verdict(verdicts, row, code, log_text, report):
     if row['expect'] != 'pass':
         return verdict
 
-    expected = Counter(row.get('titles', []))
     ran, passed, skipped = Counter(), Counter(), []
     if report is not None:
         for title, test in report_tests(report['suites']):
@@ -331,6 +330,7 @@ def row_verdict(verdicts, row, code, log_text, report):
             if (test['status'] == 'expected' and test['expectedStatus'] == 'passed'
                     and results and all(result['status'] == 'passed' for result in results)):
                 passed[title] += 1
+    expected = ran if row.get('titles') is None else Counter(row.get('titles', []))
     missing = sorted((expected - passed).elements())
     unexpected = sorted((ran - expected).elements())
     duplicates = sorted(title for title, count in ran.items() if count > 1)
@@ -432,12 +432,13 @@ def key_response(rows):
     return judged, failures
 
 
-def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, titles=()):
+def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, titles=(), fail_at=None):
     """One spec file, with its grep where `entry` is `<spec>::<grep>`, as row `label`; returns
-    whether it held."""
+    whether it held. `titles` of None holds the row to every test it ran passing, where no title
+    list is frozen for it."""
     spec, _, grep = entry.partition('::')
     row = {'label': label, 'entry': entry, 'expect': expect, 'grep': grep or None, 'client': dist or 'dist',
-           'titles': list(titles)}
+           'titles': None if titles is None else list(titles), 'fail_at': fail_at}
     database = 'rows_' + re.sub(r'[^a-z0-9]', '_', label.lower())
     pg = dict(os.environ, PGHOST='127.0.0.1', PGPORT='5433', PGUSER='legion_test', PGDATABASE='postgres')
     subprocess.run([str(PG_BIN / 'createdb'), database], env=pg, check=True)
@@ -524,7 +525,7 @@ def body(job):
               if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass', group.get('dist'), group['titles'])]
     wrong = [row['label'] for row in controls
              if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'],
-                            row.get('titles', []))]
+                            row.get('titles', []), row.get('fail_at'))]
     job.state['key_response'], timing = key_response(groups + controls)
     job.state['verdicts'] = {'failed_groups': failed, 'wrong_controls': wrong, 'key_response': timing}
     job.persist()

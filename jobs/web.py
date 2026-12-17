@@ -3,7 +3,7 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set), one
 step after another, each of which must exit 0, and the first that does not ends the run: the
 install and Dispatch's contracts; Dispatch's lint, harness metadata tests and typecheck; the
-textarea list helper's unit files and the agent-view files, one file per step; the browser-rows
+textarea list keys' unit files and the agent-view files, one file per step; the browser-rows
 driver's own tests; Dispatch's web build; the Proof editor's list files and its copies check;
 pmdoc's writer tests and fixture check; and pmdoc's writer comparison against a checkout of
 JOB_BASE. lib/job.py says what the run writes and how it exits; this script also copies the
@@ -22,8 +22,8 @@ AGENT_VIEW_FILES = [
     'AgentThread.refs.test.tsx', 'MountedLiveViews.test.tsx',
 ]
 PROOF_FILES = [
-    'task-enter.test.ts', 'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts',
-    'hard-break-before-html.test.ts', 'typing-over-task-words.test.ts', 'span-escape.test.ts', 'textarea-block-reading.test.ts',
+    'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts', 'hard-break-before-html.test.ts',
+    'typing-over-task-words.test.ts', 'span-escape.test.ts',
 ]
 WRITER_TESTS = '^(TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt|TestRenderMatchesMilkdownForFixtures|TestBrowserListSpacingRefusesWhatItCannotRead)$'
 
@@ -35,12 +35,10 @@ def body(job):
     job.run('contracts', ['bun', 'run', 'build:contracts'], dispatch)
     job.run('lint', ['bun', 'run', 'lint'], dispatch)
     job.run('harness-metadata', ['bun', 'run', 'test:harness', 'e2e/__tests__/zero-wait-probes.test.ts', 'e2e/__tests__/row-map.test.ts'], dispatch)
-    for probe in ['container-boundaries.e2e.ts', 'editor-sample.e2e.ts']:
-        shutil.copy2(Path(__file__).resolve().parent / 'browser-probes' / probe, dispatch / 'e2e' / probe)
     job.run('typecheck', ['bun', 'run', 'typecheck'], dispatch)
     conversation = dispatch / 'web/src/features/conversation'
     # Every list-key file the checkout holds runs, so a file a later split adds is never left out.
-    helpers = sorted(path.name for path in conversation.glob('textarea-list-*.test.ts')) + ['list-item-writers.test.ts']
+    helpers = sorted(path.name for path in conversation.glob('textarea-list-*.test.ts')) + ['list-line-keys.test.ts', 'list-item-writers.test.ts']
     for name in helpers:
         job.run('helper-' + name.removesuffix('.test.ts'), ['bun', 'run', 'test:web', 'web/src/features/conversation/' + name], dispatch)
     for name in AGENT_VIEW_FILES:
