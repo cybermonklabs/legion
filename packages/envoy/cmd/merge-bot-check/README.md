@@ -56,7 +56,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it is a member of a staging in flight then. The latest group at or before a time is the
   one Dispatch's own lookup takes: of the groups whose `pass_at` is at or before it, the highest
   `judgement`, then the latest `pass_at` and the highest id, since `pass_at` is a pod's clock; a
-  group with no judgement gives UNKNOWN. The population is every pull request ready
+  group with no judgement gives UNKNOWN. Where no staging in flight holds a pull request and the
+  latest group leaves it out `fact_not_read` or `not_judged`, its readiness then is unknown, never
+  "not ready", as Dispatch's own lookup skips such a judgement. A pull request ready at no time in
+  the window whose readiness is unknown at one gives UNKNOWN, and so does one with a record of
+  unknown readiness before its first ready record. An hourly reading is UNKNOWN when one of the
+  top-ranked 10% whose readiness there is unknown has waited over 4 hours and none that is ready
+  has; the backlog rule is UNKNOWN when the unknown readiness at the start or the end could change
+  its answer. The population is every pull request ready
   and not merged at any time in the window. Each one's first ready record, read back to its
   creation, gives its first ready time and its delivery rank; a left-out row recorded before the
   groups read answered ranks takes the rank of the pull request's earliest record that has one,

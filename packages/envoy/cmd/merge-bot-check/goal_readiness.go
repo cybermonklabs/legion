@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -13,29 +14,51 @@ import (
 
 // goalReadiness answers when the bot's records make a pull request ready. At time T a pull request
 // is ready when the latest recorded group at or before T lists it as a member, or leaves it out for
-// a reason that keeps it ready (goalReadyLeftOut), or when it is a member of a staging in flight at
+// a reason that keeps it ready (goalLeftOutState), or when it is a member of a staging in flight at
 // T: started at or before T and not ended by then. A staging with no start time makes nothing
 // ready. The latest group at or before T is the one Dispatch's own lookup takes
 // (GroupAtOrBefore): of the groups whose pass_at is at or before T, the highest in judgement order
-// (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can disagree.
+// (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can disagree. Where no
+// staging in flight holds it and that group leaves it out without reading a fact of it or without
+// judging it, its readiness at T is unknown.
 type goalReadiness struct {
 	// groups are the groups that are the latest at some time, by pass time: each is above every
 	// group whose pass_at is at or before its own in judgement order. The others are never the
 	// latest, and make nothing ready.
 	groups []groupRecord
-	ready  []map[int]bool
+	// marks are, for each of groups, the readiness it gives each pull request it names.
+	marks []map[int]goalMark
 	// stagings are those with a start time.
 	stagings []stagingRead
 	// sightings are each pull request's records, by time.
 	sightings map[int][]goalSighting
 }
 
-// goalSighting is one record of a pull request: when, whether it made the pull request ready, and
-// the rank it gives (nil for a left-out row recorded before the rank was).
+// goalState is a pull request's readiness at a time.
+type goalState int8
+
+const (
+	goalNotReady goalState = iota
+	goalIsReady
+	// goalReadyUnknown is the readiness of a pull request the latest group left out for a fact it
+	// did not read (fact_not_read) or without judging it (not_judged), which no staging in flight
+	// holds. Dispatch's own lookup skips such a judgement (GroupAtOrBefore), so it is unknown
+	// whether the pull request was ready then, never "not ready".
+	goalReadyUnknown
+)
+
+// goalMark is the readiness a record gives a pull request, and the reason a left-out row gives.
+type goalMark struct {
+	state  goalState
+	reason string
+}
+
+// goalSighting is one record of a pull request: when, the readiness it gives, and the rank it
+// gives (nil for a left-out row recorded before the rank was).
 type goalSighting struct {
-	at    time.Time
-	ready bool
-	rank  *goalRank
+	at time.Time
+	goalMark
+	rank *goalRank
 }
 
 // goalLeftOutStackNotProven is the reason the bot gives a stacked layer it leaves out while its
@@ -43,11 +66,18 @@ type goalSighting struct {
 // request left out for it is ready.
 const goalLeftOutStackNotProven = "stack_not_proven"
 
-// goalReadyLeftOut reports whether a group that leaves a pull request out for reason keeps it
-// ready: the group is full (beyond_size), the queue cap holds it (waits_for_cap), or its stack is
-// not proved yet (stack_not_proven).
-func goalReadyLeftOut(reason string) bool {
-	return reason == string(mergebot.LeftOutBeyondSize) || reason == string(mergebot.LeftOutWaitsForCap) || reason == goalLeftOutStackNotProven
+// goalLeftOutState is the readiness of a pull request a group leaves out for reason: ready where
+// the group is full (beyond_size), the queue cap holds it (waits_for_cap) or its stack is not proved
+// yet (stack_not_proven); unknown where the group did not read one of its facts (fact_not_read) or
+// did not judge it (not_judged); not ready for every other reason.
+func goalLeftOutState(reason string) goalState {
+	switch mergebot.LeftOutReason(reason) {
+	case mergebot.LeftOutBeyondSize, mergebot.LeftOutWaitsForCap, goalLeftOutStackNotProven:
+		return goalIsReady
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
+		return goalReadyUnknown
+	}
+	return goalNotReady
 }
 
 // goalJudgementOrder orders two groups as Dispatch orders them (DayGroups, GroupAtOrBefore): by
@@ -74,20 +104,18 @@ func newGoalReadiness(groups []groupRecord, stagings []stagingRead) goalReadines
 			g.groups = append(g.groups, group)
 		}
 	}
-	g.ready = make([]map[int]bool, len(g.groups))
+	g.marks = make([]map[int]goalMark, len(g.groups))
 	for i, group := range g.groups {
-		ready := map[int]bool{}
+		marks := map[int]goalMark{}
 		for _, m := range group.Members {
-			ready[m.Number] = true
-			g.sightings[m.Number] = append(g.sightings[m.Number], goalSighting{group.PassAt, true, m.Rank})
+			marks[m.Number] = goalMark{state: goalIsReady}
+			g.sightings[m.Number] = append(g.sightings[m.Number], goalSighting{group.PassAt, marks[m.Number], m.Rank})
 		}
 		for _, l := range group.LeftOut {
-			if goalReadyLeftOut(l.Reason) {
-				ready[l.Number] = true
-			}
-			g.sightings[l.Number] = append(g.sightings[l.Number], goalSighting{group.PassAt, goalReadyLeftOut(l.Reason), l.Rank})
+			marks[l.Number] = goalMark{goalLeftOutState(l.Reason), l.Reason}
+			g.sightings[l.Number] = append(g.sightings[l.Number], goalSighting{group.PassAt, marks[l.Number], l.Rank})
 		}
-		g.ready[i] = ready
+		g.marks[i] = marks
 	}
 	for _, s := range stagings {
 		if s.StartedAt.IsZero() {
@@ -95,7 +123,7 @@ func newGoalReadiness(groups []groupRecord, stagings []stagingRead) goalReadines
 		}
 		g.stagings = append(g.stagings, s)
 		for _, m := range s.Members {
-			g.sightings[m.Number] = append(g.sightings[m.Number], goalSighting{s.StartedAt, true, m.Rank})
+			g.sightings[m.Number] = append(g.sightings[m.Number], goalSighting{s.StartedAt, goalMark{state: goalIsReady}, m.Rank})
 		}
 	}
 	for _, seen := range g.sightings {
@@ -115,34 +143,66 @@ func (g goalReadiness) latest(at time.Time) int {
 	return i - 1
 }
 
-func (g goalReadiness) readyAt(number int, at time.Time) bool {
-	if i := g.latest(at); i >= 0 && g.ready[i][number] {
-		return true
-	}
+// stateAt is pull request number's readiness at at: ready while a staging in flight holds it, and
+// otherwise the readiness the latest group at or before at gives it, not ready where that group
+// does not name it.
+func (g goalReadiness) stateAt(number int, at time.Time) goalMark {
 	for _, s := range g.stagings {
 		if s.StartedAt.After(at) || (s.EndedAt != nil && !s.EndedAt.After(at)) {
 			continue
 		}
 		for _, m := range s.Members {
 			if m.Number == number {
-				return true
+				return goalMark{state: goalIsReady}
 			}
 		}
 	}
-	return false
+	if i := g.latest(at); i >= 0 {
+		return g.marks[i][number]
+	}
+	return goalMark{}
 }
 
-// candidates are the pull requests the records make ready at some time from from through end, by
-// number, merged or not: readiness changes only at a group's pass and a staging's start or end,
-// so it is read at from and at each pass and start after it.
+// times are the times from from through end at which a readiness can change: from, and each
+// group's pass and each staging's start and end after it.
+func (g goalReadiness) times(from, end time.Time) []time.Time {
+	times := []time.Time{from}
+	within := func(at time.Time) bool { return at.After(from) && !at.After(end) }
+	for _, group := range g.groups {
+		if within(group.PassAt) {
+			times = append(times, group.PassAt)
+		}
+	}
+	for _, s := range g.stagings {
+		if within(s.StartedAt) {
+			times = append(times, s.StartedAt)
+		}
+		if s.EndedAt != nil && within(*s.EndedAt) {
+			times = append(times, *s.EndedAt)
+		}
+	}
+	slices.SortFunc(times, time.Time.Compare)
+	return slices.CompactFunc(times, time.Time.Equal)
+}
+
+// candidates are the pull requests the records make ready, or of unknown readiness, at some time
+// from from through end, by number, merged or not: the latest group at from and each group passed
+// after it name them, or a staging in flight in the window holds them.
 func (g goalReadiness) candidates(from, end time.Time) []int {
 	set := map[int]bool{}
+	add := func(i int) {
+		for number, mark := range g.marks[i] {
+			if mark.state != goalNotReady {
+				set[number] = true
+			}
+		}
+	}
 	if i := g.latest(from); i >= 0 {
-		maps.Copy(set, g.ready[i])
+		add(i)
 	}
 	for i, group := range g.groups {
 		if group.PassAt.After(from) && !group.PassAt.After(end) {
-			maps.Copy(set, g.ready[i])
+			add(i)
 		}
 	}
 	for _, s := range g.stagings {
@@ -156,27 +216,24 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 	return slices.Sorted(maps.Keys(set))
 }
 
-// readyUnmergedIn reports whether pr is ready and not merged at some time from from through end.
-func (g goalReadiness) readyUnmergedIn(pr pullRequest, from, end time.Time) bool {
-	if g.readyAt(pr.Number, from) && goalUnmerged(pr, from) {
-		return true
-	}
-	for i, group := range g.groups {
-		if group.PassAt.After(from) && !group.PassAt.After(end) && g.ready[i][pr.Number] && goalUnmerged(pr, group.PassAt) {
-			return true
+// inWindow reports whether pr is ready and not merged at some time from from through end, and,
+// where it is not, the first time at which it is not merged and its readiness is unknown, with the
+// reason the latest group gave then (zero for none).
+func (g goalReadiness) inWindow(pr pullRequest, from, end time.Time) (ready bool, unknownAt time.Time, reason string) {
+	for _, at := range g.times(from, end) {
+		if !goalUnmerged(pr, at) {
+			break
 		}
-	}
-	for _, s := range g.stagings {
-		if !s.StartedAt.After(from) || s.StartedAt.After(end) || !goalUnmerged(pr, s.StartedAt) {
-			continue
-		}
-		for _, m := range s.Members {
-			if m.Number == pr.Number {
-				return true
+		switch mark := g.stateAt(pr.Number, at); mark.state {
+		case goalIsReady:
+			return true, time.Time{}, ""
+		case goalReadyUnknown:
+			if unknownAt.IsZero() {
+				unknownAt, reason = at, mark.reason
 			}
 		}
 	}
-	return false
+	return false, unknownAt, reason
 }
 
 func goalUnmerged(pr pullRequest, at time.Time) bool {
@@ -201,7 +258,10 @@ type goalReady struct {
 // record is its earliest from its creation; its rank is that record's or, where that record is a
 // left-out row made before the groups read answered its rank, the rank of its earliest record that
 // has one (borrowed counts those). A rank not read, redacted or never recorded is UNKNOWN, never
-// ranked. ready counts the pull requests found ready and not merged in the window, UNKNOWN or not.
+// ranked. A pull request ready at no time in the window whose readiness is unknown at one is
+// UNKNOWN, since it may belong to the population, and so is one with a record of unknown readiness
+// before its first ready record, which may be earlier than that record. ready counts the pull
+// requests found ready and not merged in the window, or perhaps ready, UNKNOWN or not.
 func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (population []goalReady, borrowed, ready int) {
 	from, end := r.From, r.end()
 	facts := make(map[int]pullRequest, len(r.PullRequests))
@@ -214,7 +274,12 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (popula
 			out.unread("#%d is ready in the window and has no GitHub facts", number)
 			continue
 		}
-		if !readiness.readyUnmergedIn(pr, from, end) {
+		in, unknownAt, reason := readiness.inWindow(pr, from, end)
+		if !in {
+			if !unknownAt.IsZero() {
+				ready++
+				out.unread("#%d's readiness at %s is unknown: the latest group left it out %s, and it is ready at no time in the window", number, unknownAt.Format(time.RFC3339), reason)
+			}
 			continue
 		}
 		ready++
@@ -228,9 +293,14 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, out *result) (popula
 				seen = append(seen, s)
 			}
 		}
-		first := slices.IndexFunc(seen, func(s goalSighting) bool { return s.ready && goalUnmerged(pr, s.at) })
+		first := slices.IndexFunc(seen, func(s goalSighting) bool { return s.state == goalIsReady && goalUnmerged(pr, s.at) })
 		if first < 0 {
 			out.unread("#%d has no ready record from its creation", number)
+			continue
+		}
+		if i := slices.IndexFunc(seen[:first], func(s goalSighting) bool { return s.state == goalReadyUnknown && s.at.Before(seen[first].at) }); i >= 0 {
+			out.unread("#%d's first ready record is unknown: the group of %s left it out %s, before its first ready record at %s",
+				number, seen[i].at.Format(time.RFC3339), seen[i].reason, seen[first].at.Format(time.RFC3339))
 			continue
 		}
 		rank := seen[first].rank
@@ -284,7 +354,9 @@ func goalMedian(waits []time.Duration) time.Duration {
 
 // goalJudgePopulation applies R10's rules on the population: the top-ranked 10%'s median wait and
 // oldest hourly wait, merges a day against their floor, and the backlog of ready pull requests not
-// merged at the end against the start. It also reports the median wait of the merged ones.
+// merged at the end against the start. It also reports the median wait of the merged ones. A
+// readiness that is unknown at an hourly reading, at the start or at the end makes that rule
+// UNKNOWN only where it could change the rule's answer.
 func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, out *result) {
 	from, end := r.From, r.end()
 	slices.SortFunc(population, goalRankOrder)
@@ -299,31 +371,50 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		out.fail("top-ranked 10%% median wait %s exceeds 2h (%d of %d ready pull requests)", median, len(top), len(population))
 	}
 
+	// At each hourly reading the oldest of the top-ranked 10% ready and not merged has waited at
+	// most 4 hours. One of unknown readiness that has waited over 4 hours makes the reading UNKNOWN
+	// unless one that is ready has too, which fails it; one that has waited 4 hours or less cannot
+	// change the reading.
 	type reading struct {
 		at     time.Time
 		number int
 		wait   time.Duration
+		reason string
 	}
-	var oldest, firstOver reading
-	readings, over := r.Days*24+1, 0
+	var oldest, firstOver, firstUnknown reading
+	readings, over, unknown := r.Days*24+1, 0, 0
 	for hour := range readings {
-		this := reading{at: from.Add(time.Duration(hour) * time.Hour)}
+		this, unread := reading{at: from.Add(time.Duration(hour) * time.Hour)}, reading{}
 		for _, p := range top {
-			if this.at.Before(p.first) || !goalUnmerged(p.pr, this.at) || !readiness.readyAt(p.pr.Number, this.at) {
+			if this.at.Before(p.first) || !goalUnmerged(p.pr, this.at) {
 				continue
 			}
-			if wait := this.at.Sub(p.first); this.number == 0 || wait > this.wait {
-				this.number, this.wait = p.pr.Number, wait
+			wait := this.at.Sub(p.first)
+			switch mark := readiness.stateAt(p.pr.Number, this.at); mark.state {
+			case goalIsReady:
+				if this.number == 0 || wait > this.wait {
+					this.number, this.wait = p.pr.Number, wait
+				}
+			case goalReadyUnknown:
+				if unread.number == 0 || wait > unread.wait {
+					unread = reading{at: this.at, number: p.pr.Number, wait: wait, reason: mark.reason}
+				}
 			}
 		}
 		if this.number != 0 && (oldest.number == 0 || this.wait > oldest.wait) {
 			oldest = this
 		}
-		if this.wait > goalOldestLimit {
+		switch {
+		case this.wait > goalOldestLimit:
 			if over == 0 {
 				firstOver = this
 			}
 			over++
+		case unread.wait > goalOldestLimit:
+			if unknown == 0 {
+				firstUnknown = unread
+			}
+			unknown++
 		}
 	}
 	if oldest.number == 0 {
@@ -331,9 +422,13 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	} else {
 		out.summary = append(out.summary, fmt.Sprintf("oldest wait of the top-ranked 10%% at the hourly readings: %s, #%d at %s", oldest.wait, oldest.number, oldest.at.Format(time.RFC3339)))
 	}
-	if over > 0 {
+	switch {
+	case over > 0:
 		out.fail("at the hourly reading of %s #%d has waited %s, over 4h, the oldest of the top-ranked 10%% ready and not merged (%d of %d readings over 4h)",
 			firstOver.at.Format(time.RFC3339), firstOver.number, firstOver.wait, over, readings)
+	case unknown > 0:
+		out.unread("at the hourly reading of %s the readiness of #%d, which has waited %s, over 4h, is unknown: the latest group left it out %s (%d of %d readings unknown)",
+			firstUnknown.at.Format(time.RFC3339), firstUnknown.number, firstUnknown.wait, firstUnknown.reason, unknown, readings)
 	}
 
 	// goalCheckMerged has held GitHub's merged search of the window to the facts: the count is the
@@ -358,19 +453,41 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		out.fail("merges a day %.2f fall below the floor %.2f, %s", mergesADay, floor, which)
 	}
 
-	waiting := func(at time.Time) int {
-		count := 0
+	// No more are ready and not merged at the end than at the start. Those of unknown readiness at
+	// either end bound the two counts: more known at the end than may be at the start fails, no
+	// more that may be at the end than are known at the start passes, and anything between is
+	// UNKNOWN.
+	var unread []string
+	waiting := func(at time.Time, when string) int {
+		known := 0
 		for _, p := range population {
-			if goalUnmerged(p.pr, at) && readiness.readyAt(p.pr.Number, at) {
-				count++
+			if !goalUnmerged(p.pr, at) {
+				continue
+			}
+			switch readiness.stateAt(p.pr.Number, at).state {
+			case goalIsReady:
+				known++
+			case goalReadyUnknown:
+				unread = append(unread, fmt.Sprintf("#%d at the %s", p.pr.Number, when))
 			}
 		}
-		return count
+		return known
 	}
-	start, last := waiting(from), waiting(end)
-	out.summary = append(out.summary, fmt.Sprintf("ready and not merged: %d at the start, %d at the end", start, last))
-	if last > start {
-		out.fail("ready and not merged: %d at the end, more than the %d at the start", last, start)
+	start := waiting(from, "start")
+	startUnread := len(unread)
+	last := waiting(end, "end")
+	lastUnread := len(unread) - startUnread
+	line := fmt.Sprintf("ready and not merged: %d at the start, %d at the end", start, last)
+	if len(unread) > 0 {
+		line += "; the readiness of " + strings.Join(unread, ", ") + " is unknown"
+	}
+	out.summary = append(out.summary, line)
+	switch {
+	case last > start+startUnread:
+		out.fail("ready and not merged: %d at the end, more than the %d at the start", last, start+startUnread)
+	case last+lastUnread > start:
+		out.unread("whether more are ready and not merged at the end than at the start is unknown: %d at the start and %d at the end, and the readiness of %s is unknown",
+			start, last, strings.Join(unread, ", "))
 	}
 
 	var mergedWaits []time.Duration

@@ -201,17 +201,21 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 // stack_not_proven (a stacked layer whose stack is not yet proved, a reason the bot gains later):
 // backlog-grew.json's #4, left out at the window's last group, is ready and not merged at the end
 // for each of those, and for check_not_passed it is not ready, so nothing is waiting at the end.
+// Left out fact_not_read or not_judged, its readiness is unknown, as Dispatch's own lookup skips
+// such a judgement (GroupAtOrBefore): never "not ready". #4 is in no other record, so whether it is
+// in the population at all is unknown, and the check is UNKNOWN naming it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		reason string
-		ready  bool
+		reason, state string
 	}{
-		{"beyond_size", true},
-		{"waits_for_cap", true},
-		{"stack_not_proven", true},
-		{"check_not_passed", false},
-		{"waits_for_layer", false},
+		{"beyond_size", "ready"},
+		{"waits_for_cap", "ready"},
+		{"stack_not_proven", "ready"},
+		{"check_not_passed", "not ready"},
+		{"waits_for_layer", "not ready"},
+		{"fact_not_read", "unknown"},
+		{"not_judged", "unknown"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()
@@ -219,11 +223,20 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 			r.Groups[1].LeftOut[0].Reason = tc.reason
 			out := checkGoal(&r, options{})
 			summary := strings.Join(out.summary, "\n")
-			if tc.ready && (len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "1 at the end") || !strings.Contains(summary, "4 ready pull requests")) {
-				t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
-			}
-			if !tc.ready && (len(out.unknown)+len(out.failures) != 0 || !strings.Contains(summary, "3 ready pull requests")) {
-				t.Fatalf("#4 left out %s counts as ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
+			switch tc.state {
+			case "ready":
+				if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "1 at the end") || !strings.Contains(summary, "4 ready pull requests") {
+					t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
+				}
+			case "not ready":
+				if len(out.unknown)+len(out.failures) != 0 || !strings.Contains(summary, "3 ready pull requests") {
+					t.Fatalf("#4 left out %s counts as ready: failures %q, unknown %q, report %s", tc.reason, out.failures, out.unknown, summary)
+				}
+			case "unknown":
+				want := "#4's readiness at 2026-12-09T06:00:00Z is unknown: the latest group left it out " + tc.reason
+				if len(out.failures) != 0 || len(out.unknown) != 1 || !strings.Contains(out.unknown[0], want) {
+					t.Fatalf("#4 left out %s: failures %q, unknown %q; want only UNKNOWN %q", tc.reason, out.failures, out.unknown, want)
+				}
 			}
 		})
 	}

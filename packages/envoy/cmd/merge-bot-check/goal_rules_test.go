@@ -134,6 +134,43 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 		{"a group with no judgement", func() *goalRecord {
 			return newGoalBuild().group("old", goalAt(h)).judged(0).record()
 		}, []string{"UNKNOWN: group old has no judgement"}, nil},
+		// A pull request a group leaves out fact_not_read or not_judged has an unknown readiness at
+		// that group's times, unless a staging in flight holds it.
+		{"an unread record before the first ready record makes the first ready record unknown", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).group("unread", goalAt(h), goalOut(1, "fact_not_read")).group("ready", goalAt(2*h), goalIn(1)).record()
+		}, []string{"UNKNOWN: #1's first ready record is unknown: the group of 2026-12-09T06:00:00Z left it out fact_not_read, before its first ready record at 2026-12-09T07:00:00Z"}, nil},
+		{"a top-ranked pull request unread at an hourly reading after 4 hours makes the reading UNKNOWN", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).group("ready", goalWeekStart, goalIn(1)).group("unread", goalAt(30*m), goalOut(1, "not_judged")).record()
+		}, []string{"UNKNOWN: at the hourly reading of 2026-12-09T10:00:00Z the readiness of #1, which has waited 5h0m0s, over 4h, is unknown: the latest group left it out not_judged (164 of 169 readings unknown)"}, []string{"FAIL: at the hourly reading"}},
+		{"an unread top-ranked pull request that has waited 4 hours or less leaves its reading known", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).
+				group("ready", goalWeekStart, goalIn(1)).group("unread", goalAt(30*m), goalOut(1, "fact_not_read")).group("back", goalAt(2*h), goalIn(1)).record()
+		}, []string{"oldest wait of the top-ranked 10% at the hourly readings: 2h0m0s, #1 at 2026-12-09T07:00:00Z"}, []string{"at the hourly reading of", "#1's first ready record", "is unknown"}},
+		{"a ready top-ranked pull request over 4 hours fails its reading whatever another's unknown readiness", func() *goalRecord {
+			b := newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).pr(2, 1, goalAt(-h), goalNotMerged)
+			rows := []goalRow{goalIn(1), goalIn(2)}
+			for n := 3; n <= 11; n++ {
+				b.pr(n, 3, goalAt(-h), goalAt(30*m))
+				rows = append(rows, goalIn(n))
+			}
+			return b.group("ready", goalWeekStart, rows...).group("unread", goalAt(45*m), goalIn(1), goalOut(2, "fact_not_read")).record()
+		}, []string{"top-ranked 10%: 2 of 11", "FAIL: at the hourly reading of 2026-12-09T10:00:00Z #1 has waited 5h0m0s, over 4h"}, []string{"UNKNOWN: at the hourly reading"}},
+		{"a staging in flight makes a pull request the latest group left unread ready", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).group("unread", goalWeekStart, goalOut(1, "fact_not_read")).staging("s", goalAt(-30*m), goalAt(3*h), 1).record()
+		}, []string{"1 ready pull requests", "ready and not merged: 1 at the start, 0 at the end"}, []string{"#1's first ready record", "is unknown"}},
+		{"the backlog fails when those known to wait at the end outnumber all that may wait at the start", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).pr(2, 2, goalAt(-h), goalNotMerged).pr(3, 3, goalAt(-3*h), goalAt(20*m)).
+				group("early", goalAt(-2*h), goalIn(3)).group("unread", goalAt(-h), goalOut(3, "fact_not_read")).group("again", goalAt(10*m), goalIn(3)).
+				group("late", goalAt(h), goalOut(1, "beyond_size"), goalOut(2, "beyond_size")).record()
+		}, []string{
+			"ready and not merged: 0 at the start, 2 at the end; the readiness of #3 at the start is unknown",
+			"FAIL: ready and not merged: 2 at the end, more than the 1 at the start",
+		}, []string{"UNKNOWN: whether more"}},
+		{"the backlog is UNKNOWN when an unknown readiness could change it", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-2*h), goalNotMerged).pr(2, 2, goalAt(-30*m), goalNotMerged).
+				group("before", goalAt(-h), goalIn(1)).group("both", goalAt(h), goalIn(1), goalIn(2)).
+				group("unread", goalAt(2*h), goalOut(1, "beyond_size"), goalOut(2, "fact_not_read")).record()
+		}, []string{"UNKNOWN: whether more are ready and not merged at the end than at the start is unknown: 1 at the start and 1 at the end, and the readiness of #2 at the end is unknown"}, []string{"FAIL: ready and not merged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
