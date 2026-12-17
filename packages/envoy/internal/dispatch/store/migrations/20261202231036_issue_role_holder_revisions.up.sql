@@ -38,8 +38,7 @@
 --
 -- Locks: the new table's foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER
 -- takes issue_role_holders SHARE ROW EXCLUSIVE, until the commit, so a write of either waits for
--- the migration's short transaction while a read does not. Nothing existing is read or rewritten,
--- and the census answers 0.
+-- the migration's short transaction while a read does not. Nothing existing is read or rewritten.
 create table public.issue_role_holder_revisions (
   issue_key text primary key references public.issues(key) on delete cascade,
   revision bigint not null check (revision >= 1),

@@ -13,6 +13,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
 import { shellQuote } from "../scripts/shell-quote";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { splitDatabaseUrl } from "./pg-url";
@@ -53,26 +54,28 @@ interface Tracked extends Running {
   expectedStop: boolean;
 }
 
+/** Sends `signal` to every process group in `running`. */
+function signalGroups(running: readonly Running[], signal: NodeJS.Signals): void {
+  for (const { child } of running) {
+    // A process that never started has no pid, and there is no group to signal.
+    if (child.pid === undefined) continue;
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      // ESRCH: every process of that group has already exited.
+    }
+  }
+}
+
 /** Sends SIGTERM to every process group in `running`, SIGKILL to whatever still runs
  *  `forceAfterMs` later, and returns once every leader has exited. Answers whether the force-kill
  *  ran. */
 async function stopGroups(running: readonly Running[], forceAfterMs: number): Promise<boolean> {
-  const signalGroups = (signal: NodeJS.Signals) => {
-    for (const { child } of running) {
-      // A process that never started has no pid, and there is no group to signal.
-      if (child.pid === undefined) continue;
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // ESRCH: every process of that group has already exited.
-      }
-    }
-  };
-  signalGroups("SIGTERM");
+  signalGroups(running, "SIGTERM");
   let forced = false;
   const forceKill = setTimeout(() => {
     forced = true;
-    signalGroups("SIGKILL");
+    signalGroups(running, "SIGKILL");
   }, forceAfterMs);
   await Promise.allSettled(running.map(({ exited }) => exited));
   clearTimeout(forceKill);
@@ -190,16 +193,39 @@ export class Supervisor {
     return this.#unexpectedExit.promise;
   }
 
+  /** Takes one tracked child off the supervisor's live list and marks its exit as expected, so
+   *  `firstExit()` does not report it. Nothing where the supervisor does not track `child`. */
+  #untrack(child: ChildProcess): Tracked | undefined {
+    const index = this.#children.findIndex((entry) => entry.child === child);
+    if (index === -1) return undefined;
+    const [tracked] = this.#children.splice(index, 1);
+    tracked.expectedStop = true;
+    return tracked;
+  }
+
   /** Stops one tracked child: marks its exit as expected so `firstExit()` does not report it,
    *  removes it from the supervisor's live list, sends SIGTERM to its process group, SIGKILL
    *  `forceAfterMs` later if it still runs, and resolves with whether the force-kill ran once the
    *  leader has exited. */
   async stopOne(child: ChildProcess, forceAfterMs = 10_000): Promise<boolean> {
-    const index = this.#children.findIndex((entry) => entry.child === child);
-    if (index === -1) return false;
-    const [tracked] = this.#children.splice(index, 1);
-    tracked.expectedStop = true;
+    const tracked = this.#untrack(child);
+    if (tracked === undefined) return false;
     return stopGroups([tracked], forceAfterMs);
+  }
+
+  /** Marks one tracked child's exit as expected, kills its exact process group with SIGKILL
+   *  without a graceful drain, removes it from tracking, and waits for its leader to exit. */
+  async killOne(child: ChildProcess): Promise<void> {
+    const tracked = this.#untrack(child);
+    if (tracked === undefined) return;
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    await tracked.exited;
   }
 
   /** Aborts `signal`, sends SIGTERM to every process group started and not yet seen to stop,
@@ -228,15 +254,18 @@ export interface WatchedOutput {
   readonly drained: Promise<void>;
 }
 
-/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
- *  line to `see`, which reads it for what its caller waits on: a listener's report
- *  (e2e/harness-start.ts), natsd's client port and its readiness (e2e/harness-bus.ts). */
+/** Copies `running`'s output to the file `log` or, unset, this process's stderr, and to the file
+ *  `copy` as well where one is given, and hands each line to `see`, which reads it for what its
+ *  caller waits on: a listener's report (e2e/harness-start.ts), natsd's client address
+ *  (`<address>:<port>`) and its readiness (e2e/harness-bus.ts). */
 export function watchOutput(
   running: PipedRunning,
   log: string | undefined,
-  see: (line: string) => void
+  see: (line: string) => void,
+  copy?: string
 ): WatchedOutput {
   const file = log === undefined ? undefined : createWriteStream(log, { flags: "a" });
+  const kept = copy === undefined ? undefined : createWriteStream(copy, { flags: "a" });
   const tail: string[] = [];
   const read = (line: string) => {
     tail.push(line);
@@ -253,6 +282,7 @@ export function watchOutput(
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
       if (file === undefined) process.stderr.write(chunk);
       else file.write(chunk);
+      kept?.write(chunk);
       const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop() ?? "";
       for (const line of lines) read(line);
@@ -263,10 +293,13 @@ export function watchOutput(
   const { child } = running;
   // Both streams write the one file, so it ends only once the process has closed both.
   const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(() => {
-    const ended = Promise.withResolvers<void>();
-    if (file === undefined) ended.resolve();
-    else file.end(ended.resolve);
-    return ended.promise;
+    const ended = (stream: typeof file) => {
+      const closed = Promise.withResolvers<void>();
+      if (stream === undefined) closed.resolve();
+      else stream.end(closed.resolve);
+      return closed.promise;
+    };
+    return Promise.all([ended(file), ended(kept)]).then(() => undefined);
   });
   return { child, drained, log, tail };
 }
@@ -576,21 +609,23 @@ const BunWebSocket = WebSocket as unknown as new (
 /**
  * Why a seeded session's live view (`/agents/<id>/live`) would read "This session's conversation
  * is unavailable", or undefined when Dispatch carries it: it subscribes the agent view on the live
- * socket as the page does, under `headers` (a signed-in person's cookie), and reads Dispatch's
- * first frame for it. A session id that is not a uuid is refused there (`SESSION_ID_INPUT`), which
- * is how a seed of named sessions passes every HTTP check and still has no live view. `boundMs` is
- * how long that first frame may take before its absence is the refusal, which then names what the
- * socket did receive: the frames of other subscriptions, or nothing. It reads no more than once:
- * one subscription, one timer.
+ * socket as the page does, under `headers` (a signed-in person's cookie) and `webBuild` (the
+ * current SPA's entry chunk in `web_build`), and reads Dispatch's first frame for it. A session id
+ * that is not a uuid is refused there (`SESSION_ID_INPUT`), which is how a seed of named sessions
+ * passes every HTTP check and still has no live view. `boundMs` is how long that first frame may
+ * take before its absence is the refusal, which then names what the socket did receive: the frames
+ * of other subscriptions, or nothing. It reads no more than once: one subscription, one timer.
  */
 export async function agentViewRefusal(
   baseUrl: string,
   headers: Record<string, string>,
   sessionId: string,
+  webBuild: string,
   boundMs: number
 ): Promise<string | undefined> {
   const socketUrl = new URL("/ws/live", baseUrl);
   socketUrl.protocol = socketUrl.protocol === "https:" ? "wss:" : "ws:";
+  socketUrl.searchParams.set(LIVE_SOCKET_WEB_BUILD_PARAM, webBuild);
   const sub = "local-instance-smoke";
   const answered = Promise.withResolvers<string | undefined>();
   const socket = new BunWebSocket(socketUrl.href, { headers });
@@ -635,7 +670,13 @@ export async function agentViewRefusal(
   socket.addEventListener("close", (event) =>
     settle(`the live socket closed first (${event.code} ${event.reason})`)
   );
-  socket.addEventListener("error", () => settle("the live socket could not be opened"));
+  // The runtime says why in the event: "Failed to connect" for a connection refused, "Expected 101
+  // status code: 404" for a server that answered the upgrade some other way. The refusal carries
+  // that, after Bun's "WebSocket connection to '<url>' failed: ", so the two are told apart.
+  socket.addEventListener("error", (event) => {
+    const said = event instanceof ErrorEvent ? event.message.replace(/^.* failed: /, "") : "";
+    settle(`the live socket could not be opened${said === "" ? "" : ` (${said})`}`);
+  });
   try {
     return await answered.promise;
   } finally {

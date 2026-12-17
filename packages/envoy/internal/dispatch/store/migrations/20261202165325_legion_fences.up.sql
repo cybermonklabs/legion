@@ -84,6 +84,8 @@ create table public.legion_fences (
 
 create table public.server_process_fence_protocols (
   instance uuid primary key,
+  -- A protocol number, which counts the protocols one at a time and never nears int's range.
+  -- squawk-ignore prefer-bigint-over-int
   fence_protocol integer not null
 );
 

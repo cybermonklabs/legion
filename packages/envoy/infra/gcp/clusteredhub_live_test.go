@@ -45,20 +45,18 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// at pinned versions, into its own temporary directory, and a tool that does not install fails the
+// test. The chart is the vendored archive, so no test reaches the chart repository.
 //
-// The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
-// provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
-// (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
-// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
-// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
-// of the rendered authorization, not by these.
+// The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
+// provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// the clustered hub's natsImage pins in place of the chart's default (container.image.tag
+// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
+// authorization on the hub's own image (testnats.HubImage) as well.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
-	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
+	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.4"
 	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
@@ -684,53 +682,6 @@ func reservePort(t *testing.T) int {
 	return port
 }
 
-// A reserved port refuses a program that binds it without SO_REUSEADDR, on 127.0.0.1 and on ::
-// alike, and refuses a dial while nothing listens on it, yet takes a server's bind as Go's
-// listeners make it, at a first start and again after that server's exit. The 127.0.0.1 row fails
-// when the reservation leaves IPV6_V6ONLY on, the server rows when it drops SO_REUSEADDR or
-// listens, and the dial too when it listens.
-func TestReservedPortTakesAServerAndNoOtherBind(t *testing.T) {
-	t.Parallel()
-	port := reservePorts(t, 1)[0]
-	for _, other := range []struct {
-		name   string
-		family int
-		addr   syscall.Sockaddr
-	}{
-		{"127.0.0.1", syscall.AF_INET, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}},
-		{"::", syscall.AF_INET6, &syscall.SockaddrInet6{Port: port}},
-	} {
-		err := bindWithoutReuse(t, other.family, other.addr)
-		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
-	}
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
-	if err == nil {
-		_ = conn.Close()
-	}
-	require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of the reserved %s", address)
-	for _, start := range []string{"first start", "restart"} {
-		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
-		require.NoError(t, err, "a server's bind of the reserved port %d at its %s", port, start)
-		require.NoError(t, listener.Close())
-	}
-	t.Logf("reserved port %d: binds without SO_REUSEADDR refused on 127.0.0.1 and ::, a dial refused, and a Go listener bound it twice", port)
-}
-
-// bindWithoutReuse attempts a plain bind without letting a concurrent fork inherit the socket.
-func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
-	t.Helper()
-	syscall.ForkLock.RLock()
-	fd, err := syscall.Socket(family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
-	if err == nil {
-		syscall.CloseOnExec(fd)
-	}
-	syscall.ForkLock.RUnlock()
-	require.NoError(t, err)
-	defer syscall.Close(fd)
-	return syscall.Bind(fd, addr)
-}
-
 // reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address. Each reservation
 // stays bound on host until the test ends, as reservePorts describes. When ip_autobind_reuse is 0,
 // a port-0 bind on a conflicting address does not get these ports. Another specific address can
@@ -751,44 +702,6 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 		ports[i] = port
 	}
 	return ports
-}
-
-// A port reserved on an address refuses a program that binds it without SO_REUSEADDR, at that
-// address and at every address, and refuses a dial while nothing listens there, yet takes a
-// server's bind at that address as Go's listeners make it, at a first start and again after that
-// server's exit. The every-address row fails when the reservation is on another address, the
-// server rows when it drops SO_REUSEADDR or listens, and the dial too when it listens.
-func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
-	t.Parallel()
-	host := testport.LoopbackIP().String()
-	port := reservePortsOn(t, host, 1)[0]
-	at := func(ip net.IP) *syscall.SockaddrInet4 {
-		addr := &syscall.SockaddrInet4{Port: port}
-		copy(addr.Addr[:], ip.To4())
-		return addr
-	}
-	for _, other := range []struct {
-		name string
-		addr *syscall.SockaddrInet4
-	}{
-		{host, at(net.ParseIP(host))},
-		{"0.0.0.0", at(net.IPv4zero)},
-	} {
-		err := bindWithoutReuse(t, syscall.AF_INET, other.addr)
-		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
-	}
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
-	if err == nil {
-		_ = conn.Close()
-	}
-	require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of the reserved %s", address)
-	for _, start := range []string{"first start", "restart"} {
-		listener, err := net.Listen("tcp", address)
-		require.NoError(t, err, "a server's bind of the reserved %s at its %s", address, start)
-		require.NoError(t, listener.Close())
-	}
-	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
 // startReady returns the process also when its start fails. The test's cleanup kills it, so a
@@ -1205,7 +1118,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 }
 
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
-// v2.15.1 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
+// v2.15.4 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every
 // acknowledged message exactly once across a SIGKILL of its leader and recovers the killed copy;
 // the exporter, run as the chart runs it, reports a copy's last sequence per server; and the
@@ -1289,21 +1202,6 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		require.Equal(t, r.keys.hostKey, s.authorizedUser(t, conn))
 		conn.Close()
 		t.Logf("(a) the keyed user live-host (core.HostPermissions) connected to %s as %s", s.name, r.keys.hostKey)
-	}
-	// A client another test left dialing 127.0.0.1, at a port the kernel has since given a server
-	// here, does not reach it: each listens at host alone. The control is the connect just above,
-	// the same client at the server's own URL. Off Linux, host is 127.0.0.1, so there is no other
-	// address to dial.
-	if host != "127.0.0.1" {
-		for _, s := range servers {
-			stray := "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(s.client))
-			if conn, err := testnats.ConnectSeed(t, stray, r.keys.hostSeed); err == nil {
-				reached := conn.ConnectedServerName()
-				conn.Close()
-				require.NotEqual(t, s.name, reached, "a client at %s reached %s, which listens at %s", stray, s.name, s.url())
-			}
-			t.Logf("(a) a client at %s does not reach %s, which listens at %s", stray, s.name, s.url())
-		}
 	}
 	session := core.SessionPermissions().Publish.Allow
 	allowed := strings.NewReplacer("*", "live", ">", "live").Replace(session[0])

@@ -123,6 +123,11 @@ const (
 	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
 	// that has turned the uppercase names off (Loader.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
+	// ReasonNameDuplicated: more than one secret of the store holds the name
+	// (secretstore.Listing.Duplicates), as two active items of one title can in a 1Password vault,
+	// so no one of them is the secret a session asks for. It is refused before any tag is weighed,
+	// and its detail names each secret's source, so the owner can archive all but one.
+	ReasonNameDuplicated = "name-duplicated"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
 	// ReasonOwnerTagMalformed: the owner tag is not shared, a lowercase email, a group as
@@ -459,10 +464,13 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
-// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed, and
-// its superseded-by tag as written.
+// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed;
+// its superseded-by tag as written; and, for ReasonNameDuplicated, a detail of its own naming the
+// source of each secret that holds the name.
 func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 	switch reason {
+	case ReasonNameDuplicated:
+		return Refusal{Reason: reason, Owner: ls.Tags[TagOwner], Detail: "items " + strings.Join(ls.Duplicates, ", ") + " hold this name", SupersededBy: ls.Tags[TagSupersededBy]}
 	case ReasonOwnerTagMissing, ReasonOwnerTagMalformed:
 		return Refusal{Reason: reason, Detail: detail, SupersededBy: ls.Tags[TagSupersededBy]}
 	}
@@ -536,12 +544,17 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
+	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+}
+
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
+func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	slug, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
 	l.StoreReads.Inc(readDescribe)
-	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
+	ls, err := l.Store.Describe(ctx, id, opts)
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
 		return Lookup{Reason: ReasonAbsent}, nil
@@ -571,8 +584,12 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 // and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
 // tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
 // agent-secrets key only after every tag check, so a secret refused for its name or tags costs no
-// key lookup; a failed lookup is an error.
+// key lookup; a failed lookup is an error. A name more than one secret holds is refused before
+// any of that (ReasonNameDuplicated), since the store cannot say which secret the name means.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
+	if len(ls.Duplicates) > 1 {
+		return Secret{}, ReasonNameDuplicated, "", nil
+	}
 	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
 		return Secret{}, reason, detail, err

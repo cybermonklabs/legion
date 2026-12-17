@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -202,21 +203,25 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at, and takes the record
-// away when the test ends.
+// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
+// at generation 1, the generation admission records an issue at,
+// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
+// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-			Title: basisP, Phase: at, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("record %s in %s: %v", basisP, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
+		Title: basisP, Generation: 1, Status: "in_progress",
+	}, at)
 	t.Cleanup(func() {
-		if _, err := h.store.Pool().Exec(context.Background(), "delete from issues where key = $1", basisP); err != nil {
-			t.Errorf("take the record of %s away: %v", basisP, err)
+		for _, statement := range []string{
+			"delete from issues where key = $1",
+			"delete from issue_plans where issue = $1",
+			"delete from step_starts where issue = $1",
+		} {
+			if _, err := h.store.Pool().Exec(context.Background(), statement, basisP); err != nil {
+				t.Errorf("take the record of %s away: %v", basisP, err)
+			}
 		}
 	})
 }
@@ -228,8 +233,20 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 // the scratch Dispatch rig holds its own cases to. Each case is the world k2's negative control
 // names with that one case put in, so each refusal comes from its case and not from the world;
 // TestBasisGateOpenings opens the step on that same world.
+//
+// An unapproved root whose basis names P's version approved by a session, or by a person's plan
+// review (kind plan_review), is refused BASIS_NOT_BY_PERSON, whose message names the kind where the
+// kind is the cause, and the daemon logs the one approval it passed over: one
+// NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
+// R's.
 func TestBasisGateRefusals(t *testing.T) {
 	h, facts, statuses, architect := basisHarness(t, nil)
+	// ancestorsLine is the line that names P's version 3 approved by by, of kind, as the read of
+	// the ancestor's approval showed it.
+	ancestorsLine := func(by dispatch.Actor, kind string) []map[string]string {
+		return []map[string]string{{"issue": basisP, "artifact": pSpec, "version": "3", "actor": by.Name(), "review_kind": kind, "read": "ancestor"}}
+	}
+	elsewhere := dispatch.Actor{Kind: "session", ID: "ses-elsewhere"}
 	for index, tc := range []struct {
 		name   string
 		change func(world *statusRecorder, body map[string]any)
@@ -238,6 +255,9 @@ func TestBasisGateRefusals(t *testing.T) {
 		status int
 		code   string
 		says   []string
+		// lines, where set, is every NotAPersonsApprovalLine the call logs, one for each entry,
+		// each holding every field of its entry.
+		lines []map[string]string
 	}{
 		// The call.
 		{name: "a basis with no reason", change: func(_ *statusRecorder, body map[string]any) { delete(body, "reason") },
@@ -393,6 +413,21 @@ func TestBasisGateRefusals(t *testing.T) {
 		{name: "a failed read of R's documents", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
+
+		// Who approved P's version: R holds no review, and the basis names P's latest version 3,
+		// which Dispatch shows approved by one that is no person.
+		{name: "an unapproved root on P's version approved by a session", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: elsewhere, Seq: 21, At: basisApprovedAt,
+				Kind: new("person"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: elsewhere, At: basisApprovedAt, Kind: new("person"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"given by session:ses-elsewhere, not by a person"},
+			lines: ancestorsLine(elsewhere, "person")},
+		{name: "an unapproved root on P's version approved by a person's plan review", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 3, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
+				Kind: new("plan_review"), CarryKnown: true}
+			world.reviews[pSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt, Kind: new("plan_review"), CarryKnown: true}}
+		}, status: http.StatusConflict, code: "BASIS_NOT_BY_PERSON", says: []string{"plan_review"},
+			lines: ancestorsLine(basisAlice, "plan_review")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			*statuses = basisWorld(int64(100 + index))
@@ -409,7 +444,11 @@ func TestBasisGateRefusals(t *testing.T) {
 			if kept == nil {
 				t.Fatalf("%s is not recorded, so its record cannot be held to the refusal", basisR)
 			}
+			logged := h.serverLog.Len()
 			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), tc.status, tc.code)
+			if tc.lines != nil {
+				assertNotAPersonsLines(t, h.serverLog.String()[logged:], tc.lines)
+			}
 			for _, want := range tc.says {
 				if !strings.Contains(refusal, want) {
 					t.Errorf("refusal = %q, want it naming %q", refusal, want)
@@ -570,7 +609,7 @@ func TestBasisGateOpenings(t *testing.T) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
 			if tc.id != "" {
-				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d%s", basisR, rSpec, seq, tc.id))
+				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d%s", basisR, treeGeneration, rSpec, seq, tc.id))
 			}
 		})
 	}
@@ -580,10 +619,10 @@ func TestBasisGateOpenings(t *testing.T) {
 // sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
 // version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
 // check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister).
+// (api's gateRegister) and R's generation, treeGeneration.
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-		Since: record.EventMark{Seq: seq}, By: by.token,
+		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pSpec, Version: 3, Approval: record.EventMark{Seq: 21, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: by.session},
 		ViewOf: basisP}
@@ -602,7 +641,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 		t.Fatalf("register the criteria step on P's Verification document = %d: %s", recorder.Code, recorder.Body)
 	}
 	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepCriteria, ArtifactID: rVerification, Version: 2, DispatchVersion: 2,
-		Since: record.EventMark{Seq: 300}, By: architect.token,
+		Since: record.EventMark{Seq: 300}, By: architect.token, Generation: treeGeneration,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pVerification, Version: 2, Approval: record.EventMark{Seq: 22, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
 	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
@@ -667,11 +706,11 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			}
 			got := facts.recorded()[before:]
 			want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token}
+				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Generation: treeGeneration}
 			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
-			id := fmt.Sprintf("gate:%s:0:spec:%s:4:%d", basisR, rSpec, seq)
+			id := fmt.Sprintf("gate:%s:%d:spec:%s:4:%d", basisR, treeGeneration, rSpec, seq)
 			if tc.viewOf != "" {
 				id += ":view-of:" + tc.viewOf
 			}
@@ -742,8 +781,9 @@ func pendingP(world *statusRecorder) {
 
 // basisEngineHarness serves the routes over world with the daemon's workflow deciding each fact
 // they apply, beside the recorder of every fact, and holds R as a recorded tree root of generation
-// 1, the run a pending basis's seed names, with its live architect. seam, nil for none, is the
-// route's GateRegistrationRead.
+// 1 (seedTree, at treeGeneration), the run a pending basis's seed names, with its live architect.
+// seam, nil for none, is the route's GateRegistrationRead. The server logs to the harness's
+// serverLog, which a test reads.
 func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.Context, string)) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -754,12 +794,9 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Steps: steps, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam,
+		Handlers: []intake.Handler{engine, facts}, Dispatch: world, GateRegistrationRead: seam, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	seedTree(t, h, basisR)
-	if _, err := h.store.Pool().Exec(context.Background(), "update issues set generation = 1 where key = $1", basisR); err != nil {
-		t.Fatalf("record %s at generation 1: %v", basisR, err)
-	}
 	return h, facts, newLiveClaim(t, h, basisR, claim.RoleArchitect)
 }
 

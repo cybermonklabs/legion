@@ -3,10 +3,9 @@
 // instead of type-checking the whole dependency tree from source as well. admit's held-reason
 // tests read the record package's words that way, and supervise's ProcessEnds guard reads its
 // own package's. CheckPackage then type-checks a package's own directory against whichever types
-// the test's importer opens: the daemon's decision-senders test and supervise's outcome source
-// test, ProcessEnds guard and sealed all ask it, so they choose the files they read by one rule.
-// CheckFiles is the check CheckPackage makes, for a test that parsed its source itself: the
-// decision-senders test's planted rows go through it, so they are read as the packages are.
+// the test's importer opens: supervise's outcome source test, ProcessEnds guard and sealed all ask
+// it, so they choose the files they read by one rule. CheckFiles is the check CheckPackage makes,
+// for a test that parsed its source itself.
 //
 // It is an ordinary package rather than a _test.go file so every test package can import it; Go
 // cannot share test-only code across packages.
@@ -28,6 +27,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // lists is the go command's answer for each pattern asked of it in this process, each asked on
@@ -67,7 +68,13 @@ func CompiledDependencies(pattern string) (importer.Lookup, error) {
 // listExports asks the go command where the compiler left the types of pattern and of each
 // package it imports, and answers the lookup that opens them by import path.
 func listExports(pattern string) (importer.Lookup, error) {
-	listed, err := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern).Output()
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	list := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern)
+	list.Dir = dir
+	listed, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -121,6 +128,10 @@ type Package struct {
 // because it type-checks them with a word planted in their text as well. Like
 // CompiledDependencies, it takes no *testing.T, so the caller decides how to fail.
 func CheckPackage(fset *token.FileSet, imports types.Importer, path, dir string) (*Package, error) {
+	dir, err := testcheckout.Path(dir)
+	if err != nil {
+		return nil, err
+	}
 	listed, err := build.ImportDir(dir, 0)
 	if err != nil {
 		return nil, fmt.Errorf("list the source of %s in %s: %w", path, dir, err)

@@ -681,8 +681,8 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > 2 {
-		t.Errorf("gh was stopped by a bound of %d s, want the caller's deadline of 2 s", got)
+	if got := stopBound(t, err); got > 2*time.Second {
+		t.Errorf("gh was stopped by a bound of %s, want the caller's deadline of 2 s", spoken(got))
 	}
 	if calls := readCalls(t, record); len(calls) != 0 {
 		t.Errorf("git ran %d times, want none: the caller's bound is spent", len(calls))
@@ -690,7 +690,7 @@ func TestVisibilityRefusesAGraphQLReadTheCallersBoundStops(t *testing.T) {
 }
 
 // An answer read without REST is kept by the rules a gh answer is (Guard.keepVisibility): public
-// for the pod's life in $XDG_STATE_HOME and private or internal for privateVisibilityBound in the
+// for the pod's life in $XDG_STATE_HOME and private or internal for PrivateVisibilityBound in the
 // role's own state volume, so a second call inside the bound reads neither gh nor git. That holds
 // for GraphQL's answers and for ls-remote's public. Each call builds a guard of its own, as every
 // call site does.

@@ -5,6 +5,7 @@ import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
   answerBtw,
+  postThenRecordTake,
   replyWarning,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -21,7 +22,8 @@ import type { CodexInboxItem } from "./codex-inbox"
  *   left as it was.
  * - A person's Send or Aside is accepted through the step both other hosts take
  *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words (`deliver`, `./codex-delivery`).
+ *   into the session as the person's own words, with the Dispatch message it is
+ *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
  * - A `/` message is answered that it was not run: Codex runs no command it did not read from its
  *   own terminal.
  *
@@ -40,8 +42,7 @@ export interface CodexUserTurnOptions {
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
-  /** Tells the live view the user message a person's message is about to become. */
-  readonly expect: (text: string, dispatchMessageId: string) => void
+  readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
 }
 
@@ -55,16 +56,22 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
+      const acceptingSessionId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
           handoff: () => {
             startHandoff()
-            answerBtw(btw, options.ask, options.reply, warn)
+            answerBtw(
+              btw,
+              options.ask,
+              (target, result) => options.reply(target, result, acceptingSessionId),
+              warn,
+              () => options.taken({ sessionId: acceptingSessionId, messageId: btw.id }),
+            )
           },
         }
       }
-      const acceptingSessionId = options.sessionId()
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
@@ -91,11 +98,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           handoff: () => {
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
-              void options
-                .reply(delivery, { body: said, command_outcome: "refused" }, acceptingSessionId)
-                .catch((error: unknown) => {
-                  warn(replyWarning(delivery.id, error))
-                })
+              void postThenRecordTake(
+                () =>
+                  options.reply(
+                    delivery,
+                    { body: said, command_outcome: "refused" },
+                    acceptingSessionId,
+                  ),
+                () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),
+              ).catch((error: unknown) => {
+                warn(replyWarning(delivery.id, error))
+              })
             }
           },
         }
@@ -104,10 +117,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         handoff: () => {
           startHandoff()
-          options.expect(turn.body, turn.messageId)
           return options.deliver({
             content: turn.body,
             dispatchMessageId: turn.messageId,
+            take: { sessionId: acceptingSessionId, messageId: turn.messageId },
             ...(rendered.envelope?.event_id === undefined
               ? {}
               : { eventId: rendered.envelope.event_id }),

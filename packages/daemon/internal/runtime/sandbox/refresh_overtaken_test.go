@@ -27,8 +27,8 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken(t *testing.T) {
 	interleave, launched := false, false
 	lease := "initial"
 	g = newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			bundle, err := namedAppBundle(lease)(ctx, role, repo)
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := namedAppBundle(lease)(ctx, issue, role, repo)
 			if interleave && role == root.Role {
 				interleave = false
 				lease = "launch"
@@ -91,8 +91,8 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 			during := claim.Role("")
 			landed := false
 			g = newRig(t, nil, withOptions(func(o *Options) {
-				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-					bundle, err := namedAppBundle("current")(ctx, role, repo)
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+					bundle, err := namedAppBundle("current")(ctx, issue, role, repo)
 					if role == during {
 						during = ""
 						launch()
@@ -160,7 +160,7 @@ func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.
 			}
 			g.store.mu.Lock()
 			g.store.claims = append(g.store.claims, supervise.Claim{
-				Token: implementerToken, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
+				Token: implementerToken, Project: testProject, Issue: testTree, Role: claim.RoleImplementer, Generation: tc.generation,
 			})
 			g.store.mu.Unlock()
 			editSecret(g, roleSecretName(name, claim.RoleImplementer), func(s *corev1.Secret) {

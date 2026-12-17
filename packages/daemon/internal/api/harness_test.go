@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,17 +12,21 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -92,10 +97,30 @@ type testSupervisor struct {
 	// stepErr is what the step read answers instead of the store's record, for a test about a
 	// refused read (refuseStep); nil while the store answers.
 	stepErr error
+	// read is each claims read a route made of the store, in order, as `<read>(<arguments>)`: what
+	// a test holds a route to, beside the answer it gives (claimsReads).
+	read []string
 	// beforeCreate and beforeMachine, when set, run once, before the next Create and the next
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
+}
+
+// noteRead records one claims read a route made (testSupervisor.read).
+func (s *testSupervisor) noteRead(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, fmt.Sprintf(format, args...))
+}
+
+// claimsReads is every claims read the routes made of the store since the last call, and forgets
+// them.
+func (s *testSupervisor) claimsReads() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.read
+	s.read = nil
+	return read
 }
 
 // once takes the hook *at, clearing it, under the supervisor's lock, so it runs on one call alone.
@@ -144,29 +169,59 @@ func (s *testSupervisor) Create(ctx context.Context, c supervise.Claim, roleProm
 // everything the machine held only in memory is gone.
 func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Machine {
 	t.Helper()
-	claims, err := s.store.Claims(s.ctx)
+	c, found, err := s.store.ClaimOfProject(s.ctx, testProject, token)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	for _, c := range claims {
-		if c.Token != token {
-			continue
-		}
-		m, err := supervise.NewMachine(s.ctx, s.deps, c)
-		if err != nil {
-			t.Fatalf("rebuild the machine: %v", err)
-		}
-		s.mu.Lock()
-		s.machines[token] = m
-		s.mu.Unlock()
-		return m
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
 	}
-	t.Fatalf("no stored claim for %s", token)
-	return nil
+	m, err := supervise.NewMachine(s.ctx, s.deps, c)
+	if err != nil {
+		t.Fatalf("rebuild the machine: %v", err)
+	}
+	s.mu.Lock()
+	s.machines[token] = m
+	s.mu.Unlock()
+	return m
 }
 
-func (s *testSupervisor) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	return s.store.Claims(ctx)
+// The claims reads, each the store's own with the harness's project in SQL, as the daemon's
+// supervisor reads them (internal/daemon's supervisor), and each recorded (noteRead).
+
+func (s *testSupervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	s.noteRead("ShownClaims()")
+	return s.store.ShownClaims(ctx, testProject, testDispatchProject, time.Now().UTC())
+}
+
+func (s *testSupervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	s.noteRead("ShownClaimsPage(%s, %d)", after, limit)
+	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, time.Now().UTC(), after, limit)
+}
+
+func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ClaimOfProject(%s)", token)
+	return s.store.ClaimOfProject(ctx, testProject, token)
+}
+
+func (s *testSupervisor) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	s.noteRead("IssueClaims(%s)", issue)
+	return s.store.IssueClaims(ctx, testProject, issue)
+}
+
+func (s *testSupervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	s.noteRead("TreeLiveClaims(%s)", tree)
+	return s.store.TreeLiveClaims(ctx, testProject, tree)
+}
+
+func (s *testSupervisor) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	s.noteRead("GrantClaim(%s, %s, %s)", issue, tree, session)
+	return s.store.GrantClaim(ctx, testProject, issue, tree, session)
+}
+
+func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.noteRead("ReadClaim(%s)", token)
+	return s.store.ReadClaim(ctx, token)
 }
 
 // Step is the narrow read behind every operator answer about one claim, the store's own
@@ -258,9 +313,9 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 
 // newHarnessDeps is newHarness with control over whether this daemon can relaunch a stale-plugin
 // claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
-// always agree, as daemon.go wires them in production). PluginContract is always this daemon's own
-// (DaemonAPIVersion): the stale-plugin trigger lives in internal/supervise, exercised by its own
-// tests.
+// always agree, as daemon_supervision.go and daemon_api.go wire them in production). PluginContract
+// is always this daemon's own (DaemonAPIVersion): the stale-plugin trigger lives in
+// internal/supervise, exercised by its own tests.
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	return newHarnessIn(t, relaunchable, plan.Deployment{})
 }
@@ -349,8 +404,17 @@ func (h *harness) serveWith(options Options) {
 
 // request sends one request through the server's own handler. A nil body sends none; a string is
 // sent as it is, anything else as its JSON.
-// After the server answers, the harness drains the configured handler chain's rank asks.
+// After the server answers, the harness settles owed passes and answers the chain's rank asks.
 func (h *harness) request(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
+	h.t.Helper()
+	recorder := h.requestUnsettled(method, target, body, header)
+	settleOwedPasses(h.t, h.store.Pool(), h.rankHandlers...)
+	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
+	return recorder
+}
+
+// requestUnsettled runs the route without the timer's or rank reader's work.
+func (h *harness) requestUnsettled(method, target string, body any, header http.Header) *httptest.ResponseRecorder {
 	h.t.Helper()
 	var reader io.Reader
 	switch body := body.(type) {
@@ -370,7 +434,6 @@ func (h *harness) request(method, target string, body any, header http.Header) *
 	}
 	recorder := httptest.NewRecorder()
 	h.handler.ServeHTTP(recorder, req)
-	testrank.Drain(h.t, h.store.Pool(), h.rankHandlers...)
 	return recorder
 }
 
@@ -457,27 +520,24 @@ func (h *harness) relaunch(token claim.Token) string {
 	return h.bootToken(token)
 }
 
+// stored is token's claim as the store holds it, whatever claim project it is written under.
 func (h *harness) stored(token claim.Token) supervise.Claim {
 	h.t.Helper()
-	claims, err := h.store.Claims(h.ctx)
+	c, found, err := h.store.ReadClaim(h.ctx, token)
 	if err != nil {
-		h.t.Fatalf("read the claims: %v", err)
+		h.t.Fatalf("read claim %s: %v", token, err)
 	}
-	for _, c := range claims {
-		if c.Token == token {
-			return c
-		}
+	if !found {
+		h.t.Fatalf("the store holds no claim %s", token)
 	}
-	h.t.Fatalf("the store holds no claim %s", token)
-	return supervise.Claim{}
+	return c
 }
 
-// recordIssue writes a workflow issue, as admission would have.
+// recordIssue writes a workflow issue standing at its Phase, as the workflow's moves would have
+// left it there (recordtest.SeedAt).
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	recordtest.Seed(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {
@@ -610,10 +670,36 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, tree, treelifecycle.AuthorityWorkflow)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
+	}
+}
+
+var owedPassDelivery atomic.Uint64
+
+// settleOwedPasses applies the timer's fact for fixtures that run no daemon timer.
+func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
+	t.Helper()
+	for _, handler := range handlers {
+		a, ok := handler.(*admit.Admission)
+		if !ok {
+			continue
+		}
+		for applied := 0; ; applied++ {
+			owed, paid, last := a.OwedPasses()
+			if owed <= paid {
+				break
+			}
+			if applied == 3 {
+				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
+			}
+			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+		}
 	}
 }

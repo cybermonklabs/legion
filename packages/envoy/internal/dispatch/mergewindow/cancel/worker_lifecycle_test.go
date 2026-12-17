@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -667,7 +667,7 @@ var lifeRows = []traceCase{
 		if outcome := decision(t, r.db.Pool, id); outcome != "" {
 			t.Fatalf("a held event is decided %q, want it open", outcome)
 		}
-		githubapptest.PassLimits(t, r.db)
+		ratelimittest.PassLimits(t, r.db)
 		r.clock.Set(next)
 		r.drain(w)
 		r.requirePosts(3801)

@@ -4,6 +4,8 @@
 -- The check is one list, so the migration that sets it names every kind. It runs after 0020, which
 -- added controller_notice; a database already past 0020 applies the lower 0016 late, which is why
 -- 0016 leaves the check alone.
+--
+-- It carries no way back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

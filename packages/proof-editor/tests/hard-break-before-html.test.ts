@@ -39,10 +39,15 @@
  * holding a line feed on a line no hard break node opens, after text, after a soft line break and
  * after a line feed in text, which each writer must write as it is.
  *
- * Then a heading of level 1, one of level 2 and one of level 3 in a quote, and a table cell, each
- * holding the text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither
- * writer judges the line the break opens or a later line of the HTML, and each must write exactly
- * the markdown of its row, the HTML as it is.
+ * Then a heading of level 1 and one of level 2, each holding the text `x`, a hard break and
+ * `<div>`, `<meta\ta="b">` or HTML whose second line is `- y`: remark writes such a heading setext,
+ * its lines as a paragraph's, so both writers judge the line the break opens and each later line of
+ * the HTML as in a paragraph. Each must write exactly the markdown of its row, and the headless
+ * engine must read that and Go's writing back as the tree, the HTML's later line with its one space.
+ * Then a heading of level 3 at the top level and in a quote, and a table cell, each holding the
+ * text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither writer
+ * judges the line the break opens or a later line of the HTML, and each must write exactly the
+ * markdown of its row, the HTML as it is.
  *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
@@ -54,13 +59,13 @@
  * text keeps in the paragraph (`asHeld`), whose rows hold only each writer's writing.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { withMarksEditor } from "./marks-editor";
 
 /** `node` without the block ids, which each parse mints afresh. */
 function withoutBlockIds(node: DocumentJSON): DocumentJSON {
@@ -506,20 +511,93 @@ for (const [name, content, written] of offBreakRows) {
   }
 }
 
+/**
+ * Each row: the level of a heading holding the text `x`, a hard break and inline HTML, the HTML,
+ * what both writers write, the HTML the headless engine reads that back with, and what Go writes.
+ * remark writes a heading of level 1 or 2 holding a break setext, its lines as a paragraph's, so
+ * both writers judge the line the break opens and each later line of the HTML as in a paragraph
+ * (`htmlOnBreakLines` in src/hard-break-before-html.ts): the break is a backslash and a line
+ * ending; `<div>`, on which both readers open a block of HTML at the start of a line, goes four
+ * columns in, and so does `<meta\ta="b">`, on which goldmark opens one where nothing follows the
+ * tag on its line, as the underline on the next line does not; and the second line of HTML whose
+ * second line, `- y`, opens a list at a line's start goes four columns in, the line after it bare.
+ * remark's underline is as long as the heading's last line, Go's `===` or `---`. The engine reads
+ * both writings back as the tree, the span's second line with the one space it keeps of the four.
+ * `TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph` in
+ * packages/envoy/internal/dispatch/pmdoc pins the same bytes and has Go's reader read both back.
+ */
+const setextRows: readonly (readonly [
+  level: 1 | 2,
+  html: string,
+  written: string,
+  read: string,
+  goWritten: string,
+])[] = [
+  [1, "<div>", "x\\\n    <div>\n=========\n", "<div>", "x\\\n    <div>\n===\n"],
+  [
+    1,
+    '<span a="\n- y\n">',
+    'x\\\n<span a="\n    - y\n">\n==\n',
+    '<span a="\n - y\n">',
+    'x\\\n<span a="\n    - y\n">\n===\n',
+  ],
+  [
+    1,
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n================\n',
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n===\n',
+  ],
+  [2, "<div>", "x\\\n    <div>\n---------\n", "<div>", "x\\\n    <div>\n---\n"],
+  [
+    2,
+    '<span a="\n- y\n">',
+    'x\\\n<span a="\n    - y\n">\n--\n',
+    '<span a="\n - y\n">',
+    'x\\\n<span a="\n    - y\n">\n---\n',
+  ],
+  [
+    2,
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n----------------\n',
+    '<meta\ta="b">',
+    'x\\\n    <meta\ta="b">\n---\n',
+  ],
+];
+
+for (const [level, html, written, read, goWritten] of setextRows) {
+  test(`both writers keep a hard break before ${JSON.stringify(html)} in a heading of level ${level} as in a paragraph`, async () => {
+    const engine = await createHeadlessProof();
+    const heading = (value: string): DocumentJSON => ({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level }, content: [textNode("x"), breakNode, htmlNode(value)] },
+      ],
+    });
+    expect(await bothWritings(engine, heading(html))).toEqual([written, written]);
+    const wanted = withoutBlockIds(
+      documentFromJSON(engine.schema, heading(read)).toJSON() as DocumentJSON
+    );
+    for (const markdown of [written, goWritten]) {
+      expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+        wanted
+      );
+    }
+  });
+}
+
 /** The HTML values of the rows below: `<div>`, on which both readers open a block of HTML at the
  *  start of a line, and HTML whose second line, `- y`, opens a list there. */
 const blockHtml = ["<div>", '<span a="\n- y\n">'] as const;
 
 /**
- * Each row: a heading or a table cell, the block holding the text `x`, a hard break and inline HTML
- * (`blockHtml`), and what both writers write for each HTML value. Neither writer judges the line
- * the break opens there or a later line of the HTML (`htmlOnBreakLines` in
- * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write them,
- * the HTML as it is. A heading of level 1 or 2 holding a break is written setext, where
- * `containerPhrasing` writes a space for the line ending the break writes before the HTML. A
- * heading of level 3 is written ATX, and a table cell as a cell, where the break is a space; the
- * heading stands in a quote, whose marker opens each later line of the HTML.
- * `TestInlineHTMLAfterAHardBreakInAHeadingOrATableCellIsWrittenAsItIs` in
+ * Each row: a heading of level 3 or a table cell, the block holding the text `x`, a hard break and
+ * inline HTML (`blockHtml`), and what both writers write for each HTML value. Neither writer
+ * judges the line the break opens there or a later line of the HTML (`htmlOnBreakLines` in
+ * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write
+ * them, the HTML as it is. A heading of level 3 is written ATX, on one line, and a table cell as a
+ * cell, where the break is a space; in a quote, the quote's marker opens each later line of the
+ * HTML. `TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs` in
  * packages/envoy/internal/dispatch/pmdoc holds Go's writer to the same rule.
  */
 const blockRows: readonly (readonly [
@@ -528,14 +606,9 @@ const blockRows: readonly (readonly [
   written: readonly [div: string, span: string],
 ])[] = [
   [
-    "a heading of level 1",
-    (content) => ({ type: "heading", attrs: { level: 1 }, content }),
-    ["x\\ <div>\n========\n", 'x\\ <span a="\n- y\n">\n==\n'],
-  ],
-  [
-    "a heading of level 2",
-    (content) => ({ type: "heading", attrs: { level: 2 }, content }),
-    ["x\\ <div>\n--------\n", 'x\\ <span a="\n- y\n">\n--\n'],
+    "a heading of level 3",
+    (content) => ({ type: "heading", attrs: { level: 3 }, content }),
+    ["### x <div>\n", '### x <span a="\n- y\n">\n'],
   ],
   [
     "a heading of level 3 in a quote",
@@ -713,29 +786,12 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
 const GRID_CHUNK = 500;
 
 describe("Go's grid", () => {
-  // One engine and one live editor write every row; the editor stays open from the first test of
-  // the grid to the last.
+  // One engine writes every row, and each chunk opens a live editor of its own: an editor's state
+  // grows with every document it loads, and one editor loading the whole grid wrote each later
+  // chunk slower, 0.8 s for the first 500 rows and 4 to 5 s for each of the last 8,000.
   let engine: HeadlessProofEditor;
-  let live: MarksEditor["handle"];
-  const held = Promise.withResolvers<void>();
-  let closed: Promise<void> = Promise.resolve();
   beforeAll(async () => {
     engine = await createHeadlessProof();
-    const opened = Promise.withResolvers<void>();
-    closed = withMarksEditor(
-      "",
-      ({ handle }) => {
-        live = handle;
-        opened.resolve();
-        return held.promise;
-      },
-      { proofMarks: false }
-    );
-    await Promise.race([opened.promise, closed]);
-  });
-  afterAll(async () => {
-    held.resolve();
-    await closed;
   });
 
   test("holds every row Go's test writes", () => {
@@ -744,54 +800,61 @@ describe("Go's grid", () => {
 
   for (let start = 0; start < grid.length; start += GRID_CHUNK) {
     const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, () => {
+    test(`both writers write rows ${start + 1} to ${start + rows.length} as Go's test says, and the engine reads that back`, async () => {
       const mismatches: string[] = [];
-      for (const row of rows) {
-        // Go writes a bullet list's marker `-`, remark `*`.
-        const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
-        const tree = documentFromJSON(engine.schema, row.tree);
-        live.setDocumentJSON(row.tree);
-        for (const [writer, markdown] of [
-          ["the headless engine", engine.serializeMarkdown(tree)],
-          ["the live editor", live.getMarkdown()],
-        ] as const) {
-          if (markdown !== written) {
-            mismatches.push(
-              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
-            );
-          }
-          if (row.fixedPoint) {
-            const reread = engine.parseMarkdown(markdown);
-            let again: string;
-            if (writer === "the headless engine") {
-              again = engine.serializeMarkdown(reread);
-            } else {
-              live.setDocumentJSON(reread.toJSON() as DocumentJSON);
-              again = live.getMarkdown();
-              live.setDocumentJSON(row.tree);
+      await withMarksEditor(
+        "",
+        ({ handle: live }) => {
+          for (const row of rows) {
+            // Go writes a bullet list's marker `-`, remark `*`.
+            const written = row.bulleted ? `*${row.editor.slice(1)}` : row.editor;
+            const tree = documentFromJSON(engine.schema, row.tree);
+            live.setDocumentJSON(row.tree);
+            for (const [writer, markdown] of [
+              ["the headless engine", engine.serializeMarkdown(tree)],
+              ["the live editor", live.getMarkdown()],
+            ] as const) {
+              if (markdown !== written) {
+                mismatches.push(
+                  `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
+                );
+              }
+              if (row.fixedPoint) {
+                const reread = engine.parseMarkdown(markdown);
+                let again: string;
+                if (writer === "the headless engine") {
+                  again = engine.serializeMarkdown(reread);
+                } else {
+                  live.setDocumentJSON(reread.toJSON() as DocumentJSON);
+                  again = live.getMarkdown();
+                  live.setDocumentJSON(row.tree);
+                }
+                if (again !== markdown) {
+                  mismatches.push(
+                    `${row.name}: ${writer}'s second output is ${JSON.stringify(again)}, first ${JSON.stringify(markdown)}`
+                  );
+                }
+              }
             }
-            if (again !== markdown) {
-              mismatches.push(
-                `${row.name}: ${writer}'s second output is ${JSON.stringify(again)}, first ${JSON.stringify(markdown)}`
-              );
+            // Go's writing, and this package's writers' where it is otherwise: none of a value no
+            // text holds, which no reader reads back.
+            const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
+            if (!row.asHeld) readings.push([row.markdown, row.read]);
+            if (!row.asHeld && row.editor !== row.markdown)
+              readings.push([written, row.editorRead]);
+            for (const [markdown, want] of readings) {
+              const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
+              const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
+              if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
+                mismatches.push(
+                  `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
+                );
+              }
             }
           }
-        }
-        // Go's writing, and this package's writers' where it is otherwise: none of a value no text
-        // holds, which no reader reads back.
-        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
-        if (!row.asHeld) readings.push([row.markdown, row.read]);
-        if (!row.asHeld && row.editor !== row.markdown) readings.push([written, row.editorRead]);
-        for (const [markdown, want] of readings) {
-          const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
-          const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
-          if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
-            mismatches.push(
-              `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
-            );
-          }
-        }
-      }
+        },
+        { proofMarks: false }
+      );
       expect(mismatches).toEqual([]);
     });
   }

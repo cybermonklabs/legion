@@ -12,9 +12,8 @@
 -- is the one statement of its transaction and runs under a bound of its own: 20261202165325 creates
 -- the tables and the function, which lock no existing table but projects.
 --
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement here is a `set` or a `create or replace trigger`, so no row of any
+-- existing table is read or rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `server_processes` alone (waits for writers only, never for
 -- readers), under a 500ms `lock_timeout`. While its lock request waits for a writer already in
 -- flight, a heartbeat or a registration, every later writer of `server_processes` queues behind

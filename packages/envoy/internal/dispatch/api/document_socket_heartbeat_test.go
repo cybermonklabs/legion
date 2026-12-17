@@ -22,10 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -79,7 +81,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker,
@@ -92,11 +94,11 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	// A session cookie is issued at sign-in, and a sign-in records the person.
 	seedPeople(t, database, documentSocketPerson)
@@ -146,7 +148,7 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // (looked), those that return with the caller resolved (resolved) or refused (refused), and those
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose only caller once the setup's requests have answered is a socket's
-// heartbeat: the document socket's signInStillResolves, and the live socket's callerStillResolves
+// heartbeat: the document socket's signInStillReadsRoom, and the live socket's callerStillResolves
 // for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
 // already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
@@ -272,7 +274,7 @@ func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.from, c.held = from, held
@@ -293,7 +295,7 @@ func (rig *documentSocketTokenRig) openDocument(t *testing.T, beside http.Header
 		headers: headers, artifactID: rig.artifactID, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 
@@ -326,7 +328,7 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 
 // The document socket admits its caller by the sign-in cookie alone (docs.Service.requestActor),
 // so its heartbeat re-checks that cookie and nothing the request carries beside it
-// (signInStillResolves). A token sent beside the cookie admitted nothing, and the broker holding
+// (signInStillReadsRoom). A token sent beside the cookie admitted nothing, and the broker holding
 // it live must not keep the socket open once the cookie's session has ended: not a read-only
 // token, which may read a document through the API's reads and never through this socket, and
 // not a token that writes, which is its session's credential and still not what opened this

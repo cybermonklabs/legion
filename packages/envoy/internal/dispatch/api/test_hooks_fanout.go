@@ -50,8 +50,7 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"), and the Legion fence's gate and activation lock
+	// (lockDeploymentIssueDependencies), and the Legion fence's gate and activation lock
 	// (legion.FenceGateNamespace, "FENC", and legion.FenceActivationNamespace, "FENA"). The second
 	// key is the listening connection's backend pid, which no other live connection has, so two
 	// processes' keys never meet.
@@ -496,7 +495,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		}
 		// Every browser reset waits for this hook before clearing the test database.
 		if memory, ok := s.deps.AgentStream.(*agentstream.Memory); ok {
-			memory.ResetHistory()
+			memory.ResetAnswers()
 		}
 	case hookPublishFrame:
 		memory, ok := s.deps.AgentStream.(*agentstream.Memory)

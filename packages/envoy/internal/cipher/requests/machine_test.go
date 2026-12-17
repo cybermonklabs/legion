@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -438,8 +439,8 @@ func TestDenyOpensNoRecord(t *testing.T) {
 // proves the service: a pod under the service's login running as another account, a pod running
 // as the service's account under a login for a service the broker does not register, the
 // operator's own machine session, and a pod no service's launcher enrolled are each denied it with no
-// record. Nobody approved the service pod's grant and it runs on no one's machine, so it belongs
-// to no person and every signed-in person's grant list holds it.
+// record. Nobody approved the service pod's grant and its session acts for no person, so it
+// belongs to no person and is on nobody's grant list.
 func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)
@@ -486,8 +487,8 @@ func TestAServicesSecretGoesToItsOwnPodsAlone(t *testing.T) {
 	}
 	for _, person := range []string{operator, otherPerson} {
 		grants, err := m.GrantsForApprover(ctx, person)
-		if err != nil || len(grants) != 1 || grants[0].GrantID != *granted.GrantID {
-			t.Errorf("GrantsForApprover(%s) = %+v, %v; want the service pod's grant, which belongs to no person", person, grants, err)
+		if err != nil || len(grants) != 0 {
+			t.Errorf("GrantsForApprover(%s) = %+v, %v; want no grant, including the service pod's automatic grant %s", person, grants, err, *granted.GrantID)
 		}
 	}
 	if grants, err := m.GrantsForApprover(ctx, record.AnyoneApprover); err != nil || len(grants) != 0 {
@@ -599,6 +600,46 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	}
 	if got := count.Describes.Load(); got != 2 {
 		t.Fatalf("Describe calls = %d, want 2 (the burst); the third miss must skip the reread", got)
+	}
+}
+
+// optionsDescriber is Store with the ReadOptions of each Describe recorded.
+type optionsDescriber struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *optionsDescriber) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// TestAMissRereadLetsTheStoreAnswerItsLastList pins that the miss path rereads a name the
+// live policy does not serve through policy.Current.RefreshUnserved: its Describe carries
+// FromLastList, so a store that keeps to a request budget answers it from its last List rather
+// than spend a request on each session's ask (onepassword.Store.Describe), and a name created
+// since the last reload is still served from a store that asks its service.
+func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	described := &optionsDescriber{Store: fixtureStore(m)}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described, fixtureService), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Policy = cur
+	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
+	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
+	if err != nil || req.State != "granted" {
+		t.Fatalf("Create(BRAND_NEW_KEY) = %+v, %v; want granted through the miss path's reread", req, err)
+	}
+	described.mu.Lock()
+	defer described.mu.Unlock()
+	if len(described.seen) != 1 || !described.seen[0].FromLastList {
+		t.Fatalf("the miss path asked Describe with %+v; want one Describe with FromLastList", described.seen)
 	}
 }
 

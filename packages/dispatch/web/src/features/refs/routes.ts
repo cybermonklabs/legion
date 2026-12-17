@@ -6,6 +6,7 @@
  * page's address imports that module and not this one.
  */
 import { shortSessionId } from "@legion/contracts/actor-label";
+import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
@@ -21,7 +22,6 @@ import { dispatchOrigins } from "../../api/origins";
 import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
-import { INBOX_ROW_TYPES } from "../inbox/list-row";
 import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
@@ -127,7 +127,7 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_ROW_TYPES,
+  type: INBOX_THREAD_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 
@@ -592,7 +592,7 @@ export function referencedArtifact(route: DispatchReferenceRoute): ReferencedArt
  *  which is its file name, and an issue and its spec by the issue's title. A reference that
  *  names a document is titled by that document alone: one its issue does not hold has no title,
  *  never its issue's, which would name a node the reference does not name. The issue page
- *  publishes a whole document's name by this rule (`issue-page/tree-drafts.ts`'s
+ *  publishes a whole document's name by this rule (`issue-page/target-naming.ts`'s
  *  `treeContext`), so a line its batched read feeds names the document as a link to it does. */
 export function issueOrDocumentTitle(
   route: DispatchReferenceRoute | undefined,
