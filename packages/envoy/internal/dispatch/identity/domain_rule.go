@@ -93,7 +93,7 @@ func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions a
 	}
 	switch {
 	case !ended:
-		slog.Info("dispatch: a failed confirmation ended nothing: the address has signed in again since the refresh read it", "email", email, "reason", reason)
+		slog.Info("dispatch: a failed confirmation ended nothing: the address's row changed since the refresh read it (a later sign-in, confirmation or end wrote it)", "email", email, "reason", reason)
 	case mode == auth.EndHold:
 		slog.Warn("dispatch: sign-in ended, and the person's personal tokens and broker credentials are refused until they sign in again: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
 	case mode == auth.EndKeep:
