@@ -229,6 +229,15 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 // (heldToAskReaders), and a test's viewer. A later withRequestViewer on it for a credential is
 // a second caller, and fails (errViewerCallerMismatch).
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
+	if parent, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+		if hold := parent.hold.Load(); hold != nil {
+			for _, project := range hold.Sees {
+				if !slices.Contains(parent.viewer.Sees, project) && !slices.Contains(viewer.Sees, project) {
+					viewer.Sees = append(slices.Clone(viewer.Sees), project)
+				}
+			}
+		}
+	}
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer})
 }
 
