@@ -582,7 +582,7 @@ func normalizedPredicate(expression string) string {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			space = true
 			continue
-		case strings.EqualFold(expression[i:min(i+len("public.dispatch_"), len(expression))], "public.dispatch_") && (i == 0 || !rlsNameByte(expression[i-1])):
+		case strings.EqualFold(expression[i:min(i+len("public."), len(expression))], "public.") && (i == 0 || !rlsNameByte(expression[i-1])):
 			// Only the schema of a function slice 1a or a later slice makes (dispatch_…), which pg_get_expr
 			// prints or leaves out as the search path decides; any other public. qualification can name
 			// a different function from its unqualified name (public.cardinality against the built-in),

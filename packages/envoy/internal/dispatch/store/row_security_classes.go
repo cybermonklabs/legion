@@ -292,7 +292,7 @@ var RowSecurityWrapperDrops = map[string]string{
 	"dispatch_limited_rule_pull_request_heads":             "11",
 	"dispatch_limited_rule_pull_request_link_reads":        "11",
 	"dispatch_limited_rule_pull_request_reads_owed":        "11",
-	"dispatch_limited_rule_pull_request_texts":             "rm1",
+	"dispatch_limited_rule_pull_request_texts":             "11",
 	"dispatch_limited_rule_r":                              "11",
 	"dispatch_limited_rule_r_repo":                         "11",
 	"dispatch_limited_rule_rr":                             "11",
