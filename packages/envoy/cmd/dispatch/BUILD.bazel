@@ -169,6 +169,9 @@ go_library(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/projectowners",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
@@ -407,6 +410,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
@@ -737,6 +741,15 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = ["README.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+# The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
+# path, named in its bun_test data.
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = glob(["testdata/status-frames/*.trace"]),
+    visibility = ["//packages/proof-editor:__pkg__"],
 )
 
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built

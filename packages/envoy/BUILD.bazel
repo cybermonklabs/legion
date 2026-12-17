@@ -339,9 +339,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/specsource:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
+        "//packages/envoy/internal/dispatch/store/accessrule:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
+        "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
         "//packages/envoy/internal/dispatch/store/graphmigrationtest:all_files",
+        "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
+        "//packages/envoy/internal/dispatch/store/projectowners:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
@@ -769,9 +773,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/specsource:context_files",
         "//packages/envoy/internal/dispatch/startup:context_files",
         "//packages/envoy/internal/dispatch/store:context_files",
+        "//packages/envoy/internal/dispatch/store/accessrule:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:context_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:context_files",
+        "//packages/envoy/internal/dispatch/store/dpopreplay:context_files",
         "//packages/envoy/internal/dispatch/store/graphmigrationtest:context_files",
+        "//packages/envoy/internal/dispatch/store/peoplestore:context_files",
+        "//packages/envoy/internal/dispatch/store/projectowners:context_files",
         "//packages/envoy/internal/dispatch/store/searchtest:context_files",
         "//packages/envoy/internal/dispatch/store/storetest:context_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:context_files",
@@ -1595,6 +1603,18 @@ go_srcs(
     ],
 )
 
+# What packages/pi-legion's :repository_parsers builds of this checkout: dispatch-blocks.ts's
+# overlaid parser and ask-oracle.ts's oracle, whose imports are in cmd/dispatch's transitive source
+# closure.
+# keep
+go_srcs(
+    name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/cmd/dispatch",
+    ],
+)
+
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those
@@ -1873,9 +1893,13 @@ go_srcs(
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/graphmigrationtest",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/projectowners",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -2276,9 +2300,13 @@ filegroup(
         "//packages/envoy/internal/dispatch/specsource:go_files",
         "//packages/envoy/internal/dispatch/startup:go_files",
         "//packages/envoy/internal/dispatch/store:go_files",
+        "//packages/envoy/internal/dispatch/store/accessrule:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:go_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:go_files",
+        "//packages/envoy/internal/dispatch/store/dpopreplay:go_files",
         "//packages/envoy/internal/dispatch/store/graphmigrationtest:go_files",
+        "//packages/envoy/internal/dispatch/store/peoplestore:go_files",
+        "//packages/envoy/internal/dispatch/store/projectowners:go_files",
         "//packages/envoy/internal/dispatch/store/searchtest:go_files",
         "//packages/envoy/internal/dispatch/store/storetest:go_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:go_files",
