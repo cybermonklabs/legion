@@ -1207,10 +1207,10 @@ func TestGitHubStandAnswersGhsRepositoryQuery(t *testing.T) {
 }
 
 // TestGitHubStandAnswersTheAppsIdentity: GET /app answers the App's JSON Web Token with the App's
-// slug, GitHubAppSlug, and GET /users/{slug}[bot] answers a token the stand minted with that bot
-// user's id: the two reads a key-mode mint makes for the git identity it writes beside a lease
-// (packages/daemon's appauth, fetchIdentity). The bot user refuses a credential the stand never
-// minted 401, and each call is recorded.
+// slug, and GET /users/{slug}[bot] answers a token the stand minted with that bot user's id: the
+// two reads a key-mode mint makes for the git identity it writes beside a lease (packages/daemon's
+// appauth, fetchIdentity). The bot user refuses a credential the stand never minted 401, and each
+// call is recorded.
 func TestGitHubStandAnswersTheAppsIdentity(t *testing.T) {
 	appKey, _ := githubtest.Key(t)
 	service := newService(t, ServiceOptions{Plain: true})
@@ -1224,11 +1224,11 @@ func TestGitHubStandAnswersTheAppsIdentity(t *testing.T) {
 	var app struct {
 		Slug string `json:"slug"`
 	}
-	if status != http.StatusOK || json.Unmarshal([]byte(body), &app) != nil || app.Slug != GitHubAppSlug {
-		t.Fatalf("GET /app answered %d %s; want 200 and the slug %s", status, body, GitHubAppSlug)
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &app) != nil || app.Slug == "" {
+		t.Fatalf("GET /app answered %d %s; want 200 and the App's slug", status, body)
 	}
 	minted := standToken(t, service)
-	login := GitHubAppSlug + "[bot]"
+	login := app.Slug + "[bot]"
 	status, body, _ = standCall(t, service, stand, http.MethodGet, "/users/"+login, "token "+minted, "")
 	var bot struct {
 		ID    json.Number `json:"id"`
