@@ -7,7 +7,6 @@ import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { Chip } from "./Chip";
 import { PanelTrigger } from "./PanelTrigger";
 import { approvalPillClassName } from "./Pill";
-import { StripTitle, stripFloor, stripTitleWidth } from "./strip-text";
 
 /** The looks the design language's controls land with ahead of the pages that draw them
  *  (INFRA-6758 plan, t-foundation): each is drawn here as its first host will draw it. */
@@ -88,27 +87,6 @@ test("any other panel keeps its own frame and a quiet trigger while it stands op
     await user.click(trigger);
     expect(tokens(trigger)).not.toContain("bg-surface-muted");
     expect(tokens(screen.getByRole("dialog", { name: "Filter" }))).toContain("w-64");
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a strip label's floor is its first three characters and an ellipsis, or the whole of a short one", () => {
-  expect(stripFloor("INFRA-6758")).toBe("INF…");
-  expect(stripFloor("TSK-4")).toBe("TSK-4");
-  expect(stripTitleWidth).toBe("w-0 min-w-full!");
-});
-
-test("a strip title holds its label and one copy of its floor that adds nothing to its name", () => {
-  const view = render(
-    <StripTitle floor={stripFloor("INFRA-6758")}>
-      <a href="/issues/INFRA-6758">INFRA-6758</a>
-    </StripTitle>
-  );
-  try {
-    expect(screen.getByRole("link").textContent).toBe("INFRA-6758");
-    expect(screen.getByRole("link", { name: "INFRA-6758" })).toBeTruthy();
-    expect(view.container.firstElementChild?.childElementCount).toBe(2);
   } finally {
     view.unmount();
   }

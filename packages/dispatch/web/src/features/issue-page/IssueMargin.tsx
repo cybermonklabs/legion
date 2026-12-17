@@ -526,7 +526,10 @@ export function IssueMarginPanel({
         name="development"
         sections={sections}
       >
-        <Row glyph={<StatusGlyph decorative status={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
+        <Row
+          glyph={<StatusGlyph decorative status={STATUS_ROW_SHAPE} />}
+          label={PROPERTY_LABELS.status}
+        >
           <StatusDetails status={status} words={PAGE_WORDS} />
         </Row>
         {/* The priority the issue works at, and the issue it inherits it from beside it. */}

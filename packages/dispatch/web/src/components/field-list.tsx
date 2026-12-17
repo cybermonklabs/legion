@@ -10,7 +10,6 @@ import {
 } from "react";
 
 import {
-  bgTransparent,
   focusBorder,
   pageFailedText,
   pageHairBorder,
@@ -65,6 +64,7 @@ import { useTooltips } from "./tooltips";
  */
 const ON_PAGE = {
   active: pageMarkBg,
+  checked: `${pageInkBorder} ${pageInkFill}`,
   choice: `${pageInkText} ${pageRowHoverBg}`,
   failure: pageFailedText,
   muted: pageMutedText,
@@ -77,15 +77,17 @@ const ON_PAGE = {
 const FIELD_TRACKS = "grid grid-cols-[88px_140px_16px] items-center gap-x-2";
 
 /** What every row of the list shares: the bar's height (`bar-control`), the content edge 16 px
- *  from the panel's (12 px inside the panel's 4 px inset), a 6 px radius, and the keyboard's ring.
- *  Rows never shrink when the panel is cut: its box scrolls instead, and a row that shrank would
- *  change the content height `AnchoredPanel` reads to decide whether to cut the panel. */
-const ROW = `bar-control w-full shrink-0 rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+ *  from the panel's (12 px inside the panel's 4 px inset), a 6 px radius, and the keyboard's ring. */
+const ROW = `bar-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 /** A field row's class: the label, value and mark tracks, filled while its choices are open, as a
- *  hovered row is. `data-field-row` on the row is what the panel's arrows walk. */
+ *  hovered row is. `data-field-row` on the row is what the panel's arrows walk. A field row stands
+ *  in its panel's flex column and never shrinks when the panel is cut: the panel scrolls instead,
+ *  and a row that shrank would change the content height `AnchoredPanel` reads to decide whether
+ *  to cut the panel. A choice stands in its listbox's block, where nothing shrinks it, so its
+ *  words may wrap inside `NoTooltips`. */
 export function fieldRowClass(open: boolean): string {
-  return `${ROW} ${FIELD_TRACKS} ${surfaceMutedHoverBg} ${open ? surfaceMutedBg : ""}`;
+  return `${ROW} shrink-0 ${FIELD_TRACKS} ${surfaceMutedHoverBg} ${open ? surfaceMutedBg : ""}`;
 }
 
 /** A row of the list that is no field: a held section's row, which takes no press. */
@@ -262,7 +264,9 @@ export function FieldMark({
       aria-hidden="true"
       className={`grid size-4 place-items-center rounded border text-xs leading-none ${
         checked
-          ? `${borderTransparent} ${primaryButtonBg}`
+          ? tooltips
+            ? `${borderTransparent} ${primaryButtonBg}`
+            : ON_PAGE.checked
           : tooltips
             ? borderStrong
             : pageHairBorder
@@ -321,10 +325,11 @@ export function FieldChoice({
 
 /** A magnifier, the search line's mark, 16 px, hidden from assistive technology. */
 function SearchMark(): ReactNode {
+  const tooltips = useTooltips();
   return (
     <svg
       aria-hidden="true"
-      className={`mx-auto size-4 ${textMutedOnSurfaceMuted}`}
+      className={`mx-auto size-4 ${tooltips ? textMutedOnSurfaceMuted : ON_PAGE.muted}`}
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"
@@ -362,7 +367,7 @@ export function FieldSearch({
       <SearchMark />
       <input
         {...input}
-        className={`bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
+        className={`bar-control block w-full border-b text-sm outline-none ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
         ref={inputRef}
       />
     </div>
