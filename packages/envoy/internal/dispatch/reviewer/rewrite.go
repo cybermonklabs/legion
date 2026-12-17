@@ -25,11 +25,12 @@ type Rewritten struct {
 }
 
 // Rewrite writes record's text again for its reader by rules, from the record and, where answer
-// holds one, the writer's answer. draft, where it is not nil, is given the rewrite as the model
-// writes it (call). A model call that gives no usable answer is a *ModelError, and the Rewritten
-// then still carries the calls made.
-func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answer Answer, draft func(Text)) (Rewritten, error) {
-	p, err := prepare(PurposeRewrite, rules, record, extra{question: answer.Question, answer: answer.Text})
+// holds one, the writer's answer, following instructions, the reader's own, where they are not
+// empty. draft, where it is not nil, is given the rewrite as the model writes it (call). A model
+// call that gives no usable answer is a *ModelError, and the Rewritten then still carries the
+// calls made.
+func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answer Answer, instructions string, draft func(Text)) (Rewritten, error) {
+	p, err := prepare(PurposeRewrite, rules, record, extra{question: answer.Question, answer: answer.Text, instructions: instructions})
 	if err != nil {
 		return Rewritten{}, err
 	}
