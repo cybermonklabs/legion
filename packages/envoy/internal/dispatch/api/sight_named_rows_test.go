@@ -771,8 +771,9 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 // an approval request for a SEEN spec under HIDDEN's root names neither the root nor HIDDEN.
 // sightControl's token naming HIDDEN, which its person is listed on, writes SEEN's rows by its list
 // and sees HIDDEN: it is told the other project, reaches the store's rule of projects and is named
-// the root, so each answer above could show a leak. (A token naming SEEN alone does not see HIDDEN,
-// whoever its person: a named token's projects are those of its list.)
+// the root, so each answer above could show a leak. (A token naming SEEN does not see HIDDEN,
+// whoever its person: a broker token sees the public projects and the private ones it lists,
+// access.Resolve.)
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"
