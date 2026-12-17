@@ -100,6 +100,23 @@ func TestTheDisplayTreeRetentionIsItsCensusPath(t *testing.T) {
 	}
 }
 
+// A claim renewal sends each statement from embedqueue.extendClaim, through runWithin: its census
+// path, embedding-claims. A retry sends from retryPending, whose death of a row tries the row's
+// meaning vector owner key in its statement: the moved wait meaning-owner-key.
+func TestTheEmbeddingQueuesRenewalIsItsCensusPath(t *testing.T) {
+	t.Parallel()
+	const (
+		renewal = "dispatch/embedqueue.runWithin claim.go:212 < dispatch/embedqueue.extendClaim < dispatch/embedqueue.(*claimRenewal).renew < dispatch/embedqueue.Deps.embedDocuments"
+		retry   = "dispatch/embedqueue.runWithin claim.go:212 < dispatch/embedqueue.runBounded < dispatch/embedqueue.retryPending < dispatch/embedqueue.retryRows"
+	)
+	if got := Classify(renewal); got.ID != "embedding-claims" || got.Role != Census || got.Frame != "dispatch/embedqueue.extendClaim" {
+		t.Errorf("a statement of the renewal classifies as %+v, want the census path embedding-claims by its frame extendClaim", got)
+	}
+	if got := Classify(retry); got.ID != "meaning-owner-key" || got.Role != MovedWait || got.Frame != "dispatch/embedqueue.retryPending" {
+		t.Errorf("a statement of the retry classifies as %+v, want the moved wait meaning-owner-key by its frame retryPending", got)
+	}
+}
+
 // A frame is read as runtime.Frame names a function: a method of a pointer or of a value, a
 // closure of either however deep, a method value, and type arguments.
 func TestFramesReadMethodsClosuresAndTypeArguments(t *testing.T) {
