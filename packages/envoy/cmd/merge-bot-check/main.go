@@ -4,7 +4,7 @@
 //
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-groups creates pull
+// staging, required-set, queue-settings, writer and goal only read. github-groups creates pull
 // requests and check runs, and enters the queue, only in an explicitly named
 // scratch repository. It refuses cybermonklabs/legion.
 package main
@@ -66,12 +66,14 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names> [flags]"
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|queue-settings|writer|goal|private-names> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks the cutover's required checks, bypass list and merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.\nThe ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires exactly pr-title from App 15368 and merge-bot from App 5341240, with Legion verification from App 5341240 once it is required; any other check, ci-ok among them, or a check from another App fails.\nThe bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.\nmain's rules must hold a merge_queue rule from ruleset 12331919; a required check from any other ruleset or a workflows rule fails.\nmain's classic branch protection must require no status check; a 404 \"Branch not protected\" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.\nci.yaml fails while it has a merge_group trigger, aliases resolved, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.\nEvidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.",
+	newSubcommand("required-set", "Checks the cutover's required checks, bypass list and merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.\nThe ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires exactly pr-title from App 15368 and merge-bot from App 5341240, with Legion verification from App 5341240 once it is required; any other check, ci-ok among them, or a check from another App fails.\nThe bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.\nmain's rules must hold a merge_queue rule from ruleset 12331919; a required check from any other ruleset or a workflows rule fails.\nmain's classic branch protection must require no status check; a 404 \"Branch not protected\" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.\nci.yaml fails while it has a merge_group trigger, aliases resolved, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.\nThe cutover's write, the latest version in the ruleset's history that made merge-bot required, fails when it changed max_entries_to_build or max_entries_to_merge or leaves them other than 5 and 10; a history GitHub refuses is UNKNOWN.\nEvidence: the GitHub ruleset and its history, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
+	newSubcommand("queue-settings", "Checks ruleset 12331919's queue settings from the cutover on: the cutover's write leaves 5 entries to build and 10 to merge; a later write raises max_entries_to_build to 50 alone, after the first watched group merged; a later one raises max_entries_to_merge to 50 alone; each raise has an R1 reading whose window ends before it and one whose window starts after it, before the next queue-setting write; and a setting whose after reading is worse stands back at its earlier value.\nAn after reading is worse when merges per hour fall, or the median from last enqueue to merge rises, by more than 10%; a reading of fewer than 100 merges or without those numbers is UNKNOWN. A history GitHub refuses, or one with no write since --from, is UNKNOWN.\nEvidence: the ruleset's history and each version since --from, main's commits up to the first raise, and the documents of INFRA-6469 that name a window as R1's reading does (Dispatch).",
+		collectQueueSettings, checkQueueSettings),
 	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
 		collectStaging, checkStaging),
 	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
@@ -133,6 +135,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
 		fs.IntVar(&o.days, "days", 7, "number of days")
+	case "queue-settings":
+		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-18T05:00:00Z): the history is read from then on")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -170,6 +174,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if _, err := time.Parse(time.DateOnly, date); dateFlag != "" && err != nil {
 			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
+			return 2
+		}
+		if _, err := time.Parse(time.RFC3339, o.from); command.name == "queue-settings" && err != nil {
+			_, _ = fmt.Fprintln(stderr, "--from must be the cutover's time, RFC 3339 (2026-12-18T05:00:00Z)")
 			return 2
 		}
 		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
