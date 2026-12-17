@@ -100,7 +100,7 @@ type r4NativeGitHubStandIn struct {
 // again rather than use its cached token (r4NativeClientTokenSlack), so each process reuses one
 // token as it would GitHub's, which the comparison's bound of one mint per goroutine assumes
 // (identifierPairMints).
-const r4NativeTokenLifetime = time.Hour
+const r4NativeTokenLifetime = time.Second
 
 // r4NativeClientTokenSlack is how long before a token's expiry the client mints a new one in place
 // of its cached one (githubapp/client.go tokenExpirySlack at W 6cece6d2, B b8d58194 and H).
