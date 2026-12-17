@@ -7,13 +7,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -45,6 +48,10 @@ const (
 	// relayTermOverLine is the line a relay restart writes when it finds its pod's receive term over
 	// and acts on no consumer (sessionRelays.restart).
 	relayTermOverLine = "session relay did not restart the session's consumer: this pod's receive term is over, or another pod may hold the machine's lease; it tries again after its retry wait while the session is still this listener's"
+	// relayPastTermLine is the line a relay's run writes when its pull or a frame's publish finds
+	// its pod's receive term over, before it waits for the term's end or a new term and acts on no
+	// consumer (sessionRelays.relayNATS, pastTerm).
+	relayPastTermLine = "session relay sends nothing more: its pull or a frame's publish found this pod's receive term over, or another pod may hold the machine's lease; it waits for the term's end or a new term"
 )
 
 // A take-over whose old pod lives on sends the next owner every message once, in stream order, each
@@ -67,16 +74,24 @@ const (
 // off the redelivery queue, drops that request for want of interest and puts seq 1 back at the
 // queue's tail (server/consumer.go, nextWaiting and loopAndGatherMsgs), and the next owner is sent
 // seq 2 first. A relay fenced to its term refuses that restart (relayTermOverLine) and pulls
-// nothing.
+// nothing. The take-over comes only once the old pod's relay waits in its pull for the message
+// after its last frame (relayPullWaits), so the 409 ends a pull that is waiting, which hands the
+// 409 out before it reads its bound (bus.SessionPull.take). A pull that reads its bound first,
+// at the top of a read or at a wake that is not the 409 (the server's idle heartbeat, 15 s after
+// the request's last delivery), sends nothing more: its run writes relayPastTermLine and waits
+// for its term's end, and the registration starts no restart.
 //
 // The "held" row holds the consumer's delivery loop (consumerGather) from the first hand-over
 // nak until the server has applied every one, and lets the next owner's pull request go only once
 // the loop has put seq 1 back (consumerRequeued): the order in which the reorder is certain. The
-// "natural" row runs the same steps with no hold. The row waits for one of the two outcomes, the
-// old pod's pull request on the recreated consumer or its refusal. When the old pod pulls, the row
-// waits until its relay holds every message as a frame, sent to the session, so its hand-over naks
-// every one. Then it ends the old pod's term and waits for its run's hand-over line before it reads
-// whether the old pod pulled, so that reading comes after the last thing the old pod can send.
+// "natural" row runs the same steps with no hold. The row waits for one of three outcomes, the
+// old pod's pull request on the recreated consumer, its refusal, or its run's relayPastTermLine,
+// for Eventually's minute at most: each comes within the old pod's own steps once the
+// registration reaches it, so a run that comes to none of them has stalled. When the old pod
+// pulls, the row waits until its relay holds every message as a frame, sent to the session, so its
+// hand-over naks every one. Then it ends the old pod's term and waits for its run's hand-over line
+// before it reads whether the old pod pulled, so that reading comes after the last thing the old
+// pod can send.
 //
 // The "late_hand_back" row is the one in which the old pod refuses its restart and its term's end
 // then hands its 16 frames back after the next owner's deliveries. The recreated consumer keeps
@@ -87,16 +102,43 @@ const (
 // consumer's acknowledgements (ackProcess) from before the old pod's term ends until the next owner
 // has been sent every message, then lets them go and waits until each is applied, so a repeat a
 // hand-back makes reaches the session before the marker that ends the row.
+//
+// The "relay_reads_its_pull_after_the_loss_deadline" row holds the old pod's relay from its last
+// frame's publish (sessionRelays.publish) until the take-over has run the old pod's lease past its
+// loss deadline, and lets the next owner take its term only once the old pod's run waits in its
+// term poll (relayInTermPoll): the order of a relay that comes back to its pull late, which under
+// load any row's relay can take where the row does not wait for it. The pull finds its bound run
+// out before it waits for anything (bus.SessionPull.Next) and hands nothing out, so the run writes
+// relayPastTermLine and waits for its term's end; the registration starts no restart, and the old
+// pod neither pulls the recreated consumer nor refuses a restart.
 func TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder(t *testing.T) {
 	// Not parallel: each row installs the server's forced-order hook (testnats.Hook), a
 	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
-	t.Run("held", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, true, false) })
-	t.Run("natural", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false, false) })
-	t.Run("late_hand_back", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false, true) })
+	t.Run("held", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, oldPodOrder{holdLoop: true}) })
+	t.Run("natural", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, oldPodOrder{}) })
+	t.Run("late_hand_back", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, oldPodOrder{lateHandBack: true}) })
+	t.Run("relay_reads_its_pull_after_the_loss_deadline", func(t *testing.T) {
+		oldPodLivesOnPastTheTakeOver(t, oldPodOrder{readsPullPastDeadline: true})
+	})
 	t.Run("hand_back_held_past_the_loss_deadline", oldPodsHandBackHeldPastItsLossDeadline)
 }
 
-func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
+// oldPodOrder is the order a row of a take-over whose old pod lives on forces, beyond the steps
+// every such row takes (oldPodLivesOnPastTheTakeOver).
+type oldPodOrder struct {
+	// holdLoop holds the consumer's delivery loop from the first hand-over nak until the server
+	// has applied every one (the "held" row).
+	holdLoop bool
+	// lateHandBack holds the consumer's acknowledgements from before the old pod's term ends until
+	// the next owner has been sent every message (the "late_hand_back" row).
+	lateHandBack bool
+	// readsPullPastDeadline holds the old pod's relay from its last frame's publish until the
+	// take-over has run the old pod's lease past its loss deadline, so the relay reads its pull
+	// again only then (the "relay_reads_its_pull_after_the_loss_deadline" row).
+	readsPullPastDeadline bool
+}
+
+func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	old.relays.clock = fake
@@ -114,6 +156,23 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
 	// Registered before the old pod takes its term, so no wake waits on its run
 	// (holdFramesAtOneInstant says why that matters on a clock nothing moves).
 	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	// The old pod's relay is held once it has published its last frame, before it reads its pull
+	// again, while the row has it so (readsPullPastDeadline). Set before the first relay starts.
+	lastFramePublished, readPullAgain := make(chan struct{}), make(chan struct{})
+	letRelayRead := sync.OnceFunc(func() { close(readPullAgain) })
+	t.Cleanup(letRelayRead)
+	if row.readsPullPastDeadline {
+		realPublish := old.relays.delivery.consumers.Publish
+		var published atomic.Int32
+		old.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.PullBound) error {
+			err := realPublish(ctx, msg, bound)
+			if msg.Subject == bus.DeliverSubject(sessionID) && published.Add(1) == oldPodFrames {
+				close(lastFramePublished)
+				<-readPullAgain
+			}
+			return err
+		}
+	}
 	outlive := oldPodTakesTerm(t, old)
 	stored := make([]uint64, 0, oldPodFrames)
 	for range oldPodFrames {
@@ -142,7 +201,32 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
 		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
 			return strings.HasPrefix(e.Client, takeOverConnection)
 		}))
+	if row.readsPullPastDeadline {
+		testwait.Receive(t, "the old pod's relay to publish its last frame", lastFramePublished)
+	} else {
+		// The take-over comes only once the old pod's relay waits in its pull for the message after
+		// its last frame, so the 409 of the next owner's restart wakes a pull that hands it out
+		// before it reads its bound (bus.SessionPull.take). A relay still on its way back from that
+		// frame's publish would read the bound outlive runs out first, at the top of its next read
+		// (bus.SessionPull.Next), and its run would send nothing more, as the
+		// "relay_reads_its_pull_after_the_loss_deadline" row forces.
+		testwait.Until(t, "the old pod's relay to wait in its pull for the message after its last frame", func() (string, bool) {
+			if relayPullWaits() {
+				return "a relay waits in its pull", true
+			}
+			return "no relay waits in its pull", false
+		})
+	}
 	outlive()
+	if row.readsPullPastDeadline {
+		// Let go, the relay reads its pull again, which finds its bound run out before it waits
+		// for anything (bus.SessionPull.Next) and hands nothing out, so the run waits in its term
+		// poll (relayNATS, pastTerm) before the next owner's restart deletes the consumer under
+		// its pull. Under load, a relay that comes back to its pull only after outlive takes the
+		// same order in any row.
+		letRelayRead()
+		testwait.Eventually(t, "the old pod's run to wait in its term poll, its pull past its bound", relayInTermPoll)
+	}
 	nextPodTakesTerm(t, next)
 	t.Logf("the next owner's pull request is held at %s", nextPull.Reached(t))
 	afterTakeOver := hooks.Mark()
@@ -161,12 +245,16 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
 	refused := func() bool {
 		return len(linesIn(old.harness.logs.String(), relayTermOverLine, map[string]any{"session_id": sessionID})) > 0
 	}
-	testwait.Until(t, "the old pod to pull the consumer the next owner recreated, or to refuse its restart as outside its term", func() (string, bool) {
-		if pulls := oldPulls(); len(pulls) > 0 {
-			return "pulled at " + pulls[0].String(), true
-		}
-		return "neither yet", refused()
+	pastItsTerm := func() bool {
+		return len(linesIn(old.harness.logs.String(), relayPastTermLine, map[string]any{"session_id": sessionID})) > 0
+	}
+	// Each outcome comes within the old pod's own steps once the registration reaches it, so the
+	// wait gives up after Eventually's minute, with the goroutine stacks, rather than at the test
+	// binary's deadline: a run that comes to none of them has stalled.
+	testwait.Eventually(t, "the old pod to pull the consumer the next owner recreated, to refuse its restart as outside its term, or to send nothing more as past its term", func() bool {
+		return len(oldPulls()) > 0 || refused() || pastItsTerm()
 	})
+	t.Logf("the old pod pulled the recreated consumer: %t; refused its restart: %t; sent nothing more past its term: %t", len(oldPulls()) > 0, refused(), pastItsTerm())
 	rePulled := len(oldPulls()) > 0
 	var rePulledSeqs []string
 	if rePulled {
@@ -187,14 +275,14 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
 
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	var loop *testnats.Hold
-	if holdLoop {
+	if row.holdLoop {
 		loop = hooks.Hold(consumerGather, testnats.Consumer(consumer))
 	}
 	// The next owner's stand-in answers nothing, so every acknowledgement of the consumer from
 	// here on is the old pod's. Held at the first, the server applies none of them until the next
 	// owner has been sent every message.
 	var lateAcks *testnats.Hold
-	if lateHandBack && !rePulled {
+	if row.lateHandBack && !rePulled {
 		lateAcks = hooks.Hold(ackProcess, testnats.Stream(bus.Stream),
 			testnats.Where("an acknowledgement of the session's consumer", func(e testnats.Event) bool {
 				return strings.HasPrefix(e.Subject, acks)

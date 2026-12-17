@@ -191,6 +191,12 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 
 	// Delete the initial bucket stream and wait until all three members drop route interest
 	// and report the stream gone so the next real write draws ErrNoStreamResponse directly.
+	// The delete is answered by the stream's leader once that member has applied the removal, and
+	// the meta leader, another member, can apply it later; until it does, a read of the stream can
+	// draw no answer from any member (nats-server v2.15.1 jsStreamInfoRequest;
+	// testnats.Cluster.AwaitMetaApplied). So each read waits RequestTimeout for its answer and is
+	// sent again: on adminJS's own wait, what was left of the test's deadline when it was opened,
+	// one unanswered read would hold this wait past Eventually's minute, to that deadline.
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
@@ -198,7 +204,7 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 		if len(c.WithoutInterest("$KV."+bucket+".a")) != len(c.Servers) {
 			return false
 		}
-		_, err := adminJS.StreamInfo(stream)
+		_, err := adminJS.StreamInfo(stream, nats.MaxWait(RequestTimeout))
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 
