@@ -43,7 +43,8 @@ func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	// The row only reads the stream through it, so it waits to the test's give-up.
+	// The row only reads the stream through it, so each read waits the span testnats.MaxWait reads
+	// once, to the end of a wait on the server's own fact (clusterJetStream).
 	js := clusterJetStream(t, cluster.URL())
 	newer := nats.StreamConfig{
 		Name:       Stream,

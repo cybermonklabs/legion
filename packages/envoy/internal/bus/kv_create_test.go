@@ -22,10 +22,10 @@ import (
 // which then reads the stream and updates it, then nats.go's again, which does the same. A config
 // the server refuses ends at the create, and both answer the same error. A config nats.go refuses
 // before its create (a history past nats.KeyValueMaxHistory) sends no create from either. Each
-// create sends its requests once and the row needs each answered, so they wait to the test's
-// give-up (testnats.MaxWait). The second connection is flushed once the creates have returned, so
-// the requests the server handed it while it served them are in its subscriptions before they are
-// read (requireSameRequests).
+// create sends its requests once and the row needs each answered, so each waits the span
+// testnats.MaxWait reads once, to the end of a wait on the server's own fact. The second
+// connection is flushed once the creates have returned, so the requests the server handed it while
+// it served them are in its subscriptions before they are read (requireSameRequests).
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

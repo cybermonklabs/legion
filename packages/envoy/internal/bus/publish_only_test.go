@@ -18,8 +18,9 @@ import (
 var deployedSubjects = []string{"notifications.legion.>", "notifications.publishonly.>"}
 
 // deployStream creates ENVOY_NOTIFICATIONS as a deployment left it: the subjects above, and
-// retention and duplicate windows no binary of this checkout would install. The JetStream context
-// it returns waits to the test's give-up (testnats.MaxWait), not nats.go's five seconds.
+// retention and duplicate windows no binary of this checkout would install. Each request of the
+// JetStream context it returns waits the span testnats.MaxWait reads once, to the end of a wait on
+// the server's own fact, not nats.go's five seconds.
 func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)

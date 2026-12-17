@@ -53,15 +53,15 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger 
 	return watcher, consumers
 }
 
-// listedConsumers lists the stream's consumers through admin, under the test's give-up
-// (testwait.Context), on a JetStream client whose requests wait until the test's own waits on a
-// server give up (testnats.RequestTimeout): the row needs each listing answered, and jetstream
-// would otherwise end each request at its own five seconds, which a loaded machine can outlast
-// with nothing wrong. The client is made for each listing, since the option measures its span when
-// it is made: a listing sent late in the row still ends at the give-up and not past it. A listing
-// that fails fails the test (jetstream's lister reports its error, where nats.go's older one closes
-// its channel and says nothing), so a listing that read nothing is never taken for a stream that
-// carries nothing.
+// listedConsumers lists the stream's consumers through admin, each request under the test's
+// give-up (testwait.Context), since the row needs each listing answered: jetstream applies a
+// client's default timeout only to a request whose context names no deadline, so the listing's
+// deadline is that give-up while the test binary has a deadline. The client's default timeout
+// (testnats.RequestTimeout) matters only under -timeout 0, where that context names none: it
+// replaces jetstream's own five seconds, which a loaded machine can outlast with nothing wrong,
+// with a span no test reaches. A listing that fails fails the test (jetstream's lister reports its
+// error, where nats.go's older one closes its channel and says nothing), so a listing that read
+// nothing is never taken for a stream that carries nothing.
 func listedConsumers(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	t.Helper()
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))

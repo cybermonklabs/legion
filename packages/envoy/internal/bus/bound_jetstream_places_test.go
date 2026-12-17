@@ -181,9 +181,10 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 }
 
 // The rows cover both a publish's pending flush and an already published forward's
-// reply wait. At the base, the former can answer the flush's own error at the cut; the latter
-// waits out its window. Neither base answer is ErrRequestLostWithConnection. Each forward's
-// window is the row's own deadline (ownWait), 5 s before the row's wait for its answer gives up.
+// reply wait. A forward whose waits do not follow its connection's loss can answer the flush's own
+// error at the cut in the former, and waits out its window in the latter: neither answer is
+// ErrRequestLostWithConnection. Each forward's window is the row's own deadline (ownWait), 5 s
+// before the row's wait for its answer gives up.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
@@ -253,8 +254,9 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 }
 
 // jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
-// server, the proxy restored as the test ends. Its start and its own requests wait to the test's
-// give-up (answered); each request a row cuts carries a bound of the row's own.
+// server, the proxy restored as the test ends. While the test's give-up is still ahead, its request
+// wait (WithRequestWait) and start hang guard are the time left to that give-up (answered); each
+// request a row cuts carries a bound of the row's own.
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))

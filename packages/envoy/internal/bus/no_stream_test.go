@@ -211,14 +211,16 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 
 // countedBucket is a bucket on the test's own server, its handle built over a counting legacy
 // handle (countedLegacy) with noStreamRowWait, and the account's JetStream context. The handle's
-// jetstream side waits to the test's give-up (testnats.RequestTimeout) for a request whose context
-// has no deadline, not nats.go's five seconds, which a loaded runner can pass.
+// jetstream side bounds a request whose context has no deadline by the span
+// testnats.RequestTimeout reads once, to the end of a wait on the server's own fact, not by
+// nats.go's five seconds, which a loaded runner can pass.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
-	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
+	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits the
+	// span testnats.MaxWait reads once, to the end of a wait on the server's own fact; the bound a
+	// row asserts is the one its own call carries.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -550,7 +552,8 @@ func (p *countedPublisher) messages() []uint64 {
 // countedClient is a client owning the notification stream on the test's own server, whose stored
 // path sends through the counting publisher it returns. Its keeper and its own read of the
 // deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream. Its JetStream requests and its start wait to the test's give-up (answered).
+// makes to the stream. While the test's give-up is still ahead, its request wait (WithRequestWait)
+// and start hang guard are the time left to that give-up (answered).
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)

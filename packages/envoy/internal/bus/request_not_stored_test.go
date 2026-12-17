@@ -25,10 +25,11 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
-	// The row's own reads, fills and purges of the stream need answers, so its JetStream context
-	// waits to the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds or the
-	// client's own, each of which a loaded runner can pass. nats.go's PurgeStream takes no wait of
-	// its own call, so the context's is the one it keeps.
+	// The row's own reads, fills and purges of the stream need answers, so each request of its
+	// JetStream context waits the span testnats.MaxWait reads once, to the end of a wait on the
+	// server's own fact, not Cluster.JetStream's ten seconds or the client's own, each of which a
+	// loaded runner can pass. nats.go's PurgeStream takes no wait of its own call, so the
+	// context's is the one it keeps.
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))

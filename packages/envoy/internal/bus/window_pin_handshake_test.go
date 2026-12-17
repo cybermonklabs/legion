@@ -18,12 +18,13 @@ import (
 )
 
 // heldHandshakeClient is a client of its own, owning the stream and connected with options, through
-// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. Its start and
-// requests wait to the test's give-up (answered, put before options, which win over it), not the
-// bus's 36 s start guard and 10 s request wait, which a loaded runner can pass while the row only
-// holds what it means to hold. The hold is released and the proxy restored before the client
-// closes, since nats.go's Close waits for its connection lock, which a held handshake or a held
-// write holds. Its windows run on the real clock, where a first send's wait for a connection ends
+// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. While the
+// test's give-up is still ahead, its request wait (WithRequestWait) and start hang guard are the
+// time left to that give-up (answered, put before options, which win over it), not the bus's 10 s
+// request wait and 36 s start guard, which a loaded runner can pass while the row only holds what
+// it means to hold. The hold is released and the proxy restored before the client closes, since
+// nats.go's Close waits for its connection lock, which a held handshake or a held write holds. Its
+// windows run on the real clock, where a first send's wait for a connection ends
 // at publishAcknowledgementTimeout, unless options set a window clock. The rows of this file and of
 // conn_lives_check_test.go pass WithWindowClock(clocktest.Held()), a fake they never move, so a
 // first send's wait for a connection and a Probe's flush are each ended by nothing but the answer

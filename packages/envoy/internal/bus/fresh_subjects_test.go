@@ -30,10 +30,11 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 }
 
 // freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
-// instead: uri itself, or a relay to it. The client's start and its requests wait to the test's
-// give-up (answered); options go after answered's, so a row that reads the bounds the bus's own
-// waits give a read of the subjects (firstStreamSubjectsRead, subjectsRereadWait) passes
-// WithRequestWait(0) to keep them.
+// instead: uri itself, or a relay to it. While the test's give-up is still ahead, the client's
+// request wait (WithRequestWait) and start hang guard are the time left to that give-up
+// (answered); options go after answered's, so a row that reads the bounds the bus's own waits give
+// a read of the subjects (firstStreamSubjectsRead, subjectsRereadWait) passes WithRequestWait(0)
+// to keep them.
 func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
@@ -269,7 +270,8 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	r1 := make(chan struct{})
 	go func() {
 		defer close(r1)
-		// R1 waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+		// R1 runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go reads
+		// the request wait R1 is given (jetStreamWait) only for a context that names no deadline.
 		client.readDeployedSubjects(ctx, conn, client.jetStreamWait())
 	}()
 	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
@@ -308,7 +310,8 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 		t.Fatal("the client is not connected")
 	}
 	ctx := testwait.Context(t)
-	// Each read waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+	// Each read runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go
+	// reads the request wait a read is given (jetStreamWait) only for a context with no deadline.
 	if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 		t.Fatal("the first read of the stream's subjects was refused")
 	}
@@ -627,7 +630,8 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	var r *subjectsRead
 	ctx := testwait.Context(t)
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		// R waits as the client's own requests do (jetStreamWait), to the test's give-up (answered).
+		// R runs under ctx, whose deadline is the test's give-up (testwait.Context): nats.go reads
+		// the request wait R is given (jetStreamWait) only for a context that names no deadline.
 		if !client.readDeployedSubjects(ctx, conn, client.jetStreamWait()) {
 			t.Fatal("the read inside the ensure was refused")
 		}

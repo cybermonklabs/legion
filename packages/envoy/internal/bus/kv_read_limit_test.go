@@ -46,16 +46,16 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 
 // setUpJetStream is the connection of a client of url that keeps the wall clock, with no
 // credential but what url carries, so a start on it arms its read limits and its hang guard on
-// the wall clock, and a JetStream context on it whose requests wait until the test's own waits
-// give up (untilGiveUp): the row creates its bucket through it and needs that create answered, so
-// no such wait may end first on a loaded machine. The start's hang guard is the time left to the
-// test's give-up (answered), which EnsureKeyValue takes from the client that owns its connection:
-// on a connection no client owns it would take the bus's own 36 s (startHangGuard), a margin a
-// loaded runner can pass while a fresh cluster elects. A start that fails is made again until one
-// connects, under the shared wait (startedClient), as testnats.Connect dials again until then,
-// and it returns once JetStream answers an account info on the connection
-// (testnats.AwaitJetStream), the readiness testnats.Connect waits for. The client closes when the
-// test ends.
+// the wall clock, and a JetStream context on it whose requests each wait the time left to the
+// test's give-up as the context is opened (untilGiveUp), read once then: the row creates its bucket
+// through it and needs that create answered, so no such wait may end first on a loaded machine.
+// The start's hang guard is answered's, the time left to the test's give-up when the client is
+// made, which EnsureKeyValue takes from the client that owns its connection: on a connection no
+// client owns it would take the bus's own 36 s (startHangGuard), a margin a loaded runner can pass
+// while a fresh cluster elects. A start that fails is made again until one connects, under the
+// shared wait (startedClient), as testnats.Connect dials again until then, and it returns once
+// JetStream answers an account info on the connection (testnats.AwaitJetStream), the readiness
+// testnats.Connect waits for. The client closes when the test ends.
 func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := startedClient(t, url, WithEnvironment(testnats.SeedOnly(""))).Conn

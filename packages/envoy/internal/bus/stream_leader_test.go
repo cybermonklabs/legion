@@ -51,8 +51,10 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 	if _, err := answeredEnsureKeyValue(t, testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
-	// The put needs its answer, so it goes through a context that waits to the test's give-up, not
-	// the create's 2 s per send (createdBucketSendWait), which a loaded runner can pass.
+	// The put needs its answer, so it goes through a context whose requests each wait the span
+	// testnats.MaxWait reads once, to the end of a wait on the server's own fact
+	// (clusterJetStream), not the create's 2 s per send (createdBucketSendWait), which a loaded
+	// runner can pass.
 	created, err := clusterJetStream(t, cluster.Servers[0].URL()).KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket the start created: %v", err)
@@ -280,9 +282,10 @@ func (js *missingOnceJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 // its create may have been answered before its stream's first election ended. The other start's
 // create is abandoned the moment a listener on its subject sees it go out, so it lands with its
 // answer lost; the cut is made on the create itself, so the account read nats.go makes before it
-// is answered first. That read takes the other start's request wait (testnats.RequestTimeout, the
-// time left to the give-up), and a member can answer it with an error, ending the try with no
-// create sent, so a try that ends before its create is seen is made again.
+// is answered first. That read takes the other start's default timeout, the span
+// testnats.RequestTimeout reads once, to the end of a wait on the server's own fact, since the
+// create's context names no deadline; and a member can answer it with an error, ending the try
+// with no create sent, so a try that ends before its create is seen is made again.
 //
 // A create that has gone out has not landed. The meta leader hands each JetStream API request to
 // one of a pool of GOMAXPROCS workers (nats-server v2.15.1 server/jetstream_api.go:1029 and
@@ -451,7 +454,8 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	cluster := testnats.StartCluster(t, 3)
 	wait := rowWait(t)
 	conn := clusterConn(t, cluster)
-	// No shared wait: the start this context is handed to sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: the start sends a create or an update the server leaves unanswered again
+	// only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -577,8 +581,10 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 	cluster.AwaitReady(t)
 	// The poll below reads the stream again after a read the lone member leaves unanswered, as one
 	// that does not yet see the stream's group leaderless does, so the client keeps the bus's own
-	// request wait (sendsAgain), and only its start waits to the give-up.
-	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// request wait (sendsAgain), and only its start hang guard is answered's, the time left to the
+	// test's give-up while that give-up is still ahead.
+	// No shared wait: the poll reads again, and the start sends a create or an update again, only
+	// once nats.go ends an unanswered send at the request wait (sentAgain, updateStream).
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, sendsAgain(WithReplicas(3))...)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream at three copies: %v", err)

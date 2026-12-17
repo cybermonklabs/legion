@@ -20,9 +20,10 @@ import (
 )
 
 // withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends. Its client, on opts, waits to the test's give-up for its
-// requests and its start (answered), and so does the legacy JetStream context the bucket is opened
-// on (testnats.MaxWait).
+// cfg, and removes it when the test ends. Its client, on opts, takes answered: while the test's
+// give-up is still ahead, its request wait (WithRequestWait) and start hang guard are the time
+// left to that give-up. Each request of the legacy JetStream context the bucket is opened on waits
+// the span testnats.MaxWait reads once, to the end of a wait on the server's own fact.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, opts...)...)

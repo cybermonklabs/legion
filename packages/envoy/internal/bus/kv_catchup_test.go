@@ -23,15 +23,17 @@ const catchupBucket = "envoy_catchup_test"
 // deployment that connected to that member holds: every request a start makes goes to that one
 // member, so a member that has not applied a create answers for it. Each request ends at the bus's
 // ten seconds (RequestTimeout), as the listener's and Dispatch's do: the rows hand the context to
-// EnsureKeyValue, which sends a request again only once nats.go ends a send at that wait
-// (start_wait.go sentAgain), and a member leaves some sends unanswered for good. A request a row
-// needs answered on its own goes through a context that waits to the test's give-up
-// (clusterJetStream).
+// EnsureKeyValue, which sends a create or an update a member leaves unanswered again only once
+// nats.go ends that send at that wait (start_wait.go sentAgain, stream.go updateStream), and a
+// member leaves some sends unanswered for good. A request a row needs answered on its own goes
+// through a context whose requests each wait the span testnats.MaxWait reads once, to the end of a
+// wait on the server's own fact (clusterJetStream).
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
 	t.Cleanup(conn.Close)
-	// No shared wait: EnsureKeyValue, which the rows hand this context to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: EnsureKeyValue sends a create or an update a member leaves unanswered again
+	// only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)
@@ -333,8 +335,9 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	if _, err := answeredEnsureKeyValue(t, ctx, conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	// The put is setup the row needs answered, so it goes through a context of its own that waits
-	// to the test's give-up (clusterJetStream), on the same member.
+	// The put is setup the row needs answered, so it goes through a context of its own whose
+	// requests each wait the span testnats.MaxWait reads once, to the end of a wait on the server's
+	// own fact (clusterJetStream), on the same member.
 	seeded, err := clusterJetStream(t, cluster.Servers[0].URL()).KeyValue(catchupBucket)
 	if err != nil {
 		t.Fatalf("open the one-copy bucket to put its key: %v", err)

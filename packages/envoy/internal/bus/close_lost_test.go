@@ -52,8 +52,9 @@ func (h *lifeEndHold) gate() {
 
 func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) }) }
 
-// gatedClient is heldClient with every end of its connection's life held by hold until release,
-// and its JetStream requests and start waiting to the test's give-up (answered).
+// gatedClient is heldClient with every end of its connection's life held by hold until release.
+// While the test's give-up is still ahead, its request wait (WithRequestWait) and start hang guard
+// are the time left to that give-up (answered).
 func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))

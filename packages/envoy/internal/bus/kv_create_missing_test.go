@@ -17,14 +17,18 @@ import (
 
 // serverJetStream is a connection to uri and two JetStream contexts on it. js is opened with the
 // MaxWait the listener and Dispatch open theirs with (RequestTimeout), for the rows to hand to a
-// start (CreateCopiedBucket, CreateMissingCopiedBucket), which sends a request again only once
-// nats.go ends a send at that wait (start_wait.go sentAgain). setup waits to the test's give-up
-// (testnats.MaxWait), for the rows' own creates and reads, which are sent once and need answers.
+// start (CreateCopiedBucket, CreateMissingCopiedBucket), which sends a create or an update the
+// server leaves unanswered again only once nats.go ends that send at that wait (start_wait.go
+// sentAgain, stream.go updateStream). Each request of setup waits the span testnats.MaxWait reads
+// once, to the end of a wait on the server's own fact: setup is for the rows' own creates and
+// reads, which are sent once and need answers.
 func serverJetStream(t *testing.T, uri string) (conn *nats.Conn, js, setup nats.JetStreamContext) {
 	t.Helper()
 	conn = testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	// No shared wait: the starts this context is handed to send again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: the starts this context is handed to send a create or an update the server
+	// leaves unanswered again only once nats.go ends that send at this wait (sentAgain,
+	// updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream on %s: %v", uri, err)

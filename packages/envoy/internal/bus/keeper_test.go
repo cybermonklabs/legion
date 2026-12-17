@@ -138,7 +138,8 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	// unanswered: CreateStream sends it again until the cluster answers.
 	cluster.CreateStream(t, deployed)
 	// The hook's read of the stream the setting program's start left is one the row needs
-	// answered, so it goes through a context that waits to the test's give-up.
+	// answered, so it goes through a context whose requests each wait the span testnats.MaxWait
+	// reads once, to the end of a wait on the server's own fact (clusterJetStream).
 	reads := clusterJetStream(t, cluster.URL())
 
 	defaults := parseConnectOptions([]ConnectOption(nil)).streamConfig()
@@ -158,7 +159,8 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	defaultStart := &interleavedJetStream{JetStreamContext: js, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
-		// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+		// No shared wait: the start sends a create or an update a member leaves unanswered again
+		// only once nats.go ends that send at the request wait (sentAgain, updateStream).
 		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, sendsAgain(WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))...)...)
 		if started.err == nil {
 			started.left = readOf(reads, Stream)

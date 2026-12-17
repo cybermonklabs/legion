@@ -44,9 +44,10 @@ const ownWaitSpare = testwait.Margin + 5*time.Second
 func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare) }
 
 // heldClient is a client of its own on a server of its own, connected through a hold
-// (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for. Its
-// start and its own requests wait to the test's give-up (answered); each request a row holds carries
-// the row's own deadline (ownWait).
+// (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for.
+// While the test's give-up is still ahead, its request wait (WithRequestWait) and start hang guard
+// are the time left to that give-up (answered); each request a row holds carries the row's own
+// deadline (ownWait).
 func heldClient(t *testing.T) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

@@ -195,12 +195,14 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 
 // lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
 // JetStream context a start is given on it, opened with the MaxWait the listener and Dispatch open
-// theirs with (RequestTimeout): the row hands it to EnsureKeyValue, which sends a request again
-// only once nats.go ends a send at that wait (sentAgain). A row of this file times a request lost
-// with its connection against the call's own deadline, which BoundedOn ends the call at whatever
-// the context's wait, so neither the client nor the context runs on a test's clock
-// (relayedJetStream's rows do). The client's own requests and its start wait to the test's give-up
-// (answered), so a loaded runner ends no setup step on the bus's own bounds.
+// theirs with (RequestTimeout): the row hands it to EnsureKeyValue, which sends a create or an
+// update the server leaves unanswered again only once nats.go ends that send at that wait
+// (sentAgain, updateStream). A row of this file times a request lost with its connection against
+// the call's own deadline, which BoundedOn ends the call at whatever the context's wait, so neither
+// the client nor the context runs on a test's clock (relayedJetStream's rows do). While the test's
+// give-up is still ahead, the client's request wait (WithRequestWait) and start hang guard are the
+// time left to that give-up (answered), so a loaded runner ends no setup step on the bus's own
+// bounds.
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{relay.URL()}, answered(t)...)
@@ -208,7 +210,8 @@ func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
+	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -306,7 +309,8 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
+	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -360,7 +364,8 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		key    = "ses_read_beside"
 	)
 	conn := testnats.Connect(t, testnats.URL(t))
-	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: EnsureKeyValue sends a create or an update the server leaves unanswered
+	// again only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -541,8 +546,9 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.
 // streamInfoThroughRelay connects the stream's owner to the test server directly, so the stream
 // exists, and a client through a relay that drops the stream's STREAM.INFO once armed. The client
 // owns no stream, so no ensure sends a STREAM.INFO of its own at the reconnect, and it reads the
-// deployed subjects at its connect alone, before the row arms the relay. Both clients' requests and
-// starts wait to the test's give-up (answered); each read a row loses carries a bound of its own.
+// deployed subjects at its connect alone, before the row arms the relay. While the test's give-up
+// is still ahead, both clients' request waits and start hang guards are the time left to that
+// give-up (answered); each read a row loses carries a bound of its own.
 func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -1372,13 +1378,17 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // PendingForward.Wait for a stored forward, whose acknowledgement wins over the loss). Each row
 // holds the request at its flush (pausedFlushClock), waits until the server's answer has reached a
 // subscription on every inbox of the client's connection and flushes that connection once more,
-// so the request's own inbox holds the answer too, then cuts the link, waits for RECONNECTING,
-// restores the link, waits for the reconnect, and lets the flush go. The request must answer
-// before its own window, flushAfterDropWindow, ends; every other wait is the test's own deadline
-// (testwait).
+// so the request's own inbox holds the answer too, then cuts the link, waits for RECONNECTING and
+// for the watch of the request's connection to end the request's context at the loss, restores
+// the link, waits for the reconnect, and lets the flush go. The flush then runs under a context the
+// loss has ended, the case the row is about: let go before the watch has read the loss, it would
+// run on the connection that came back, confirm nothing (ErrPublishUnconfirmed) and take its
+// reply as any request does. The request must answer before its own window, flushAfterDropWindow,
+// ends; every other wait is the test's own deadline (testwait).
 //
-// The negative control is a stored forward whose flush the loss ended answering that loss
-// without reading its inbox (startStoredForward), where the stored forward row fails.
+// The negative control is a request whose flush the loss ended answering that loss without
+// reading its inbox (requestConfirmedOn, requestCoreOn, startStoredForward), where each row fails,
+// as it does too when the watch reads the loss seconds after the connection is back.
 func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T) {
 	t.Parallel()
 	for _, form := range confirmedRequestForms("ses_answer_in_inbox") {
@@ -1400,6 +1410,17 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			t.Cleanup(client.Close)
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
+			// watched receives the context of the request's publish as it begins
+			// (beforeConfirmedPublish), which the watch of its connection ends at the loss.
+			watched := make(chan context.Context, 1)
+			begins := func(requestCtx context.Context) {
+				select {
+				case watched <- requestCtx:
+				default:
+				}
+			}
+			client.beforeConfirmedPublish.Store(&begins)
+			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 			answered := make(chan *nats.Msg, 16)
 			if _, err := conn.ChanSubscribe("_INBOX.>", answered); err != nil {
 				t.Fatalf("subscribe to every inbox of the client's connection: %v", err)
@@ -1413,6 +1434,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's flush", gate.entered)
+			requestCtx := testwait.Receive(t, "the context of the request's publish", watched)
 			testwait.Receive(t, "the server's answer to the request on the client's connection", answered)
 			// nats.go's one read loop hands on every message the server sent before this flush's
 			// PONG, the copy for the request's own inbox among them.
@@ -1422,6 +1444,10 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 				status := conn.Status()
 				return status, status == nats.RECONNECTING
 			})
+			testwait.Receive(t, "the watch of the request's connection to end its context at the loss", requestCtx.Done())
+			if !lostWithConnection(requestCtx) {
+				t.Fatalf("control: the request's context ended with %v, not at the loss of its connection, so this row says nothing", context.Cause(requestCtx))
+			}
 			hold.Restore()
 			testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
 				count := conn.Stats().Reconnects
@@ -1538,19 +1564,33 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 			name:   "core request",
 			prefix: "notifications.test.flush-after-drop",
 			setUp: func(t *testing.T, owner *Client) func(*testing.T, *Client) int {
+				// mark is the body of the message served publishes after the client's requests,
+				// which no request carries: a request carries no body.
+				const mark = "served"
 				var taken atomic.Int64
+				marked := make(chan struct{}, 1)
 				if _, err := owner.Connection().Subscribe("notifications.test.flush-after-drop", func(msg *nats.Msg) {
+					if string(msg.Data) == mark {
+						marked <- struct{}{}
+						return
+					}
 					taken.Add(1)
 					_ = msg.Respond([]byte("answer"))
 				}); err != nil {
 					t.Fatalf("subscribe the core responder: %v", err)
 				}
 				flushConn(t, "the core responder", owner.Connection())
-				// The responder counts a request before it answers it, and answers the requests of
-				// one subscription in order, so once the request has its answer the count holds
-				// every request before it.
+				// The answer the request took can be the answer to an earlier send of it, so the
+				// count is read once the responder has taken a mark the owner publishes after the
+				// client's connection was flushed: the server hands the responder every request
+				// the client sent before that flush ahead of the mark, and the responder takes the
+				// messages of its subscription one at a time, in that order.
 				return func(t *testing.T, client *Client) int {
 					reachedServer(t, client, owner)
+					if err := owner.Connection().Publish("notifications.test.flush-after-drop", []byte(mark)); err != nil {
+						t.Fatalf("publish the mark to the core responder: %v", err)
+					}
+					testwait.Receive(t, "the core responder to take the mark published after the client's requests", marked)
 					return int(taken.Load())
 				}
 			},

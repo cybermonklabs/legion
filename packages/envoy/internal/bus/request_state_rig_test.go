@@ -45,9 +45,10 @@ type stateHandle struct {
 	rooms *Rooms
 }
 
-// newStateRig connects a client to the server at url through the relays, its JetStream requests and
-// its start waiting to the test's give-up (answered), and opens the bucket on the client's
-// connection with stateKey holding stateValue.
+// newStateRig connects a client to the server at url through the relays and opens the bucket on
+// the client's connection with stateKey holding stateValue. While the test's give-up is still
+// ahead, the client's request wait (WithRequestWait) and start hang guard are the time left to
+// that give-up (answered).
 func newStateRig(t *testing.T, url string) *stateRig {
 	t.Helper()
 	sends := testnats.StartUnansweredRelayOn(t, url, stateSubject)

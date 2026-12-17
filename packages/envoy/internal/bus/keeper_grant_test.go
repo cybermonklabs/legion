@@ -39,11 +39,12 @@ type deniedKeeper struct {
 }
 
 // startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
-// given subject, its start waiting to the test's give-up (answered) and each of its JetStream
-// requests keeping the bus's own wait, so a send a member leaves unanswered is sent again
-// (sendsAgain). Its keeper's step guard ends where the test's own waits give up
-// (heldKeeperStepGuard), so a row may hold its updates (holdKeeperUpdates). The relay counts sends
-// to counted.
+// given subject. While the test's give-up is still ahead, its start hang guard is the time left to
+// that give-up (answered), and each of its JetStream requests keeps the bus's own wait
+// (sendsAgain), so a create or an update a member leaves unanswered is sent again. Its keeper's
+// step guard is the time left to the test's give-up when the client is made (heldKeeperStepGuard),
+// read once then and armed as each step begins, so a row may hold its updates (holdKeeperUpdates).
+// The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -51,7 +52,9 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(
 		"authorization {\n  users = [ {nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}, {nkey: %q} ]\n}\nno_auth_user: %q\n",
 		user, denied, admin, admin))
-	// No shared wait: the rows hand k.js to awaitKept and testnats.UpdateStream, which read again when a send's own wait ends.
+	// No shared wait: awaitKept, which the rows hand k.js to, asks a read the server leaves
+	// unanswered again only once nats.go ends it at this wait; testnats.UpdateStream reads at a
+	// limit of its own.
 	k := &deniedKeeper{js: cluster.JetStream(t), clock: keeperTestClock()}
 	adminConn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(adminConn.Close)
@@ -61,7 +64,8 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	k.logs = captureLogs()
 	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: the start sends a create or an update a member leaves unanswered again only
+	// once nats.go ends that send at the request wait (sentAgain, updateStream).
 	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, sendsAgain(WithReplicas(3), WithKeptBuckets(buckets...),
 		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger), heldKeeperStepGuard(t))...)...)
 	if err != nil {

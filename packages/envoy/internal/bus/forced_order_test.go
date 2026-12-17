@@ -122,16 +122,18 @@ func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOp
 	return startForcedRigOn(t, forcedorder.Start(t, topo), ownerOptions...)
 }
 
-// startForcedRigOn is startForcedRig on servers a test started itself. The owner's start waits to
-// the test's give-up (answered), and each of its JetStream requests keeps the bus's own wait
-// (sendsAgain), so a send a member of the topology leaves unanswered is sent again.
+// startForcedRigOn is startForcedRig on servers a test started itself. While the test's give-up is
+// still ahead, the owner's start hang guard is the time left to that give-up (answered), and each
+// of its JetStream requests keeps the bus's own wait (sendsAgain), so a create or an update a
+// member of the topology leaves unanswered is sent again.
 func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions ...ConnectOption) *forcedRig {
 	t.Helper()
 	r := &forcedRig{Servers: servers}
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	// No shared wait: the start sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: the start sends a create or an update a member leaves unanswered again only
+	// once nats.go ends that send at the request wait (sentAgain, updateStream).
 	owner, err := ConnectOwningStream(r.urls, answered(t, sendsAgain(append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
@@ -461,7 +463,8 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		fetchEnd = end
 	}
-	// The acks of the fetched messages set the measurement up too, so each waits to the give-up.
+	// The acks of the fetched messages set the measurement up too, so each waits until the
+	// deadline of testnats.Context, the end of a wait on the server's own fact (testDeadline).
 	ackCtx := testnats.Context(t)
 	fetchAck := func(n int) {
 		// The fetch sets the control's measurement up; it is no part of what the control proves,

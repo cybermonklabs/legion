@@ -201,19 +201,23 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 
 // The session registry's start sets the bucket's maximum age right after it opens the bucket, and
 // fails if that call fails, so the call's read of the stream is sent again when the server leaves
-// it unanswered, as every read a start makes is. The call runs on the connection of a client
-// whose start waits to the test's give-up (sharedServerClient, answered), so its hang guard is
-// that client's and not the bus's 36 s, which a call on a connection no client owns takes.
+// it unanswered, as every read a start makes is. The call runs on the connection of a client made
+// through answered (sharedServerClient), so its hang guard is that client's, the time left to the
+// test's give-up while that give-up is still ahead, and not the bus's 36 s, which a call on a
+// connection no client owns takes.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
 	conn := sharedServerClient(t).Conn
-	// No shared wait: SetKeyValueMaxAge, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: SetKeyValueMaxAge sends an update the server leaves unanswered again only
+	// once nats.go ends that send at this wait (updateStream); its read goes again at the read's own
+	// limit (readAgain).
 	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	// The bucket's create and delete are setup the row needs answered, so they go through a
-	// context that waits to the test's give-up.
+	// context whose requests each wait the span testnats.MaxWait reads once, to the end of a wait
+	// on the server's own fact.
 	setup, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the setup: %v", err)

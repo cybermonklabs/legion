@@ -64,7 +64,8 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// No shared wait: EnsureKeyValue, which this context is handed to, sends again only when a send's own wait ends (start_wait.go sentAgain).
+	// No shared wait: EnsureKeyValue sends a create or an update a member leaves unanswered again
+	// only once nats.go ends that send at this wait (sentAgain, updateStream).
 	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -80,8 +81,8 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	}
 	stream := "KV_" + captureBucket
 	cluster.AwaitReplicated(t, stream)
-	// The read of the stream's leader is one the row needs answered, so it waits to the test's
-	// give-up (clusterJetStream).
+	// The read of the stream's leader is one the row needs answered, so it waits the span
+	// testnats.MaxWait reads once, to the end of a wait on the server's own fact (clusterJetStream).
 	info, err := clusterJetStream(t, cluster.URL()).StreamInfo(stream)
 	if err != nil || info.Cluster == nil || cluster.Member(info.Cluster.Leader) < 0 {
 		t.Fatalf("read the bucket's stream for its leader: %+v, %v", info, err)

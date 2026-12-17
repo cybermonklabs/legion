@@ -191,8 +191,9 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 const liveQuietWindow = 500 * time.Millisecond
 
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends, and both waiting to the test's give-up for their
-// JetStream requests and their starts (answered).
+// the owner, both closed when the test ends. While the test's give-up is still ahead, each one's
+// request wait (WithRequestWait) and start hang guard are the time left to that give-up
+// (answered).
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)

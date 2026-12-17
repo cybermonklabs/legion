@@ -52,7 +52,8 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 		// reads its credential from (WithEnvironment), on the test's goroutine.
 		server func(t *testing.T) (url string, environment func(string) (string, bool))
 		// connect is the constructor under test, run on a goroutine of its own. It takes the row's
-		// t, for a client whose JetStream requests wait to the row's give-up (answered).
+		// t, for answered: while the test's give-up is still ahead, the client's request wait and
+		// start hang guard are the time left to that give-up.
 		connect func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error)
 		want    error
 	}{
@@ -64,7 +65,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			},
 			// Its one JetStream request, the start's read of the deployed stream's subjects, waits
 			// its own firstStreamSubjectsRead (readDeployedSubjects), and no verdict reads it; the
-			// client's other waits are the test's give-up (answered), as the other row's are.
+			// client's request wait and start hang guard are answered's, as the other row's are.
 			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return Connect(urls, answered(t, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)...)
 			},
@@ -78,7 +79,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				return grant.URL, testnats.SeedOnly(seed)
 			},
 			// The ensure's read of the stream is the request the grant refuses, and the row needs
-			// that refusal as its answer, so the client's requests wait to the test's give-up.
+			// that refusal as its answer, so the client's request wait is answered's.
 			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return ConnectOwningStream(urls, answered(t, options...)...)
 			},

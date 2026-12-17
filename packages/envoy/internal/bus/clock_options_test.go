@@ -971,8 +971,9 @@ func startedClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
 // that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
 // what the ones before it set. A client whose start runs on a cluster takes sendsAgain inside it,
-// so each of its requests keeps the bus's own wait and a send left unanswered is sent again; the
-// bucket reads the bus bounds itself (WithBucketReadTimeout) keep RequestTimeout under answered.
+// so each of its requests keeps the bus's own wait, at whose end a create or an update left
+// unanswered is sent again; the bucket reads the bus bounds itself (WithBucketReadTimeout) keep
+// RequestTimeout under answered.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -983,14 +984,15 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 }
 
 // sendsAgain is options with the bus's own wait for each JetStream request (WithRequestWait(0))
-// put first, for a client answered gives the test's give-up whose start runs on a cluster, or on
-// a server whose meta group may still be young. A start sends a request again only once nats.go
-// ends a send at that wait (start_wait.go's sentAgain, stream.go's updateStream), and a member of
-// a young meta group, or one that does not lead, leaves some sends unanswered for good
-// (start_wait.go's list of them): with the give-up as each send's wait, one such send would take
-// the row's whole budget, where the bus sends it again after RequestTimeout. The start's hang guard
-// stays answered's, and an option the caller names after these still wins. Use it as
-// answered(t, sendsAgain(options...)...).
+// put first, for a client whose request wait answered sets to the time left to the test's give-up
+// and whose start runs on a cluster, or on a server whose meta group may still be young. A start
+// sends a create or an update the server leaves unanswered again only once nats.go ends that send
+// at that wait (start_wait.go's sentAgain, stream.go's updateStream); a read it sends again at the
+// read's own limit (readAgain), whatever that wait. A member of a young meta group, or one that
+// does not lead, leaves some sends unanswered for good (start_wait.go's list of them): with the
+// give-up as each send's wait, one such create or update would take the row's whole budget, where
+// the bus sends it again after RequestTimeout. The start's hang guard stays answered's, and an
+// option the caller names after these still wins. Use it as answered(t, sendsAgain(options...)...).
 func sendsAgain(options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{WithRequestWait(0)}, options...)
 }

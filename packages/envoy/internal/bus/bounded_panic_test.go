@@ -192,7 +192,8 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 		want  error
 	}{
 		{"at ctx's end", func(call func() (int, error), started <-chan struct{}) error {
-			// No shared wait: this cancel is the row's subject, in a copy whose 30 s -timeout has no give-up.
+			// No shared wait: the cancel once call has started is the row's subject; the copy's
+			// -timeout is 30 s, so its give-up (testwait.GiveUpAt, 30 s before) is already due.
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() {
 				<-started

@@ -22,9 +22,10 @@ import (
 // (requestConfirmed), the other through a handle no client owns, on a connection of its own that
 // reconnects (RequestConfirmedOnConn).
 //
-// At the base, subjectsPageAt's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and each row waits
-// out the page's deadline, the row's own (ownWait), and fails at the loss's assertion.
+// A page whose nats.go request (RequestWithContext) does not watch its connection waits through
+// the drop, since nats.go fails no request that waits for its reply when its connection drops, and
+// each row then waits out the page's deadline, the row's own (ownWait), and fails at the loss's
+// assertion.
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
