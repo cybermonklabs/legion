@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The merger-queued-conflict proof runs again: the GitHub stand-in that it and
+  approved-version-news share answers the read of the commit a repository's main
+  stands at, which each launch makes before it reads the repository's role file,
+  so the merger launches with no role file in place of failing its launch. The
+  merger's task now names its pull request on the run's own repository, the one
+  that the issue's record and the proof's `gh` stand-in know, in place of a
+  repository that neither knows. Every verdict, scenario, repeat and bound is
+  unchanged.
+time: 2026-12-17T07:06:50Z
+custom:
+  Issue: pr9118

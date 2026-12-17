@@ -27,8 +27,9 @@
 // The run's daemon mints each App's lease from queuedTokens, whose identity is that App's bot at
 // its noreply address, so its launch gives the merger's pane the implement App's bot to commit as
 // and the table of role identities `legion jj`'s push step reads, as it does from a real App's
-// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the package's
-// repositoriesGitHub, and the daemon's own notices go to the package's noticeListener.
+// lease: the run's daemon has no GitHub App. GitHub as the daemon reads it stays the harness's
+// versionNewsGitHub, which answers the launch's read of the repository's role file with no file,
+// and the daemon's own notices go to the package's noticeListener.
 //
 // The run records each push command the merger's pane runs, whatever git or jj answered it. The
 // pane alone is told GIT_TRACE2_EVENT, a directory of the run's own, so each git it starts, a git
@@ -304,7 +305,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	if stopped := r.queuedSeedSteps(member); stopped != "" {
 		return sessionsSetup, stopped, false
 	}
-	member.tasks[claim.RoleMerger] = queuedTask(member, workspace)
+	member.tasks[claim.RoleMerger] = queuedTask(r.repo, member, workspace)
 	r.queuedLinkWorkspace(member, workspace)
 	merger := r.token(member, claim.RoleMerger)
 	architect := notify.RoleTopicPrefix + string(r.token(member, claim.RoleArchitect))
@@ -462,11 +463,12 @@ func (q queuedTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 // queuedTask is the merger's task, as the daemon's move from retro into merging writes it
 // (workflow's task, taskOpening and standingText): the working copy line, then the continue line
 // with the task's id and its Steps line, the retro's handoff commit, the head, and the pull
-// request. It names nothing of the scenario.
-func queuedTask(member *sessionsMember, workspace string) string {
+// request on repo, the run's repository, which the issue's record and the gh stand-in name. It
+// names nothing of the scenario.
+func queuedTask(repo string, member *sessionsMember, workspace string) string {
 	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. "+
 		"Steps: 1 implementer, 2 tester, 3 reviewer, 4 acceptance:owner then Legion's retro and merge. Handoff commit: %s. Pull request: %s#%d.",
-		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, liveRepo, member.number)
+		claim.IssueBranch(member.key), workspace, member.title, member.key, phase.Merging, queuedTaskID, member.head, repo, member.number)
 }
 
 // queuedLinkWorkspace makes the directory the daemon names in the working copy line of a task it
