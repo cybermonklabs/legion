@@ -3,6 +3,8 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +76,19 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	}
 	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
 		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	}
+}
+
+// A CI envelope whose payload alone is past the connected server's max payload is refused as too
+// large, naming the payload's size, before the publish encodes the envelope: the route then stores
+// its marker, as it does for any envelope too large to publish whole.
+func TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedBeforeItsEncoding(t *testing.T) {
+	t.Parallel()
+	client, _ := ciCountedClient(t)
+	item := ciTestEnvelope
+	item.Payload = strings.Repeat("x", int(client.Connection().MaxPayload())+1)
+	_, err := client.PublishCI(context.Background(), item)
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), fmt.Sprintf("a payload of %d bytes", len(item.Payload))) {
+		t.Fatalf("a CI publish of a %d-byte payload = %v, want ErrTooLarge naming the payload's size", len(item.Payload), err)
 	}
 }
