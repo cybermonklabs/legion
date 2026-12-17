@@ -15242,7 +15242,9 @@ func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonRe
 // resolves to no key of the right row (resolveR4RightRowKey) pairs nothing and is a difference
 // (identifierUnresolvedRowPair). A dpop_proofs row pairs only as its own request's proof
 // (pairOwnProofs): its key holds the request's URL, whose generated ids the signature sets aside, so
-// a signature would pair the proofs of two requests to different paths.
+// a signature would pair the proofs of two requests to different paths. A row a window deleted of a
+// table with no primary key whose unique index names it pairs only by that index
+// (pairDeletedByIndex), never by its place among rows alike.
 func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 	left, right, binder := c.left.Tables, c.right.Tables, c.binder
 	for progress := true; progress; {
@@ -15264,6 +15266,12 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 				}
 				lFree = append(lFree, row)
 			}
+			indexed := identifierKeylessUniqueIndexes[table] != nil
+			if indexed {
+				var paired bool
+				lFree, paired = c.pairDeletedByIndex(table, lFree, right[table], matched, rByKey, res)
+				progress = progress || paired
+			}
 			lGroups := map[string][]r4TableRow{}
 			for _, row := range lFree {
 				sig := c.rowSignature(table, row, true)
@@ -15271,7 +15279,7 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 			}
 			rGroups := map[string][]r4TableRow{}
 			for _, row := range right[table] {
-				if !matched[row.Key] {
+				if !matched[row.Key] && (!indexed || !identifierDeletedRow(row)) {
 					sig := c.rowSignature(table, row, false)
 					rGroups[sig] = append(rGroups[sig], row)
 				}
@@ -15299,6 +15307,108 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 			}
 		}
 	}
+}
+
+// identifierKeylessUniqueIndexes names, by table with no primary key, the columns of each partial
+// unique index that names one of its rows, every column an identifier: a comment_list_marks row is
+// one comment's mark in its issue's list, (issue_key, comment_id) where issue_key is set, or in its
+// document's list, (artifact_id, comment_id) where artifact_id is
+// (store/migrations/20261213074229_comment_list_marks.up.sql:41-42 at B b8d58194 and H; W 6cece6d2
+// has no such table). Every other table with no primary key pairs its rows by their order alone.
+var identifierKeylessUniqueIndexes = map[string][][]string{
+	"comment_list_marks": {{"issue_key", "comment_id"}, {"artifact_id", "comment_id"}},
+}
+
+// identifierDeletedRow reports whether row is one its window deleted, its image before the window
+// alone.
+func identifierDeletedRow(row r4TableRow) bool {
+	return row.Columns["operation"] == "deleted"
+}
+
+// identifierDeletedRowIndexKey is the key a row its window deleted holds in the unique index of
+// table whose columns its image before the window all holds (identifierKeylessUniqueIndexes), with
+// each value on the left written as the right side's: as the pair binder holds for it, or, paired
+// on neither side, as itself, as an id a database cloned from the other side's holds alike. It
+// answers false for a row its window did not delete, one no index names, and a left value binder
+// pairs only as another left value's right one, so a left id that names a comment binder pairs with
+// another or with none matches no right row of another comment.
+func identifierDeletedRowIndexKey(table string, row r4TableRow, binder *identifierIDBinder, left bool) (string, bool) {
+	if !identifierDeletedRow(row) {
+		return "", false
+	}
+	image, _ := row.Columns["before"].(map[string]any)
+indexes:
+	for _, index := range identifierKeylessUniqueIndexes[table] {
+		parts := make([]string, 0, len(index))
+		for _, column := range index {
+			value, ok := image[column].(string)
+			if !ok {
+				continue indexes
+			}
+			if left {
+				if mapped, bound := binder.leftToRight[value]; bound {
+					value = mapped
+				} else if _, taken := binder.rightToLeft[value]; taken {
+					return "", false
+				}
+			}
+			parts = append(parts, column+"="+value)
+		}
+		return strings.Join(parts, ","), true
+	}
+	return "", false
+}
+
+// pairDeletedByIndex pairs each left row of table that its window deleted with the right row the
+// right side's window deleted whose unique index key is the left's (identifierDeletedRowIndexKey),
+// binding the two as one row and their seqs one to one (identifierBindKeylessRows). A deleted row is
+// an image the window found: a comment_list_marks row's seq is the watermark value the comment's
+// last write before the window raised its list to (comment_list_mark, :57-83 of the same migration),
+// so the order of two marks' seqs is the order their side's own writers committed in, which two
+// fixtures' concurrent settlements choose each for itself, while the index names which comment of
+// which list a mark is. A deleted row no such pair holds stays unpaired, and the comparison names
+// it. It answers the left rows left to the signature pairing, none of them deleted, and whether it
+// bound a pair the binder did not hold.
+func (c *identifierEffectContext) pairDeletedByIndex(table string, lFree, rRows []r4TableRow, matched map[string]bool, rByKey map[string]r4TableRow, res *identifierComparisonResult) ([]r4TableRow, bool) {
+	rIndex := map[string]r4TableRow{}
+	shared := map[string]bool{}
+	for _, row := range rRows {
+		if matched[row.Key] {
+			continue
+		}
+		if key, ok := identifierDeletedRowIndexKey(table, row, c.binder, false); ok {
+			if _, seen := rIndex[key]; seen {
+				shared[key] = true
+			}
+			rIndex[key] = row
+		}
+	}
+	var rest []r4TableRow
+	progress := false
+	for _, row := range lFree {
+		if !identifierDeletedRow(row) {
+			rest = append(rest, row)
+			continue
+		}
+		key, ok := identifierDeletedRowIndexKey(table, row, c.binder, true)
+		other, found := rIndex[key]
+		if !ok || !found || shared[key] {
+			continue
+		}
+		records, fresh := identifierBindRowIdentity(table, row, other, c.binder)
+		if !fresh {
+			continue
+		}
+		if resolved, ok := resolveR4RightRowKey(table, row.Key, rByKey, c.binder); !ok || resolved != other.Key {
+			identifierUnresolvedRowPair(table, row.Key, other.Key, c.binder, res)
+			continue
+		}
+		matched[other.Key] = true
+		delete(rIndex, key)
+		res.Bindings = append(res.Bindings, records...)
+		progress = true
+	}
+	return rest, progress
 }
 
 // identifierUnresolvedRowPair records two rows pairRows proposed and bound whose left key the binder
@@ -20279,6 +20389,68 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if changes("5", "9", [2]string{"5", "8"}) {
 			t.Fatal("a delivery change's seq that does not pair must fail")
+		}
+	})
+
+	t.Run("deleted-list-marks-pair-by-their-unique-index", func(t *testing.T) {
+		// A mark the window deleted is its image before the window: its seq is the watermark value
+		// its comment's last earlier write raised its list to, so each side's marks stand in the
+		// order that side's own writers committed in.
+		const (
+			lFirst, rFirst   = "0195d1a0-3242-7000-8000-000000000101", "0195d1a0-3242-7000-8000-000000000201"
+			lSecond, rSecond = "0195d1a0-3242-7000-8000-000000000102", "0195d1a0-3242-7000-8000-000000000202"
+			lOther, rOther   = "0195d1a0-3242-7000-8000-000000000103", "0195d1a0-3242-7000-8000-000000000203"
+			lDoc, rDoc       = "0195d1a0-3242-7000-8000-000000000104", "0195d1a0-3242-7000-8000-000000000204"
+			cloned           = "0195d1a0-3242-7000-8000-000000000105"
+		)
+		mark := func(comment, seq string) map[string]any {
+			return map[string]any{"issue_key": "K-1", "artifact_id": nil, "comment_id": comment, "seq": json.Number(seq)}
+		}
+		docMark := func(document, comment, seq string) map[string]any {
+			return map[string]any{"issue_key": nil, "artifact_id": document, "comment_id": comment, "seq": json.Number(seq)}
+		}
+		deleted := func(table string, images ...map[string]any) map[string][]r4TableRow {
+			rows := make([]r4TableRow, 0, len(images))
+			for _, image := range images {
+				key, err := identifierKeylessRowKey(image)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}})
+			}
+			return map[string][]r4TableRow{table: rows}
+		}
+		pairs := func(held [][2]string, l, r map[string][]r4TableRow) bool {
+			binder := newIdentifierIDBinder()
+			for _, p := range held {
+				if err := binder.BindPair(p[0], p[1], "comments.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return equal(delta(lWin, 0, nil, map[string][]map[string]any{}, l), delta(rWin, 0, nil, map[string][]map[string]any{}, r), identifierComparisonConfig{IDBinder: binder})
+		}
+		bound := [][2]string{{lFirst, rFirst}, {lSecond, rSecond}, {lDoc, rDoc}}
+		left := deleted("comment_list_marks", mark(lFirst, "5"), mark(lSecond, "6"), docMark(lDoc, lFirst, "3"))
+		if !pairs(bound, left, deleted("comment_list_marks", mark(rFirst, "9"), mark(rSecond, "8"), docMark(rDoc, rFirst, "4"))) {
+			t.Fatal("deleted marks whose seqs stand in the other order on the right must pair by their lists and comments")
+		}
+		if !pairs(nil, deleted("comment_list_marks", mark(cloned, "5")), deleted("comment_list_marks", mark(cloned, "7"))) {
+			t.Fatal("a deleted mark of a comment both sides hold under one id, as a cloned database does, must pair by it")
+		}
+		if pairs(append(bound, [2]string{lOther, rOther}), left, deleted("comment_list_marks", mark(rFirst, "9"), mark(rOther, "8"), docMark(rDoc, rFirst, "4"))) {
+			t.Fatal("a deleted mark whose comment the binder pairs with a comment the right side's mark does not name must fail")
+		}
+		if pairs([][2]string{{lFirst, rFirst}, {lDoc, rDoc}}, left, deleted("comment_list_marks", mark(rFirst, "9"), mark(rSecond, "8"), docMark(rDoc, rFirst, "4"))) {
+			t.Fatal("a deleted mark whose comment the binder does not pair must fail")
+		}
+		if pairs(append(bound, [2]string{"5", "7"}), left, deleted("comment_list_marks", mark(rFirst, "9"), mark(rSecond, "8"), docMark(rDoc, rFirst, "4"))) {
+			t.Fatal("a deleted mark whose seq the binder pairs with another value must fail")
+		}
+		if pairs(bound, keyless(t, "comment_list_marks", mark(lFirst, "5"), mark(lSecond, "6")), keyless(t, "comment_list_marks", mark(rFirst, "9"), mark(rSecond, "8"))) {
+			t.Fatal("added marks whose seq order pairs each comment with the other side's other comment must still fail at the comment ids")
+		}
+		if pairs(bound, deleted("keyless_marks", mark(lFirst, "5"), mark(lSecond, "6")), deleted("keyless_marks", mark(rFirst, "9"), mark(rSecond, "8"))) {
+			t.Fatal("deleted rows of a table no unique index names must still pair in their seq order and fail at the comment ids")
 		}
 	})
 

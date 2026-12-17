@@ -26,6 +26,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -1882,13 +1884,16 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	r4PreparedAssertHistoricalStorage(t, fixture)
 	hObs.Window.Start = fixture.started
-	hSeqs := r4PreparedHistoryCheck(t, name, fixture, hObs)
+	hSeqs, hRefresh := r4PreparedHistoryCheck(t, name, fixture, hObs)
 	if r4PreparedHistoryPassThrough[name] {
 		bObs := r4PreparedNewObservation(baseSeed.Name)
 		bObs.Window.Start = baseFixture.started
-		bSeqs := r4PreparedHistoryCheck(t, name, baseFixture, bObs)
+		bSeqs, bRefresh := r4PreparedHistoryCheck(t, name, baseFixture, bObs)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
 		bToH := r4ComparisonConfig{TablePermissions: r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs)}
+		if name == "anchor-refresh" {
+			r4PreparedRefreshBindings(&bToH, bRefresh, hRefresh)
+		}
 		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 	}
 	if name == "publication" {
@@ -2068,25 +2073,326 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, b, h r4PreparedSt
 	return permissions
 }
 
+// r4PreparedRefreshWindow names historical/anchor-refresh's window of its reader's edit
+// (r4ObserveWindow), whose rows r4PreparedRefreshBindings binds.
+const r4PreparedRefreshWindow = "anchor-refresh-edit"
+
+// r4PreparedDocumentTokenRule binds a version row's document_token to its own side's stored tree
+// (r4PreparedDocumentTokenCheck).
+const r4PreparedDocumentTokenRule = "generated-value-binding/D37 artifact_versions.document_token = token of each reader's own stored tree, the two trees equal under bound ids (no H transform)"
+
+// r4PreparedRefreshSources is what one reader's database held that its anchor refresh window's
+// rows copy or derive from (r4PreparedHistoryCheck).
+type r4PreparedRefreshSources struct {
+	// times is, by the catalog identity of its column, the created_at of each of the fixture's
+	// comments and of each of their delivery attempts as the window found it
+	// (r4PreparedRefreshTimes).
+	times map[string]time.Time
+	// tree is the document the window's version row was written from (r4PreparedReadStoredTree).
+	tree r4PreparedStoredTree
+}
+
+// r4PreparedStoredTree is one side's document as the version row its window wrote stamped it: the
+// row's key in the window, and the token encoding (pmdoc EncodeTokenJSON) of the tree the side's
+// stored history holds where that row was written, or err, why the history holds no such tree.
+type r4PreparedStoredTree struct {
+	row     string
+	encoded []byte
+	err     error
+}
+
+// r4PreparedRefreshTimes reads, on fixture's reader's database, the created_at of each of the
+// fixture's comments and of each of their delivery attempts (r4PreparedRefreshTimesOf).
+func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map[string]time.Time {
+	t.Helper()
+	var comments []string
+	for _, variant := range fixture.variants {
+		comments = append(comments, variant.commentID, variant.resumeCommentID)
+	}
+	times, err := r4PreparedRefreshTimesOf(r4PreparedArchCatalog(t, fixture.reader, r4PreparedHistoryTables...), comments)
+	if err != nil {
+		t.Fatalf("%s: %v", fixture.reader.Role, err)
+	}
+	return times
+}
+
+// r4PreparedRefreshTimesOf is the created_at of each comment of comments and of each of its
+// delivery attempts as catalog holds them, by the catalog identity of the column
+// (r4PreparedSourceCatalog.identity), which names the same row in each fixture. A refresh event
+// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B b8d58194 and
+// H): the comment's created_at and each attempt's (:429 and :537 at W, :434 and :542 at B and H),
+// a resumed attempt's the fixture's backdated value.
+func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string) (map[string]time.Time, error) {
+	times := map[string]time.Time{}
+	keep := func(table string, row map[string]any) error {
+		source := catalog.identity(table, row)
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["created_at"]))
+		if source == "" || err != nil {
+			return fmt.Errorf("a %s row of a historical comment has no source identity or no created_at (%v)", table, err)
+		}
+		times[source+".created_at"] = at
+		return nil
+	}
+	for _, id := range comments {
+		if err := keep("comments", catalog.find("comments", map[string]any{"id": id})); err != nil {
+			return nil, err
+		}
+		for _, attempt := range catalog["comment_deliveries"] {
+			if attempt["comment_id"] != any(id) {
+				continue
+			}
+			if err := keep("comment_deliveries", attempt); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return times, nil
+}
+
+// r4PreparedReadStoredTree reads, on s's database, the token encoding of artifactID's stored tree
+// where the one version row with a token that delta's window wrote of it was written. That row's
+// document_token is the token of the tree its markdown was rendered from (renderStampOf,
+// docs/render_stamp.go:53 at W 6cece6d2, B b8d58194 and H; versionInsert, docs/mutation.go:3408 at
+// W, :3441 at B, :3442 at H), and its head_version and doc_update_row are the head that write left
+// and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
+// moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:40 at B and
+// H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
+// read B's store as B does: their reading code and the store's migrations are the same at B and H.
+func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID string, delta *identifierRequestEffectDelta) r4PreparedStoredTree {
+	t.Helper()
+	var tree r4PreparedStoredTree
+	var version map[string]any
+	for _, row := range delta.Tables["artifact_versions"] {
+		after, _ := row.Columns["after"].(map[string]any)
+		if after["artifact_id"] != any(artifactID) || after["document_token"] == nil {
+			continue
+		}
+		if version != nil {
+			tree.err = fmt.Errorf("the window wrote versions %s and %s of the document with a token", tree.row, row.Key)
+			return tree
+		}
+		version, tree.row = after, row.Key
+	}
+	if version == nil {
+		tree.err = fmt.Errorf("the window wrote no version of the document with a token")
+		return tree
+	}
+	ctx := context.Background()
+	database, err := store.Open(ctx, s.DatabaseURL)
+	if err != nil {
+		t.Fatalf("%s open the store to read the document's stored tree: %v", s.Role, err)
+	}
+	defer database.Pool.Close()
+	history := docs.NewPgVersioned(database)
+	before, err := history.DocumentStamp(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("%s read the document's stamp: %v", s.Role, err)
+	}
+	stored, err := docs.StoredTreeForTest(ctx, database, artifactID)
+	if err != nil {
+		t.Fatalf("%s read the document's stored tree: %v", s.Role, err)
+	}
+	after, err := history.DocumentStamp(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("%s read the document's stamp: %v", s.Role, err)
+	}
+	head, row := fmt.Sprint(version["head_version"]), fmt.Sprint(version["doc_update_row"])
+	if before != after || strconv.FormatInt(before.Version, 10) != head || before.Row != row {
+		tree.err = fmt.Errorf("the document's stored history stood at head %d row %s and then at head %d row %s, not where version %s was written, head %s row %s",
+			before.Version, before.Row, after.Version, after.Row, tree.row, head, row)
+		return tree
+	}
+	if tree.encoded, err = stored.TokenJSON(); err != nil {
+		tree.err = fmt.Errorf("encode the document's stored tree: %w", err)
+	}
+	return tree
+}
+
+// r4PreparedDocumentToken is the document token of a token encoding: "sha256:" and the lowercase
+// hex of its SHA-256, as docs' unexported tokenHash writes the hash nodeToken takes of pmdoc's
+// encoding (docs/edits.go:874-900 at W 6cece6d2, :876-902 at B b8d58194 and H).
+func r4PreparedDocumentToken(encoded []byte) string {
+	sum := sha256.Sum256(encoded)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// r4PreparedDocumentTokenCheck holds a version row's document_token on each side to the token of
+// that side's own stored tree, whether or not the two tokens are equal, and the two trees to one
+// tree once binder writes each id the left's holds as the right's. The token hashes each inline
+// mark with its attributes (pmdoc/token.go:17-19 and mark, :153, the same at W, B and H), and a
+// comment's anchor mark carries the comment's id, which each fixture drew itself, so no binding
+// reaches into the hash: the trees it hashes are compared instead.
+func r4PreparedDocumentTokenCheck(l, r r4PreparedStoredTree, binder *identifierIDBinder) func(left, right any) error {
+	return func(left, right any) error {
+		for _, side := range []struct {
+			name   string
+			stored any
+			tree   r4PreparedStoredTree
+		}{{"B", left, l}, {"H", right, r}} {
+			if side.tree.err != nil {
+				return fmt.Errorf("%s: %w", side.name, side.tree.err)
+			}
+			if want := r4PreparedDocumentToken(side.tree.encoded); side.stored != any(want) {
+				return fmt.Errorf("%s document_token %v is not %s, the token of its own stored tree", side.name, side.stored, want)
+			}
+		}
+		lTree, lErr := decodeStrictJSON(l.encoded)
+		rTree, rErr := decodeStrictJSON(r.encoded)
+		if lErr != nil || rErr != nil {
+			return fmt.Errorf("decode the stored trees' token encodings: B %v, H %v", lErr, rErr)
+		}
+		if !r4PreparedSameTokenTree(lTree, rTree, binder) {
+			return fmt.Errorf("B's stored tree is not H's once each id the binder pairs is written as H's")
+		}
+		return nil
+	}
+}
+
+// r4PreparedSameTokenTree reports whether l, a value of the left side's token encoding, is r once
+// each string binder pairs is written as its pair: each member and element in its place, but a
+// node's marks, which the encoding orders by their own bytes (pmdoc/token.go:128-151) and so by the
+// ids they carry, as one multiset. A string binder pairs on neither side must be equal, and one it
+// pairs on the right side alone is no left string's.
+func r4PreparedSameTokenTree(l, r any, binder *identifierIDBinder) bool {
+	switch lv := l.(type) {
+	case map[string]any:
+		rv, ok := r.(map[string]any)
+		if !ok || len(lv) != len(rv) {
+			return false
+		}
+		_, node := lv["type"]
+		for key, child := range lv {
+			other, has := rv[key]
+			if !has {
+				return false
+			}
+			if node && key == "marks" {
+				if !r4PreparedSameMarks(child, other, binder) {
+					return false
+				}
+				continue
+			}
+			if !r4PreparedSameTokenTree(child, other, binder) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		rv, ok := r.([]any)
+		if !ok || len(lv) != len(rv) {
+			return false
+		}
+		for i := range lv {
+			if !r4PreparedSameTokenTree(lv[i], rv[i], binder) {
+				return false
+			}
+		}
+		return true
+	case string:
+		rs, ok := r.(string)
+		if !ok {
+			return false
+		}
+		if mapped, bound := binder.leftToRight[lv]; bound {
+			return mapped == rs
+		}
+		_, taken := binder.rightToLeft[rs]
+		return !taken && lv == rs
+	default:
+		return l == r
+	}
+}
+
+// r4PreparedSameMarks reports whether two nodes' marks are one multiset under binder
+// (r4PreparedSameTokenTree): each left mark is a right mark no other left mark took.
+func r4PreparedSameMarks(l, r any, binder *identifierIDBinder) bool {
+	lv, lok := l.([]any)
+	rv, rok := r.([]any)
+	if !lok || !rok || len(lv) != len(rv) {
+		return false
+	}
+	taken := make([]bool, len(rv))
+marks:
+	for _, mark := range lv {
+		for i, other := range rv {
+			if !taken[i] && r4PreparedSameTokenTree(mark, other, binder) {
+				taken[i] = true
+				continue marks
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// r4PreparedRefreshBindings adds to cfg, which compares a B reader's anchor refresh with H's, the
+// bindings of the edit window's rows and calls to what each reader's database held
+// (r4PreparedRefreshSources). Each time a refresh event copies from a comment or a delivery
+// attempt binds as the two sides' values of one catalog identity, both exact, wherever the
+// window's rows and the JSON texts of its calls carry that pair (identifierEffectContext.timeBinding,
+// which looks the pair up before any window): a value one second off its own side's source, or the
+// other side's, binds through no source. The document_token of the version row B's window wrote
+// binds to each side's own stored tree (r4PreparedDocumentTokenCheck).
+func r4PreparedRefreshBindings(cfg *r4ComparisonConfig, b, h r4PreparedRefreshSources) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	name := "window:" + r4PreparedRefreshWindow
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	answer := cfg.AnswerConfigs[name]
+	answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+	if answer.TimestampPaths == nil {
+		answer.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	for source, bt := range b.times {
+		if ht, ok := h.times[source]; ok {
+			answer.TimestampPaths["source:"+source] = identifierTimestampBinding{SourceColumn: source, LeftExpected: bt, RightExpected: ht, Preexisting: true}
+		}
+	}
+	cfg.AnswerConfigs[name] = answer
+	if b.tree.row != "" {
+		cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+			RuleID:   r4PreparedDocumentTokenRule,
+			Location: r4PreparedWindowLocation(name, "artifact_versions", b.tree.row, "after.document_token"),
+			Check:    r4PreparedDocumentTokenCheck(b.tree, h.tree, cfg.IDBinder),
+		})
+	}
+}
+
 // r4PreparedHistoryCheck holds fixture's reader to B's stored bytes on name's surface, and adds to
 // obs what a surface that writes left: the envelopes published for each variant's comment, its
-// resumed attempt and receipt, and its anchor refresh event. It answers the stored sequences of
-// each published or copied event by event id.
-func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) r4PreparedStoredSequences {
+// resumed attempt and receipt, and its anchor refresh events. It answers the stored sequences of
+// each published or copied event by event id and, for anchor-refresh, what the reader's database
+// held that the edit window's rows copy or derive from.
+func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) (r4PreparedStoredSequences, r4PreparedRefreshSources) {
 	sequences := r4PreparedStoredSequences{seq: map[string]int64{}, owed: map[string]*int64{}, owner: map[string]string{},
 		ownerLast: map[string]int64{}, published: map[string]time.Time{}}
+	var refreshed r4PreparedRefreshSources
 	head := fixture.reader
 	refresh := identifierTimeWindow{Start: time.Now()}
 	since := len(head.Process.Output.String())
 	if name == "anchor-refresh" {
+		refreshed.times = r4PreparedRefreshTimes(t, fixture)
 		window := beginR4Window(t, head.Pool, head.Role+" anchor refresh edit")
 		edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
 			"op": "replace", "find": "brown", "with": "red",
 		})
-		r4ObserveWindow(obs, "anchor-refresh-edit", window.end(t))
+		delta := window.end(t)
+		r4ObserveWindow(obs, r4PreparedRefreshWindow, delta)
 		if edited.status != http.StatusOK {
 			t.Fatalf("historical/anchor-refresh: edit document status=%d code=%s", edited.status, edited.code())
 		}
+		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
+		// The issue's coverage inputs carry the id of its spec's latest version row
+		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:195,
+		// issueSource, embedqueue/coverage.go:191, the same at B b8d58194 and H), which each fixture
+		// drew itself, so each version row's id binds by the document and number it is.
+		r4PreparedObserveRows(t, obs, "versions|artifact_versions", []string{"artifact_id", "number"}, head, `
+			select row_to_json(v)::text from (select id, artifact_id, number from artifact_versions where artifact_id = $1) v
+			order by number`, fixture.artifactID)
 	}
 	for _, variant := range fixture.variants {
 		label := "historical/" + name + "/" + variant.name
@@ -2275,9 +2581,13 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			values := append(r4PreparedFindStrings(payload, "resolve_error"), r4PreparedFindStrings(payload, "error")...)
 			r4PreparedRequireHolds(t, label, values, variant.storedCommentError)
 			head.quiesce(t, label+" before stored anchor observations")
-			rows := r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name, []string{"type"}, head, `
-				select row_to_json(e)::text from events e where type = 'comment.anchor_refreshed'
-					and payload::text like '%' || $1 || '%' order by id`, variant.commentID)
+			// The resumed comment quotes the document as the comment does, so the edit refreshes its
+			// anchor too; its rows name it by catalog identity, which binds its id before the window's
+			// rows pair.
+			events := `select row_to_json(e)::text from events e where type = 'comment.anchor_refreshed'
+				and payload::text like '%' || $1 || '%' order by id`
+			rows := r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name, []string{"type"}, head, events, variant.commentID)
+			rows = append(rows, r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name+"/resumed", []string{"type"}, head, events, variant.resumeCommentID)...)
 			catalog := r4PreparedArchCatalog(t, head, r4PreparedHistoryTables...)
 			refresh.End = time.Now()
 			for _, row := range rows {
@@ -2331,7 +2641,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		r4PreparedHistoryRememberPublished(t, obs, fixture)
 	}
 	r4PreparedHistoryRememberTokens(obs, fixture)
-	return sequences
+	return sequences, refreshed
 }
 
 func r4PreparedOpenEventsLive(t *testing.T, s *r4PreparedStack) *gws.Conn {

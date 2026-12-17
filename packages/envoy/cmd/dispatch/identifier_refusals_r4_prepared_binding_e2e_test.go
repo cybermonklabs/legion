@@ -1040,6 +1040,237 @@ func TestPreparedSharedClaimBindsOnlyThroughItsPinnedRow(t *testing.T) {
 	})
 }
 
+// TestPreparedAnchorRefreshWritesBindToTheirOwnSources holds historical/anchor-refresh's B-to-H
+// comparison of its edit window to each side's own sources (r4PreparedRefreshBindings): the
+// document_token of the version the edit wrote to the token of its side's stored tree, each time a
+// refresh event copies to its side's comment or delivery attempt, exactly, in the window's rows and
+// in the text its notifications carry, the coverage inputs' spec to the version row it is, and the
+// resumed comment to its catalog identity, which binds it before the window's list marks pair.
+func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
+	t.Parallel()
+	const (
+		refreshed = "comment.anchor_refreshed"
+		target    = "session:r4p17-hist-ordinary"
+		unbound   = "c3333333-3333-4333-8333-333333333333"
+	)
+	start := time.Date(2026, 12, 17, 12, 42, 0, 0, time.UTC)
+	encoding := func(text string, marks ...string) []byte {
+		held := make([]string, len(marks))
+		for i, id := range marks {
+			held[i] = fmt.Sprintf(`{"type":"comment","attrs":{"by":"session:r4p17-shared","id":%q}}`, id)
+		}
+		return []byte(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The "},`+
+			`{"type":"text","text":%q,"marks":[%s]},{"type":"text","text":" fox jumps over the lazy cat."}]}]}`, text, strings.Join(held, ",")))
+	}
+	// side is one reader's fixture: its document and the edit's version of it, its comment and
+	// resumed comment with their stored times, the resumed attempt's an hour back, the seqs of
+	// their list marks before the edit, and the edit's window.
+	type side struct {
+		role                                  string
+		artifact, before, edited              string
+		comment, resumed                      string
+		commented, resumedAt, delivered, owed time.Time
+		marks                                 [2]string
+		window                                identifierTimeWindow
+		encoded                               []byte
+	}
+	seeded := start.Add(-80 * time.Second)
+	b := side{role: "B", artifact: "a1111111-1111-4111-8111-111111111111", before: "a1111111-1111-4111-8111-111111111112", edited: "a1111111-1111-4111-8111-111111111113",
+		comment: "c1111111-1111-4111-8111-111111111111", resumed: "c1111111-1111-4111-8111-111111111112",
+		commented: seeded.Add(696655 * time.Microsecond), resumedAt: seeded.Add(725168 * time.Microsecond),
+		delivered: seeded.Add(690176 * time.Microsecond), owed: seeded.Add(-time.Hour + 139168*time.Microsecond),
+		marks: [2]string{"5", "6"}, window: identifierTimeWindow{Start: start, End: start.Add(6 * time.Second)}}
+	b.encoded = encoding("quick red", b.comment, b.resumed)
+	seeded = start.Add(-40 * time.Second)
+	h := side{role: "H", artifact: "a2222222-2222-4222-8222-222222222221", before: "a2222222-2222-4222-8222-222222222222", edited: "a2222222-2222-4222-8222-222222222223",
+		comment: "c2222222-2222-4222-8222-222222222221", resumed: "c2222222-2222-4222-8222-222222222222",
+		commented: seeded.Add(101000 * time.Microsecond), resumedAt: seeded.Add(133000 * time.Microsecond),
+		delivered: seeded.Add(95000 * time.Microsecond), owed: seeded.Add(-time.Hour + 152813*time.Microsecond),
+		marks: [2]string{"9", "8"}, window: identifierTimeWindow{Start: start.Add(20 * time.Second), End: start.Add(26 * time.Second)}}
+	h.encoded = encoding("quick red", h.resumed, h.comment)
+	// view is what one side's observation holds that a control changes: by event id, the
+	// comment's and its attempt's created_at in the window's event row (copied) and in its
+	// notification's text (sent), the version row's token and the side's stored tree, the event
+	// its resumed comment's observed refresh is, and its observed version rows, by number.
+	type view struct {
+		copied, sent map[string][2]time.Time
+		token        string
+		tree         r4PreparedStoredTree
+		resumedEvent string
+		versions     bool
+		numbered     map[string]string
+	}
+	decoded := func(v any) map[string]any {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := decodeStrictJSON(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(map[string]any)
+	}
+	stamp := func(at time.Time) string { return at.Format(time.RFC3339Nano) }
+	payload := func(comment string, at [2]time.Time) map[string]any {
+		return map[string]any{"id": comment, "issue_key": "K-1", "created_at": stamp(at[0]),
+			"deliveries": []any{map[string]any{"comment_id": comment, "target": target, "attempt": 1, "created_at": stamp(at[1])}}}
+	}
+	observe := func(s side, control string, change func(*view)) (*r4Observation, r4PreparedRefreshSources) {
+		v := view{
+			copied:       map[string][2]time.Time{"46": {s.commented, s.delivered}, "47": {s.resumedAt, s.owed}},
+			token:        r4PreparedDocumentToken(s.encoded),
+			tree:         r4PreparedStoredTree{row: "id=" + s.edited, encoded: s.encoded},
+			resumedEvent: "47",
+			versions:     true,
+			numbered:     map[string]string{"2": s.before, "3": s.edited},
+		}
+		v.sent = maps.Clone(v.copied)
+		if change != nil {
+			change(&v)
+		}
+		stored := map[string]map[string]any{
+			"46": decoded(map[string]any{"id": 46, "type": refreshed, "payload": payload(s.comment, [2]time.Time{s.commented, s.delivered})}),
+			"47": decoded(map[string]any{"id": 47, "type": refreshed, "payload": payload(s.resumed, [2]time.Time{s.resumedAt, s.owed})}),
+		}
+		catalog := r4PreparedSourceCatalog{"events": {stored["46"], stored["47"]}}
+		for table, rows := range map[string][]map[string]any{
+			"artifacts":         {{"id": s.artifact, "issue_key": "K-1", "project_key": nil, "session_id": nil, "name": "Spec", "slug": "spec"}},
+			"artifact_versions": {{"id": s.before, "artifact_id": s.artifact, "number": 2}, {"id": s.edited, "artifact_id": s.artifact, "number": 3}},
+			"comments": {
+				{"id": s.comment, "issue_key": "K-1", "session_id": nil, "body": "R4 historical comment ordinary", "created_at": stamp(s.commented)},
+				{"id": s.resumed, "issue_key": "K-1", "session_id": nil, "body": "R4 historical resumed comment ordinary", "created_at": stamp(s.resumedAt)},
+			},
+			"comment_deliveries": {
+				{"comment_id": s.comment, "target": target, "attempt": 1, "created_at": stamp(s.delivered)},
+				{"comment_id": s.resumed, "target": target, "attempt": 1, "created_at": stamp(s.owed)},
+			},
+		} {
+			for _, row := range rows {
+				catalog[table] = append(catalog[table], decoded(row))
+			}
+		}
+		obs := r4PreparedNewObservation(s.role + " " + control)
+		obs.Window = identifierTimeWindow{Start: start.Add(-5 * time.Minute), End: start.Add(time.Minute)}
+		r4PreparedObserveRow(obs, "anchor-refreshed|ordinary", "type="+refreshed, stored["46"])
+		r4PreparedObserveRow(obs, "anchor-refreshed|ordinary/resumed", "type="+refreshed, stored[v.resumedEvent])
+		if v.versions {
+			for _, number := range []string{"2", "3"} {
+				r4PreparedObserveRow(obs, "versions|artifact_versions", "artifact_id="+s.artifact+",number="+number,
+					decoded(map[string]any{"id": v.numbered[number], "artifact_id": s.artifact, "number": json.Number(number)}))
+			}
+		}
+		catalog.observeTables(obs)
+		t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
+
+		event := func(id, comment string, at [2]time.Time) map[string]any {
+			return decoded(map[string]any{"id": json.Number(id), "type": refreshed, "created_at": stamp(s.window.Start.Add(time.Second)), "payload": payload(comment, at)})
+		}
+		notification := func(sequence, id, comment string, at [2]time.Time) map[string]any {
+			text, err := json.Marshal(event(id, comment, at))
+			if err != nil {
+				t.Fatal(err)
+			}
+			envelope, err := json.Marshal(map[string]any{"event_id": "dispatch-" + id, "payload": string(text)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return map[string]any{"stream": "S", "sequence": json.Number(sequence), "subject": "notifications.dispatch.issue.K-1." + refreshed,
+				"headers": map[string]any{}, "data": identifierEffectPayload(envelope)}
+		}
+		created := start.Add(-10 * time.Minute)
+		inputs := func(spec string) string {
+			return fmt.Sprintf("%d.%06d:-:-:%s:-:%s:Spec", created.Unix(), created.Nanosecond()/1000, spec, strings.Repeat("ab", 32))
+		}
+		mark := func(comment, seq string) r4TableRow {
+			image := map[string]any{"issue_key": "K-1", "artifact_id": nil, "comment_id": comment, "seq": json.Number(seq)}
+			key, err := identifierKeylessRowKey(image)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}}
+		}
+		obs.Answers["window:"+r4PreparedRefreshWindow] = identifierObservedAnswer{Window: s.window, RequestEffects: &identifierRequestEffectDelta{
+			Window: s.window, Probes: map[string]int64{},
+			Calls: map[string][]map[string]any{"nats": {notification("1", "46", s.comment, v.sent["46"]), notification("2", "47", s.resumed, v.sent["47"])}},
+			Tables: map[string][]r4TableRow{
+				"artifact_versions": {{Key: "id=" + s.edited, Columns: map[string]any{"operation": "added",
+					"after": decoded(map[string]any{"id": s.edited, "artifact_id": s.artifact, "number": 3, "document_token": v.token})}}},
+				"events": {
+					{Key: "id=46", Columns: map[string]any{"operation": "added", "after": event("46", s.comment, v.copied["46"])}},
+					{Key: "id=47", Columns: map[string]any{"operation": "added", "after": event("47", s.resumed, v.copied["47"])}},
+				},
+				"search_coverage_issues": {{Key: "key=K-1", Columns: map[string]any{"operation": "changed",
+					"before": map[string]any{"key": "K-1", "inputs": inputs(s.before)}, "after": map[string]any{"key": "K-1", "inputs": inputs(s.edited)}}}},
+				"comment_list_marks": {mark(s.comment, s.marks[0]), mark(s.resumed, s.marks[1])},
+			},
+		}}
+		times, err := r4PreparedRefreshTimesOf(catalog, []string{s.comment, s.resumed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obs, r4PreparedRefreshSources{times: times, tree: v.tree}
+	}
+	compare := func(control string, bChange, hChange func(*view)) identifierComparisonResult {
+		left, bSources := observe(b, control, bChange)
+		right, hSources := observe(h, control, hChange)
+		var cfg r4ComparisonConfig
+		r4PreparedRefreshBindings(&cfg, bSources, hSources)
+		if err := r4PreparedBindObservations(&cfg, left, right); err != nil {
+			return identifierComparisonResult{Differences: []string{err.Error()}}
+		}
+		return compareR4BToH(*left, *right, cfg)
+	}
+	if res := compare("own-sources", nil, nil); !res.Equal {
+		t.Fatalf("each side's values bound to its own sources did not compare equal: %s", strings.Join(res.Differences, "; "))
+	}
+	retoken := func(v *view, encoded []byte) {
+		v.tree.encoded, v.token = encoded, r4PreparedDocumentToken(encoded)
+	}
+	for _, control := range []struct {
+		name string
+		// both applies change to B's observation too.
+		both   bool
+		change func(*view)
+		// at is a location a difference must name.
+		at string
+	}{
+		{"comment-time-one-second-off-its-source", false, func(v *view) {
+			v.copied["46"] = [2]time.Time{h.commented.Add(time.Second), h.delivered}
+			v.sent["46"] = v.copied["46"]
+		}, "table:events[id=46].after.payload.created_at"},
+		{"backdated-attempt-time-one-second-off-its-source", false, func(v *view) {
+			v.copied["47"] = [2]time.Time{h.resumedAt, h.owed.Add(time.Second)}
+			v.sent["47"] = v.copied["47"]
+		}, "table:events[id=47].after.payload.deliveries[0].created_at"},
+		{"comment-time-of-the-other-side", false, func(v *view) {
+			v.copied["46"] = [2]time.Time{b.commented, h.delivered}
+			v.sent["46"] = v.copied["46"]
+		}, "table:events[id=46].after.payload.created_at"},
+		{"notification-copy-one-second-off-its-source", false, func(v *view) {
+			v.sent["46"] = [2]time.Time{h.commented.Add(time.Second), h.delivered}
+		}, "effect:nats-calls[0].data.json.payload"},
+		{"token-not-of-its-own-tree", false, func(v *view) { v.token = r4PreparedDocumentToken(b.encoded) }, ".after.document_token"},
+		{"tree-differs-under-bound-ids", false, func(v *view) { retoken(v, encoding("quick blue", h.resumed, h.comment)) }, ".after.document_token"},
+		{"mark-of-an-unbound-comment", false, func(v *view) { retoken(v, encoding("quick red", h.resumed, unbound)) }, ".after.document_token"},
+		{"stored-history-moved-on", false, func(v *view) { v.tree.err = errors.New("the document's stored history moved on") }, ".after.document_token"},
+		{"versions-unobserved", true, func(v *view) { v.versions = false }, "table:search_coverage_issues[key=K-1].before.inputs"},
+		{"version-under-another-number", false, func(v *view) { v.numbered = map[string]string{"2": h.edited, "3": h.before} }, "versions|artifact_versions"},
+		{"resumed-refresh-of-the-other-comment", false, func(v *view) { v.resumedEvent = "46" }, "anchor-refreshed|ordinary/resumed"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			var bChange func(*view)
+			if control.both {
+				bChange = control.change
+			}
+			res := compare(control.name, bChange, control.change)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, control.at) }) {
+				t.Fatalf("compared equal=%t without a difference at %s: %s", res.Equal, control.at, strings.Join(res.Differences, "; "))
+			}
+		})
+	}
+}
+
 type r4PreparedSource struct {
 	Value  any
 	Source string
@@ -1552,6 +1783,19 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 			catalog.observe(obs, "answer:"+name+":$", "", value, r4PreparedResource{})
 		}
 	}
+	catalog.observeTables(obs)
+	catalog.observeLogs(obs)
+	for _, claim := range r4PreparedSharedClaims(obs) {
+		t.Logf("r4-shared-claim: role=%s path=%s rows=%s pinned=%t", obs.Role, claim.Path, claim.Rows, claim.Pinned)
+	}
+	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
+	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
+}
+
+// observeTables gives each value of obs's table rows that names a row of catalog that row's source,
+// each observed row read as the catalog row its key's columns pick out of the table its name ends
+// with ("versions|artifact_versions" is artifact_versions).
+func (catalog r4PreparedSourceCatalog) observeTables(obs *r4Observation) {
 	for table, rows := range obs.Tables {
 		actualTable := table[strings.LastIndex(table, "|")+1:]
 		for _, row := range rows {
@@ -1574,12 +1818,6 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 			catalog.observe(obs, fmt.Sprintf("table:%s[%s]", table, row.Key), "", row.Columns, resource)
 		}
 	}
-	catalog.observeLogs(obs)
-	for _, claim := range r4PreparedSharedClaims(obs) {
-		t.Logf("r4-shared-claim: role=%s path=%s rows=%s pinned=%t", obs.Role, claim.Path, claim.Rows, claim.Pinned)
-	}
-	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
-	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
 }
 
 // r4PreparedLogKeys names the member a log attribute reads as where a producer logs a generated id
