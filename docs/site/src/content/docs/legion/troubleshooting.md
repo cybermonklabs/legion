@@ -26,7 +26,7 @@ Where that read finds an input missing, a task with an implementation step goes 
 A passed task whose step has no run in the issue's current generation cannot be read, and goes back to its last implementation step the same way.
 A task whose own pull request merged into the issue's base is not sent back: it stands as merged and holds no task that needs it.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead.
+A test or review failure that names only such tasks is refused as a failure of main; the worker passes its step instead. A pull request review that requests changes of only such tasks is not applied, and its reviewer is told the failure is main's.
 A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
 
 ## A worker has declared a wait

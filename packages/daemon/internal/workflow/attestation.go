@@ -901,7 +901,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 				return false, nil
 			}
 		}
-		return true, nil
+		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed)
 	}
 	if len(inputs) != 1 || row.Decision == nil {
 		if row.Decision != nil {
@@ -916,10 +916,41 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
 		return false, nil
 	}
+	ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task})
+	if err != nil || !ready {
+		return false, err
+	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
 		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
 	return err == nil, err
+}
+
+// rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
+// them. Where each is merged as its own work (ownPullRequestMerged), none can go back, so the
+// failure is main's: the rejection is not applied, so nothing waits on it or starts its reviewer
+// again, and the reviewer is told once, as onMainFailure tells a completion.
+func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string) (bool, error) {
+	for _, id := range failed {
+		input, _ := s.plan.TaskOf(id)
+		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil || !merged {
+			return err == nil, err
+		}
+	}
+	token, err := entryWorker(s, claim.RoleReviewer, run)
+	if err != nil {
+		return false, err
+	}
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, row.Decision.Head)
+	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
+	if err != nil || !fresh {
+		return false, err
+	}
+	sorted := slices.Sorted(slices.Values(failed))
+	body := fmt.Sprintf("Your review of task %s at head %s requested changes, and every implementation input it fails, %s, is "+
+		"merged as that input's own work, so no return can take that work back: the failure is main's. No input returned. "+
+		"Pass this step, and tell the architect what fails on main.", s.walk.Task, row.Decision.Head, strings.Join(sorted, ", "))
+	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
@@ -1160,6 +1191,13 @@ func (e *Engine) deliverLateAttestationReport(ctx context.Context, tx pgx.Tx, s 
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	for _, id := range failedInputs(s.plan, task, run.Ref.Position(), run.Entry.Entry, evidence) {
 		back, _ := scopeOn(s.issue, s.plan, id)
+		// Merged work was not returned (returnAttested), so its implementer has no rejection to read.
+		input, _ := s.plan.TaskOf(id)
+		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil {
+			return err
+		} else if merged {
+			continue
+		}
 		step, ok := record.StepOfPlace(back.walk.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		if !ok {
 			return fmt.Errorf("deliver the late review report to task %s: no implementation step", id)
