@@ -4509,9 +4509,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
+	startReason := withChangeReasons(withCarried(reason, carried), changing)
+	if rerun {
+		startReason = withRerunLimit(startReason, w.Task, row.ToPlace.Position, s.run.Starts()+1)
+	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
-			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
+			StartReason: startReason, StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
 		return err
 	}

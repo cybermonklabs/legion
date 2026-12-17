@@ -88,6 +88,61 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainItself(t *testing.T) {
 	})
 }
 
+// The rerun's limit rides the task each rerun of a step is given, which every role receives, a role
+// of the deployment among them, since such a role reads no prompt of Legion's: the task says that
+// the step failed and runs again itself, which run of the step it is, and that from run 3 on its
+// agent fails it no more and tells the task's owner on Envoy what blocks it (the owner's rule of
+// three, dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32). The first attempt
+// is the gate's start, so the rerun after its fail is run 2. In `critic implementer` (the critic a
+// role of the deployment) and in `tester implementer` (Legion's tester) alike.
+//
+// The fault it catches is a rerun whose task carries no limit, so its agent fails it again with no
+// end (its control: the reason of the rerun left as the transition's, under which no task names
+// its run).
+func TestTheTaskOfARerunCarriesItsRunAndTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		role   claim.Role
+		steps  []string
+		typ    string
+		engine func() *Engine
+	}{
+		{name: "a role the deployment defines", role: "critic", steps: []string{"critic", "implementer"}, typ: "review", engine: deploymentEngine},
+		{name: "Legion's tester", role: claim.RoleTester, steps: []string{"tester", "implementer"}, engine: returnEngine},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := tc.engine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			if tc.typ != "" {
+				if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and role = $3", root.Key, tc.typ, string(tc.role)); err != nil {
+					t.Fatalf("store the type of the %s: %v", tc.role, err)
+				}
+			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			trigger := TriggerStepFailed
+			if tc.role == claim.RoleTester {
+				trigger = TriggerTesterFailed
+			}
+			taskMovesRaw(t, pool, engine, root.Key, "a", trigger, "the change does not hold")
+
+			starts := roleStartsOf(t, pool, root.Key, tc.role)
+			if len(starts) == 0 {
+				t.Fatalf("the %s's fail queued no start of it", tc.role)
+			}
+			task := starts[len(starts)-1].Task
+			for _, want := range []string{"failed and runs again itself", "This is run 2 of step 1.", "From run 3 on,", "tell the owner of task a on Envoy"} {
+				if !strings.Contains(task, want) {
+					t.Fatalf("the task of the %s's rerun = %q, want it to hold %q", tc.role, task, want)
+				}
+			}
+		})
+	}
+}
+
 // Each fail of a rerun is a completion of its own attempt, so it takes a key of its own: the
 // completion route keys a completion by the task's pass and, for phase step, which keeps no handoff
 // record, by its commit (api/handoff.go), and a rerun of a step with no step of the type
