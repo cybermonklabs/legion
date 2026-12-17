@@ -942,11 +942,11 @@ func (k *ghKeyedWrite) addCommentAnswer(node map[string]json.RawMessage) []byte 
 	return built.Bytes()
 }
 
-// ghKeyedRead sends one of a keyed write's own reads to GitHub's API through r's transport, with
-// upstream's credential and headers, counts it as the call's, and answers its body where GitHub
-// answered 200. It answers errGhKeyedRead where the read did not reach GitHub, its answer could
-// not be read or its answer is past the relay's read bound, and the status GitHub answered
-// otherwise (ghKeyedStatus).
+// ghKeyedRead sends one of a keyed write's own reads to GitHub's API as r sends gh's own
+// (roundTrip), with upstream's credential and headers, counts it as the call's, and answers its
+// body where GitHub answered 200. It answers errGhKeyedRead where the read did not reach GitHub,
+// its answer could not be read or its answer is past the relay's read bound, and the status
+// GitHub answered otherwise (ghKeyedStatus).
 func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(upstream.Context(), method, "https://"+upstream.URL.Host+target, bytes.NewReader(body))
 	if err != nil {
@@ -963,7 +963,7 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := r.transport.RoundTrip(request)
+	response, err := r.roundTrip(request)
 	r.owner.call.observe(r.kind, request, response, err)
 	if err != nil {
 		return nil, errGhKeyedRead

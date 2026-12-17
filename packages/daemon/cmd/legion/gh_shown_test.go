@@ -89,6 +89,8 @@ var ghFormattedValues = map[string]string{
 	"ghRelay.failed: errors.New(cause)":                             "the upstream transport error after URL credentials are redacted, passed to the proxy credential redactor",
 	"ghRelay.failed: %s request.URL.Host":                           "the host of gh's upstream request, with no path or query",
 	"ghRelay.failed: %s strings.Join(strings.Fields(cause), \" \")": "the upstream transport error after credential and query redaction, reduced to one line",
+	"ghRelay.sendAirlock: %s code":                                  "the airlock proxy's own Cipher-Proxy-Code, held to the proxy's form of capitals, digits and underscores (ghAirlockCode)",
+	"ghAirlockFailure: %s cause":                                    "the airlock transport's error after URL credentials and the grant's placeholder are redacted",
 	"ghConfigShape: %w err":                                         "a read error of a file of the gh directory GH_CONFIG_DIR names, a configured path",
 	"ghWrapperPath: %w err":                                         "a read error of the wrapper's own path on PATH",
 	"ghRunError: %w err":                                            "exec's error of starting or waiting for LEGION_GH_PATH, a configured path, or the cause of a stop: a signal or a deadline",

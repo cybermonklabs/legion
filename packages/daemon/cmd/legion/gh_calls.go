@@ -98,6 +98,12 @@ type ghCallRecord struct {
 
 	mu sync.Mutex
 	gh ghRequests
+	// route is how the call's requests that carry its directory's token reached GitHub (ghRelay's
+	// airlock route), "" until the relay decided one, with what it decided from: marked, whether
+	// the directory carries the airlock's marker, and armed, whether the role's launch named the
+	// keeper's mirror.
+	route         string
+	marked, armed bool
 
 	// sent is what written lines carried, and unwritten how many lines the log did not take since
 	// the last it took. The reporter and end write them, one after the other.
@@ -135,6 +141,10 @@ type ghCallLine struct {
 	Unwritten    int     `json:"unwritten,omitempty"`
 	Seconds      float64 `json:"seconds"`
 	Status       *int    `json:"status,omitempty"`
+	// Route, Marked and Armed appear together, once the relay decided a route.
+	Route  string `json:"route,omitempty"`
+	Marked *bool  `json:"marked,omitempty"`
+	Armed  *bool  `json:"armed,omitempty"`
 }
 
 // ghRequests is shared by the line and the guard hand-over file. Totals never depend on routes.
@@ -146,9 +156,11 @@ type ghRequests struct {
 	Charged     int `json:"charged"`
 	Revalidated int `json:"revalidated"`
 	// Refused is always 0; it stays because the line's readers parse it.
-	Refused     int                      `json:"refused"`
-	CacheErrors int                      `json:"cache_errors"`
-	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
+	Refused     int `json:"refused"`
+	CacheErrors int `json:"cache_errors"`
+	// FallbackRequests is the requests the relay sent direct again after the airlock failed them.
+	FallbackRequests int                      `json:"fallback_requests,omitempty"`
+	RESTPaths        map[string]ghRouteCounts `json:"rest_paths,omitempty"`
 }
 
 type ghRouteCounts struct {
@@ -196,7 +208,7 @@ func (r ghRequests) plus(other ghRequests) ghRequests {
 	sum := ghRequests{
 		REST: r.REST + other.REST, GraphQL: r.GraphQL + other.GraphQL, OtherHosts: r.OtherHosts + other.OtherHosts,
 		Charged: r.Charged + other.Charged, Revalidated: r.Revalidated + other.Revalidated,
-		CacheErrors: r.CacheErrors + other.CacheErrors,
+		CacheErrors: r.CacheErrors + other.CacheErrors, FallbackRequests: r.FallbackRequests + other.FallbackRequests,
 	}
 	for key, counts := range r.RESTPaths {
 		sum.addRoute(key, counts)
@@ -212,7 +224,7 @@ func (r ghRequests) minus(sent ghRequests) ghRequests {
 	d := ghRequests{
 		REST: r.REST - sent.REST, GraphQL: r.GraphQL - sent.GraphQL, OtherHosts: r.OtherHosts - sent.OtherHosts,
 		Charged: r.Charged - sent.Charged, Revalidated: r.Revalidated - sent.Revalidated,
-		CacheErrors: r.CacheErrors - sent.CacheErrors,
+		CacheErrors: r.CacheErrors - sent.CacheErrors, FallbackRequests: r.FallbackRequests - sent.FallbackRequests,
 	}
 	for key, counts := range r.RESTPaths {
 		d.addRoute(key, counts.minus(sent.RESTPaths[key]))
@@ -326,6 +338,40 @@ func (c *ghCallRecord) cacheError() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gh.CacheErrors++
+}
+
+// routed records the route the relay decided for one owner of the call, and what it decided it
+// from (ghAirlockOwner.route). A call whose owners went two ways keeps the one a reader of the
+// line must see: direct-fallback over airlock, and airlock over direct.
+func (c *ghCallRecord) routed(route string, marked, armed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ghRouteRank(route) > ghRouteRank(c.route) {
+		c.route = route
+	}
+	c.marked = c.marked || marked
+	c.armed = armed
+}
+
+// fellBack records a request the relay sent direct again after the airlock failed it (ghRelay's
+// send): the call's route is then direct-fallback.
+func (c *ghCallRecord) fellBack() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gh.FallbackRequests++
+	c.route = ghRouteDirectFallback
+}
+
+func ghRouteRank(route string) int {
+	switch route {
+	case ghRouteDirect:
+		return 1
+	case ghRouteAirlock:
+		return 2
+	case ghRouteDirectFallback:
+		return 3
+	}
+	return 0
 }
 
 // guardAnswered records only the answer's source. Curl attempts and outcomes come from curlRead,
@@ -515,6 +561,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 	gh := c.gh
 	gh.RESTPaths = maps.Clone(c.gh.RESTPaths)
 	guardREST, guardGraphQL := c.guardREST, c.guardGraphQL
+	route, marked, armed := c.route, c.marked, c.armed
 	c.mu.Unlock()
 	line := ghCallLine{
 		Msg: "legion_gh_calls", Time: time.Now().UTC().Format(time.RFC3339Nano), Started: c.start.UTC().Format(time.RFC3339Nano),
@@ -528,6 +575,9 @@ func (c *ghCallRecord) report(final bool, status int) {
 	}
 	if final {
 		line.Status = &status
+	}
+	if route != "" {
+		line.Route, line.Marked, line.Armed = route, &marked, &armed
 	}
 	data, err := json.Marshal(line)
 	for err == nil && len(data) >= ghLineMax && len(line.RESTPaths) > 0 {
