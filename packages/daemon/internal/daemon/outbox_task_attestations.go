@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,19 +19,15 @@ import (
 // this operation in the outbox makes GitHub outages and an input still at work durable waits,
 // without making network calls under SerializeFacts or resetting any agent's branch. An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
-// that lacks an input is a wait of the run that finds it, whose answer the engine keeps: a head
-// cannot change, so the engine returns the task to its implementer, or the task stands as merged,
-// and a retry of the row finds that read standing and finishes without acting.
+// that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
+// by its own rules; a retry of the row finds that read standing for the same inputs
+// (record.ReadInputsKey) and finishes without acting.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
 		return nil
 	}
-	if task.JoinedHead != "" && task.JoinedInputs["head:"+task.Task] == task.JoinedHead {
-		return nil
-	}
-	inputs, ready := stored.JoinInputs(task.Task)
-	if !ready {
+	if _, ready := stored.JoinInputs(task.Task); !ready {
 		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
 	}
 	var evidence []record.Attestation
@@ -70,7 +65,11 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	if !current {
 		return nil
 	}
-	maps.Copy(inputs, stored.NeededAttestationHeads(task.Task, evidence))
+	inputs, _ := stored.ReadInputs(task.Task, evidence)
+	if task.JoinedHead != "" && task.JoinedInputs[record.HeadReadKey(task.Task)] == task.JoinedHead &&
+		task.JoinedInputs[record.ReadInputsKey(task.Task)] == record.ReadInputsDigest(inputs) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)
@@ -105,7 +104,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 			return fmt.Errorf("compare attested input %s: unknown GitHub status %q", id, comparison.Status)
 		}
 	}
-	covered["head:"+task.Task] = head
+	covered[record.HeadReadKey(task.Task)] = head
 	if mergedHead == "" {
 		now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
 		if err != nil {
@@ -122,7 +121,10 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	// The key names the run the read serves by its count of starts. A replay of one run's read is
 	// one fact, and a later run of the same place is a new fact: an owner's acceptance raises no
 	// entry, so a sign-off after a return at the same head would otherwise repeat the first key.
-	key := fmt.Sprintf("task-attestations:%s:%d:%s:%d:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, starts, head, sha256.Sum256(snapshot))
+	// Its prefix is one no release before this one wrote: such a release kept a read's answer under
+	// task-attestations: as an addition to the inputs a pass carried, the upgrade drops the marker
+	// that answer wrote, and the same read asked again must be applied, not dropped as a duplicate.
+	key := fmt.Sprintf("task-head-read:%s:%d:%s:%d:%d:%d:%d:%s:%x", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position, payload.AttestationEntry, starts, head, sha256.Sum256(snapshot))
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
 		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
 		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,
@@ -134,7 +136,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return fmt.Errorf("the ancestry result of task %s was refused: %s", task.Task, result.Refusal.Message)
 	}
 	if len(covered) != len(inputs)+1 {
-		return wait.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits: inputs not contained: %s",
+		return wait.Errorf("task %s head %s does not contain every input it needs; the engine keeps this answer: inputs not contained: %s",
 			task.Task, head, inputsNotContained(inputs, covered))
 	}
 	return nil

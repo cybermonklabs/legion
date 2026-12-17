@@ -4,17 +4,21 @@ body: |-
   input. A task's pass carries its join's inputs to the head it passed at, and the finishing check
   counted them there: a read that found an input missing at that head kept it, and a pull request
   merged at that head let the task finish with no read of that head. Each read's answer now
-  replaces the carried inputs, a merged head is read too, and each head is read once.
+  replaces the carried inputs, a merged head is read too, and a head is read once for the inputs
+  the read compared; when the inputs a task needs change, its head is read again.
 
   When that read finds an input missing, a passed implementing task, and the task that merges when
   it waits at the merge's gate, go back to their last implementation step through the ordinary
-  start, which names the input to merge. A task whose own pull request merged is not sent back: it
-  stands as merged and holds neither a task that needs it, the merge's gate, nor a stopped merge's
-  move into verifying. A task with no implementation step joins its inputs again if the missing
-  input is one its join takes.
+  start, which names the input to merge. A task whose own pull request merged into the issue's
+  base is not sent back: it stands as merged and holds neither a task that needs it, the merge's
+  gate, nor a stopped merge's move into verifying. The task that merges, merged so, goes on from
+  its gate to its merge. A test or review failure of such a task returns nothing of it, and a
+  failure that names only such tasks is refused `409 FAILED_INPUTS_ON_MAIN`. A task with no
+  implementation step joins its inputs again if the missing input is one its join takes.
 
   A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
-  done, so each such head is read once more after the upgrade.
+  done, so each such head is read once more after the upgrade, under a fact key no release before
+  this one wrote.
 time: 2026-12-16T21:07:27Z
 custom:
   Issue: INFRA-3570

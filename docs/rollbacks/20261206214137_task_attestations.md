@@ -19,7 +19,7 @@ The migration's named rollback regression is `TestTaskAttestationsMigrationPrese
 
 `passed_head` keeps the implementation pass.
 At the last own-step pass, `joined_head` freezes that step's head and `joined_inputs` carries the input snapshot to it.
-A read-only ancestry read of that frozen head replaces `joined_inputs` with the inputs it found there and `head:<task>`, and the task finishes only on that answer.
+A read-only ancestry read of that frozen head replaces `joined_inputs` with the inputs it found there, `head:<task>`, and `read:<task>`, a digest of the inputs it compared; the task finishes only on that answer, while it still names the inputs the task needs.
 It does not move the frozen head or count a new pass.
 A later upstream head does not restart an implementing dependent.
 Its existing agent receives informational head messages and decides when to take the head.

@@ -1050,8 +1050,10 @@ func TestAPassedHeadCountsOnlyTheInputsItsOwnReadFound(t *testing.T) {
 			if tc.contains {
 				want = record.TaskDone
 			}
-			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, found) {
-				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, found)
+			kept := maps.Clone(found)
+			kept[record.ReadInputsKey("c")] = record.ReadInputsDigest(map[string]string{"a": "head-a"})
+			if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != want || !maps.Equal(c.JoinedInputs, kept) {
+				t.Fatalf("C after its read = %+v, want state %s and the read's coverage %v", c, want, kept)
 			}
 		})
 	}
@@ -1256,7 +1258,8 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 
 // D merges and waits at the merge's gate at head-d, and D's own pull request merged at head-d. Its
 // work is merged, so no read of head-d can send it back: D stands as merged at its gate, and the
-// gate opens on the other tasks alone, so D goes on to its merge whatever a read of head-d finds.
+// gate opens on the other tasks alone, so D goes on to its merge whatever a read of head-d finds,
+// and the merge that took its work moves the issue to verifying.
 //
 // The fault it catches is a task that merges, merged at its gate, waiting there for ever on a read
 // that lacks an input: not returned, since its work is merged, and its gate shut.
@@ -1287,6 +1290,7 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 	if d.Place == stepPlace(2) || d.Place == stepPlace(1) || d.Counts.Pass != 0 {
 		t.Fatalf("D, whose own pull request merged at head-d, = %+v, want it past the merge's gate, not returned", d)
 	}
+	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 }
 
 // C's pull request merged, but into another issue's branch (record.PullRequest.MergedIntoIssueBase),
