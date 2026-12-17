@@ -34,6 +34,12 @@ const BREAK = '<hardbreak {"isInline":false}>';
 /** The seeds of the differential row, one case each. */
 const SEEDS = 3_000;
 
+/**
+ * How many of them must hold a hard break that a wildcard would take if it took breaks; the row
+ * stops looking for more there, since each look fills a second whole table.
+ */
+const WILDCARD_BREAKS = 300;
+
 /** A pseudo-random source of numbers in [0, 1), the same for the same seed (mulberry32). */
 function randomOf(seed: number): () => number {
   let state = seed >>> 0;
@@ -305,7 +311,9 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
     if (target.some(({ key }) => key === WILDCARD)) kinds.wildcard += 1;
     // A hard break the alignment would match to a wildcard if a wildcard took breaks.
     const breakBesideWildcard =
-      unit.some(({ key }) => key === BREAK) && target.some(({ key }) => key === WILDCARD);
+      kinds.wildcardBreak < WILDCARD_BREAKS &&
+      unit.some(({ key }) => key === BREAK) &&
+      target.some(({ key }) => key === WILDCARD);
     if (breakBesideWildcard && !same(wholeTable(unit, target, replacer, true), expected)) {
       kinds.wildcardBreak += 1;
     }
@@ -345,7 +353,7 @@ test(`alignTokensBanded and alignTokens give the whole table's matches on ${SEED
   expect(kinds.replacerFresh).toBeGreaterThanOrEqual(1_200);
   expect(kinds.ghost).toBeGreaterThanOrEqual(800);
   expect(kinds.wildcard).toBeGreaterThanOrEqual(800);
-  expect(kinds.wildcardBreak).toBeGreaterThanOrEqual(300);
+  expect(kinds.wildcardBreak).toBe(WILDCARD_BREAKS);
   expect(kinds.otherMarks).toBeGreaterThanOrEqual(1_800);
   expect(kinds.empty).toBeGreaterThanOrEqual(200);
   expect(kinds.edge).toBeGreaterThanOrEqual(400);
