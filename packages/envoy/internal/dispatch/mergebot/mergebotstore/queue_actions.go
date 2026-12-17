@@ -36,6 +36,29 @@ func (s *Store) IntendQueueAction(ctx context.Context, repo string, staging uuid
 	return id, err
 }
 
+// IntendDrainDequeue records drain's removal of an entry a landing in flight entered: the staging
+// passed and is in flight, and holds a confirmed enqueue of number at head. Drain removes the
+// landing's entries without failing it, so its checks stay posted and GitHub may still merge them.
+func (s *Store) IntendDrainDequeue(ctx context.Context, repo string, staging uuid.UUID, number int, head string) (int64, error) {
+	if repo == "" || staging == uuid.Nil || number <= 0 || head == "" {
+		return 0, errors.New("invalid drain dequeue")
+	}
+	var id int64
+	err := s.pool.QueryRow(ctx, `with authority as (
+		select s.repo,s.id from merge_bot_stagings s
+		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.verdict in ('passed','lands')
+		and exists(select 1 from merge_bot_queue_actions e where e.repo=s.repo and e.staging=s.id and e.number=$3 and e.head=$4 and e.action='enqueue' and e.confirmed_at is not null)
+		for update)
+		insert into merge_bot_queue_actions(repo,staging,number,head,action)
+		select $1,$2,$3,$4,'dequeue' from authority
+		on conflict(repo,staging,number,head,action) do update set head=excluded.head returning id`,
+		repo, staging, number, head).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errors.New("drain dequeue does not name an entry of a landing in flight")
+	}
+	return id, err
+}
+
 // ConfirmQueueAction records GitHub's answer once and refuses a conflicting receipt.
 func (s *Store) ConfirmQueueAction(ctx context.Context, id int64, response string) error {
 	return s.ConfirmQueueActionAt(ctx, id, response, time.Time{})

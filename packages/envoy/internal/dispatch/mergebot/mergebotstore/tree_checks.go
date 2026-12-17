@@ -195,6 +195,24 @@ func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int
 	return checks, now, err
 }
 
+// TreeChecksWithRefsToDelete is a bounded batch of repo's done or retired tree checks whose CI
+// branches are not yet deleted.
+func (s *Store) TreeChecksWithRefsToDelete(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, error) {
+	rows, err := s.pool.Query(ctx, `select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from merge_bot_tree_checks c
+ where c.repo=$1 and c.ci_sends>0 and c.refs_deleted_at is null and (c.state='done' or not c.reconcile_active) order by c.id limit $2`, repo, limit, mergebot.OutcomeReach.Microseconds())
+	if err != nil {
+		return nil, err
+	}
+	var now time.Time
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.TreeCheck, error) { return scanTreeCheck(row, &now) })
+}
+
+// RecordTreeRefsDeleted records that check id's CI branches are deleted, once.
+func (s *Store) RecordTreeRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set refs_deleted_at=clock_timestamp() where repo=$1 and id=$2 and refs_deleted_at is null`, repo, id)
+	return err
+}
+
 // AdvanceTreeCheck compares the source state; sending counts and timestamps belong to this write.
 // Reopening a CI send also compares the observed send generation: the same state can recur.
 func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {

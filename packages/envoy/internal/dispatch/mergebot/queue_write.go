@@ -31,6 +31,9 @@ type QueueJournalEntry struct {
 type QueueStore interface {
 	QueueActions(context.Context, string, uuid.UUID) ([]QueueAction, error)
 	IntendQueueAction(context.Context, string, uuid.UUID, int, string, string) (int64, error)
+	// IntendDrainDequeue records drain's removal of an entry a landing in flight entered, without
+	// failing the landing.
+	IntendDrainDequeue(ctx context.Context, repo string, staging uuid.UUID, number int, head string) (int64, error)
 	ConfirmQueueAction(context.Context, int64, string) error
 	ConfirmQueueActionAt(context.Context, int64, string, time.Time) error
 	RefuseQueueAction(context.Context, int64, string) error

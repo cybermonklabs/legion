@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge bot journals a person's manual removal of one of its queue entries,
+  so an entry of the same pull request at the same head that anyone enters
+  later is removed as foreign. The person-order journal records an order as
+  followed only after the group that follows it is recorded. A tree check's CI
+  branches that a staging-worker outage kept stay pending deletion, and a later
+  tree step deletes them once the worker answers.
+time: 2026-12-17T08:41:09Z
+custom:
+  Issue: merge-bot-landing

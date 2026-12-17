@@ -561,17 +561,11 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
 }
 
-// endMode is the mode s ends in: its repository's mode, except in drain. Drain finishes a staging
-// land started under land's rules, so one started under land ends in land, and a passed one stays
-// in flight to land and its heads get their checks. Any other staging ends in drain, which lands
-// nothing: one started under stage, which stage would not have landed, and one whose start mode
-// is unknown, a row from before the mode was recorded, which may have started under stage.
+// endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The
+// handover"), so a staging that ends in drain ends in drain and lands nothing, whatever mode it
+// started under; a landing already in flight is drained from the tail (Bot.drainLanding).
 func (b *Bot) endMode(s Staging) string {
-	mode := b.Modes.Of(s.Repo)
-	if mode == ModeDrain && s.StartedMode == ModeLand {
-		return ModeLand
-	}
-	return mode
+	return b.Modes.Of(s.Repo)
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))

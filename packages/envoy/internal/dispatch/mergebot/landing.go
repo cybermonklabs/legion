@@ -61,6 +61,9 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 	if queue, err = b.removeForeignEntries(ctx, store, reads, writes, s.Repo, queue); err != nil {
 		return err
 	}
+	if mode == ModeDrain {
+		return b.drainLanding(ctx, store, reads, writes, s, actions, queue)
+	}
 	confirmed := 0
 	for _, member := range s.Members {
 		if a, ok := queueAction(actions, member, "enqueue"); ok && !a.ConfirmedAt.IsZero() {
@@ -336,6 +339,95 @@ func (b *Bot) failLandingFor(ctx context.Context, store QueueStore, reads QueueR
 	return b.failLanding(ctx, store, reads, writes, s, reason)
 }
 
+// drainReason ends a drained landing whose entries all left the queue before every member merged.
+const drainReason = "drain: the merge bot enters nothing new, and its entries leave the queue from the tail"
+
+// drainLanding is drain's handling of s, a landing in flight (spec "The handover"): the bot enters
+// nothing new and fails nothing, so s's checks stay posted and GitHub may still merge its head, and
+// it removes s's entries from the tail, one per queue read. A removal is confirmed only from a read
+// that shows the entry gone (settleGoneDequeue), and the next entry waits for that read; until
+// then the entry still counts as the bot's, so the foreign sweep keeps it. queue is the read after
+// that sweep. Once no entry of s is queued, s ends: as landed when every member merged, else
+// discarded.
+func (b *Bot) drainLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, actions []QueueAction, queue []QueueEntry) error {
+	for i := len(s.Members) - 1; i >= 0; i-- {
+		member := s.Members[i]
+		enqueue, entered := queueAction(actions, member, "enqueue")
+		if !entered || enqueue.Failure != "" {
+			continue
+		}
+		index := slices.IndexFunc(queue, func(e QueueEntry) bool { return e.Number == member.Number && e.Head == member.Head })
+		dequeue, attempted := queueAction(actions, member, "dequeue")
+		if index < 0 {
+			if attempted && dequeue.ConfirmedAt.IsZero() {
+				if err := b.settleGoneDequeue(ctx, store, reads, s, member, dequeue); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if enqueue.ConfirmedAt.IsZero() {
+			// An entry whose enqueue answer was lost: the timeline proves it the bot's.
+			state, at, err := reads.QueueHistory(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
+			if err != nil || state != "added" {
+				return errors.New("drain cannot attribute an unconfirmed queue entry")
+			}
+			if err := store.ConfirmQueueActionAt(ctx, enqueue.ID, queueReceipt(queue[index].Position), at); err != nil {
+				return err
+			}
+		}
+		if attempted {
+			if dequeue.Failure != "" {
+				return fmt.Errorf("drain: GitHub refused the removal of #%d: %s", member.Number, dequeue.Failure)
+			}
+			// No read shows the last removal done. Send it again only where GitHub's timeline holds
+			// no removal since the intent, a request that never arrived; else wait for the read.
+			state, _, err := reads.QueueRemovalHistory(ctx, s.Repo, member.Number, historySince(dequeue.IntendedAt))
+			if err != nil || state != "none" {
+				return err
+			}
+		} else {
+			id, err := store.IntendDrainDequeue(ctx, s.Repo, s.ID, member.Number, member.Head)
+			if err != nil {
+				return err
+			}
+			dequeue.ID = id
+		}
+		node, head, _, _, _, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if head != member.Head {
+			return errors.New("drain: a queued head changed")
+		}
+		if _, err := writes.Dequeue(githubrate.WithCaller(ctx, GitHubCaller), s.Repo, node, member.Head, strconv.FormatInt(dequeue.ID, 10)); err != nil {
+			var refusal *QueueRefusal
+			if errors.As(err, &refusal) {
+				if recordErr := store.RefuseQueueAction(ctx, dequeue.ID, refusal.Error()); recordErr != nil {
+					return recordErr
+				}
+			}
+			return err
+		}
+		return nil
+	}
+	for _, member := range s.Members {
+		_, _, _, _, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if !merged {
+			_, err := store.DiscardStaging(ctx, s.Repo, s.ID, drainReason)
+			return err
+		}
+	}
+	if finished, err := store.FinishLanding(ctx, s.Repo, s.ID); err != nil || finished {
+		return err
+	}
+	_, err := store.DiscardStaging(ctx, s.Repo, s.ID, drainReason)
+	return err
+}
+
 func (b *Bot) rollbackLanding(ctx context.Context, store QueueStore, reads QueueReads, writes QueueWrites, s Staging, reason string) error {
 	actions, err := store.QueueActions(ctx, s.Repo, s.ID)
 	if err != nil {
@@ -490,12 +582,23 @@ func (b *Bot) settleGoneDequeue(ctx context.Context, store QueueStore, reads Que
 	return store.ConfirmQueueActionAt(ctx, dequeue.ID, string(receipt), event.At)
 }
 
+// observeQueueRemoval journals the removal of member's confirmed entry that GitHub's timeline names
+// once the queue no longer holds it. A manual removal is journalled as a removed row with the actor
+// the timeline names, so the enqueue it ends no longer counts as the bot's: an entry of the same
+// pull request at the same head that anyone enters later is foreign (R7).
 func observeQueueRemoval(ctx context.Context, store QueueStore, reads QueueReads, s Staging, member Member, enqueue QueueAction) (bool, error) {
 	event, found, err := reads.QueueRemovalObservation(ctx, s.Repo, member.Number, historySince(enqueue.IntendedAt))
 	if err != nil || !found {
 		return false, err
 	}
 	if strings.EqualFold(event.Reason, "manual") {
+		actor := event.Actor
+		if actor == "" {
+			actor = "unknown"
+		}
+		if _, err := store.RecordObservedRemoval(ctx, s.Repo, s.ID, member.Number, member.Head, event.Reason, actor, event.At); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	recorded, err := store.RecordQueueRemoval(ctx, s.Repo, member.Number, member.Head, event.Reason, event.At)

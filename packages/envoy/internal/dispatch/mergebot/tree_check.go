@@ -166,6 +166,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	}); err != nil {
 		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
 	}
+	pass.sweepTreeCIRefs(ctx, repo)
 }
 
 // landingInFlight is whether a staging of repo is in flight, which in drain is a landing or
@@ -581,11 +582,32 @@ func (b *treePass) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
 }
 
-// deleteTreeCIRefsBestEffort deletes the check's CI branches and logs a failure: a branch left
-// behind costs nothing a later sweep cannot remove, and the result it served is already posted.
+// deleteTreeCIRefsBestEffort deletes the check's CI branches and records the deletion. A failure is
+// logged and leaves the deletion pending, so a later tree step deletes them once the staging worker
+// answers again (sweepTreeCIRefs); the result the branches served is already posted.
 func (b *treePass) deleteTreeCIRefsBestEffort(ctx context.Context, c TreeCheck) {
 	if err := b.deleteTreeCIRefs(ctx, c); err != nil {
 		b.log().Warn("dispatch: merge bot: delete a tree check's CI branches", "repo", c.Repo, "check", c.ID, "pushes", c.CISends, "error", err)
+		return
+	}
+	if c.CISends == 0 {
+		return
+	}
+	if err := b.TreeChecks.RecordTreeRefsDeleted(ctx, c.Repo, c.ID); err != nil {
+		b.log().Warn("dispatch: merge bot: record a tree check's deleted CI branches", "repo", c.Repo, "check", c.ID, "error", err)
+	}
+}
+
+// sweepTreeCIRefs deletes the CI branches of finished or retired checks whose deletion a
+// staging-worker outage left pending.
+func (b *treePass) sweepTreeCIRefs(ctx context.Context, repo string) {
+	checks, err := b.TreeChecks.TreeChecksWithRefsToDelete(ctx, repo, 20)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read tree checks whose CI branches remain", "repo", repo, "error", err)
+		return
+	}
+	for _, c := range checks {
+		b.deleteTreeCIRefsBestEffort(ctx, c)
 	}
 }
 

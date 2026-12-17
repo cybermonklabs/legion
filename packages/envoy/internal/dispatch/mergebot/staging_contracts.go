@@ -80,6 +80,10 @@ type TreeCheckStore interface {
 	// StagingPushes is the number of the last push of staging id of repo, 0 for none: its next
 	// staging ref is that number plus one.
 	StagingPushes(ctx context.Context, repo string, id uuid.UUID) (int, error)
+	// TreeChecksWithRefsToDelete is a bounded batch of done tree checks whose CI branches are not
+	// yet deleted; RecordTreeRefsDeleted records a deletion, once.
+	TreeChecksWithRefsToDelete(ctx context.Context, repo string, limit int) ([]TreeCheck, error)
+	RecordTreeRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
 	// RevokeTreeCheck finishes a revoked check; settled also ends its reconciliation.

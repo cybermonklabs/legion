@@ -1375,7 +1375,7 @@ A change of a cap is a change of the app's environment, so the next update rolls
 Stage also builds, pushes and reads staging groups; land also posts tested-tree checks.
 Stage's push of each staging ref starts its CI: `ci.yaml` runs on a push of the bot's `automation/merge-bot/` branches, and the bot judges the push run on the staging's own branch by its `ci-ok`.
 Land pushes a last merge group whose tree differs from the tree its group's staging tested to that group's next staging ref and follows that push run; the bot starts and cancels no workflow run.
-Drain finishes what land started and begins nothing new; move a repository from land to drain, and wait until nothing is in flight, before moving it to off or print (the server configuration reference describes it).
+Drain enters nothing new and removes the bot's own queue entries from the tail, one per queue read; move a repository from land to drain, and wait until nothing is in flight, before moving it to off or print (the server configuration reference describes it).
 The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mode>` entries, in the order of the names, separated by commas.
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.

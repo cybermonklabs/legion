@@ -454,10 +454,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		}
 		return false, "", false
 	}
-	if err := b.journalPersonOrders(ctx, repo, orderResults, orders, outcome); err != nil {
-		log.Error("dispatch: merge bot: journal person orders", "error", err)
-		return false
-	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -465,6 +461,13 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	if !inserted {
 		return true
+	}
+	// The journal says an order was followed only once the group that follows it is recorded: a
+	// failed or rejected group write journals nothing. A journal write that fails after the group is
+	// recorded leaves the order unjournalled, never journalled as followed by a group that is not.
+	if err := b.journalPersonOrders(ctx, repo, orderResults, orders, outcome); err != nil {
+		log.Error("dispatch: merge bot: journal person orders", "error", err)
+		return false
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {

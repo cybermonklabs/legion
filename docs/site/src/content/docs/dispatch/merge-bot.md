@@ -31,18 +31,17 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 
 - `DISPATCH_MERGE_BOT_MODES` accepts comma-separated `owner/name=off|print|stage|drain|land`
   entries. Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`.
-  An omitted repository is off. A blank setting leaves every repository off. `drain` finishes what
-  `land` started and begins nothing new: an in-flight staging runs on to its verdict and, where it
-  started under `land`, its landing, under land's rules; each persisted tree check and queue intent
-  finishes; and while a landing is in flight, a merge group GitHub forms gets its tree check, since
-  the landing's members merge only on that group's `merge-bot` run. Drain records no group, starts
-  no staging, and starts no tree check while no landing is in flight. Each staging records the
-  mode it started under, and drain lands only one started under `land`: a staging started under
-  `stage` that passes in drain ends with its passing verdict and lands nothing, as stage would
-  have, recorded as ended in `drain`. A staging from before the start mode was recorded has no
-  start mode, and drain does not land it either, since it may have started under `stage`; it ends
-  as a stage-started one does. A repository is drained when the three in-flight reads below show
-  nothing unfinished.
+  An omitted repository is off. A blank setting leaves every repository off. `drain` is the
+  handover out of `land`: the bot enters nothing new and keeps posting `merge-bot`, so GitHub may
+  still merge a group it already holds, and its own entries leave the queue from the tail, one per
+  queue read: it removes the last entry in queue order that its journal wrote, and the next only
+  after a read shows that one gone. A removal counts as done only from that read. A landing in
+  flight ends once none of its entries is queued: as landed when every member merged, else
+  discarded. A staging that passes in drain ends with its passing verdict and lands nothing,
+  whatever mode it started under, recorded as ended in `drain`. Each persisted tree check finishes;
+  while a landing is in flight, a merge group GitHub forms gets its tree check. Drain records no
+  group, starts no staging, and starts no tree check while no landing is in flight. A repository is
+  drained when the three in-flight reads below show nothing unfinished.
 - `DISPATCH_MERGE_BOT_GROUP_SIZES` accepts `owner/name=N` for each enabled repository.
   N is a whole number from 1 through 2147483647, both included; stage, drain and land require N
   at most 64, matching the staging worker. An oversized stage, drain or land setting refuses
