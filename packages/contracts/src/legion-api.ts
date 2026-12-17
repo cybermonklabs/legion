@@ -3163,6 +3163,11 @@ export const LegionP0BoundResponse = legionP0Bound;
  * turn while the project is paused: the code and the sentence every workflow refusal carries,
  * and what this one names beside them. `PAUSE_UNAVAILABLE`, from a daemon that runs no workflow
  * and so keeps no pause, names nothing beside its sentence;
+ * `PROJECT_ALREADY_PAUSED` and `PROJECT_PAUSED` name the `pause` that stands; `PROJECT_NOT_PAUSED`
+ * names the `lastPause`, where one has ended. A blank reason's refusal (`PAUSE_REASON_REQUIRED`)
+ * names nothing beside its sentence and is the plain refusal (`LegionErrorResponse`). The daemon
+ * client reads a refusal's code and sentence alone (`LegionErrorResponse`), and the sentence says
+ * which pause it is, so this schema is what holds the rest of the body to the daemon's goldens. */
 export const LegionPauseFailureResponse = z.object({
   code: nonEmptyString,
   error: nonEmptyString,
