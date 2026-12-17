@@ -1,4 +1,5 @@
-import type { MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
+import type { Message, MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -350,6 +351,44 @@ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
  *  (`not-yet-known`), claude-envoy's `NATIVE_WRITE_UNKNOWN_REPLY`. */
 export const notYetKnownText =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
+
+/** Whether `reply` is the moved-Send reply (`MOVED_ACCEPTED_SEND_REPLY`) its session posted under
+ *  `parent` that the same session's cannot-tell reply has since replaced: no attempt of `parent`
+ *  names it as its reply, and an attempt of that session holds the cannot-tell reason and no reply.
+ *  Dispatch keeps such a reply as a message of the conversation, so no surface draws it or reads it
+ *  as an answer (`shownReplies`), and the attempt reads not yet known in its place. */
+export function replacedMovedReply(
+  reply: Pick<Message, "author" | "body" | "id" | "in_reply_to">,
+  parent: Pick<Message, "deliveries" | "id"> | undefined
+): boolean {
+  if (
+    parent === undefined ||
+    reply.in_reply_to !== parent.id ||
+    reply.author.kind !== "session" ||
+    reply.body !== MOVED_ACCEPTED_SEND_REPLY
+  )
+    return false;
+  const attempts = parent.deliveries ?? [];
+  return (
+    !attempts.some((attempt) => attempt.reply_id === reply.id) &&
+    attempts.some(
+      (attempt) =>
+        attempt.session_id === reply.author.id &&
+        attempt.reply_id == null &&
+        attempt.reply_reason === "transcript_unread"
+    )
+  );
+}
+
+/** The replies of a conversation, `read`, that a surface draws, in the read's order: every one but
+ *  a moved-Send reply that its session's cannot-tell reply replaced (`replacedMovedReply`). */
+export function shownReplies<
+  Reply extends Pick<Message, "author" | "body" | "deliveries" | "id" | "in_reply_to">,
+>(read: { readonly message: Reply; readonly replies?: readonly Reply[] | null }): Reply[] {
+  const replies = read.replies ?? [];
+  const byId = new Map<string, Reply>([read.message, ...replies].map((item) => [item.id, item]));
+  return replies.filter((reply) => !replacedMovedReply(reply, byId.get(reply.in_reply_to ?? "")));
+}
 
 /** The undecided input's held line, which stands in the waiting line's place. */
 const undecidedInputText =

@@ -51,6 +51,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A reply whose post fails is saved owed, and a later recovery pass posts it only while Dispatch shows the attempt accepted and unsettled, so an attempt that something else settled gets none.
   A Send this session keeps as its card gets that reply only where Dispatch shows the attempt not accepted and unanswered, since a reply would fail the attempt where some process of this session accepted it.
   A card the bridge never wrote because it cannot tell whether Claude Code has the Send gets the cannot-tell reply where Dispatch shows the attempt unanswered and either not accepted or accepted with no write receipt, as a release before write receipts accepted each Send: that reply's reason fails nothing, and such an acceptance reads delivered while nothing has told whether Claude Code has the Send.
+  It posts too where the attempt's one answer is this session's own moved-Send reply, which says only that the relay closed before Claude Code had the Send: Dispatch puts the cannot-tell reply in that reply's place, and another session's moved-Send reply stays the attempt's answer.
   Either reply whose read or post fails is saved owed, and each recovery pass tries it again on the same terms.
 
 - A Send that a release before write receipts accepted, which saved no reservation of it, becomes the person's own turn only where no row of Claude Code's transcript holds its words (`HandledSendRecovery.words` in pi-shared, `src/user-turn-router.ts`).

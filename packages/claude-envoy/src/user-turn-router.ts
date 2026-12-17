@@ -16,7 +16,12 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines, type MessageDelivery, type MessageRead } from "@legion/contracts"
+import {
+  comparableLines,
+  type MessageDelivery,
+  type MessageRead,
+  MOVED_ACCEPTED_SEND_REPLY,
+} from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import {
   type DeliveryReplyAnswer,
@@ -399,6 +404,18 @@ function threadMessage(thread: MessageRead, messageId: string): MessageRead["mes
     : thread.replies?.find((reply) => reply.id === messageId)
 }
 
+/** Attempt `attempt` of message `messageId` in Dispatch's `thread`. A thread that holds no such
+ *  attempt throws. */
+function threadAttemptOf(thread: MessageRead, messageId: string, attempt: number): MessageDelivery {
+  const delivery = threadMessage(thread, messageId)?.deliveries?.find(
+    (each) => each.attempt === attempt,
+  )
+  if (delivery === undefined) {
+    throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
+  }
+  return delivery
+}
+
 /** Attempt `attempt` of message `messageId`, as Dispatch's read of the message's conversation as
  *  the session `actorId` holds it (`DispatchClient.getMessageThread`). A read that fails, or that
  *  holds no such attempt, rejects. */
@@ -408,13 +425,34 @@ async function threadAttempt(
   attempt: number,
   actorId: string,
 ): Promise<MessageDelivery> {
-  const thread = await dispatch.getMessageThread(messageId, actorId)
-  const message = threadMessage(thread, messageId)
-  const delivery = message?.deliveries?.find((each) => each.attempt === attempt)
-  if (delivery === undefined) {
-    throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
+  return threadAttemptOf(await dispatch.getMessageThread(messageId, actorId), messageId, attempt)
+}
+
+/** Whether Dispatch's `thread` shows `delivery`, an attempt the session `actorId` accepted and no
+ *  Stop withdrew, answered by nothing but that session's own moved-Send reply
+ *  (`MOVED_ACCEPTED_SEND_REPLY`). That reply says only that the session's relay closed before its
+ *  host had the Send, so the session's cannot-tell reply takes its place: Dispatch stores the
+ *  reason and names the reply no more (`replacesMovedReply`,
+ *  `packages/envoy/internal/dispatch/api/message_delivery.go`). */
+function answeredByOwnMovedReply(
+  thread: MessageRead,
+  delivery: MessageDelivery,
+  actorId: string,
+): boolean {
+  if (
+    delivery.reply_id == null ||
+    delivery.accepted_at == null ||
+    delivery.withdrawn_at != null ||
+    delivery.session_id !== actorId
+  ) {
+    return false
   }
-  return delivery
+  const reply = threadMessage(thread, delivery.reply_id)
+  return (
+    reply?.author.kind === "session" &&
+    reply.author.id === actorId &&
+    reply.body === MOVED_ACCEPTED_SEND_REPLY
+  )
 }
 
 /** Whether Dispatch holds the outcome of the attempt `delivery`: it is withdrawn (`withdrawn_at`),
@@ -697,8 +735,9 @@ export interface UserTurnRouter {
    *  person's Send `delivery` names, which this session kept as its card and whose card the Legion
    *  bridge answered `transcript_unread` or held back `legacy_unknown`, never writing it, and
    *  records that Dispatch holds the attempt's answer: only where Dispatch's thread shows the
-   *  attempt unanswered, and never accepted or accepted with no write receipt, as an earlier
-   *  release accepted it (`answerCard`). Answers whether Dispatch holds the attempt's answer;
+   *  attempt unanswered, or answered by nothing but this session's own moved-Send reply, and never
+   *  accepted or accepted with no write receipt, as an earlier release accepted it (`answerCard`).
+   *  Answers whether Dispatch holds the attempt's answer;
    *  false, posting nothing, for an attempt this session did not keep as its card. A read or a
    *  post that fails is a warning, and the reply is saved owed (`UserTurnState.oweCardReply`),
    *  which each recovery pass posts until Dispatch holds it. A host whose Sends never reach a
@@ -2180,8 +2219,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * release accepts one: that acceptance reads delivered to the person while nothing has told
    * whether Claude Code has the Send.
    * Where the thread shows the attempt settled, or answered with a reason (`reply_reason`), which
-   * Dispatch counts answered too, that answer is recorded with nothing posted. Dispatch is never
-   * asked to recover or accept the attempt, which could take the card's attempt as a turn.
+   * Dispatch counts answered too, that answer is recorded with nothing posted, but for this
+   * session's own moved-Send reply, which the cannot-tell reply replaces and so is posted over
+   * (`answeredByOwnMovedReply`). Dispatch is never asked to recover or accept the attempt, which
+   * could take the card's attempt as a turn.
    * Answers whether Dispatch holds the attempt's answer. A read of the thread or a post that fails
    * rejects.
    */
@@ -2199,11 +2240,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       async () => {
         const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
         if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"
-        const delivery = await threadAttempt(dispatch, target.id, target.attempt, actorId)
+        const thread = await dispatch.getMessageThread(target.id, actorId)
         if (options.sessionId() !== actorId) return "stopped"
+        const delivery = threadAttemptOf(thread, target.id, target.attempt)
         if (
-          deliverySettled(delivery) ||
-          (delivery.reply_reason !== undefined && delivery.reply_reason !== null)
+          !(reply === "transcript_unread" && answeredByOwnMovedReply(thread, delivery, actorId)) &&
+          (deliverySettled(delivery) ||
+            (delivery.reply_reason !== undefined && delivery.reply_reason !== null))
         ) {
           return "settled"
         }

@@ -1335,6 +1335,24 @@ func validReplyReason(reason *string) bool {
 	return reason != nil && *reason == replyReasonTranscriptUnread
 }
 
+// movedAcceptedSendReply is the reply a session's closing relay posts on a Send it accepted and
+// never handed to its host (MOVED_ACCEPTED_SEND_REPLY, packages/contracts/src/agent-stream.ts),
+// held to it by packages/contracts/fixtures/handled-send-replies.json.
+const movedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+
+// replacesMovedReply is whether input, actor's error reply on attempt, which answer already
+// answers, replaces that answer: a transcript_unread reply of the session that accepted the
+// attempt, which no Stop withdrew, where answer is that same session's moved-Send reply. That
+// reply says only that the relay closed before the host had the Send, while the cannot-tell reply
+// says what the session learned of it since, so the attempt keeps the reason in its place and
+// names no reply. Every other reply after an answer is a retry of that answer (replyAfterAnswer).
+func replacesMovedReply(attempt model.MessageDelivery, answer model.Message, actor model.Actor, input messageReplyInput) bool {
+	return validReplyReason(input.Reason) && input.Error != nil &&
+		attempt.SessionID == actor.ID && attempt.AcceptedAt != nil && attempt.WithdrawnAt == nil &&
+		answer.Author.Kind == "session" && answer.Author.ID == actor.ID && answer.DeletedAt == nil &&
+		answer.Body == movedAcceptedSendReply
+}
+
 // messageReplyPlan is everything a session's reply to a message delivery is decided on, read
 // and planned before the route takes its first row lock (replyRowPlan), with the body that
 // reply carries and the block of its parent it names.
@@ -1414,7 +1432,9 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // is the refusal of a follow_up that is neither true nor false, which /api/v1 reads off the raw
 // query and answers after the body's own checks, as it always has; /api/v2's decoder refuses such
 // a value before the handler runs, so it passes nil. It answers the reply, an answered attempt's
-// stored reply, the failed attempt, a withdrawn attempt as the Stop left it, or the refusal.
+// stored reply, the failed attempt, a withdrawn attempt as the Stop left it, the attempt whose
+// moved-Send reply its accepting session's cannot-tell reply replaced (replacesMovedReply), or the
+// refusal.
 //
 // A body reply with ?follow_up=true and no command outcome that names attempt 1, where attempt 1
 // is one a Stop withdrew or another session's that this session may not answer
@@ -1668,6 +1688,25 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			(answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
 			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
+		}
+		if replacesMovedReply(attempt, answer, actor, input) {
+			updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
+				update message_deliveries set reply_id = null, reply_reason = $3
+				where message_id = $1 and attempt = $2
+				returning `+messageDeliveryColumns,
+				message.ID, attempt.Attempt, *input.Reason,
+			))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			receipt, err := s.appendEvent(r.Context(), tx, messageDeliveryReceipt(message, actor, updated, ""))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			response, events = updated, append(events, receipt)
+			break
 		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
 		if err != nil {

@@ -27,7 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"with reason transcript_unread, which says whether the session has the message cannot be told, instead " +
 			"keeps the attempt's state, expiry and held report, stores the reason and answers 200 the attempt with " +
 			"reply_reason; an error on an answered attempt posts nothing and answers 200 the stored reply marked " +
-			"duplicate. A body with " +
+			"duplicate, except that an error with reason transcript_unread from the session that accepted the " +
+			"attempt, which no Stop withdrew, whose stored reply is that same session's moved-Send reply, replaces " +
+			"that reply: the attempt names no reply, stores the reason and appends its message.delivery receipt, " +
+			"and the route answers 200 the attempt with reply_reason. A body with " +
 			"follow_up=true and no command_outcome that names attempt 1, where attempt 1 is one a Stop withdrew or " +
 			"another session's attempt it may not answer, is answered on one of the session's later attempts of the " +
 			"message, where it has one: the one it accepted that no Stop withdrew, else its latest that no Stop " +

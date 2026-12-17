@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -454,6 +455,55 @@ for (const receipt of ["pending", "legacy"] as const) {
       expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
     });
   }
+}
+
+// The session's cannot-tell reply replaced its own moved-Send reply: the attempt names no reply
+// and holds the cannot-tell reason, and the moved reply stays a message of the conversation. The
+// thread reads the cannot-tell words in that reply's place and draws no moved reply. Control: the
+// moved reply that is still the attempt's reply is drawn, and no cannot-tell words.
+for (const replaced of [true, false]) {
+  test(`Inbox ${replaced ? "draws the cannot-tell reply in place of the session's replaced moved-Send reply" : "draws the session's moved-Send reply that still answers the Send"}`, async () => {
+    listed([session]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            {
+              ...messageDeliveryFields(),
+              accepted_as: "user_turn",
+              accepted_at: "2026-10-12T01:00:05Z",
+              attempt: 1,
+              created_at: "2026-10-12T01:00:01Z",
+              delivery: "steer",
+              envelope_id: "envelope-1",
+              error: null,
+              message_id: "message-1",
+              reply_id: replaced ? null : "message-2",
+              ...(replaced ? { reply_reason: "transcript_unread" as const } : {}),
+              session_id: "planner",
+              state: "sent",
+            },
+          ],
+        }),
+        replies: [
+          message("message-2", MOVED_ACCEPTED_SEND_REPLY, {
+            author: { id: "planner", kind: "session" },
+            created_at: "2026-10-12T01:00:06Z",
+            in_reply_to: "message-1",
+          }),
+        ],
+      } satisfies MessageRead,
+    ]);
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const body = await screen.findByTestId("inbox-thread-agent");
+    if (replaced) {
+      expect(await within(body).findByText(notYetKnownText)).toBeInTheDocument();
+      expect(within(body).queryByText(MOVED_ACCEPTED_SEND_REPLY)).toBeNull();
+    } else {
+      expect(await within(body).findByText(MOVED_ACCEPTED_SEND_REPLY)).toBeInTheDocument();
+      expect(within(body).queryByText(notYetKnownText)).toBeNull();
+    }
+  });
 }
 
 // A take whose transcript record is missing reads in the thread as the live view reads it: the

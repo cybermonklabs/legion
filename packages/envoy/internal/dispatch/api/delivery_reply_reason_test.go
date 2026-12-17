@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -229,5 +231,173 @@ func TestAReplyReasonOutsideAnErrorReplyIsRefused(t *testing.T) {
 				t.Fatalf("refused %+v changed state:\nbefore: %s\nafter:  %s", input, before, after)
 			}
 		}
+	}
+}
+
+// The reply route's copy of the moved-Send reply is the text the plugins post, as the contracts
+// fixture that claude-envoy's and the Claude Code bridge's tests read holds it.
+func TestTheMovedReplyIsTheTextThePluginsPost(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../../contracts/fixtures/handled-send-replies.json")
+	if err != nil {
+		t.Fatalf("read the handled-send replies fixture: %v", err)
+	}
+	var fixture struct {
+		Replies struct {
+			MovedAcceptedSend string `json:"moved_accepted_send"`
+		} `json:"replies"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the handled-send replies fixture: %v", err)
+	}
+	if movedAcceptedSendReply != fixture.Replies.MovedAcceptedSend {
+		t.Fatalf("movedAcceptedSendReply = %q, want the fixture's %q", movedAcceptedSendReply, fixture.Replies.MovedAcceptedSend)
+	}
+}
+
+// replyThread is the conversation of world's message as its session reads it: the message, with
+// its attempts, and every reply under it.
+func replyThread(t *testing.T, world *writeReceiptWorld) (model.Message, []model.Message) {
+	t.Helper()
+	response := bearerRequest(t, world.handler, http.MethodGet, "/api/v1/messages/"+world.message.ID+"?session=s1", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the conversation: %d %s", response.Code, response.Body.String())
+	}
+	read := decodeBody[struct {
+		Message model.Message   `json:"message"`
+		Replies []model.Message `json:"replies"`
+	}](t, response)
+	return read.Message, read.Replies
+}
+
+// The cannot-tell reply of the session that accepted a Send, sent after that session's own
+// moved-Send reply, replaces it: the attempt names no reply and carries the reason, its receipt
+// is appended once, and the same reply sent again changes nothing. The attempt keeps its state
+// and its acceptance, the accept route reads it answered, so nothing is handed over again, and
+// the moved reply stays a message of the conversation that no attempt names. Control: the route
+// that answers every error after an answer with the stored reply keeps reply_id, stores no reason
+// and appends no receipt.
+func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "")
+			code, first := postAttemptReply(t, world, version, map[string]any{"body": movedAcceptedSendReply})
+			if code != http.StatusCreated {
+				t.Fatalf("the moved reply answered %d %+v, want 201", code, first)
+			}
+			moved, _ := first["id"].(string)
+			receipts := deliveryReceiptCount(t, world)
+			code, answer := postAttemptReply(t, world, version, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"})
+			if code != http.StatusOK || answer["reply_reason"] != "transcript_unread" || answer["reply_id"] != nil ||
+				answer["state"] != "sent" || answer["error"] != nil || answer["duplicate"] != nil {
+				t.Fatalf("the cannot-tell reply answered %d %+v, want 200 the attempt with reply_reason and no reply", code, answer)
+			}
+			got := world.read(t)
+			if got.ReplyID != nil || deref(got.ReplyReason) != "transcript_unread" || got.State != model.DeliveryStateSent ||
+				got.Error != nil || got.AcceptedAt == nil || got.WriteReceipt != nil || messageDeliverySettled(got) {
+				t.Fatalf("stored attempt = %+v, want sent, accepted, no reply and reply_reason transcript_unread", got)
+			}
+			if after := deliveryReceiptCount(t, world); after != receipts+1 {
+				t.Fatalf("receipts = %d, want one more than %d", after, receipts)
+			}
+			message, replies := replyThread(t, world)
+			if len(message.Deliveries) != 1 || message.Deliveries[0].ReplyID != nil ||
+				deref(message.Deliveries[0].ReplyReason) != "transcript_unread" {
+				t.Fatalf("the conversation's attempt = %+v, want no reply and reply_reason transcript_unread", message.Deliveries)
+			}
+			if len(replies) != 1 || replies[0].ID != moved || replies[0].Body != movedAcceptedSendReply {
+				t.Fatalf("the conversation's replies = %+v, want the moved reply %s alone", replies, moved)
+			}
+			code, again := postAttemptReply(t, world, version, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"})
+			if code != http.StatusOK || again["reply_reason"] != "transcript_unread" || again["reply_id"] != nil {
+				t.Fatalf("the same reply again answered %d %+v, want 200 the attempt as it stands", code, again)
+			}
+			if after := deliveryReceiptCount(t, world); after != receipts+1 {
+				t.Fatalf("the same reply again appended a receipt: %d, want %d", after, receipts+1)
+			}
+			if recovered := world.accept(t, "recover"); !recovered.Answered {
+				t.Fatalf("a recovery answered %+v, want answered", recovered)
+			}
+		})
+	}
+}
+
+// After any answer but the accepting session's own moved-Send reply, and after that reply for
+// anything but its cannot-tell reply, an error is a retry of the answer: the stored reply answers
+// it marked duplicate, the attempt keeps its reply and stores no reason, and no receipt is
+// appended. A reason other than transcript_unread is refused as it always is.
+func TestAnErrorAfterAnyOtherAnswerKeepsTheStoredReply(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, answer string
+		reply        map[string]any
+		code         int
+	}{
+		{"a cannot-tell reply after the session's other reply", "Shipped.", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}, http.StatusOK},
+		{"an error without the reason after the moved reply", movedAcceptedSendReply, map[string]any{"error": cannotTellReply}, http.StatusOK},
+		{"a body after the moved reply", movedAcceptedSendReply, map[string]any{"body": cannotTellReply}, http.StatusOK},
+		{"another reason after the moved reply", movedAcceptedSendReply, map[string]any{"error": cannotTellReply, "reason": "legacy_unknown"}, http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "")
+			code, first := postAttemptReply(t, world, "v1", map[string]any{"body": row.answer})
+			if code != http.StatusCreated {
+				t.Fatalf("the first reply answered %d %+v, want 201", code, first)
+			}
+			stored, _ := first["id"].(string)
+			receipts := deliveryReceiptCount(t, world)
+			code, answer := postAttemptReply(t, world, "v1", row.reply)
+			if code != row.code || code == http.StatusOK && (answer["id"] != stored || answer["duplicate"] != true) {
+				t.Fatalf("%+v answered %d %+v, want %d and, where 200, the stored reply %s marked duplicate", row.reply, code, answer, row.code, stored)
+			}
+			if got := world.read(t); deref(got.ReplyID) != stored || got.ReplyReason != nil || got.State != model.DeliveryStateSent {
+				t.Fatalf("stored attempt = %+v, want its reply %s kept and no reason", got, stored)
+			}
+			if after := deliveryReceiptCount(t, world); after != receipts {
+				t.Fatalf("receipts = %d, want %d", after, receipts)
+			}
+		})
+	}
+}
+
+// A moved-Send reply that names a session other than the one that accepted the attempt stays the
+// attempt's answer when the accepting session sends its cannot-tell reply, and the accepting
+// session's moved reply stays when another session that may answer the attempt, one that replaced
+// the accepting session, sends that reply: either is answered with the stored reply.
+func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
+	t.Parallel()
+	const replaced, successor = "ses_moved_a", "ses_moved_b"
+	for _, row := range []struct{ name, mover, teller string }{
+		{"a moved reply of the session that replaced the accepting one", successor, replaced},
+		{"a cannot-tell reply of the session that replaced the accepting one", replaced, successor},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRouteReplies(t)
+			message := rig.direct(t, replaced, "Which release carries the fix?")
+			accepted := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries/1/accept",
+				map[string]any{"actor": map[string]any{"kind": "session", "id": replaced}})
+			if accepted.Code != http.StatusOK {
+				t.Fatalf("accept as %s: %d %s", replaced, accepted.Code, accepted.Body.String())
+			}
+			rig.listener.replace(replaced, successor)
+			moved := rig.replyMessage(t, message, row.mover, map[string]any{"body": movedAcceptedSendReply}, false)
+			if moved.Code != http.StatusCreated {
+				t.Fatalf("the moved reply of %s: %d %s", row.mover, moved.Code, moved.Body.String())
+			}
+			stored := decodeBody[roleRouteMessageReply](t, moved)
+			told := rig.replyMessage(t, message, row.teller, map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}, false)
+			if answer := decodeBody[roleRouteMessageReply](t, told); told.Code != http.StatusOK || answer.ID != stored.ID || !answer.Duplicate {
+				t.Fatalf("the cannot-tell reply of %s answered %d %s, want 200 the stored reply %s marked duplicate", row.teller, told.Code, told.Body.String(), stored.ID)
+			}
+			if got := readMessageDelivery(t, rig.database, message.ID, 1); deref(got.ReplyID) != stored.ID || got.ReplyReason != nil {
+				t.Fatalf("stored attempt = %+v, want its reply %s kept and no reason", got, stored.ID)
+			}
+		})
 	}
 }

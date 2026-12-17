@@ -769,3 +769,11 @@ exports_files(
     ["fixtures/command-reply-outcomes.json"],
     visibility = ["//packages/envoy/internal/dispatch/sessionanswers:__pkg__"],
 )
+
+# The reply route's copy of the moved-Send reply, which replaces nothing but that reply, is held to
+# the text the plugins post.
+# keep
+exports_files(
+    ["fixtures/handled-send-replies.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
