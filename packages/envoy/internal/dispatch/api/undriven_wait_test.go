@@ -50,6 +50,9 @@ func TestUndrivenOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			write := row.ready(t)
+			if !write.settlesPastTheRun {
+				waitOutOwedSettlements(t, write.database)
+			}
 			_, samples := storetest.HoldPastTries(t, write.database, write.pid, storetest.HeldOwner(write.owner, row.statement), write.call)
 			samples.RequireOutside(t, row.statement)
 			write.wrote(t)
@@ -73,7 +76,7 @@ func readyHeldResultRetraction(t *testing.T) lockedItemWrite {
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Retraction behind an owner", "A spec.\n")
 	uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
 	result := recordResultAsSession(t, fixture.handler, fixture.issueKey, "ses-recorder", resultBody("k1", "pass", headCommit, nil))
-	return fixture.routeWrite(t, "the result's retraction", func(handler http.Handler) *httptest.ResponseRecorder {
+	write := fixture.routeWrite(t, "the result's retraction", func(handler http.Handler) *httptest.ResponseRecorder {
 		return retractAsPerson(t, handler, result.ID, "The run used the wrong commit.")
 	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
 		if answer.Code != http.StatusCreated {
@@ -83,13 +86,15 @@ func readyHeldResultRetraction(t *testing.T) lockedItemWrite {
 			t.Fatalf("stored retraction = %+v, found %t", retraction, found)
 		}
 	})
+	write.settlesPastTheRun = true
+	return write
 }
 
 func readyHeldPlanRecord(t *testing.T) lockedItemWrite {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Plan behind an owner", "A spec.\n")
 	id := uuid.NewString()
-	return fixture.routeWrite(t, "the run's plan", func(handler http.Handler) *httptest.ResponseRecorder {
+	write := fixture.routeWrite(t, "the run's plan", func(handler http.Handler) *httptest.ResponseRecorder {
 		return putPlanRecord(t, handler, fixture.issueKey, id, defaultPlanBody(daemonSessionOf("LOCK"), 1))
 	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
 		if answer.Code != http.StatusOK {
@@ -100,13 +105,15 @@ func readyHeldPlanRecord(t *testing.T) lockedItemWrite {
 			t.Fatalf("stored plan = %+v, found %t, error %v", plan, found, err)
 		}
 	})
+	write.settlesPastTheRun = true
+	return write
 }
 
 func readyHeldStepRecord(t *testing.T) lockedItemWrite {
 	t.Helper()
 	fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Step behind an owner", "A spec.\n")
 	id := uuid.NewString()
-	return fixture.routeWrite(t, "the run's step", func(handler http.Handler) *httptest.ResponseRecorder {
+	write := fixture.routeWrite(t, "the run's step", func(handler http.Handler) *httptest.ResponseRecorder {
 		return putStep(t, handler, fixture.issueKey, id, implementerStart(daemonSessionOf("LOCK")))
 	}, func(t *testing.T, answer *httptest.ResponseRecorder) {
 		if answer.Code != http.StatusOK {
@@ -116,6 +123,8 @@ func readyHeldStepRecord(t *testing.T) lockedItemWrite {
 			t.Fatalf("stored step = %+v, want its start", step)
 		}
 	})
+	write.settlesPastTheRun = true
+	return write
 }
 
 func readyHeldDecisionKeep(t *testing.T) lockedItemWrite {

@@ -76,9 +76,12 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
-// whose reference key is refKey, or a block of it. A removal reads it in tx to refuse a document
-// somebody's text names (api.artifactIsUntouched), since the row it would delete is the row that
-// reference resolves to, and reads it as a try (store.TryRow), as it reads the rest of that test.
+// whose reference key is refKey, or a block of it. A removal reads it in its transaction, tx, to
+// refuse a document somebody's text names (api.artifactIsUntouched), since the row it would delete
+// is the row that reference resolves to, and reads it as a try (store.TryRow), as it reads the rest
+// of that test: the lock_timeout that test sets would refuse a plain read as soon, but with the
+// server's own error, where a try's refusal carries the statement the removal waits for outside
+// its transaction (store.Pool.WaitForRefusedTry).
 //
 // Three tables hold a link by its target, and a citation of a document can be in any of them:
 // refs, where a document's, a comment's, a message's and an ask's question's own mentions are;
@@ -100,7 +103,7 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // generic plan proves the index's predicate too. A `like` of the prefix in the database's
 // collation can use no index, so each such read was a scan of the whole table: on the census of
 // 2026-11-28, 991,424 rows of refs and 1,303,188 of block_refs, past five seconds cold.
-func DocumentIsCited(ctx context.Context, tx pgx.Tx, artifactID, refKey string) (bool, error) {
+func DocumentIsCited(ctx context.Context, tx batchSender, artifactID, refKey string) (bool, error) {
 	var cited bool
 	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&cited) },
 		documentCitationsQuery, artifactID, artifactID, refKey, refKey+"#", refKey+"$"); err != nil {

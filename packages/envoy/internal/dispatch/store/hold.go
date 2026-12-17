@@ -981,8 +981,15 @@ func TryWriteRows(ctx context.Context, tx pgx.Tx, read func(pgx.Rows) error, sta
 // TryRow is TryWrite of a statement that answers one row, which scan reads; no row is
 // pgx.ErrNoRows. A read sent as one is refused at once by a table another transaction holds in
 // access exclusive mode, as a migration does, rather than wait for it inside the transaction.
-func TryRow(ctx context.Context, tx pgx.Tx, scan func(pgx.Row) error, statement string, args ...any) error {
+func TryRow(ctx context.Context, tx BatchSender, scan func(pgx.Row) error, statement string, args ...any) error {
 	return tryStatement(ctx, tx, func(queued *pgx.QueuedQuery) { queued.QueryRow(scan) }, statement, args...)
+}
+
+// BatchSender is what a row try is sent on (TryRow): the caller's transaction, which a read of
+// another package takes by this method alone, so that package's census of its reads, which knows
+// a read by the interface it reads on, still finds it (refs.DocumentIsCited).
+type BatchSender interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
 // aloneTryBound is the lock_timeout of a statement sent as a try of its own (Pool.TryExec), local
@@ -1025,7 +1032,7 @@ const (
 // tryStatement sends statement with args in tx under a lock_timeout of 1 ms, restoring the
 // transaction's own after it, and answers a lock it was refused as a *busyInsert (ErrRowsBusy).
 // answer sets what reads the statement's answer.
-func tryStatement(ctx context.Context, tx pgx.Tx, answer func(*pgx.QueuedQuery), statement string, args ...any) error {
+func tryStatement(ctx context.Context, tx BatchSender, answer func(*pgx.QueuedQuery), statement string, args ...any) error {
 	batch := &pgx.Batch{}
 	batch.Queue(rowTrySet)
 	answer(batch.Queue(statement, args...))

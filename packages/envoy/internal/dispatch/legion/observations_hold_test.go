@@ -70,7 +70,7 @@ func readyHeldBatch(t *testing.T) (*store.Store, func(context.Context, *store.Po
 	readDaemon(t, database, setting)
 	message, size := heldStateMessage(t, 2, "reviewing")
 	write := func(ctx context.Context, pool *store.Pool) error {
-		result, read, err := newIntake(pool, nil).applyBatch(ctx, &messageAttempt{message: message, bytes: size})
+		result, read, err := newIntake(pool, nil, StateReaders{}).applyBatch(ctx, &messageAttempt{message: message, bytes: size})
 		if err == nil && (result != outcomeDone || read != nil) {
 			err = fmt.Errorf("the batch came to outcome %v with read %v, want it applied", result, read)
 		}

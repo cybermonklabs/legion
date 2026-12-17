@@ -81,7 +81,7 @@ func positionWrites() []positionWrite {
 				message, size := heldStateMessage(t, 2, "reviewing")
 				before := cursorRowText(t, database)
 				write := func(ctx context.Context, pool *store.Pool) error {
-					_, err := newIntake(pool, nil).judgeCrowded(ctx, &messageAttempt{message: message, bytes: size, seq: 2})
+					_, err := newIntake(pool, nil, StateReaders{}).judgeCrowded(ctx, &messageAttempt{message: message, bytes: size, seq: 2})
 					return err
 				}
 				// The judgement leaves the message's sequence as one the cursor skipped, or owes a

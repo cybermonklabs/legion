@@ -5,8 +5,8 @@
 #
 # The Bazel targets of the checks that compare a change with its base run through it: the daemon
 # API contract check (NAME DAEMON_API_CONTRACT_BASE) and ShellCheck over the changed shell files
-# (NAME BASE), each as the lint job's pooled step handed it its base. The base is the one the
-# targets job computes with .github/scripts/edited-migrations-base.sh and writes to base.txt: on a
+# (NAME BASE). The base is the one the targets job computes with
+# .github/scripts/edited-migrations-base.sh and writes to base.txt: on a
 # pull request the first parent of its merge commit, on a merge group main's commit under the
 # group, on a dispatch its migration-base or the merge base with main. The leg passes it to the
 # tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
@@ -14,9 +14,8 @@
 #
 # Where the checkout lacks the commit, as a checkout one commit deep does, this script fetches it
 # from origin without blobs, one commit deep in a shallow checkout
-# (.github/scripts/fetch-depth-if-shallow.sh), as the lint job's step "Fetch the base commits the
-# daemon API contract check, ShellCheck and the quality report read" did. Bazel runs these targets
-# beside each other in one checkout, and two fetches with a depth into one .git at once fail on
+# (.github/scripts/fetch-depth-if-shallow.sh). Bazel runs these targets beside each other in one
+# checkout, and two fetches with a depth into one .git at once fail on
 # .git/shallow.lock, so the fetch holds a lock in the git directory, the one
 # .github/scripts/dispatch-boundary.sh holds for the fetch of its mode script.
 #

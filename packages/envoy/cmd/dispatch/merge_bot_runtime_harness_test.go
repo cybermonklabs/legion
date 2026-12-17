@@ -152,6 +152,9 @@ type runtimeAssertion struct {
 	Observed string   `json:"observed"`
 }
 
+// runtimeSource is the checkout's root, which the staging proof builds its server and worker from
+// with the host go, stamps with the checkout's commit, and runs the dispatch command and the
+// merge-group script of: under Bazel, the checkout the runfiles link to (testcheckout).
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()
@@ -160,6 +163,15 @@ func runtimeSource(t *testing.T) string {
 	}
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
 }
+
+// runtimeFiles is the repository's root as the test's declared files hold it, for a row that only
+// reads files the staging proof reads or mutates: four directories up from the working directory,
+// this package's directory of the checkout under go test and of the runfiles under Bazel, so such a
+// row reads no file its target does not declare.
+func runtimeFiles() string {
+	return filepath.Join("..", "..", "..", "..")
+}
+
 func runtimeJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	b, err := json.MarshalIndent(value, "", "  ")

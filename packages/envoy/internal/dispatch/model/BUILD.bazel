@@ -36,7 +36,6 @@ go_test(
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
-    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/contracts"],
 )
 

@@ -69,14 +69,19 @@ func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 		}
 		return nil
 	}
-	if err := q.QueryRow(ctx, key.Xact, key.Args...).Scan(nil); err != nil {
+	if err := q.QueryRow(ctx, specTermsXactLock, key.Args...).Scan(nil); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)
 	}
 	return nil
 }
 
-// specTermsLock is the argument of the lock of a root's list of terms, the root its one parameter.
-const specTermsLock = `hashtext('spec-terms:' || $1)`
+// specTermsLock is the argument of the lock of a root's list of terms, the root its one parameter,
+// and specTermsXactLock the statement that takes it for the rest of a transaction, a constant so
+// the keyed-write guard reads what lockSpecTerms sends (keyed_write_guard_test.go).
+const (
+	specTermsLock     = `hashtext('spec-terms:' || $1)`
+	specTermsXactLock = `select pg_advisory_xact_lock(` + specTermsLock + `)`
+)
 
 // specTermsKey is the lock of root's list of terms (lockSpecTerms) in the spellings a hold takes it
 // in (store.Pool.BeginHolding).
@@ -84,7 +89,7 @@ func specTermsKey(root string) store.AdvisoryKey {
 	return store.AdvisoryKey{
 		What:    "the list of terms of " + root,
 		Session: `select pg_advisory_lock(` + specTermsLock + `)`,
-		Xact:    `select pg_advisory_xact_lock(` + specTermsLock + `)`,
+		Xact:    specTermsXactLock,
 		Unlock:  `select pg_advisory_unlock(` + specTermsLock + `)`,
 		Args:    []any{root},
 	}

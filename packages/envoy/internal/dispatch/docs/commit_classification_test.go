@@ -86,6 +86,13 @@ type recordedLoad struct {
 	// stream is the test's own update log, opened on the document once the wrapped load returned,
 	// which the test drains itself (commitStream).
 	stream *crdt.UpdateLog
+	// classified reports whether the room instance has classified every commit it took: no drain
+	// holds its deliver and its log holds no commit (roomRendering.allClassified). A drain hands
+	// each entry to the delivery hook before the room's classifier queues the entry's class
+	// (roomRendering.takeEntries), so a delivery read while its drain still runs can lack the class
+	// the drain is about to queue. nil where the tree's recorder records each delivery from inside
+	// the classifier, as the base's does.
+	classified func() bool
 }
 
 // deliveryRecord is what recordDeliveries saw, guarded by mu: each delivery in delivery order, and
@@ -310,16 +317,24 @@ func (s *commitStream) deliveriesIn(record *deliveryRecord) []deliveredClass {
 }
 
 // delivered waits until record holds a delivery to this room instance for every entry the stream
-// has logged by then, and answers those deliveries. Every entry is delivered in both trees, a
-// replay too: the base's drain classifies every entry it takes, and the head hands each one,
-// replays included, to its delivery hook.
+// has logged by then, and until the room says it has classified every commit it took where the
+// recorder asks it (recordedLoad.classified), and answers those deliveries. Every entry is
+// delivered in both trees, a replay too: the base's drain classifies every entry it takes, and the
+// head hands each one, replays included, to its delivery hook. A head drain records a delivery
+// before its classifier queues the delivery's class, so a count of deliveries alone is met while
+// the last drain is between the two, and a read then finds that delivery with no queued class. It
+// takes the stream's entries, then asks the room, then reads the deliveries: a room that answered
+// yes had ended the drain of every entry taken before, so each read delivery of those entries holds
+// whatever class its drain queued.
 func (s *commitStream) delivered(t *testing.T, record *deliveryRecord) []deliveredClass {
 	t.Helper()
 	var mine []deliveredClass
-	testwait.Until(t, "a delivery of every commit the room logged", func() (string, bool) {
+	testwait.Until(t, "a delivery of every commit the room logged, with the room's classification of each", func() (string, bool) {
 		s.take(t)
+		classified := s.load.classified == nil || s.load.classified()
 		mine = s.deliveriesIn(record)
-		return fmt.Sprintf("%d deliveries of %d logged commits", len(mine), len(s.entries)), len(mine) >= len(s.entries)
+		return fmt.Sprintf("%d deliveries of %d logged commits, every commit classified %t", len(mine), len(s.entries), classified),
+			classified && len(mine) >= len(s.entries)
 	})
 	return mine
 }
@@ -578,7 +593,7 @@ func (h *noteHook) seenNotes() []seenNote {
 // own: each fails at the base naming what it did not find.
 func (s *commitStream) checkNotes(t *testing.T, service *Service, artifactID string, record *deliveryRecord, hook *noteHook) {
 	t.Helper()
-	delivered := s.deliveriesIn(record)
+	delivered := s.delivered(t, record)
 	t.Run("each commit carries its note on the stream", func(t *testing.T) {
 		for index, entry := range s.entries {
 			if entry.replay {
@@ -2699,25 +2714,51 @@ func installRoomHook(t *testing.T, service *Service, name string, hook func(room
 	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
 }
 
-// commitAsWaitingWriter applies update to live as a browser's commit and sends its result on done.
-// TestAForkPairsItsStateWithItsCommitPosition runs it on a goroutine of its own and finds that
-// goroutine among every goroutine's stack by this function's name (waitingWriterParked).
-func commitAsWaitingWriter(live *crdt.Doc, update []byte, done chan<- error) {
+// commitAsWaitingWriter applies update to live as a browser's commit, publishing its own goroutine
+// id on writer first (parkedInDocumentWrite finds it by that id) and its result on done.
+func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
+	writer <- goroutinetest.ID()
 	done <- crdt.ApplyUpdateV1(live, update, "peer")
 }
 
-// waitingWriterParked reports whether the goroutine running commitAsWaitingWriter waits for a
-// document's write lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal,
-// which takes the document's lock for every transaction.
-func waitingWriterParked() bool {
+// parkedInDocumentWrite reports whether the goroutine with this id waits for a document's write
+// lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal, which takes the
+// document's lock for every transaction. It picks that one goroutine's stack out of the dump of
+// every goroutine (goroutinetest.Traces) by its id, rather than any goroutine running a named
+// function, so a test that drives this interleave says nothing about a test beside it doing the
+// same.
+func parkedInDocumentWrite(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d ", id)
 	for _, stack := range goroutinetest.Traces() {
-		if !strings.Contains(stack, "docs.commitAsWaitingWriter(") {
+		if !strings.HasPrefix(stack, header) {
 			continue
 		}
 		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
 		return lock >= 0 && strings.Contains(stack[lock:], "crdt.(*Doc).transactInternal(")
 	}
 	return false
+}
+
+// awaitParkedInDocumentWrite waits until the goroutine with this id waits for a document's write
+// lock (parkedInDocumentWrite), where done receives that goroutine's commit result
+// (commitAsWaitingWriter). It answers an error at once if the commit ends first - a commit that
+// takes no write lock, or one the caller's read does not hold off - and at the test's deadline
+// (testwait.Context) if neither happens. done must hold that one result without blocking (a
+// buffer of one), since it is read only by its length here. Its caller is a fork read's hook,
+// which holds the document's read lock, so it fails nothing itself and leaves the verdict to its
+// test.
+func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {
+	ctx := testwait.Context(t)
+	for !parkedInDocumentWrite(id) {
+		if len(done) > 0 {
+			return errors.New("the writer's commit ended without waiting on the document's write lock, so the fork read did not hold it off")
+		}
+		if ctx.Err() != nil {
+			return errors.New("the writer's goroutine never parked in the document's write lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil
 }
 
 // TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
@@ -2784,15 +2825,9 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 		// since the read holds the document's lock until the hook returns.
 		wait := func() {
 			started = true
-			go commitAsWaitingWriter(live, update, written)
-			ctx := testwait.Context(t)
-			for !waitingWriterParked() {
-				if ctx.Err() != nil {
-					parkErr = errors.New("the writer's goroutine never parked in the document's write lock")
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
+			writer := make(chan uint64, 1)
+			go commitAsWaitingWriter(live, update, writer, written)
+			parkErr = awaitParkedInDocumentWrite(t, <-writer, written)
 		}
 		armed.Store(&wait)
 		fork, point, _, err := room.service.forkPoint(room.artifactID, live, forkWriteClient, nil)
@@ -2800,7 +2835,9 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 			t.Fatal("forkPoint never called afterForkPointPosition for the room")
 		}
 		if parkErr != nil {
-			t.Error(parkErr)
+			// Past a park error the writer did not commit where this test needs it, so the checks
+			// below would test nothing.
+			t.Fatal(parkErr)
 		}
 		if err != nil {
 			t.Fatalf("fork the room: %v", err)

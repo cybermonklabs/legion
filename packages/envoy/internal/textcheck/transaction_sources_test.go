@@ -162,8 +162,9 @@ type inventoriedTransaction struct {
 
 // transactions is the inventory of the transactions of the meaning vector work, the embedding
 // queue, the task progress beside it, the block index's scope read and window write, the steps
-// count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges
-// and two test hooks, keyed by the function that opens each, as transactionSources keys a function.
+// count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges,
+// the read of a project's repositories and two test hooks, keyed by the function that opens each,
+// as transactionSources keys a function.
 // Each function must be in the server program, its way in transactionWays, and its bound held where
 // it names one.
 var transactions = map[string]inventoriedTransaction{
@@ -179,6 +180,9 @@ var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/refs.ScopeSources": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/refs.ScopeSources", text: "scopeSourcesBoundSetting",
 		why: "one read, its whole implicit transaction: statement_timeout scopeSourcesBound (3.5 s) ends it on the server before the client's scopeSourcesDeadline (5 s); each of its arms reads asks and comments through an index of the column that names the document, so its work follows the document's own sources, not the tables' size"}},
+	"internal/dispatch/api.(*server).getProjectRepositories": {way: "Pool.BeginTx", bound: transactionBound{
+		function: "internal/dispatch/refs.ProjectRepositories", text: "projectRepositoriesBoundSetting",
+		why: "GET /api/v2/access/projects/{key}/repositories, one read-only repeatable-read transaction of two reads: the project's row by its key, then refs.ProjectRepositories under statement_timeout ProjectRepositoriesBound (3.5 s), which PostgreSQL ends it at before the client's projectRepositoriesDeadline (4.5 s from the read's start). It reads the project's keys from issues_project_keys and, once the fill of issue_resolved reads done, each other table only at those keys, one array, by an index-only scan of a covering index (migrations 20261217081055 to 20261217081057 and 20261217091456; the links by their primary key), so its pages follow the project's own rows, not the tables' sizes: on the priorities corpus with 10,000 head rows, 8,000 merged pull requests and 12,000 links, 254 pages for the largest project (0.17 s at 0.687 ms a page), its 7,621 issues and some 12,000 pull request and link rows, under custom and generic plans, about 2,500 (1.7 s) for a project ten times that, where the statement that walks each chain and joins each table to issues touched 24,006 for the largest (16.5 s). Until the fill is done it walks each issue's chain, which the bound ends where it runs past"}},
 	"internal/dispatch/store.nextMeaningVectorOwnerRepair": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds); it reads, and picks the next entry FOR UPDATE SKIP LOCKED; the 10 s client deadline of RepairMeaningVectorOwners spans its pass"}},
 	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",

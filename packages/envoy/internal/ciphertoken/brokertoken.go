@@ -292,7 +292,8 @@ type Options struct {
 	// token (GoogleAccount).
 	Account Account
 	// Origins are every origin the mounting program is reached at, each an absolute http(s) URL
-	// with no path. For a listener they are ENVOY_PUBLIC_URL alone. For Dispatch they are
+	// with no path. For a listener they are ENVOY_PUBLIC_URL's first, then each ENVOY_PROOF_ORIGINS
+	// adds (cmd/listener: listenerBrokerConfig.origins). For Dispatch they are
 	// DISPATCH_SERVER_URL's first, then each DISPATCH_PROOF_ORIGINS adds, then each
 	// DISPATCH_SERVED_ORIGINS adds (cmd/dispatch: proofOrigins). A former address
 	// (DISPATCH_FORMER_ORIGINS) is never one of them. The boot refuses a former address on the host

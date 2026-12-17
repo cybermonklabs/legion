@@ -27,8 +27,8 @@ func (state *startupState) startLateBackgroundLoops() {
 	// check.state_changed for it in this release (api/check_states.go): the triggers of the tables
 	// a state is computed from mark the issue owed and notify api.CheckStatesOwedChannel at the
 	// writer's commit, and the settler stores the change under the issue's lease, with a pass at
-	// start and one at most a second after the one before it for a mark no notification reached.
-	// It reads CI from the listener's record alone, never from GitHub.
+	// start and one after each LISTEN of the hub for a mark no notification reached, and no
+	// periodic pass. It reads CI from the listener's record alone, never from GitHub.
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part

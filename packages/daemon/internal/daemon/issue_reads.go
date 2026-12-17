@@ -40,9 +40,11 @@ const issueRead = 30 * time.Second
 // GitHub lists on it would have carried is applied first, so the reads that follow judge the pull
 // request that leaves.
 //
-// It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
-// Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head,
-// a review or a mergeability GitHub has moved past, and every later decision judged against it.
+// It is the backstop for a webhook that never arrived or arrives late: GitHub can fail to deliver
+// one, and Dispatch's redelivery sweep asks GitHub for it again after 2, 4, 8, 16 and 32 minutes,
+// then every hour, until 72 hours after the first failure, so after an outage it can come hours
+// late, or never. Until it comes the record holds a head, a review or a mergeability GitHub has
+// moved past, and every later decision is judged against it.
 //
 // It runs at two moments and at no other: as the workflow runtime starts (readIssuesAtStart), which
 // covers the deliveries made while the daemon was down, and once an agent's handoff has been

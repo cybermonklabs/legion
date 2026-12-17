@@ -47,13 +47,16 @@ type heldWaitRoute struct {
 // to serve under a context, what the route must have written once it answered, what a call that
 // answered no success must have left as it was, and the owner whose lock its transaction takes
 // first, whose row a writer of a build before owner locks holds (the legacy rows below).
+// settlesPastTheRun is set where the fixture's server settles past the run, whose owed
+// settlements never run (waitOutOwedSettlements).
 type heldWaitCall struct {
-	deps      Deps
-	database  *store.Store
-	request   func(context.Context) *http.Request
-	wrote     func(t *testing.T)
-	untouched func(t *testing.T)
-	owner     store.Owner
+	deps              Deps
+	database          *store.Store
+	request           func(context.Context) *http.Request
+	wrote             func(t *testing.T)
+	untouched         func(t *testing.T)
+	owner             store.Owner
+	settlesPastTheRun bool
 }
 
 func heldWaitRoutes() []heldWaitRoute {
@@ -289,6 +292,7 @@ func readyHeldCarriedVersion(t *testing.T, operation string) heldWaitCall {
 	before := versions(t)
 	return heldWaitCall{
 		deps: tree.deps, database: tree.database, request: request.WithContext, owner: store.IssueOwner(issue.Key),
+		settlesPastTheRun: true,
 		wrote: func(t *testing.T) {
 			t.Helper()
 			if got := versions(t); got != before+1 {
@@ -669,6 +673,9 @@ func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testi
 			handler, _, pid := oneConnectionHandlerAndDocs(t, call.deps)
 			registerEarlierBuildProcess(t, call.database)
 			statement := legacyOwnerRowWait(t, call.owner)
+			if !call.settlesPastTheRun {
+				waitOutOwedSettlements(t, call.database)
+			}
 			served := call.request(context.Background())
 			answer, samples := storetest.HoldPastTries(t, call.database, pid, storetest.HeldOwnerRow(t, call.database, call.owner, statement).Writing(route.table), func() *httptest.ResponseRecorder {
 				response := httptest.NewRecorder()

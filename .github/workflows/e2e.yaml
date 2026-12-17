@@ -75,8 +75,8 @@ jobs:
   #
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
-  # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, runs in ci.yaml's
-  # test job.
+  # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, is the Bazel test
+  # //.github/scripts:select_e2e_proofs_test, which a test leg of ci.yaml runs.
   select:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -143,7 +143,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch
-        # row), the same image ci.yaml's daemon-go job uses.
+        # row), the same image ci.yaml's test legs use.
         # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
         image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
@@ -162,9 +162,10 @@ jobs:
     env:
       # One service for every proof here. Each script names the PostgreSQL it migrates with a
       # variable of its own, and reads no other, so the three names below are one service, as
-      # ci.yaml's daemon-go job sets its three. Each job takes a runner and a service of its own, so
-      # two proofs never share a database. dispatch-claimant-delivery.sh resets the `public`
-      # schema of the database DATABASE_URL names, which is why it insists on a loopback host.
+      # ci.yaml's test legs give four names to their one service. Each job takes a runner and a
+      # service of its own, so two proofs never share a database. dispatch-claimant-delivery.sh
+      # resets the `public` schema of the database DATABASE_URL names, which is why it insists on a
+      # loopback host.
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable

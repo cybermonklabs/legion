@@ -203,6 +203,7 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
+	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -255,6 +256,8 @@ var readsWithoutAViewer = map[string]string{
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
+	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
+		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
 	"QueueAskPartIDs":     nodeDetail,
 	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
 	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
@@ -822,10 +825,11 @@ var writerSigned = []string{"PreventionRetractions"}
 
 // storeReads is every exported function of this package that reads the store, read out of the
 // package's own source rather than kept as a list: one that takes the store.Queryer it reads on,
-// the batchSender it sends its batch on (ScopeSources), or the *pgx.Batch it queues its statement
-// in. viewing is those that take a model.Actor beside it, or a *model.Actor where nil is no person
-// (ResolvePrefixes), the reads of the graph for a viewer, and without is the rest, a read of
-// writerSigned among them. A method is named by its receiver's type and its own name.
+// the batchSender it sends its batch on (ScopeSources) or its try on (DocumentIsCited), or the
+// *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it, or a
+// *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a viewer, and
+// without is the rest, a read of writerSigned among them. A method is named by its receiver's type
+// and its own name.
 func storeReads(t *testing.T) (viewing, without []string) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")

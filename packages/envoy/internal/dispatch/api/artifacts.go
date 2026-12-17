@@ -146,6 +146,24 @@ func (target artifactTarget) refPrefix() string {
 	return target.Project
 }
 
+// atSlug is the predicate, over artifacts' own columns, of target's artifact at slug, and its
+// values: the ref_key the unique index finds the row by, and the owner the target names. A ref_key
+// does not say which kind of owner stands before its `/<slug>`, so under an issue's path a
+// project's key spells the ref_key of that project's own document, and under a project's path an
+// issue's key spells that of the issue's document. With the owner held too, an issue's path reads
+// only an issue's artifact, a project's path only one no issue holds and a conversation's only its
+// own, and a key of the other kind reads as one no row holds.
+func (target artifactTarget) atSlug(slug string) (where string, args []any) {
+	refKey := target.refPrefix() + "/" + slug
+	switch {
+	case target.Session != "":
+		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+	case target.IssueKey != nil:
+		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+	}
+	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
+}
+
 type jsonArtifactUpload struct {
 	Name string `json:"name" required:"true"`
 	// Content is what a JSON upload stores, which is always a markdown document. A body with
@@ -2631,7 +2649,9 @@ func artifactNotFound() error {
 // which answers a deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	return liveArtifact(artifactForRequest(ctx, s, q, r,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
+		func(target artifactTarget, slug string) (model.Artifact, error) {
+			return s.loadArtifactAtSlug(ctx, q, target, slug)
+		},
 		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
 	))
 }
@@ -2643,21 +2663,23 @@ func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.
 // under the owner's lock.
 func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	return artifactForRequest(ctx, s, q, r,
-		func(refKey string) (model.Artifact, error) { return loadArtifactRowByRefKey(ctx, q, refKey) },
+		func(target artifactTarget, slug string) (model.Artifact, error) {
+			return loadArtifactRowAtSlug(ctx, q, target, slug)
+		},
 		func(id string) (model.Artifact, error) { return loadArtifactRowByID(ctx, q, id) },
 	)
 }
 
-// artifactForRequest finds the artifact the request's path names through byRefKey, given its
-// ref_key, and byID, given its id. An agent conversation holds no document, so its file is read by
-// its slug alone, with no filename falling back to a document as an issue's or a project's
-// reference does (resolveDocumentReference).
+// artifactForRequest finds the artifact the request's path names through atSlug, given the owner
+// the path names and a slug (artifactTarget.atSlug), and byID, given its id. An agent conversation
+// holds no document, so its file is read by its slug alone, with no filename falling back to a
+// document as an issue's or a project's reference does (resolveDocumentReference).
 func artifactForRequest(
 	ctx context.Context,
 	s *server,
 	q queryer,
 	r *http.Request,
-	byRefKey func(refKey string) (model.Artifact, error),
+	atSlug func(target artifactTarget, slug string) (model.Artifact, error),
 	byID func(id string) (model.Artifact, error),
 ) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
@@ -2665,7 +2687,7 @@ func artifactForRequest(
 		if err != nil {
 			return model.Artifact{}, err
 		}
-		return byRefKey(agentOwnerKey(session) + "/" + r.PathValue("slug"))
+		return atSlug(artifactTarget{Session: session}, r.PathValue("slug"))
 	}
 	key := r.PathValue("key")
 	if key == "" {
@@ -2675,31 +2697,36 @@ func artifactForRequest(
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
+	var target artifactTarget
 	switch owner {
 	case documentOwnerIssue:
-		return resolveDocumentReference(ctx, s, q, artifactTarget{IssueKey: &key}, r.PathValue("slug"), byRefKey, byID)
+		target = artifactTarget{IssueKey: &key}
 	case documentOwnerProject:
-		return resolveDocumentReference(ctx, s, q, artifactTarget{Project: key}, r.PathValue("slug"), byRefKey, byID)
+		target = artifactTarget{Project: key}
+	default:
+		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
 	}
-	return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+	return resolveDocumentReference(ctx, s, q, target, r.PathValue("slug"),
+		func(slug string) (model.Artifact, error) { return atSlug(target, slug) }, byID)
 }
 
 const documentHintLimit = 8
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
-// shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
-// ref_key), else the one document whose filename it is (byID, given its id). Each reader answers
-// ARTIFACT_NOT_FOUND for no row, and reads only the shape its route serves.
+// shared by the full read and the summary: target's artifact at slug reference (bySlug, which
+// reads it as artifactTarget.atSlug names it), else the one document whose filename it is (byID,
+// given its id). Each reader answers ARTIFACT_NOT_FOUND for no row, and reads only the shape its
+// route serves.
 func resolveDocumentReference[T any](
 	ctx context.Context,
 	s *server,
 	q queryer,
 	target artifactTarget,
 	reference string,
-	byRefKey func(refKey string) (T, error),
+	bySlug func(slug string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
-	found, err := byRefKey(target.refPrefix() + "/" + reference)
+	found, err := bySlug(reference)
 	if err == nil || !isArtifactNotFound(err) {
 		return found, err
 	}
@@ -2729,23 +2756,30 @@ func isArtifactNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.code == apicode.ArtifactNotFound
 }
 
+// issueDocumentReferencesSQL lists the documents of the issue $1, and projectDocumentReferencesSQL
+// those of the project $1 that no issue owns, oldest first (loadDocumentReferences). Each is named
+// so the static guards read its text where it is sent.
+const (
+	issueDocumentReferencesSQL = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+	projectDocumentReferencesSQL = `
+			select ` + docs.ArtifactColumns + `
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+)
+
 // loadDocumentReferences lists the documents of target, an issue or a project, in the order
 // their owner's reads show them: the list a document reference by filename is matched in, and the
 // one its refusal hints from. A retired document is in no such list, though its slug still reads
 // it (resolveDocumentReference).
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
-	query := `
-		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
-	value := target.Project
+	var rows pgx.Rows
+	var err error
 	if target.IssueKey != nil {
-		value = *target.IssueKey
+		rows, err = q.Query(ctx, issueDocumentReferencesSQL, *target.IssueKey)
 	} else {
-		query = `
-			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+		rows, err = q.Query(ctx, projectDocumentReferencesSQL, target.Project)
 	}
-	rows, err := q.Query(ctx, query, value)
 	if err != nil {
 		return nil, err
 	}
@@ -2930,23 +2964,26 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-// artifactByRefKeyStatement reads one artifact's own row by ref_key ($1).
-const artifactByRefKeyStatement = `
+// artifactAtSlugStatement reads one artifact's own row, where the predicate artifactTarget.atSlug
+// names follows it.
+const artifactAtSlugStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where ref_key = $1
-	`
+		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
+// loadArtifactAtSlug reads target's artifact at slug (artifactTarget.atSlug).
+func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.atSlug(slug)
+	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugStatement+where, args...))
 }
 
-// loadArtifactRowByRefKey reads one artifact's own row by ref_key, without the versions and the
-// approval loadArtifactByRefKey carries.
-func loadArtifactRowByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
-	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByRefKeyStatement, refKey))
+// loadArtifactRowAtSlug reads target's artifact's own row at slug, without the versions and the
+// approval loadArtifactAtSlug carries.
+func loadArtifactRowAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.atSlug(slug)
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugStatement+where, args...))
 }
 
-// loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
+// loadArtifactRow reads one artifact from the row a lookup by slug or by any other column
 // returns, with the details every artifact read carries - its versions, and its approval when it
 // is a document - in one batch (loadArtifactDetails), so the read costs that lookup and one
 // round trip more.
@@ -3014,12 +3051,12 @@ func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.A
 const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
 
 // artifactByNameOrSlugSQL and artifactSlugTakenSQL are an upload's two lookups by owner, $1 the
-// owner key and $2 the name or the slug; an agent's conversation runs its own pair
-// (artifactTarget.ownerLookup). An upload's name finds the artifact whose name or slug it is, so a
-// name that is one artifact's slug is that artifact's next version rather than a second artifact
-// the same reference would also name. An owner that already holds two such artifacts (one whose
-// slug and another whose name it is, which uploads stored before this lookup read slugs) gets the
-// one whose slug it is, the one a read by that reference resolves to (resolveDocumentReference).
+// owner key and $2 the name or the slug; an agent's conversation runs its own pair, $1 its session
+// id (agentArtifactByNameOrSlugSQL, agentArtifactSlugTakenSQL). An upload's name finds the artifact
+// whose name or slug it is, so a name that is one artifact's slug is that artifact's next version
+// rather than a second artifact the same reference would also name. An owner that holds two such
+// artifacts (one whose slug and another whose name it is) gets the one whose slug it is, the one a
+// read by that reference resolves to (resolveDocumentReference).
 const (
 	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + artifactOwnerKey +
 		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
@@ -3042,8 +3079,10 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 
 // lookupArtifactByNameOrSlug reads the artifact name finds under target's owner, without its versions.
 func lookupArtifactByNameOrSlug(ctx context.Context, q store.Queryer, target artifactTarget, name string) (model.Artifact, error) {
-	query, owner := target.ownerLookup(artifactByNameOrSlugSQL, agentArtifactByNameOrSlugSQL)
-	return docs.ScanArtifact(q.QueryRow(ctx, query, owner, name))
+	if target.Session != "" {
+		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+	}
+	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.refPrefix(), name))
 }
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
@@ -3538,14 +3577,19 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
 	base := model.ArtifactSlug(name)
-	query, owner := target.ownerLookup(artifactSlugTakenSQL, agentArtifactSlugTakenSQL)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
+		var taken pgx.Row
+		if target.Session != "" {
+			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
+		} else {
+			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.refPrefix(), candidate)
+		}
 		var inUse bool
-		if err := q.QueryRow(ctx, query, owner, candidate).Scan(&inUse); err != nil {
+		if err := taken.Scan(&inUse); err != nil {
 			return "", err
 		}
 		if !inUse {

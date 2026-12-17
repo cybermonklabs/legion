@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The read of a project's repositories (`GET /api/v2/access/projects/{key}/repositories`), whose
+  transaction ran past 5 s on a cold cache for a large project, stays within a bound of its own, a
+  3.5 s `statement_timeout`, and its cost follows the project's own issues and pull requests rather
+  than the size of each table. Once the fill of `issue_resolved` is done it takes each issue's
+  repository from that table rather than walking each issue's parent chain; it reads the keys of
+  the project's issues, then each other table only at those keys, from four new indexes built
+  concurrently (`issues_project_keys`, `issue_resolved_repo`, `pull_request_heads_issue_repo` and
+  `delivery_pull_requests_issue_repo`) and the links' primary key, where it probed an index once for
+  each issue. On the priorities read's corpus of production's counts, with 10,000 head rows, 8,000
+  merged pull requests and 12,000 links written over it, the largest project's read touched 24,006
+  pages (16.5 s at 0.687 ms a page); it now touches 254 (0.17 s), and 14 or 15 for a project of a
+  single issue. The answers are unchanged. A read the bound ends, as the walk on a database whose
+  fill has not finished can be, answers `500 INTERNAL_ERROR`, and the broker's next call reads
+  again.
+time: 2026-12-17T08:10:55.000000000Z
+custom:
+    Issue: LINUX-2878

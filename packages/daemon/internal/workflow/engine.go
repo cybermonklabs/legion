@@ -167,6 +167,12 @@ type Config struct {
 	// push's walk. Each entry says whether its pull request is owed one read rather than a ladder
 	// of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
+	// BasePushed is told, on the commit of each push basePush applies, the repository GitHub sent
+	// it in, its branch and the commits it moved the branch from and to (intake.BasePush.Before
+	// and After), whether or not a pull request sits on the branch: the daemon learns from it the
+	// commit a repository's default branch stands at, which each launch reads that repository's
+	// role file at (the daemon's repositoryRoles.pushed). Nil tells none.
+	BasePushed func(repo, branch, before, after string)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with
@@ -399,7 +405,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		// notice that base moved. The push decodes as this branch's own Push, since the branch is
 		// an issue's (intake's decodePush), so it is a base push of the pull requests on that
 		// branch as well; a branch no pull request is based on finds none.
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, After: fact.After})
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)

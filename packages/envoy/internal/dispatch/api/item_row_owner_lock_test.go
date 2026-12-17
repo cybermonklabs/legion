@@ -271,24 +271,9 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrite) {
 	t.Helper()
 	ctx := context.Background()
-	// A settlement the fixture's own writes left owed waits for this owner's lock too, on the
-	// document service's pool, and the writer, which waits in tries of store.SessionLockTry,
-	// leaves the lock's queue between two of them: the settlement can then take the lock first
-	// once the holder lets it go, and the witness sees no write of the writer's. It is waited out
-	// first, so the one writer queued behind the holder is the writer under test. A document of a
-	// closed issue owes its settlement until the issue reopens and queues for no lock meanwhile,
-	// and a fixture that settles past the run (settlesPastTheRun) runs none of its settlements.
+	// A fixture that settles past the run (settlesPastTheRun) runs none of its settlements.
 	if !write.settlesPastTheRun {
-		testwait.Eventually(t, "the settlements the fixture's writes left owed to commit", func() bool {
-			var owed bool
-			if err := write.database.Pool.QueryRow(ctx, `
-				select exists (select 1 from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
-				               left join issues i on i.key = a.issue_key where i.closed_at is null)
-			`).Scan(&owed); err != nil {
-				t.Fatalf("read the settlements owed: %v", err)
-			}
-			return !owed
-		})
+		waitOutOwedSettlements(t, write.database)
 	}
 	holderConn := connectHeldOwnerTest(t, write.database)
 	witness := storetest.StartWriteWitness(t, write.database, holderConn.PgConn().PID())
@@ -363,6 +348,28 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 	} else {
 		identity.RequireSeparate(t)
 	}
+}
+
+// waitOutOwedSettlements waits until no document of an open issue, nor of a project, owes a
+// settlement on database. A settlement the fixture's own writes left owed waits for its owner's
+// lock too, on the fixture's document service's pool, and a writer under test, which waits in
+// tries of store.SessionLockTry, leaves the lock's queue between two of them: the settlement can
+// then take the lock first once the holder lets it go, and the witness sees no write of the
+// writer's. So a row that holds an owner waits it out first, and the one writer queued behind the
+// holder is the writer under test. A document of a closed issue owes its settlement until the
+// issue reopens and queues for no lock meanwhile.
+func waitOutOwedSettlements(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Eventually(t, "the settlements the fixture's writes left owed to commit", func() bool {
+		var owed bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
+			               left join issues i on i.key = a.issue_key where i.closed_at is null)
+		`).Scan(&owed); err != nil {
+			t.Fatalf("read the settlements owed: %v", err)
+		}
+		return !owed
+	})
 }
 
 // holdsTransactionID reports whether the backend pid holds a transaction id: it has written
