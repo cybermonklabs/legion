@@ -772,20 +772,15 @@ const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
-// every request, and WebCapabilitiesParam the query parameter its websockets name it in: tokens
-// separated by commas, each trimmed of spaces and matched exactly, every value counted. A page that
-// names its build and not WebCapabilityDocumentDelete is an earlier page (internal/dispatch/webcaps).
-// Generated from DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES_PARAM and
-// WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server and the pages name them once.
+// every request, and WebCapabilitiesParam the query parameter its document socket names it in:
+// tokens separated by commas, each trimmed of spaces and matched exactly, every value counted. A
+// page that names its build and not WebCapabilityDocumentDelete is an earlier page
+// (internal/dispatch/webcaps). Generated from DISPATCH_WEB_CAPABILITIES_HEADER,
+// WEB_CAPABILITIES_PARAM and WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server
+// and the pages name them once.
 const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
-
-// ArtifactRemovedMarkedField is the member of an artifact.removed event's payload that is true
-// when the delete marked a written document deleted and kept its rows; the removal of an untouched
-// document, which keeps no row, writes none. Generated from ARTIFACT_REMOVED_MARKED_FIELD in
-// packages/contracts so the event's writer and its readers name it once.
-const ArtifactRemovedMarkedField = "marked"
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
@@ -852,12 +847,12 @@ var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
 
 const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
 
-// CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
-// issue's results changed are not all published within its wait: nothing is recorded. The keyed
-// layer stores it under the request's Idempotency-Key, so a repeat under
-// that key is answered it again and never writes the handoff after a later settle. Generated from
-// CHECK_STATES_UNSETTLED in packages/contracts so the server's code and the clients' reading of it
-// cannot drift apart.
+// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
+// handoff waits for its issue's check states, when the check states its issue's results changed
+// are not all published within its wait: nothing is recorded. The keyed layer stores it under the
+// request's Idempotency-Key, so a repeat under that key is answered it again and never writes the
+// handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
+// server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a

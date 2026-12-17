@@ -6,12 +6,6 @@
     "delete_count_fence_off": {
       "type": "boolean"
     },
-    "earlier_page_lists_off": {
-      "type": "boolean"
-    },
-    "event_omission_off": {
-      "type": "boolean"
-    },
     "fail_next_append": {
       "type": "string"
     },
@@ -22,11 +16,6 @@
       "type": "string"
     },
     "observer_delay_ms": {
-      "format": "int64",
-      "minimum": 0,
-      "type": "integer"
-    },
-    "retirement_after_s": {
       "format": "int64",
       "minimum": 0,
       "type": "integer"

@@ -104,7 +104,7 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	images = map[string]any{"dispatch-browser": b.Image}
+	images = map[string]any{"dispatch-browser": canonicalReference(b.Image)}
 	settings = map[string]any{"dispatch-browser": map[string]any{
 		"artifacts":         artifactsID,
 		"tools":             tools,

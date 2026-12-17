@@ -191,7 +191,8 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up.
+// looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
+// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -220,7 +221,14 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		refusal := s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
+		refusal := err
+		switch {
+		case err == nil && !reads:
+			refusal = pgx.ErrNoRows
+		case err == nil:
+			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		}
 		if refusal == nil {
 			handler(w, r)
 			return
@@ -1352,10 +1360,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 
 // getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
 // 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
-// prefix layer finds no document for), where every other read of a document by its id answers
-// ARTIFACT_NOT_FOUND: a page of the release before the delete mark deletes every edit its browser
-// saved of a document whose by-id text read answers ARTIFACT_NOT_FOUND, and those edits can be the
-// only copy of what a person typed, so this read never answers that code.
+// prefix layer finds no document for), a document of a project the caller does not read among
+// them, whose read by id answers as one Dispatch does not hold (loadArtifactRowByID), where every
+// other read of a document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the
+// delete mark deletes every edit its browser saved of a document whose by-id text read answers
+// ARTIFACT_NOT_FOUND, and those edits can be the only copy of what a person typed, so this read
+// never answers that code.
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactText(w, r, textNotFound)
 }
@@ -1363,9 +1373,6 @@ func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
 // writeArtifactText is the text read both routes answer, with notFound the refusal each gives an
 // error of a read of the document.
 func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
-	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
-	// Dispatch hands a reader that sent it the answer written for one that did not.
-	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -1430,6 +1437,13 @@ const textNotFoundMessage = "This document was removed. Edits saved in this brow
 // token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
 func readsAsks(r *http.Request) bool {
 	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+}
+
+func varyOnAsks(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", contracts.DispatchAsksHeader)
+		handler(w, r)
+	}
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
@@ -2499,9 +2513,16 @@ func validateArtifactRequestRef(r *http.Request) error {
 func parseArtifactID(id string) (string, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return "", errorf(apicode.ArtifactNotFound, "artifact not found")
+		return "", artifactNotFound()
 	}
 	return parsed.String(), nil
+}
+
+// artifactNotFound is the 404 every read of an artifact by its id answers for an id no artifact
+// has: one that is no uuid (parseArtifactID), one no row holds (scanArtifactOrNotFound), and one
+// of a document hidden from its request's caller (withinSeenDocument).
+func artifactNotFound() error {
+	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
 
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
@@ -2826,7 +2847,7 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
+		return model.Artifact{}, artifactNotFound()
 	}
 	if err != nil {
 		return model.Artifact{}, err
@@ -2839,11 +2860,17 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 // under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two.
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
-// there for anything that is no uuid.
+// there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
+// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
+// the id a route's path names starts here, which is how the hidden-document rule holds the
+// handler's answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
+	}
+	if hidesDocument(ctx, parsed) {
+		return model.Artifact{}, artifactNotFound()
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`

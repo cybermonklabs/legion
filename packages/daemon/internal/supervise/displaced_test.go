@@ -28,6 +28,7 @@ func (h *harness) observeDisplaced(kind runtime.ObservationKind) {
 // launch failure (TestAProcessFoundGoneIsRelaunchedAsTheSameSession). A registered claim resumes
 // its recorded session after the ended incarnation; one that never registered spawns again.
 func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
 		for _, state := range liveStates {
 			t.Run(string(kind)+"/"+string(state), func(t *testing.T) {
@@ -61,6 +62,7 @@ func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *te
 // a turn does, but counts no death with work outstanding: more replacements in a row than the launch
 // failure limit leave the claim relaunched each time, its task re-sent, never failed.
 func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -89,6 +91,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 // to end. The replacement ends the hold as a death does (endHeld): the claim is suspended at once,
 // charged nothing, and nothing is launched only to be suspended again.
 func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -117,6 +120,7 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 // sentence of its turn cut off. Without the hold, the turn's end retires the task, and the
 // relaunched process is sent nothing.
 func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
+	t.Parallel()
 	const task = "push work 2 and verify"
 	h := newHarness(t)
 	h.inPod(testRoundPod)
@@ -158,6 +162,7 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 // its task, and nothing is sent again. A release that names another replacement releases nothing,
 // and a hold is put only on the process, the pod and the round's opening the last word read.
 func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -211,6 +216,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 }
 
 func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error

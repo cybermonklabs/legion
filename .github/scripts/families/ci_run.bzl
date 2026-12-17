@@ -52,8 +52,38 @@ def ci_run_targets():
             "go-cpu-runner.py",
             "go_build_tags.py",
             "go_cpu_record.py",
+            "leg_selection.py",
             "test-lib.sh",
         ],
+    )
+
+    # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
+    # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
+    # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
+    # 0, for a log GitHub holds no more, refuses, cuts or counts otherwise; and the external-test
+    # query's block. The reading runs the pinned copy of ci-reading.py version 23 that ci-test-results
+    # embeds, checked against its sha256.
+    harness_test(
+        name = "ci_run_reading_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_run_reading_test",
+        ],
+        data = [
+            "ci_run_reading.py",
+            "ci_run_reading_test.py",
+            "//tools/bazelci/cmd/ci-test-results:pinned/ci-reading-v23.py",
+        ],
+    )
+
+    # The one reader of a run's leg inventory that coverage and coverage-list --from-bep share:
+    # the started jobs' legs on each route, what each leg owes, a manifest from before `started`,
+    # and each refusal, over manifests written as the targets job writes them.
+    harness_test(
+        name = "leg_selection_test",
+        src = "leg_selection.test.sh",
+        data = ["leg_selection.py"],
     )
 
     # Job test-arm64: the Postgres service settings and their read-back.
@@ -96,8 +126,9 @@ def ci_run_targets():
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
     # 1 to 4 through wrappers (the plugin-pack part among them), a wrapper whose args name its inner
-    # in no $(rootpath), and a failed query. go_build_tags.py lists the fixture's test files with
-    # the go on PATH.
+    # in no $(rootpath), a test name only a block comment and a raw string write, a test after a
+    # string's escaped backslash and a rune's escaped quote, and a failed query. go_build_tags.py
+    # lists the fixture's test files with the go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -264,8 +295,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
-    # programs it runs: their order, each ceiling, a failed and a stopped check, and the
-    # ExecutedByCI file it hands the graph-input checker, given or asked of Bazel.
+    # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
+    # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
+    # (--rules) it hands every check, a new one for each run.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
@@ -276,9 +308,10 @@ def ci_run_targets():
     )
 
     # Job test-arm64: graph_inputs.py, the retained graph-input checker, over a scratch checkout and
-    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold, a
-    # pin, bazel-diff's go.work answer, an ignored directory, the tree aggregates and a failed
-    # query.
+    # a stand-in Bazel: an executed file no test reads, a directory file its reader does not hold,
+    # or holds only through a generated file, a pin, bazel-diff's go.work answer, an ignored
+    # directory, the tree aggregates, and a failed query, asked once, and one that fails after its
+    # answer, each of which fails only the cases that read the graph.
     harness_test(
         name = "graph_inputs_test",
         src = "graph-inputs.test.sh",

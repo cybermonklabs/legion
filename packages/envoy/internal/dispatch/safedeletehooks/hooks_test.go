@@ -16,8 +16,6 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 		return Settings{
 			CapabilityCheckOff:  !switches.CapabilityCheckOn(),
 			DeleteCountFenceOff: !switches.DeleteCountFenceOn(),
-			EarlierPageListsOff: !switches.EarlierPageListsOn(),
-			EventOmissionOff:    !switches.EventOmissionOn(),
 			GenerationCheckOff:  !switches.GenerationCheckOn(),
 			StoreDelayMS:        switches.StoreDelay().Milliseconds(),
 			ObserverDelayMS:     switches.ObserverDelay().Milliseconds(),
@@ -32,8 +30,8 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 		t.Fatalf("new switches read %+v, want every check on and no delay", got)
 	}
 	off := Settings{
-		CapabilityCheckOff: true, DeleteCountFenceOff: true, EarlierPageListsOff: true, EventOmissionOff: true,
-		GenerationCheckOff: true, StoreDelayMS: 3000, ObserverDelayMS: 250,
+		CapabilityCheckOff: true, DeleteCountFenceOff: true, GenerationCheckOff: true, StoreDelayMS: 3000,
+		ObserverDelayMS: 250,
 	}
 	switches.Set(off)
 	if got := read(switches); got != off {
@@ -45,9 +43,9 @@ func TestANilSwitchesReadsEveryCheckOn(t *testing.T) {
 	if got := switches.ObserverDelay(); got != 250*time.Millisecond {
 		t.Fatalf("an observer delay of 250 ms reads %s, want 250ms", got)
 	}
-	switches.Set(Settings{EventOmissionOff: true})
-	if got := read(switches); got != (Settings{EventOmissionOff: true}) {
-		t.Fatalf("switches set again to the event omission alone read %+v", got)
+	switches.Set(Settings{GenerationCheckOff: true})
+	if got := read(switches); got != (Settings{GenerationCheckOff: true}) {
+		t.Fatalf("switches set again to the generation check alone read %+v", got)
 	}
 }
 
@@ -120,27 +118,5 @@ func TestHoldOffArtifactTurnsTheHoldOffForThatDocumentAlone(t *testing.T) {
 	switches.Set(Settings{})
 	if !switches.HoldOn(named) {
 		t.Fatal("a setting that leaves hold_off_artifact out leaves the hold off")
-	}
-}
-
-// retirement_after_s takes the place of the hour a build retires after, so a test retires a build
-// in seconds; production's nil, and a setting of 0, keep the hour the caller passes.
-func TestRetirementAfterReplacesTheRetirementHour(t *testing.T) {
-	t.Parallel()
-	var production *Switches
-	if got := production.RetiredAfter(time.Hour); got != time.Hour {
-		t.Fatalf("a nil *Switches retires a build after %s, want the hour", got)
-	}
-	switches := &Switches{}
-	if got := switches.RetiredAfter(time.Hour); got != time.Hour {
-		t.Fatalf("new switches retire a build after %s, want the hour", got)
-	}
-	switches.Set(Settings{RetirementAfterS: 5})
-	if got := switches.RetiredAfter(time.Hour); got != 5*time.Second {
-		t.Fatalf("retirement_after_s 5 retires a build after %s, want 5s", got)
-	}
-	switches.Set(Settings{})
-	if got := switches.RetiredAfter(time.Hour); got != time.Hour {
-		t.Fatalf("a setting that leaves retirement_after_s out retires a build after %s, want the hour", got)
 	}
 }

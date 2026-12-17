@@ -29,6 +29,14 @@ export interface KeptEntry {
   runs: string[];
 }
 
+/** A count of the steps the placing of an entry's items takes (`keptEntries`): one for each item
+ *  placed, each item a placing walks past, and each item the placing takes up or reads again. A
+ *  test reads it to tell a placing that costs the run's length from one that costs its square,
+ *  which no deadline tells apart from a slow machine. */
+export interface KeptTextSteps {
+  count: number;
+}
+
 /** One clock of an item: the unit Yjs's origins point at. */
 interface Unit {
   left: string | null;
@@ -71,7 +79,13 @@ function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
 }
 
 /** The runs of text an entry's rows carry and did not delete. */
-function runsOf(rows: readonly KeptRow[]): string[] {
+function runsOf(rows: readonly KeptRow[], steps: KeptTextSteps | undefined): string[] {
+  const step =
+    steps === undefined
+      ? () => {}
+      : () => {
+          steps.count += 1;
+        };
   const units = new Map<string, Unit>();
   const deleted = new Set<string>();
   rows.forEach((row, index) => {
@@ -139,6 +153,7 @@ function runsOf(rows: readonly KeptRow[]): string[] {
   /** Places the unit `id` in `run`, just after `after`, or at the run's head where `after` is
    *  undefined. */
   const link = (id: string, unit: Unit, after: Node | undefined, run: Run): void => {
+    step();
     const next = after === undefined ? run.head : after.next;
     const node: Node = { id, next, prev: after, run, unit };
     if (next !== undefined) next.prev = node;
@@ -158,6 +173,7 @@ function runsOf(rows: readonly KeptRow[]): string[] {
       const conflicting = new Set<string>();
       while (at !== undefined && at.id !== unit.right) {
         const other = at.unit;
+        step();
         passed.add(at.id);
         conflicting.add(at.id);
         if (other.left === unit.left) {
@@ -208,6 +224,7 @@ function runsOf(rows: readonly KeptRow[]): string[] {
     const ready: [string, Unit][] = [entry];
     while (ready.length > 0) {
       const next = ready.pop() as [string, Unit];
+      step();
       const waits = waitsFor(next[1]);
       if (waits !== undefined) {
         deferred.add(next[0]);
@@ -223,12 +240,14 @@ function runsOf(rows: readonly KeptRow[]): string[] {
     }
   };
   for (const entry of order) {
+    step();
     if (placed.has(entry[0])) continue;
     take(entry);
   }
   // An item left waiting is one whose origins are in a cycle, which no order places: it is
   // integrated where it stands, as the search this replaced did when nothing was ready.
   for (const [id, unit] of order) {
+    step();
     if (!deferred.has(id) || placed.has(id)) continue;
     deferred.delete(id);
     integrate(id, unit);
@@ -259,11 +278,12 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   return { from, to };
 }
 
-/** The entries of `rows`, one for each run of one client's consecutive rows. */
-export function keptEntries(rows: readonly KeptRow[]): KeptEntry[] {
+/** The entries of `rows`, one for each run of one client's consecutive rows; `steps`, where given,
+ *  counts the steps their placing takes (`KeptTextSteps`). */
+export function keptEntries(rows: readonly KeptRow[], steps?: KeptTextSteps): KeptEntry[] {
   return entriesOf(rows).map((entry) => ({
     ...timeRange(entry),
     keys: entry.map((row) => row.key),
-    runs: runsOf(entry),
+    runs: runsOf(entry, steps),
   }));
 }
