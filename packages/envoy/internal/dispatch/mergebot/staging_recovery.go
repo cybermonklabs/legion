@@ -112,6 +112,7 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-omp",
 	"Run ./.github/actions/install-pulumi",
 	"Run ./.github/actions/install-uv",
+	"Lay out Oh My Pi from Bazel's repository",
 	"Set up Bazel",
 	"Set up Bazel for the selector harnesses",
 	"Setup Bun",

@@ -718,14 +718,14 @@ targets that run them inherit (`LEGION_TEST_OMP`, `LEGION_TEST_UV`). Since neith
 cacheable test's PATH, a leg that installs one and a leg that does not give the same keys, so a test
 leg installs each only where a test of its part, or a rule that test's data reaches (a timed service
 test inherits its service's environment), declares the variable (`.github/scripts/ci-leg.sh`
-restores, from the selection's `env_inherit`; Oh My Pi in the prepare step of a test-x86_64 leg,
-from Bazel's declared repository of it), and so the docker provider plugin
+restores, from the selection's `env_inherit`; Oh My Pi in the "Lay out Oh My Pi from Bazel's
+repository" step of a test-x86_64 leg, `ci-leg.sh omp`), and so the docker provider plugin
 (`ENVOY_INFRA_DOCKER_PLUGIN`). The same holds for every tool a step installs off the system
-directories (jj, setup-go's go, setup-node's node, the host Bun, the push recorder's strace): no
-cacheable test's PATH holds it, so a leg may skip it. A program a step installs into the system
-directories is in `LEGION_PLATFORM` (below) when a test runs it: `install-zsh` puts zsh in
-`/usr/bin`, which `clitest`'s completion check runs where it finds it, so a host leg without zsh
-re-keys every test of the leg, and every host leg installs it.
+directories (jj, setup-go's go, setup-node's node, the host Bun): no cacheable test's PATH holds
+it, so a leg may skip it. A program a step installs into the system directories is in
+`LEGION_PLATFORM` (below) when a test runs it: `install-zsh` puts zsh in `/usr/bin`, which
+`clitest`'s completion check runs where it finds it, so a host leg without zsh re-keys every test
+of the leg, and every host leg installs it.
 Postgres read-back remains a separate check of the requested settings.
 The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which the
 ordinary invocation verifies and reads; a target must not override them with `env_inherit`.
