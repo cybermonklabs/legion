@@ -40,8 +40,9 @@ NOT_TESTED = {
     "unapproved": "ci-ok (not tested: needs an approving review at this head)",
 }
 DECISIONS = ("test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved")
-# The decisions whose plain ci-ok the gate failed itself, so their verdict says nothing of a test.
-GATE_FAILED = ("held", "stale")
+# The decisions whose plain ci-ok reports no test of their own: the gate failed it itself (a hold,
+# an older head), or re-posted an earlier run's pass (tested-before).
+NOT_A_TEST = ("held", "stale", "tested-before")
 # The decisions of a run that an approval re-runs: the run that its new attempt then tests.
 RERUN = ("unapproved", "held")
 
@@ -132,9 +133,9 @@ def read_head_runs(path):
 
 def standing_pass(head_runs):
     """The run whose plain ci-ok is the head's standing pass, or None: the newest verdict at the
-    head, leaving out each one the gate failed itself (a hold, an older head), where it passed."""
-    failed_by_gate = {run["id"] for run in head_runs["runs"] if run["decision"] in GATE_FAILED}
-    verdicts = sorted((verdict for verdict in head_runs["verdicts"] if verdict["run"] not in failed_by_gate),
+    head, leaving out each one that reports no test of its own (NOT_A_TEST), where it passed."""
+    not_a_test = {run["id"] for run in head_runs["runs"] if run["decision"] in NOT_A_TEST}
+    verdicts = sorted((verdict for verdict in head_runs["verdicts"] if verdict["run"] not in not_a_test),
                       key=lambda verdict: verdict["run"])
     if verdicts and verdicts[-1]["conclusion"] == "success":
         return verdicts[-1]["run"]
