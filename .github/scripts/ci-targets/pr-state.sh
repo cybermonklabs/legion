@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# pr-state: what a pull request's gate is decided from, read from GitHub when the run decides, not
+# from the copy its event carries (dispatch://INFRA-7964/spec#b-r-ci-gate). The `targets` job of
+# .github/workflows/ci.yaml runs it on the pull_request route after its selection, and
+# .github/workflows/ci-approved.yaml after an approval; .github/scripts/ci-targets/targets.py
+# (gate, approved) decides from what it writes, and cancel-runs.sh cancels from runs.json.
+#
+# It writes, under <dir>:
+#   pr-state.json   one GraphQL read: the pull request's head, labels, review decision (GitHub's
+#                   reading of its required review, which this repository keeps through later
+#                   pushes), draft flag and state; or {"unread": true, "why": ...} where the read
+#                   failed or answered less than all of it, and the run then tests as with no gate.
+#   runs.json       one read: the runs of ci.yaml on the pull request's branch, of the pull_request
+#                   event and this pull request, each with its head, status and attempt; or
+#                   {"unread": true, "why": ...}.
+#   head-runs.json  with --head-runs, and where both reads above answered: the runs of ci.yaml whose
+#                   ci-ok passed at the current head (one read of its check runs), and each other
+#                   run of runs.json at that head with its gate decision, read from the gate.json of
+#                   its ci-targets artifact where that names the run's current attempt, else null;
+#                   or {"unread": true, "why": ...}. A run of the held label's event and an
+#                   approval's run read it; a push run does not.
+# Its API calls: two, and with --head-runs one more and, for each other run of the head, its
+# ci-targets artifact's download (one call where it has none, two where it has one). A gate
+# decision of a completed attempt does not change, so it is kept under <dir>/gate-cache and not
+# fetched again.
+#
+# Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_EVENT_PATH (a pull_request or
+# pull_request_review event), GITHUB_RUN_ID, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait. A read
+# that fails writes its unread record and a warning, and exits 0; a missing input exits 1.
+#
+# Usage: pr-state.sh [--head-runs] <dir>
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/gh-read.sh
+source "$script_dir/../gh-read.sh"
+
+# The App that posts the jobs' check runs of a workflow (github-actions), which main's ruleset
+# requires ci-ok from.
+ACTIONS_APP=15368
+
+head_runs=
+if [ "${1:-}" = --head-runs ]; then
+  head_runs=yes
+  shift
+fi
+if [ "$#" -ne 1 ]; then
+  echo "usage: $0 [--head-runs] <dir>" >&2
+  exit 2
+fi
+out=$1
+for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_EVENT_PATH GITHUB_RUN_ID; do
+  [ -n "${!input:-}" ] || {
+    echo "::error::pr-state.sh needs $input in its environment" >&2
+    exit 1
+  }
+done
+mkdir -p "$out/gate-cache"
+
+number=$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH")
+branch=$(jq -r '.pull_request.head.ref // empty' "$GITHUB_EVENT_PATH")
+if ! [[ $number =~ ^[1-9][0-9]*$ ]] || [ -z "$branch" ]; then
+  echo "::error::pr-state.sh: the event payload names no pull request number and head branch" >&2
+  exit 1
+fi
+
+# unread <file> <why>: the record of a read that did not answer, and its warning.
+unread() {
+  jq -n --arg why "$2" '{unread: true, why: $why}' > "$out/$1"
+  echo "::warning::pr-state.sh: $1: $2" >&2
+}
+
+query='query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid isDraft state reviewDecision
+      labels(first: 100) { totalCount nodes { name } }
+    }
+  }
+}'
+state=
+if answer=$(gh_read gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%%/*}" \
+  -f name="${GITHUB_REPOSITORY#*/}" -F number="$number"); then
+  if state=$(jq -e -c '.data.repository.pullRequest
+    | select(.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
+    | select(.labels.totalCount == (.labels.nodes | length))
+    | {head: .headRefOid, draft: .isDraft, state: .state, review_decision: .reviewDecision,
+       labels: [.labels.nodes[].name]}' <<< "$answer" 2> /dev/null); then
+    printf '%s\n' "$state" > "$out/pr-state.json"
+  else
+    state=
+    unread pr-state.json "GitHub's answer for pull request $number names no head, or fewer labels than it holds"
+  fi
+else
+  unread pr-state.json "GitHub did not answer the read of pull request $number (gh-read.sh exit $?)"
+fi
+
+runs=
+if answer=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=pull_request&per_page=100&branch=$(jq -rn --arg b "$branch" '$b | @uri')"); then
+  if runs=$(jq -e -c --argjson number "$number" '[.workflow_runs[]
+      | select(any(.pull_requests[]?; .number == $number))
+      | {id, head_sha, status, run_attempt}]' <<< "$answer" 2> /dev/null); then
+    printf '%s\n' "$runs" > "$out/runs.json"
+  else
+    runs=
+    unread runs.json "GitHub's list of ci.yaml runs on $branch is no list of runs"
+  fi
+else
+  unread runs.json "GitHub did not answer the list of ci.yaml runs on $branch (gh-read.sh exit $?)"
+fi
+
+[ -n "$head_runs" ] || exit 0
+if [ -z "$state" ] || [ -z "$runs" ]; then
+  unread head-runs.json "the pull request's state or its runs could not be read, so its head's runs are not"
+  exit 0
+fi
+head=$(jq -r '.head' <<< "$state")
+
+if ! passed=$(gh_read gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok&filter=all&per_page=100" \
+  --jq "[.check_runs[] | select(.app.id == $ACTIONS_APP and .status == \"completed\" and .conclusion == \"success\")
+    | .details_url // \"\" | capture(\"/actions/runs/(?<run>[0-9]+)/\")? | .run | tonumber] | unique | reverse"); then
+  unread head-runs.json "GitHub did not answer the read of $head's ci-ok check runs (gh-read.sh exit $?)"
+  exit 0
+fi
+
+# decision <run> <attempt> <status>: the gate decision run's ci-targets artifact records for that
+# attempt, or null where it records none (no artifact: a draft's or another label's run, or a
+# targets job that has not uploaded yet; or one of an earlier attempt).
+decision() {
+  local cache="$out/gate-cache/$1-$2.json" record='{}' dir
+  if [ -f "$cache" ]; then
+    record=$(< "$cache")
+  else
+    dir=$(mktemp -d "$out/gate-cache/download.XXXXXX")
+    if gh_wait_reset gh run download "$1" --repo "$GITHUB_REPOSITORY" --name ci-targets --dir "$dir" > /dev/null 2>&1 &&
+      [ -f "$dir/gate.json" ]; then
+      record=$(jq -c '{run_id, run_attempt, decision}' "$dir/gate.json" 2> /dev/null || echo '{}')
+    fi
+    rm -rf "$dir"
+    # Only an attempt that ended keeps its record: a running one may upload its own yet.
+    if [ "$3" = completed ]; then printf '%s\n' "$record" > "$cache"; fi
+  fi
+  jq -c --arg run "$1" --arg attempt "$2" \
+    'if (.run_id | tostring) == $run and (.run_attempt | tostring) == $attempt then .decision else null end' <<< "$record"
+}
+
+others='[]'
+while IFS=$'\t' read -r id attempt status; do
+  [ -n "$id" ] || continue
+  made=$(decision "$id" "$attempt" "$status")
+  others=$(jq -c --argjson id "$id" --arg status "$status" --argjson decision "$made" \
+    '. + [{id: $id, status: $status, decision: $decision}]' <<< "$others")
+done < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
+  '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
+jq -n --argjson passed "$passed" --argjson runs "$others" '{passed: $passed, runs: $runs}' > "$out/head-runs.json"

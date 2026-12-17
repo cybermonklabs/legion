@@ -270,13 +270,19 @@ def ci_run_targets():
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # scratch git repository. The pull request's gate: each row of its table with a planted fault
+    # its row catches, the empty selection it writes, and pr-state.sh, cancel-runs.sh and
+    # start-approved-tests.sh over a stand-in gh that counts their calls.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
+            "ci-targets/cancel-runs.sh",
             "ci-targets/impacted.sh",
+            "ci-targets/pr-state.sh",
+            "ci-targets/start-approved-tests.sh",
             "ci-targets/targets.py",
+            "gh-read.sh",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
         ],
