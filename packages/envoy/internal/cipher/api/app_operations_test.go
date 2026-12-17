@@ -36,8 +36,8 @@ import (
 const (
 	// appDaemonAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the daemons' caller.
 	appDaemonAccount = "system:serviceaccount:legion-system:example-daemond"
-	// appProofAccount is the answer-loop proof's ServiceAccount. The broker knows no caller name for
-	// the proof, so no BROKER_API_ACCOUNTS entry may list it, and the rig lists it under none.
+	// appProofAccount is the answer-loop proof's ServiceAccount, which the rig lists under no caller
+	// name: the broker knows none for the proof.
 	appProofAccount = "system:serviceaccount:example-ns:example-answer-loop-proof"
 	// appSource is the stored github-app secret every binding names, served through one profile
 	// of another name, as the deployment's App is; appID is the App its value names
