@@ -4,6 +4,7 @@ go_library(
     name = "cievidence",
     srcs = [
         "conclusion.go",
+        "failedtargets.go",
         "names.go",
         "order.go",
         "record.go",

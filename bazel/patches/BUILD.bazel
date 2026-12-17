@@ -3,6 +3,16 @@
 # there is an input of the Bun install (bazel/bun/repositories.bzl), and a change there releases
 # the plugins (.github/workflows/release.yaml).
 
+# The merge bot's failed-target writer reads each patch as an input of the module it patches
+# (bazel/repository_inputs.bzl).
+exports_files(
+    [
+        "rules_itest-hold-service-ports.patch",
+        "rules_itest-processstate-race.patch",
+    ],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

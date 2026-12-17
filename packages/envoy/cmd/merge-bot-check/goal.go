@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
@@ -213,7 +212,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	if len(e.Jobs) == 0 {
 		return e, fmt.Errorf("evidence run %d enumerated no jobs", run)
 	}
-	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
+	e.FailedTargets = map[string]*cievidence.FailedTargetsFile{}
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
@@ -230,14 +229,14 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 			}
 		}
 		checkID := j.CheckRunURL[strings.LastIndex(j.CheckRunURL, "/")+1:]
-		name := mergebot.FailedTargetsArtifactPrefix + checkID
+		name := cievidence.FailedTargetsArtifactPrefix + checkID
 		for _, a := range artifacts {
 			if a.Name == name {
-				b, err := c.artifactFile(ctx, repo, a, mergebot.FailedTargetsName)
+				b, err := c.artifactFile(ctx, repo, a, cievidence.FailedTargetsName)
 				if err != nil {
 					return e, fmt.Errorf("evidence run %d job %s: %w", run, j.Name, err)
 				}
-				var file mergebot.FailedTargetsFile
+				var file cievidence.FailedTargetsFile
 				if err := json.Unmarshal(b, &file); err != nil {
 					return e, fmt.Errorf("evidence run %d: invalid failed-target file", run)
 				}
@@ -425,7 +424,7 @@ func checkGoal(r *goalRecord, _ options) result {
 				continue
 			}
 			file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-			if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+			if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != cievidence.FailedTargetsVersion || len(file.Targets) == 0 {
 				out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 				continue
 			}

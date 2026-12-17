@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
@@ -17,7 +18,7 @@ func ciOKOwnTimeoutEvidence(t *testing.T, verdictName string) mergebotgithub.Rea
 	t.Helper()
 	started := time.Unix(1, 0).UTC()
 	file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","a"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`)
-	zipped := stagingZip(t, mergebot.FailedTargetsName, file)
+	zipped := stagingZip(t, cievidence.FailedTargetsName, file)
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":

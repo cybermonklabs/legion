@@ -1,6 +1,13 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
+# The Lean toolchain pin, which the lean repositories of MODULE.bazel read: the merge bot's
+# repository-input carrier (//bazel:repository_inputs) names it.
+exports_files(
+    ["lean/lean-toolchain"],
+    visibility = ["//bazel:__pkg__"],
+)
+
 go_library(
     name = "proxyrules",
     srcs = ["airlock.go"],

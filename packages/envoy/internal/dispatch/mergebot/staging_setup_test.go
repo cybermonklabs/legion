@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -47,7 +48,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	}
 	var zipped bytes.Buffer
 	archive := zip.NewWriter(&zipped)
-	entry, err := archive.Create(mergebot.FailedTargetsName)
+	entry, err := archive.Create(cievidence.FailedTargetsName)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,3 +1,14 @@
+# The merge bot's failed-target writer reads each patch MODULE.bazel applies to a module as an
+# input of that module (bazel/repository_inputs.bzl).
+exports_files(
+    [
+        "cloud_storage-conformance-fixtures.patch",
+        "pg_query_go-parser-headers.patch",
+        "rules_go-action-memory.patch",
+    ],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
