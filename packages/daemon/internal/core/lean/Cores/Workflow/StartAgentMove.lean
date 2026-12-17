@@ -631,21 +631,19 @@ theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : F
   rw [hws]
   exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hEk
 
-theorem default_not_passed : (default : Task).state ≠ TaskPassed := by
-  show ("" : String) ≠ TaskPassed
-  unfold TaskPassed
+theorem default_not_revocable : revocable (default : Task) = false := by
   decide
 
-/-- An input the return does not skip stands at an index of the list: past the list, the default task has not
-passed. -/
+/-- An input the return does not skip stands at an index of the list: past the list, the default task is not
+revocable. -/
 theorem index_lt_of_kept {l : List Task} {i : Nat}
-    (h : ¬ (((l.getD i default).state != TaskPassed || lastImplementation (l.getD i default) == 0) = true)) :
+    (h : ¬ ((!revocable (l.getD i default) || lastImplementation (l.getD i default) == 0) = true)) :
     i < l.length := by
   refine Classical.byContradiction fun hge => h ?_
   have hd : l.getD i default = default := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   rw [hd]
-  simp [default_not_passed]
+  simp [default_not_revocable]
 
 /-- The returns of the inputs of `ids` keep the invariant. -/
 theorem returnInputs_keeps (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff)
@@ -656,7 +654,7 @@ theorem returnInputs_keeps (st : Stepping) (ids : List String) (base : FailedInp
     | refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) h ?_
     | refine C5Reach.forIn_keep' (fun q : Stepping => AgentInv q.s) h ?_
   intro id _ q hq
-  by_cases hc : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
+  by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
   · simp only [hc, ↓reduceIte]
     exact hq
@@ -664,7 +662,7 @@ theorem returnInputs_keeps (st : Stepping) (ids : List String) (base : FailedInp
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 
 /-- A return of the failed inputs keeps the invariant: the task waits for its attestation, the inputs are told, and
-each failed input that passed returns. -/
+each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (returnAttested st ti carried).2.s := by
   have hA := returnAttested_answers st ti carried
@@ -674,10 +672,8 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   simp only [not_or, Bool.not_eq_false, Bool.not_eq_true] at hg
   obtain ⟨ha, himp, hin⟩ := hg
   by_cases hf : failedFor st ti = []
-  · rw [hA.2.2.1 ha himp hin hf]; exact h
-  by_cases hd : allDone st.s.tasks (failedFor st ti) = true
-  · rw [returnAttested_of_allDone carried hd]; exact h
-  rw [returnAttested_input_trace st ti carried ha himp hin hf (Bool.eq_false_iff.mpr hd), returnInputTrace_loop]
+  · rw [hA.2.2 ha himp hin hf]; exact h
+  rw [returnAttested_input_trace st ti carried ha himp hin hf, returnInputTrace_loop]
   have hW : AgentInv (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s := by
     unfold failedTells
     refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) (waitAttestation_keeps st ti hti h) ?_
@@ -686,7 +682,7 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_
   intro id _ q hq
   show AgentInv (returnInputStep q _ _ carried id).s
-  by_cases hc : ((q.s.tasks.getD (taskIndex q.s.tasks id).1 default).state != TaskPassed ||
+  by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped q _ _ _ id hc]; exact hq
   · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]

@@ -109,8 +109,12 @@ import Cores.Workflow.StartAgentRelease
 import Cores.Workflow.StartAgentReport
 import Cores.Workflow.StartAgentWhole
 import Cores.Workflow.Faults.AttestWaitKeepsOwed
+import Cores.Workflow.Faults.RevokeWaitKeepsOwed
 import Cores.Workflow.Faults.StartAlwaysWaits
 import Cores.Workflow.Faults.StartWhileBusy
+import Cores.Workflow.StartRunFrame
+import Cores.Workflow.StartRunOnce
+import Cores.Workflow.Faults.HandOffOpensRun
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

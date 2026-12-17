@@ -556,3 +556,63 @@ func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_fixed_control(t *testing.T)
 func TestLean_Faults_AttestWaitKeepsOwed_report_fixed_control(t *testing.T) {
 	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control")
 }
+
+var saStartRunFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunFrame",
+	"Workflow.step_runs_sublist", "Workflow.step_keeps_open_runs_apart", "Workflow.run_keeps_open_runs_apart")
+
+func TestLean_step_runs_sublist(t *testing.T) { saStartRunFrame.Check(t, "Workflow.step_runs_sublist") }
+func TestLean_step_keeps_open_runs_apart(t *testing.T) {
+	saStartRunFrame.Check(t, "Workflow.step_keeps_open_runs_apart")
+}
+func TestLean_run_keeps_open_runs_apart(t *testing.T) {
+	saStartRunFrame.Check(t, "Workflow.run_keeps_open_runs_apart")
+}
+
+var saStartRunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunOnce",
+	"Workflow.handoff_opens_one_run", "Workflow.settle_start_clears", "Workflow.settle_start_ends_none",
+	"Workflow.handoff_one_run", "Workflow.PromotionStart.starts_once", "Workflow.CallerRunFault.caller_run_breaks",
+	"Workflow.CallerRunFault.handoff_needs_the_contract", "Workflow.CallerRunFault.unopened_holds",
+	"Workflow.CallerRunFault.unopened_by_theorem")
+
+func TestLean_handoff_opens_one_run(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.handoff_opens_one_run")
+}
+func TestLean_settle_start_clears(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.settle_start_clears")
+}
+func TestLean_settle_start_ends_none(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.settle_start_ends_none")
+}
+func TestLean_handoff_one_run(t *testing.T) { saStartRunOnce.Check(t, "Workflow.handoff_one_run") }
+func TestLean_PromotionStart_starts_once(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.PromotionStart.starts_once")
+}
+func TestLean_CallerRunFault_caller_run_breaks(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.caller_run_breaks")
+}
+func TestLean_CallerRunFault_handoff_needs_the_contract(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.handoff_needs_the_contract")
+}
+func TestLean_CallerRunFault_unopened_holds(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.unopened_holds")
+}
+func TestLean_CallerRunFault_unopened_by_theorem(t *testing.T) {
+	saStartRunOnce.Check(t, "Workflow.CallerRunFault.unopened_by_theorem")
+}
+
+var saHandOffOpensRun = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HandOffOpensRun",
+	"Workflow.Faults.HandOffOpensRun.fires", "Workflow.Faults.HandOffOpensRun.refutes",
+	"Workflow.Faults.HandOffOpensRun.control", "Workflow.Faults.HandOffOpensRun.control_here")
+
+func TestLean_Faults_HandOffOpensRun_fires(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.fires")
+}
+func TestLean_Faults_HandOffOpensRun_refutes(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.refutes")
+}
+func TestLean_Faults_HandOffOpensRun_control(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.control")
+}
+func TestLean_Faults_HandOffOpensRun_control_here(t *testing.T) {
+	saHandOffOpensRun.Check(t, "Workflow.Faults.HandOffOpensRun.control_here")
+}
