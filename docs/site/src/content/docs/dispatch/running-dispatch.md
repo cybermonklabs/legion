@@ -702,15 +702,17 @@ Each server with the GitHub App's private key reads the App's rate counters: at 
 minutes, and in the last minute before each counter reset of any installation. A reading is due 45
 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
-one `github_rate_reading` line for each of them to stderr. The line is JSON, though the rest of the
-log is text, so a log store such as Cloud Logging keeps its fields. A reading costs each
-installation one REST core call, and one more when the server lists the installation's
-repositories again: at its first reading, and after GitHub no longer has the repository it read
-before. It holds:
+one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
+suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
+suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
+text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
+one REST core call, and one more when the server lists the installation's repositories again: at
+its first reading, and after GitHub no longer has the repository it read before. It holds:
 
 - `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
-  `installations`, how many installations the list held. The App's id and slug come from the
+  `installations`, how many installations the list held, suspended ones included. The App's id and
+  slug come from the
   fresh installation list, which names both for each installation, so a renamed App does not keep
   its old slug until the server restarts. The server asks GitHub's `GET /app` only when the list
   names neither, and a failure there fails no reading.
@@ -768,8 +770,12 @@ Accepted resets cannot extend the window beyond five minutes after its first res
 accepted answer's own reset schedules its last-minute reading. A new window starts only after
 the stored reset passes. An `error` holds at
 most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
-from. So a reading logs a line for each installation listed. A list that fails, or that holds no
-installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
+from. So a reading logs a line for each live installation listed. A list that holds no live
+installation logs one line with its `error` and no installation: `GET /app/installations listed no
+installation of the App`, or `listed only suspended installations` with the list's count. A list
+that fails logs one line with its `error` for each installation the server holds from its last
+answered list, with that list's `owner`, `permissions` and `installations`, or one line with no
+installation where it holds none. A reading that fails keeps the
 resets the server read before, so the reading before those resets is still taken.
 
 GitHub counts every caller of an installation together. Its used counts are REST requests or

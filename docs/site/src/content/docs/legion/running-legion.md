@@ -335,8 +335,12 @@ stretch of starts shows that the start read recovers nothing only where both `re
 `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
-project serves. Two roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
+project's repositories is on. An installation on any other owner gets an INFO line instead
+(`github rate reading: the project names no repository of the installation's owner, so this daemon
+does not read it`): the reading's token names one of the project's repositories on the owner, so
+this daemon mints none there, and a daemon of a project with repositories there reads it. Two
+roles of one App read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -397,7 +401,8 @@ spans two rate windows"), since the two would be of different hours.
 
 Each App's list has thirty seconds to finish, and each installation's mint and reads share a
 separate thirty-second bound, so one stalled installation does not stop every later reading. An
-installation whose token or read fails, or that GitHub lists as suspended, still has its line,
+installation the daemon reads whose token or read fails, or that GitHub lists as suspended, still
+has its line,
 carrying `error` and no counter; its `before_reset` is true where the failed try was in the last
 minute of a reset the reading knows of the installation, so that minute shows as tried and read
 nothing rather than as a minute no line came from. A suspended installation that GitHub lists
