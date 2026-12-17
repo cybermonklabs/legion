@@ -1564,7 +1564,9 @@ def no_replay_decision(c):
 def one_own_row(c, leaf=None):
     rows = c.own_rows()
     require(len(rows) == 1, f'native transcript holds {len(rows)} own rows, not 1')
-    require(rows[0].get('message', {}).get('content') == c.frame.get('blocks', c.frame['content']),
+    # The bridge's line carries a frame of plain content as one text block.
+    want = c.frame.get('blocks') or [{'type': 'text', 'text': c.frame['content']}]
+    require(rows[0].get('message', {}).get('content') == want,
             'native changed replayed blocks or order: ' + json.dumps(rows[0].get('message', {}).get('content')))
     chain = []
     if leaf:
