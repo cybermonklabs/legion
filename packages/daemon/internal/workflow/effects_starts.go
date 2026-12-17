@@ -412,6 +412,18 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	return false, e.handOff(ctx, s, role, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission},
-		startMarks{resumeTask: true, roundNamed: true, readmission: readmission}, pull)
+	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
+	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
+	if role == claim.RoleArchitect {
+		// The member's own architect at accepting is no step's worker the core starts: the core
+		// hands no architect's start back, and the promotion brings that architect back with the
+		// member's claims (CHECK's S2 promotion note). A promotion of it is made as it was before
+		// INFRA-3570 S2: its resume task on the entry it raises (enter, started).
+		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
+		if err != nil {
+			return false, err
+		}
+		return false, e.started(ctx, tx, s, role, sent, entry, marks)
+	}
+	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }
