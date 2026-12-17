@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -127,7 +126,7 @@ failing_example:
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
 	github := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	_, pem := githubapptest.Key(t)
+	_, pem := githubtest.Key(t)
 
 	for _, source := range []string{"environment", "envoy.json", "envoy.json with trailing slash"} {
 		t.Run(source, func(t *testing.T) {

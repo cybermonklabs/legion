@@ -2065,13 +2065,12 @@ type AttestationSubject struct {
 }
 
 // SpecCheckPredicate is what a spec check's result says. Dispatch derives it from a broker
-// results token, a job's own verified GitHub Actions token, or its own read of a run, together
-// with GitHub and the spec files, except Verdict and Observed, which the job wrote. Check and
-// ProcedureDigest identify the check in those files, and Test is its test part. A broker-token
-// write and Dispatch's run reader derive Job and Leg through specresults' legacy workflow
-// reading; an own-token write maps the check-run name through checkrunjob.JobOf, after the
-// caller's prefix on a review run, and derives its leg from that mapped job. Run names the run
-// and Recorder identifies the writer.
+// results token or a job's own verified GitHub Actions token, together with GitHub and the spec
+// files, except Verdict and Observed, which the job wrote. Check and ProcedureDigest identify the
+// check in those files, and Test is its test part. A broker-token write derives Job and Leg
+// through specresults' legacy workflow reading; an own-token write maps the check-run name through
+// checkrunjob.JobOf, after the caller's prefix on a review run, and derives its leg from that
+// mapped job. Run names the run and Recorder identifies the writer.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2110,10 +2109,10 @@ type SpecCheckRun struct {
 // SpecCheckRecorder is who wrote a result. A broker results-token write names the session and
 // principal that token proved. A job's own GitHub Actions token instead derives them from its
 // verified repository and job workflow: ci-results:<repository>/<path> and
-// workflow-results:<repository>/<path>. Neither carries Read. Dispatch's own read of a CI-results
-// run names specresults.ReadSession, the workflow's principal in the broker's spelling, and Read,
-// the run and attempt read. None names a person: the credential proves a run, or Dispatch reads
-// one; a person named in the broker's configuration ran no test.
+// workflow-results:<repository>/<path>. Neither carries Read. A result Dispatch's own read of a
+// CI-results run wrote names the session dispatch:ci-results-read, the workflow's principal in the
+// broker's spelling, and Read, the run and attempt read. None names a person: the credential
+// proves a run, or Dispatch read one; a person named in the broker's configuration ran no test.
 // Read is the one member a release before it does not know, and a reader that knows only Session
 // and Principal reads both on every result.
 type SpecCheckRecorder struct {

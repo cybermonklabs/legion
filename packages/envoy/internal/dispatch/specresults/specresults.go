@@ -7,16 +7,13 @@
 // (Reads.Parents), each for the life of the process, the default branch of a repository, for
 // a few minutes (Reads.DefaultBranch), and whether a commit is on a branch, read anew each time
 // (Reads.OnBranch);
-// whether a run's repository is its project's default repository, and which projects default to
-// a repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of
-// what the job observed
-// (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
-// recorder its row names, and its read (Results); and the record of Dispatch's own reads of
-// CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
-// (ReadOf, RecordRead, RefuseRead, reads.go). The results route, POST
-// /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI job's
-// result by it, and so does Dispatch's read of a CI-results run (package delivery's
-// ci_results.go). Each result is a new row of spec_check_results, which nothing updates or
+// whether a run's repository is its project's default repository (IsProjectsDefaultRepository);
+// what a result keeps of what the job observed (CutObserved); the one writer of
+// spec_check_results (Insert), which writes each result with the recorder its row names, and its
+// read (Results); and the read of spec_check_run_reads, the record of the CI-results runs Dispatch
+// read with its own GitHub App, which nothing writes now (ReadsAt, reads.go). The results route,
+// POST /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI
+// job's result by it. Each result is a new row of spec_check_results, which nothing updates or
 // deletes.
 package specresults
 
@@ -97,7 +94,7 @@ func (files Files) Tree() specgraph.Tree {
 
 // Refusal is why files, the spec files of repository at commit, hold no check to write a result
 // for, where the graph logic finds problems in them: how many it finds, and the first. The
-// results route and the reader of a CI-results run refuse with these words (SPEC_FILES_REFUSED).
+// results route refuses with these words (SPEC_FILES_REFUSED).
 func (files Files) Refusal(repository, commit string) string {
 	problems := "1 problem"
 	if files.Problems != 1 {
@@ -108,9 +105,8 @@ func (files Files) Refusal(repository, commit string) string {
 }
 
 // CheckRunCommitRefusal is why a check run is no job of a run: GitHub names commit headSHA for
-// checkRun, which names the check run (`check run 501`, or `job "ci-results / go-checks" (check
-// run 501)`), and run, which names the run (`this token's run`, or `run 7001`), tested commit
-// runSHA. The results route and the reader of a CI-results run refuse with these words
+// checkRun, which names the check run (`check run 501`), and run, which names the run (`this
+// token's run`), tested commit runSHA. The results route refuses with these words
 // (CHECK_RUN_NOT_THE_RUNS).
 func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 	return fmt.Sprintf("GitHub names commit %s for %s, and %s tested commit %s: the check run is no job of this run",
@@ -387,11 +383,10 @@ func (e *WorkflowReadError) Error() string { return "read " + e.What + ": " + e.
 
 func (e *WorkflowReadError) Unwrap() error { return e.Err }
 
-// JobOfCheckRun is the job and the leg that checkRun ran, checkRun being the check run of run (to
-// the results route, the run of the result's token; to Dispatch's read of a CI-results run, the
-// run read, delivery.CIResults) and reader the reader of run's repository,
-// where the workflow file the job ran shows that job to be the one check names (check being the
-// facts the files give the check of that id), or the refusal: a *NotThisJobError saying why, or a
+// JobOfCheckRun is the job and the leg that checkRun ran, checkRun being the check run of run, the
+// run of the result's token, and reader the reader of run's repository, where the workflow file
+// the job ran shows that job to be the one check names (check being the facts the files give the
+// check of that id), or the refusal: a *NotThisJobError saying why, or a
 // *WorkflowReadError for the file. That file is the run's workflow at run.JobWorkflowSHA, the
 // commit of it whose jobs ran, and not at run.SHA, the commit the run tested: for a run of a
 // branch that calls the default branch's file, the branch's own copy at its commit can hold a job
@@ -658,11 +653,9 @@ func (c *Reads) CallerAt(ctx context.Context, reader *Repository, commit, path s
 // contracts.SpecCheckObservedMax runes or fewer, else its first contracts.SpecCheckObservedStart
 // runes, contracts.SpecCheckObservedCutNote and its last contracts.SpecCheckObservedEnd runes,
 // that many runes in all, so the stored text keeps the test's name at its start and why it failed
-// at its end, and says that the middle was cut. Both writers of a result, the results route and
-// Dispatch's read of a CI-results run, cut through it, so neither stores a carriage return of a
-// job's output; the read's report bytes, which the artifact's digest is checked against, are not
-// changed. `dispatch result --project` cuts by the same bounds before it sends the text, and
-// Dispatch converts what it receives to line feeds.
+// at its end, and says that the middle was cut. The results route cuts through it, so it stores no
+// carriage return of a job's output. `dispatch result --project` cuts by the same bounds before it
+// sends the text, and Dispatch converts what it receives to line feeds.
 func CutObserved(text string) string {
 	text = pmdoc.LineFeeds(text)
 	runes := utf8.RuneCountInString(text)
@@ -686,11 +679,11 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// Row is one row of spec_check_results before it is written: what the request or Dispatch's read
-// of the run and the spec files gave, the run read whole (oauthwire.Run), from which the row's
-// repository, commit, check run, run and attempt columns and the attestation's subject and run are
-// all derived, and its recorder, which the attestation carries whole and whose session the row's
-// session column holds. The attestation the row stores is built from it alone (Insert).
+// Row is one row of spec_check_results before it is written: what the request and the spec files
+// gave, the run read whole (oauthwire.Run), from which the row's repository, commit, check run, run
+// and attempt columns and the attestation's subject and run are all derived, and its recorder,
+// which the attestation carries whole and whose session the row's session column holds. The
+// attestation the row stores is built from it alone (Insert).
 type Row struct {
 	Project, Check, ProcedureDigest, Job, Leg string
 	Run                                       oauthwire.Run
@@ -771,8 +764,7 @@ func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResul
 // a project: a project has one or none (package api's project_default_repository.go), so a project
 // with none is the project of no run. GitHub spells a repository as its owner does and Dispatch
 // stores the default lowercased, so both sides are compared lowercased, as every comparison of a
-// repository is (defaultRepositoryIs). The results route asks it of the run its token names;
-// Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
+// repository is (defaultRepositoryIs). The results route asks it of the run its token names.
 func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
@@ -781,24 +773,6 @@ func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, 
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
 	return isDefault, nil
-}
-
-// DefaultRepositoryProjects is every project whose default repository is repository, by key, as
-// IsProjectsDefaultRepository compares the two (defaultRepositoryIs), and none for a repository no
-// project defaults to. The schema lets two projects default to one repository (projects.default_repo
-// carries no unique index), so a caller is given every such project rather than one: Dispatch's
-// intake and its CI reconcile pass ask it which project a CI-results run of the repository is read
-// for, and the read refuses a run of a repository two projects default to.
-func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
-	}
-	return projects, nil
 }
 
 // defaultRepositoryIs is the SQL test that a row of projects defaults to the repository the

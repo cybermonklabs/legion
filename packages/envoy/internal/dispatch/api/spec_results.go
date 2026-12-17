@@ -56,8 +56,8 @@ type specCheckResultsQuery struct {
 
 // specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
 // project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
-// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results, so a
-// refusal is read with its code and words through Dispatch itself.
+// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results. Nothing
+// records such a read now; run_reads stays for the clients that read it (specresults' reads.go).
 type specCheckResults struct {
 	Results  []model.SpecCheckResult  `json:"results"`
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
@@ -152,7 +152,7 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 	}
 
 	// What the job observed is stored with line feeds alone and cut to its bound
-	// (specresults.CutObserved), as Dispatch's read of a CI-results run stores it.
+	// (specresults.CutObserved).
 	s.insertSpecCheckResult(w, r, specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
@@ -582,10 +582,8 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 
 // readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
 // the stored results (specresults.Results), of check alone when it is not empty, and the recorded
-// reads of the project's runs at commit (specresults.ReadsAt), each newest first. Both are read in
-// one read-only transaction at one snapshot, so a recorded read's count of results and the results
-// answered beside it are of one moment, as the read's row and its results commit together
-// (specresults.RecordRead).
+// reads of the project's runs at commit (specresults.ReadsAt), each newest first, both read in one
+// read-only transaction at one snapshot.
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

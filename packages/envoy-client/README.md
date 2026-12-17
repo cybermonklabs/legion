@@ -2196,8 +2196,7 @@ A CI job records its result of a check of the spec files with `dispatch result -
 one call that is no session's. It writes with the job's own GitHub Actions OIDC token, which
 `.github/actions/dispatch-results` gives it, or under `agent-secrets result-grant`, which gives it
 the airlock's placeholder of its run, and with no other Dispatch credential. A session reads those
-results, and the results Dispatch's own read of a CI-results run writes, with
-`dispatch results --project`, and an issue's checks with `dispatch results --issue`:
+results with `dispatch results --project`, and an issue's checks with `dispatch results --issue`:
 [`docs/ci-results.md`](docs/ci-results.md) says how each works.
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.

@@ -709,7 +709,7 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		{name: "a workflow_dispatch run", base: actionsProbeOwnClaims, changes: []func(map[string]any){eventRun("workflow_dispatch", "refs/heads/main", actionsScheduleCommit, actionsScheduleCheckRun)},
 			check: actionsGoChecksCheck, commit: actionsScheduleCommit, status: http.StatusForbidden, code: "RUN_EVENT_REFUSED", says: "the event workflow_dispatch"},
 		{name: "a run that entered through a workflow that is not ci.yaml", base: actionsProbeOwnClaims,
-			changes: []func(map[string]any){pullRequest, set("workflow_ref", actionsRepository+"/.github/workflows/ci-results.yaml@refs/pull/7706/merge")},
+			changes: []func(map[string]any){pullRequest, set("workflow_ref", actionsRepository+"/.github/workflows/nightly.yaml@refs/pull/7706/merge")},
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a job of a file at another ref than the run's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){pullRequest, set("job_workflow_ref", actionsRepository+"/"+actionsCIWorkflowPath+"@refs/heads/main")},
@@ -870,7 +870,7 @@ func TestActionsTokenBesideTheRoutesOtherCredentials(t *testing.T) {
 	rig := newActionsResultsRig(t)
 	result := stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
 	if p := result.Attestation.Predicate; p.Job != "go-checks" || p.Run.CheckRunID != strconv.Itoa(specResultsCheckRun) ||
-		p.Recorder.Session != "ci-results:"+specResultsRepository+"/.github/workflows/ci-results.yaml" {
+		p.Recorder.Session != "ci-results:"+specResultsRepository+"/"+specResultsWorkflowPath {
 		t.Fatalf("the results token's result is %+v, want the job go-checks of its check run %d under its session", p, specResultsCheckRun)
 	}
 	rig.holds(t, 1)

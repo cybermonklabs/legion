@@ -121,14 +121,14 @@ the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text st
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results and of the results Dispatch's own read of a CI-results run writes ("A run Dispatch reads",
-below) alike, one line each, newest first, or the stored results array as JSON with `--json`. With
-`--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
-the project at that commit, newest first: the run and its attempt, its workflow file and event,
-the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
-of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
-array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
-and with `--json` alike).
+results, one line each, newest first, or the stored results array as JSON with `--json`. With
+`--reads` (and no `--check`) it prints instead each read an earlier Dispatch recorded of a
+CI-results run of the project at that commit, newest first: the run and its attempt, its workflow
+file and event, the outcome, with a refusal's code and reason or a recorded read's count of
+results, and the time of the read, or one line that says no read is recorded; with `--json` it
+prints the `run_reads` array as JSON (or a one-line notice when an older Dispatch build answered no
+`run_reads`, in text and with `--json` alike). Dispatch reads no run itself now, so it records no
+new read.
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
@@ -137,34 +137,6 @@ or reads as a line of the command's own, such as another check's head line or an
 `A pass stands:` line. A result whose `not_counted` says why it counts for nothing prints
 `It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
 print by the rule in JSON's escapes (`printableJson`).
-
-## A run Dispatch reads
-
-Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
-run of `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, or a scheduled run
-of `ci-results.yaml` at `main`, of a project's default repository.
-No workflow of this repository makes such a run: the jobs that report run
-`.github/actions/dispatch-results` ("A job's own GitHub Actions token", below).
-Dispatch takes each job's test report from the run's
-artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
-`go test -json` output, kept 7 days. It hears of a run from GitHub's
-`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
-created in the last 7 days at each pass, and at a process's first pass and once a day after one
-created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
-an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
-the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
-outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
-calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
-whose test the report does not hold, holds as skipped, or holds twice gets no result. It writes
-every result of an attempt at once, or records why it refused the run and writes none, and a
-second read of that attempt writes nothing.
-`dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile")
-describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
-gives each condition of the read and the code it refuses a run with, and the description of
-`GET /api/v1/projects/{key}/results` in the
-[HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
-what Dispatch answers of each read it recorded.
 
 ## A job's own GitHub Actions token
 
@@ -178,6 +150,9 @@ presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pu
 `large-pr-lanes.yaml`, a caller of `ci.yaml` at a pull request's approval, which no workflow of
 this repository starts: it holds the result to the token's check run, its `head_sha` the result's
 commit, and to the checks whose job that check run's name maps to.
+In this repository the legs of `ci.yaml`'s Bazel test jobs (`test-arm64`, `test-x86_64` and
+`test-browser`) run it as their last step, on the spec reports their evidence step writes
+(`.github/scripts/leg-evidence.sh`), one file for each Bazel label the leg's runs hold.
 A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
 The action's own description says what it reads and when it joins no network and writes nothing.
 
@@ -213,7 +188,7 @@ jobs:
   results:
     permissions:
       id-token: write
-    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+    uses: <owner>/<name>/.github/workflows/results.yaml@main
 ```
 
 A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.

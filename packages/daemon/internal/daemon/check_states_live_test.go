@@ -221,10 +221,10 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
-	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
-	// repository, which teaches it, at its first pass after the project exists.
+	// the pass's (statesGitHub), and the pass's App check lists the installation's repositories,
+	// which teaches it, at its first pass after the project's default repository is set.
 	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
+	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its App check's listing of the installation's repositories")
 	r.seed()
 
 	rt := fake.NewRuntime()
