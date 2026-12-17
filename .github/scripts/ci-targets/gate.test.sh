@@ -91,6 +91,10 @@ class Decide(unittest.TestCase):
         ("a hold whose head's verdicts could not be read", event(), state(labels=[HELD]), UNREAD, "held", "ci-ok", None),
         ("a hold over a head whose test run has not ended", event("labeled", HELD), state(labels=[HELD]),
          head_runs((), (8, "in_progress", "test")), "held", "ci-ok", 8),
+        # A run that re-posts the head's standing pass can still post that plain pass, so a hold
+        # over it fails the plain ci-ok as it does over a test run.
+        ("a hold over a head whose tested-before run has not ended", event("labeled", HELD), state(labels=[HELD]),
+         head_runs((), (8, "in_progress", "tested-before")), "held", "ci-ok", 8),
         # A run that cannot post a plain pass needs no failing ci-ok of its own: one would stay the
         # head's verdict after the hold ends, since the next run posts under its own name.
         ("a hold over a head whose unapproved run has not ended", event("labeled", HELD),
@@ -270,6 +274,8 @@ class Decide(unittest.TestCase):
                  "a hold over a head whose run has not decided, unapproved"),
                 ('run["decision"] in CAN_PASS or run["decision"] is None and approved)]',
                  'run["decision"] in CAN_PASS)]', "a hold over a head whose run has not decided, approved"),
+                ('CAN_PASS = ("test", "tested-before")', 'CAN_PASS = ("test",)',
+                 "a hold over a head whose tested-before run has not ended"),
                 ('    if state["review_decision"] != APPROVED:\n        return ("unapproved"',
                  '    if False:\n        return ("unapproved"', "no approving review"),
                 # A push run reads no other run of its head and decides no hold's end: both guards at once.
