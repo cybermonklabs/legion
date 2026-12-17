@@ -464,23 +464,6 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
-      # The images the tests start, pulled beside the restores and installs below; the wait before
-      # validate holds the leg until they are in.
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-images-pulled-in-the-background
-      - name: Pull the test container images
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/pull-test-images
-        with:
-          mode: start
-          consts: |
-            packages/envoy/internal/testnats/nats.go Image
-            packages/envoy/internal/testnats/nats.go HubImage
-            packages/envoy/internal/testnats/nats.go LegacyImage
-            packages/envoy/internal/testnats/nats.go VMHubImage
-            packages/envoy/internal/testpg/testpg.go Image
-            packages/envoy/internal/tests3/seaweedfs.go Image
-          images: |
-            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       - &setup-go
         id: setup-go
         if: steps.restores.outputs.empty != 'true'
@@ -603,6 +586,23 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+      # The images the tests start, pulled while validate and prepare run; the wait before the
+      # tests holds the leg until they are in.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-images-pulled-in-the-background
+      - name: Pull the test container images
+        if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/pull-test-images
+        with:
+          mode: start
+          consts: |
+            packages/envoy/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
+            packages/envoy/internal/testnats/nats.go VMHubImage
+            packages/envoy/internal/testpg/testpg.go Image
+            packages/envoy/internal/tests3/seaweedfs.go Image
+          images: |
+            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
@@ -620,13 +620,6 @@ jobs:
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - &images-wait
-        name: Wait for the test container images
-        if: steps.restores.outputs.empty != 'true'
-        timeout-minutes: 10
-        uses: ./.github/actions/pull-test-images
-        with:
-          mode: wait
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
@@ -643,6 +636,13 @@ jobs:
         id: held-test
         name: Start no tests for a group the queue no longer holds
         run: .github/scripts/group-held.sh
+      - &images-wait
+        name: Wait for the test container images
+        if: steps.restores.outputs.empty != 'true'
+        timeout-minutes: 10
+        uses: ./.github/actions/pull-test-images
+        with:
+          mode: wait
       - &ordinary
         name: Run this leg's ordinary bazel test
         env:
@@ -764,20 +764,6 @@ jobs:
       - *held
       - *selection
       - *restores
-      # The BuildKit image the buildx step below starts comes first, so that step finds it here.
-      - name: Pull the test container images
-        if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/pull-test-images
-        with:
-          mode: start
-          consts: |
-            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
-            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
-            packages/envoy/internal/testnats/nats.go Image
-            packages/envoy/internal/testnats/nats.go HubImage
-            packages/envoy/internal/testnats/nats.go LegacyImage
-          images: |
-            ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
       # pi-legion suite's Dispatch server, listener, connections program and loopback host, its
@@ -908,14 +894,25 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - name: Pull the test container images
+        if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/pull-test-images
+        with:
+          mode: start
+          consts: |
+            packages/daemon/internal/ompsessions/searchpath_test.go PoolImage
+            packages/daemon/internal/ompsessions/searchpath_test.go Postgres16Image
+            packages/envoy/internal/testnats/nats.go Image
+            packages/envoy/internal/testnats/nats.go HubImage
+            packages/envoy/internal/testnats/nats.go LegacyImage
       - *docker-canary
       - *postgres-settings
       - *postgres-ceiling
-      - *images-wait
       - *validate
       - *prepare
       - *service
       - *held-test
+      - *images-wait
       - *ordinary
       - *evidence
       - *upload
