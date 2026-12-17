@@ -779,39 +779,51 @@ The elan job runs no setup-go and fills no Go family. install-elan puts elan und
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
-## The zsh packages
+## The host userland
 
-`.github/actions/install-zsh` installs Ubuntu's two zsh packages on every test-arm64 leg of ci.yaml,
-whose runner image has no zsh. It downloaded them from ports.ubuntu.com on every leg. Between
-00:10Z and 00:12Z on 2026-12-17 eight legs of runs 49935975828, 49936824290, 49936828904 and
-49937316107 failed in that step before any test ran: curl could not resolve or reach
-ports.ubuntu.com, and the step's 22-second limit on a download ended it. Each such failure costs a
-rerun of the leg.
+The `test-arm64` and `test-x86_64` legs of ci.yaml run every Bazel command, and so every test, in
+one container of the host-leg image (`.github/host-leg/host-leg.Dockerfile`, a `built:` row of
+`.github/ci-images.yaml`), which `.github/actions/host-userland` starts once per leg.
 
-So the leg reads the packages from an Actions cache entry first. ci-caches.yaml's zsh-debs job
-downloads them on main when the entry is missing, and the key is the SHA-256 of
-`packages.txt` (`install.sh --pins`), so a new pin gets a new entry. The action holds a restored
-file to its pin as it holds a downloaded one, and refuses one with other bytes. Only an exact hit
-is read: a restore that fails part way reports a miss, and the action removes what it left.
+GitHub replaces the runner image every week or two, and serves two releases at once while it rolls
+one out, each leg getting one of the two. The runner identity (`LEGION_RUNNER_TOOLS`) hashed the
+runner's own programs and the glibc and gcc they load, so it had one value per runner image, and a
+leg on the other release than the run that last wrote a test's result ran that test again. In
+#10053's runs 50038701036 and 50047391344, five of the twelve arm64 legs got the other release
+(ubuntu24-arm64 20261207.207 and 20261213.212), and 46 cacheable tests whose inputs had not changed
+ran again, 2,889 s of test time. Each of the 46 loads the runner's glibc: it runs the runner's bash,
+a Go test binary linked against it, or Bun, so a narrower key could leave none of them out.
 
-Where the entry is missing, as on a pull request that changes a pin, the leg downloads the
-packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`), with
-20 seconds an attempt. Where ports.ubuntu.com does not serve a package, the leg reads it from
-Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files,
-and asks Launchpad first for the packages after it, so an outage of either host costs one ladder.
-Bytes other than the pin are no outage, so no other source is read after them.
+The container takes only the image's root filesystem, the programs and libraries a test runs and
+loads. It shares everything else with the runner, at the same paths (`start.sh`): the network, the
+processes, the IPC namespace, the cgroups, `/run`, `/tmp`, the runner's home, `$RUNNER_TEMP`, the
+workspace and the tool cache. So the leg's other steps, which stay on the runner, keep what they
+had: its Actions caches (which actions/cache keeps by paths relative to the workspace), its
+services and bazel-remote on localhost, the test Docker and its rules, and the tools its install
+steps put in its home, `$RUNNER_TEMP` or the tool cache. zsh and tmux, which the legs installed on
+the runner before, are the image's.
 
-Launchpad is Canonical's, as ports is, so one outage can reach both: the cache entry, not the second
-source, is what keeps such an outage from failing a leg. Neither source is a row of
-`.github/ci-tools.yaml`, so tool-fallback.yaml reads Launchpad in a job of its own, daily
-(.github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source).
+setup-bazel puts `bin/bazel` first on PATH. It runs each bazel command in the container through
+`run.sh`, with the step's whole environment (each variable by name, so no list of names can drift
+from it) and in the step's own cgroup, since a requires-docker test joins a cgroup that
+`test-docker.sh` made below it. The Bazel server and its output base are where they were on the
+runner. `runtime-inputs runner`, and the warm-up before it, read in the container, so
+`LEGION_RUNNER_TOOLS` has one value per image digest, and the service step keys the image and the
+container's options (`LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`), as it keys
+test-browser's job container. A build action is keyed as it was: Bazel keys a local toolchain by
+its paths, not its bytes.
 
-Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no run has read for
-7 days.
+Leg 1 of each class checks the way in after its tests (`probe.sh`): a variable set in the step
+reaches a test through `--test_env` and an action through `--action_env`, both in the container
+(`/etc/legion-userland` names the image), and the same run without it fails the test by name.
 
-zsh stays on every leg, not only on the legs whose tests read it: it is on PATH, and
-`tools/bazelci/runtimeinputs/runner_tools.txt` names it, so its bytes are in every test's
-`LEGION_RUNNER_TOOLS` key. A leg without it would give its tests other keys than every other leg's.
+Each leg starts the image's pull in the background after its first steps, so it overlaps the cache
+restores and installs, and the start waits for what is left of it.
+
+Why not a job `container:`, as test-browser has: a job container's workspace is `/__w` and its home
+`/github/home`, so every Actions cache the fills on the runner save would unpack to another path or
+miss, and its services, bazel-remote and the test Docker would sit on another network than its
+tests. Running Bazel alone in the image keeps all of that as it is.
 
 ## The fuzz corpus family
 

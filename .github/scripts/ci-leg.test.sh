@@ -86,6 +86,9 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
+# A host leg's userland container, as the host-userland action writes it to the job's environment.
+userland_image=ghcr.io:443/cybermonklabs/legion/ci@sha256:$(printf '%064d' 8)
+userland_options='--privileged --network host --user 1001:1001 --volume /home/runner:/home/runner'
 
 # has <text> <line>: true when the text holds the line whole.
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
@@ -402,7 +405,9 @@ STUB
 done
 
 # new_case <what it tests>: a fresh runner temporary directory, $temp, holding the targets
-# artifact's directory, a pull-request event, and no stand-in setting left from the case before.
+# artifact's directory, a pull-request event, no stand-in setting left from the case before, and a
+# host leg's userland container (the host-userland action's LEGION_USERLAND_IMAGE and
+# LEGION_USERLAND_OPTIONS), which a case without one unsets.
 new_case() {
   echo "case: $1"
   temp=$(mktemp -d "$work/temp.XXXXXX")
@@ -412,6 +417,7 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO
+  export LEGION_USERLAND_IMAGE=$userland_image LEGION_USERLAND_OPTIONS=$userland_options
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -849,8 +855,8 @@ printf 'test:ci --test_env=LEGION_ID_ARCHIVE=v1:sha256:abc\n\n' > "$temp/runtime
 leg service test-arm64 1
 rc="$temp/runtime.bazelrc"
 check "exits 0" "$(is "$status" 0)"
-check "runs runtime-inputs over no job service and no container, a host leg's, into the file" \
-  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $rc")"
+check "runs runtime-inputs over no job service and the host leg's userland container, into the file" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {\"userland\":\"$userland_image\"} --settings-json {\"userland\":{\"options\":\"$userland_options\"}} --bazelrc $rc")"
 check "starts no container of its own" "$(is "$docker_calls" "")"
 expected="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)
@@ -898,7 +904,7 @@ for route in pull_request group; do
     "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
 done
 
-new_case "a non-browser leg's runtime.bazelrc holds the services' identities, never the browser's"
+new_case "a non-browser leg's runtime.bazelrc holds its userland container's identities, never the browser's"
 select_leg test-x86_64 1 '["//packages/dispatch:e2e_host_test"]' '[]' '.legs["test-x86_64"]["1"].playwright = true'
 export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
 leg service test-x86_64 1
@@ -906,8 +912,16 @@ check "exits 0" "$(is "$status" 0)"
 check "runs no runtime-inputs browser" "$(is "$(count "$calls" "runtime-inputs browser")" 0)"
 check "holds the services' identities" "$(is "$(cat "$temp/runtime.bazelrc")" "test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 1)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 2)")"
-check "passes no container: a host leg runs in none, whatever BROWSER_IMAGE says" \
-  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {} --settings-json {} --bazelrc $temp/runtime.bazelrc")"
+check "passes the userland container's image and options, whatever BROWSER_IMAGE says" \
+  "$(has "$calls" "run --config=ci //tools/bazelci/cmd/runtime-inputs -- services --images-json {\"userland\":\"$userland_image\"} --settings-json {\"userland\":{\"options\":\"$userland_options\"}} --bazelrc $temp/runtime.bazelrc")"
+
+new_case "a host leg without its userland container fails by name"
+select_leg test-arm64 1 '["//:pass_test"]'
+unset LEGION_USERLAND_IMAGE LEGION_USERLAND_OPTIONS
+leg service test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(contains "$err" "LEGION_USERLAND_IMAGE is unset: every test of a test-arm64 leg runs in the leg's userland container")"
+check "writes no runtime.bazelrc" "$(is "$(test -e "$temp/runtime.bazelrc" && echo rc)" "")"
 
 new_case "a browser leg with no Playwright target identifies its container's image and options"
 select_leg test-browser 1 '["//:pass_test"]'

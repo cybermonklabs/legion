@@ -28,16 +28,15 @@ The action runs once per `test-x86_64` leg and adds no job.
 Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
 Standard `ubuntu-24.04` runners on this public repository bill $0/day.
 
-## Why tmux setup checks the runner first
+## Where the host legs' tmux comes from
 
 In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
 the tmux setup step lasted 74 min 15 s. The job hit its 75-minute limit while `apt-get update`
 was waiting for the Azure Ubuntu mirror, before any Go test ran.
-A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
-reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
-So the [install-tmux action](../actions/install-tmux/action.yml), which every `test-x86_64` leg
-runs, installs tmux with apt only when the runner's own tmux cannot report its version.
+The tests of the `test-arm64` and `test-x86_64` legs now run in the host-leg image
+([host-leg.Dockerfile](../host-leg/host-leg.Dockerfile), [ci-caches.md](ci-caches.md#the-host-userland)),
+which carries tmux, so no leg installs it and no apt mirror is read while a leg runs.
 
 ## Where the TestPGDisk tests get PostgreSQL 18
 

@@ -448,6 +448,14 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
+      # The userland image's pull, in the background beside the restores and installs below; the
+      # userland step before setup-bazel waits for it and starts the container.
+      - &userland-pull
+        if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/host-userland
+        with:
+          image: &host-leg-image ghcr.io:443/cybermonklabs/legion/ci@sha256:a276bdb6a8b75dc4298daa935c249271da3bd5f6812c5c9d25b368c8f09432c7
+          pull: 'true'
       - &setup-go
         id: setup-go
         if: steps.restores.outputs.empty != 'true'
@@ -537,17 +545,16 @@ jobs:
       - &setup-bun
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
-      # The host tools the arm64 class's tests run, each from its pinned install action. Those on
-      # PATH install in every leg that runs a test, since the runner's identity hashes each program
-      # on PATH into every test's key. Claude Code and Codex are declared tools of the tests that
+      # The host tools the arm64 class's tests run, each from its pinned install action into a
+      # directory the userland container shares (zsh and tmux are the image's). Those on PATH install
+      # in every leg that runs a test, since the userland's identity hashes each program on PATH into
+      # every test's key. Claude Code and Codex are declared tools of the tests that
       # run them (bazel/tools/defs.bzl), which Bazel fetches, so no leg of either class installs
       # them; uv and the docker plugin, which a test reads from a variable, install only where a
       # test of the part declares that variable (ci-leg.sh restores' uv and docker-plugin).
       - &install-jj
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-jj
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-zsh
       - &install-changie
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-changie
@@ -571,6 +578,17 @@ jobs:
             packages/envoy/internal/tests3/seaweedfs.go Image
           images: |
             ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+      # The leg's userland: one container of the pinned host-leg image (.github/ci-images.yaml),
+      # which every Bazel command below runs in, so its tests run the image's programs and not the
+      # runner image's. Before setup-bazel, which reads the identities there and puts its bazel first.
+      # why: .github/ci-notes/ci-caches.md#the-host-userland
+      - &userland
+        id: userland
+        name: Start this leg's userland
+        if: steps.restores.outputs.empty != 'true'
+        uses: ./.github/actions/host-userland
+        with:
+          image: *host-leg-image
       - &setup-bazel
         name: Set up Bazel
         if: steps.restores.outputs.empty != 'true'
@@ -659,6 +677,12 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
+      # Leg 1, after its tests: a variable set in a step reaches a test and an action in the userland,
+      # and a missing one fails the test (.github/actions/host-userland/probe.sh).
+      - &userland-probe
+        name: Check the userland gets the leg's environment
+        if: ${{ !cancelled() && matrix.leg == 1 && steps.userland.outcome == 'success' }}
+        run: bash .github/actions/host-userland/probe.sh
       # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets
         name: Keep the failed targets
@@ -740,6 +764,7 @@ jobs:
       - *held
       - *selection
       - *restores
+      - *userland-pull
       - *setup-go
       # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
       # pi-legion suite's Dispatch server, listener, connections program and loopback host, its
@@ -832,8 +857,6 @@ jobs:
       # install here: the prepare step lays it out from Bazel's declared repository, in the legs
       # whose tests inherit LEGION_TEST_OMP (.github/scripts/ci-leg.sh prepare).
       - *install-jj
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-tmux
       - if: steps.restores.outputs.uv == 'true'
         uses: ./.github/actions/install-uv
       - *install-changie
@@ -847,10 +870,6 @@ jobs:
       - name: Hand the live tests the docker provider plugin
         if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
-      # The deploy tests' URL cases run under en_US.UTF-8.
-      - name: Generate en_US.UTF-8 where the runner lacks it
-        if: steps.restores.outputs.empty != 'true'
-        run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
       # The image builds' builder: the docker-container driver on the pinned BuildKit, with no
       # GitHub provenance staged into a predicate.
       - if: steps.restores.outputs.empty != 'true'
@@ -879,6 +898,7 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
+      - *userland
       - *setup-bazel
       - *docker-canary
       - *postgres-settings
@@ -893,6 +913,7 @@ jobs:
       - *upload
       - *upload-warning
       - *verdict
+      - *userland-probe
       - *failed-targets
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.

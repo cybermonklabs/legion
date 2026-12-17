@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# bazel: the leg's Bazel, run in its userland container (../run.sh), so the Bazel server and every
+# action and test it starts run on the image's programs and libraries. setup-bazel puts this
+# directory first on PATH in a leg that started the container (LEGION_USERLAND), ahead of the
+# pinned bazelisk, which the container finds on the same PATH less this directory. The server
+# lives where it lives on the runner, at the output base under the runner's home, which the
+# container shares, so every bazel command of the leg reaches the one server.
+set -euo pipefail
+exec bash "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../run.sh" bazel "$@"

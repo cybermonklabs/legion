@@ -196,9 +196,9 @@ func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",
 		"Run ./.github/actions/install-model-tools",
-		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
+		"Run ./.github/actions/host-userland", "Start this leg's userland",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
+		"Set up Bazel and bazel-diff",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)

@@ -126,7 +126,8 @@ git --version | grep -q '^git version 2\.5[6-9]\.' || fail "git is $(git --versi
 [ "$(node --version)" = "v$NODE_VERSION" ] || fail "node is $(node --version)"
 yq --version | grep -q "v$YQ_VERSION\$" || fail "yq is $(yq --version)"
 [ -x /usr/lib/postgresql/16/bin/initdb ] || fail "no PostgreSQL 16 server in /usr/lib/postgresql/16/bin"
-locale -a | grep -qx en_US.utf8 || fail "en_US.UTF-8 is not generated"
+# The check packages/envoy/deploy/scripts/autodeploy_test.sh's url_locale_control makes.
+LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2> /dev/null || fail "en_US.UTF-8 is not generated"
 [ "$(id -u runner):$(id -g runner)" = 1001:1001 ] || fail "runner is $(id runner)"
 id -nG runner | tr ' ' '\n' | grep -qx docker || fail "runner is not in the docker group: $(id runner)"
 [ "$(getent group docker | cut -d: -f3)" = 117 ] || fail "the docker group is $(getent group docker)"

@@ -145,10 +145,11 @@
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
-#             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over the job's own container,
-#             which every test of test-browser runs in: BROWSER_IMAGE and
-#             BROWSER_CONTAINER_OPTIONS, which a test-browser leg fails by name without, while a
-#             host leg's are the identities of no service. The job's services (its Postgres, its
+#             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over the container every test
+#             of the leg runs in: test-browser's job container, BROWSER_IMAGE and
+#             BROWSER_CONTAINER_OPTIONS, or a host leg's userland container
+#             (.github/actions/host-userland), LEGION_USERLAND_IMAGE and LEGION_USERLAND_OPTIONS;
+#             a leg fails by name without its pair. The job's services (its Postgres, its
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
@@ -696,9 +697,10 @@ browser_identities() {
 
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
-  # test-browser's container, which every test of that job runs in (its image, and the options it
-  # runs with), is the one service whose identity every test of the leg takes; a host job runs in
-  # none. The job's services are not passed: a test that reads one is external, so it executes
+  # The container every test of the leg runs in, its image and the options it runs with, is the
+  # one service whose identity every test of the leg takes: test-browser's job container, or a host
+  # leg's userland container (.github/actions/host-userland), which every Bazel command of the leg
+  # runs in. The job's services are not passed: a test that reads one is external, so it executes
   # whatever its key holds, and giving their identities to every test would re-key the leg's
   # cacheable tests, which read none of them, at each change of their image or settings.
   local images='{}' settings='{}'
@@ -707,6 +709,11 @@ cmd_service() {
       fail "BROWSER_IMAGE is unset: every test of a test-browser leg runs in the job's container, whose image and options key them"
     images=$(jq -cn --arg image "$BROWSER_IMAGE" '{container: $image}')
     settings=$(jq -cn --arg options "${BROWSER_CONTAINER_OPTIONS:-}" '{container: {options: $options}}')
+  else
+    [ -n "${LEGION_USERLAND_IMAGE:-}" ] ||
+      fail "LEGION_USERLAND_IMAGE is unset: every test of a $job leg runs in the leg's userland container (.github/actions/host-userland), whose image and options key them"
+    images=$(jq -cn --arg image "$LEGION_USERLAND_IMAGE" '{userland: $image}')
+    settings=$(jq -cn --arg options "${LEGION_USERLAND_OPTIONS:-}" '{userland: {options: $options}}')
   fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
     browser_identities
