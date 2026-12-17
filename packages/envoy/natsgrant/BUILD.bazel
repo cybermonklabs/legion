@@ -42,11 +42,6 @@ go_test(
     ],
     embed = [":natsgrant"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
