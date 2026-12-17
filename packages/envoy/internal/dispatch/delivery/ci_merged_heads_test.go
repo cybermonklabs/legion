@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -273,13 +275,17 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	})
 }
 
+// failingFirstRecords answers its first read through first, after calling atFirst, and every
+// later one through then.
 type failingFirstRecords struct {
 	first, then CIRecords
+	atFirst     func()
 	reads       atomic.Int64
 }
 
 func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	if f.reads.Add(1) == 1 {
+		f.atFirst()
 		return f.first.Head(ctx, owner, repo, number, sha)
 	}
 	return f.then.Head(ctx, owner, repo, number, sha)
@@ -288,7 +294,9 @@ func (f *failingFirstRecords) Head(ctx context.Context, owner, repo, number, sha
 // TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery: the intake's first read of the
 // record of a merged head goes through a NATS client that is closed, the read a lost connection
 // makes, so the merge keeps nothing and is handed back with its WARN; its redelivery reads the
-// record through the intake's own client and keeps the runs.
+// record through the intake's own client and keeps the runs. The first delivery's head write pages
+// the pull request's commits, its head being a branch of its own repository; the redelivery, whose
+// head write that delivery made, asks GitHub nothing.
 func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -298,6 +306,16 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	head := sha("c")
 	r.recordRun("acme", "tools", 105, head, "unit", 1201, "completed", "success")
 
+	var gitHubRequests, commitReads atomic.Int64
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/tools/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{})
+	})
+	gitHub := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		gitHubRequests.Add(1)
+		fake.mux.ServeHTTP(w, r)
+	}})
 	closed, err := bus.Connect([]string{r.url}, bus.WithName("dispatch-closed"))
 	if err != nil {
 		t.Fatalf("connect the client the row closes: %v", err)
@@ -308,14 +326,19 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 		t.Fatalf("connect the intake: %v", err)
 	}
 	t.Cleanup(client.Close)
-	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), newFakeGitHub(t).newTestClient(),
+	intake := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), gitHub,
 		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor())
-	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup()), then: intake.mergedHeadRecords}
+	var firstDeliveryRequests int64
+	records := &failingFirstRecords{first: cistore.NewClientReader(closed, cistore.WithSettlerLookup()), then: intake.mergedHeadRecords,
+		atFirst: func() { firstDeliveryRequests = gitHubRequests.Load() }}
 	intake.mergedHeadRecords = records
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
 
-	deliverClose(t, client, 105, testID(t), head, true)
+	merge := closeEnvelope(105, head, true)
+	merge["head_repo"] = marksRepo
+	publishDelivery(t, client, toolsPullRequest(105), testID(t), merge)
+	awaitAcknowledged(t, client)
 	handBacks := 0
 	for _, record := range logs() {
 		if record["level"] == "WARN" && record["msg"] == mergedHeadHandBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
@@ -324,6 +347,10 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	}
 	if reads := records.reads.Load(); handBacks != 1 || reads != 2 {
 		t.Fatalf("the merge of #105 was handed back %d times over %d reads of its record, want once over two; the lines are %v", handBacks, reads, logs())
+	}
+	if pages, first, all := commitReads.Load(), firstDeliveryRequests, gitHubRequests.Load(); pages != 1 || first == 0 || all != first {
+		t.Fatalf("the merge of #105 paged its commits %d times and asked GitHub %d times on its first delivery and %d on its redelivery; want its commits paged once, on the first delivery, and nothing asked on the redelivery",
+			pages, first, all-first)
 	}
 	wantKept(t, "after the redelivery of the merge of #105", keptRuns(t, r.ctx, r.pool, head), r.settlerRecord(105, head), 105, "merge")
 }
