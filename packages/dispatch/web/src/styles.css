@@ -877,11 +877,12 @@ html:has([data-issue-page]) {
   }
 }
 
-/* Under a mouse a design control's text box, and a field list's search box (a `bar-control`
-   input, `components/field-list.tsx`), keep the 14 px of their own classes: the 1rem floor above
-   is a phone's guard against zooming into a field, which a mouse needs none of. */
+/* Under a mouse a design control's text box, a field list's search box (a `bar-control` input,
+   `components/field-list.tsx`) and the bar's own search box (`bar-search-input`,
+   `components/SearchBox.tsx`) keep the 14 px of their own classes: the 1rem floor above is a
+   phone's guard against zooming into a field, which a mouse needs none of. */
 @media (width < 80rem) and (any-pointer: fine) {
-  input:is(.ds-control, .bar-control) {
+  input:is(.ds-control, .bar-control, .bar-search-input) {
     font-size: revert-layer;
   }
 }
@@ -1004,12 +1005,10 @@ html:has([data-issue-page]) {
 
 /* A bar button that is also a design control (`ds-control`) takes the design language's one
    control height for the width, 28 px from 768 px and 36 px below it, whichever pointer the
-   device has, where the bar above sets its own controls' height by the primary pointer; and 8 px
-   between its glyph and its words, a step of the scale, where the bar's recipe draws 6 px (the
+   device has, where the bar above sets its own controls' height by the primary pointer (the
    design's Part 3). */
 :is(a, button).ds-control.bar-control:not([hidden]) {
   --bar-control-height: 28px;
-  gap: 8px;
 }
 
 @media (width < 48rem) {

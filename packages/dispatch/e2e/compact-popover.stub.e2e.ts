@@ -73,6 +73,19 @@ for (const width of [1440, 1024] as const) {
     const panel = await openLabelPicker(page, scene.issue);
     await expectDesignAudits(page, panel, "the issue page's label picker");
   });
+
+  // The bar's own recipe (`components/bar-look.tsx`, `SegmentedControl.tsx`, `SearchBox.tsx` and
+  // the `bar-control` rules of `styles.css`) stands on the same scale the audits read: 8 px
+  // between a glyph and its words, 4 px inside a count or a key's hint, 14 px type.
+  test(`the Issues list's control bar passes the design audits at ${width} px`, async ({
+    page,
+    scene,
+  }) => {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/projects/${scene.project}/issues`);
+    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+    await expectDesignAudits(page, '[data-control="control-row"]', "the Issues list's control bar");
+  });
 }
 
 test("the Issues list's Status filter opens the compact popover, which passes the design audits with a finger at 390 px @phone @phone-only", async ({

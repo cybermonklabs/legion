@@ -41,9 +41,10 @@ export interface BarLook {
  *  on (the panels design, 4.1 and 6.2). */
 export type BarTone = "filled" | "pressed" | "quiet" | "tint";
 
-/** What every button the bar draws shares: one line of words at the bar's type, the ring the
- *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
-const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
+/** What every button the bar draws shares: one line of words at the bar's type, 8 px between its
+ *  glyph and its words (a step of the design language's spacing scale), the ring the keyboard's
+ *  focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
+const BUTTON = `inline-flex shrink-0 items-center justify-center gap-2 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
 
 /** Each tone. The quiet one is Primer's ActionBar's and Apple's toolbars' button, with no border
  *  and no fill; the filled one is the page's one main action, the one filled button of the page
@@ -100,11 +101,12 @@ function Glyph({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** A glyph that is a character of text, such as **New message**'s ✎, at the size the bar's
- *  drawn glyphs read at, hidden from a screen reader, which hears the action's name. */
+/** A glyph that is a character of text, such as **New message**'s ✎, at the bar's 14 px type
+ *  (one of the design language's three sizes), hidden from a screen reader, which hears the
+ *  action's name. */
 export function textGlyph(char: string): ReactNode {
   return (
-    <span aria-hidden="true" className="text-base leading-none">
+    <span aria-hidden="true" className="text-sm leading-none">
       {char}
     </span>
   );
