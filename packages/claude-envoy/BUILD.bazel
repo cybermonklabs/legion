@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -167,22 +168,22 @@ bun_test(
 # bun_test in CI (job 150545040111) and passed in runs of the files one after another.
 # answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
 # codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
-# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
-# the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
-# under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
-# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
+# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over a
+# NATS server of their own, the NATS image (packages/envoy-client/test/nats-server.ts) from
+# //bazel/images, which the target loads and starts by the tag in LEGION_TEST_NATS_IMAGE
+# (requires-docker), so the result is cached. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_NATS_URL"],
+    env = {"LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"]},
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:alone",
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
     tools = [
