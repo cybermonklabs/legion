@@ -200,8 +200,10 @@ go_test(
 )
 
 # The one test the race build cannot run (//go:build !race), in a build without the race detector.
-# It loads the launcher and every package it imports from source with the declared go (tools),
-# whose go list reads launcher_go_srcs, and starts no database, so it names no services.
+# Its walk loads the launcher and every package it imports from source with the declared go, in the
+# tree of its declared files (source_tree, testcheckout): launcher_go_srcs and the workspace and
+# module files (the go tool's //:go_work). It starts no database, so it names no services and takes
+# block-network, which a service wrapper gives the others, as a tag of its own.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -212,7 +214,15 @@ go_test_part(
     ],
     deadline = 900,
     services = [],
-    tools = ["go"],
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # The sources of the launcher library and of every package of this repository it imports, which
