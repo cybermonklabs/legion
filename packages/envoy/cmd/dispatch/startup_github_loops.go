@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -138,10 +140,16 @@ func (startup *startupState) startGitHubLoops() {
 		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only
 		// keeps, and its own loop records the group that evaluation builds and the outcome of each
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
-		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
+		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded. The bot's view (mergebot.View)
+		// is what the window reads of a repository whose bot is on: the members of its groups in
+		// flight, its exclusions, its issues' revisions, and whether it would take each pull request
+		// that could hold others. A group's start or end and each change of a fact of R1 write a row
+		// of the decision journal (merge_window_events), whose insert wakes the evaluator on
+		// mergewindow.MergeWindowChannel.
 		worker := appCtx.ConflictWorker()
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
+		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool)}
 		bot.QueueLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.QueuePass(ctx, mergeWindowLeases, pass)
 		}
