@@ -3,8 +3,12 @@ package texttreefill
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"path"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A recorded other build determines the bound; without one, retention keeps two table versions.
@@ -67,20 +72,63 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 	}
 }
 
-// A legacy partition that holds two versions - a database where the partitioning migration ran
+// textTreesLegacyCheckVersion is the first of the migrations that partition text_trees by
+// display-tree version (20261217203929_text_trees_legacy_check).
+const textTreesLegacyCheckVersion = 20261217203929
+
+// versionBefore is the highest version of the embedded migration set below version.
+func versionBefore(t *testing.T, version int) int {
+	t.Helper()
+	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := 0
+	for _, name := range names {
+		digits, _, _ := strings.Cut(path.Base(name), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if number < version {
+			before = max(before, number)
+		}
+	}
+	return before
+}
+
+// A legacy partition that holds two versions - a database where the partitioning migrations ran
 // over rows of several - gives the fallback both, as the rows gave today's rule: the second newest
-// version is the bound, and its cursor stays.
+// version is the bound, and its cursor stays. The database is migrated from empty to the release
+// before the partitioning, given trees and finished cursors at versions 8 and 9, and migrated
+// forward, so its legacy partition holds both, below 10.
 func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *testing.T) {
 	ctx := context.Background()
-	database, fill := openFill(t)
-	seed(t, database,
-		`alter table public.text_trees detach partition public.text_trees_legacy`,
-		`drop table public.text_trees_legacy`,
-		`create table public.text_trees_legacy (like public.text_trees including all)`,
-		`alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (10)`)
+	database, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open an empty database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.MigrateThrough(ctx, versionBefore(t, textTreesLegacyCheckVersion)); err != nil {
+		t.Fatalf("migrate to the release before the partitioning: %v", err)
+	}
 	for _, version := range []int{8, 9} {
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
 			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate forward over versions 8 and 9: %v", err)
+	}
+	partitions, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].To != 10 {
+		t.Fatalf("control: after the migrations text_trees holds %+v, want text_trees_legacy alone, below 10", partitions)
+	}
+	fill, err := database.Pool.TextTrees()
+	if err != nil {
+		t.Fatal(err)
 	}
 	done, err := retain(ctx, fill, 9, "B")
 	if err != nil {
@@ -91,6 +139,9 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	}
 	if got, want := cursorVersions(t, database), []int{8, 9}; !slices.Equal(got, want) {
 		t.Errorf("the cursors left are %v, want %v", got, want)
+	}
+	if got, want := versionCounts(t, database), (map[int]int{8: 1, 9: 1}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the table holds %v, want %v", got, want)
 	}
 }
 
