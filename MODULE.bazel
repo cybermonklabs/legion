@@ -533,6 +533,20 @@ bun_install(
     package_json = "//:package.json",
 )
 
+# The worker image's CodeGraph plugin and CLI, each installed from its own committed lockfile, as
+# the image's plugin-deps stage installs them, for //packages/daemon:codegraph_text_test.
+bun_install(
+    name = "codegraph_plugin_deps",
+    bun = "@bun//:bun",
+    package_json = "//packages/daemon:docker/omp-plugins/package.json",
+)
+
+bun_install(
+    name = "codegraph_cli_deps",
+    bun = "@bun//:bun",
+    package_json = "//packages/daemon:docker/codegraph/package.json",
+)
+
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
