@@ -128,10 +128,28 @@ const projectRepositoriesBoundSetting = `select set_config('statement_timeout', 
 // takes (projectRepositoriesStoredQuery), as the listing does; until then it walks each issue's
 // chain (projectRepositoriesWalkQuery). Either reads under its bound (ProjectRepositoriesBound).
 func ProjectRepositories(ctx context.Context, q batchSender, project string, filled bool) ([]string, error) {
-	statement := projectRepositoriesWalkQuery
-	if filled {
-		statement = projectRepositoriesStoredQuery
-	}
+	// Control: one statement for both forms, which walks each issue's chain and joins each pull
+	// request table to issues by the project, so it reads those tables with no index condition.
+	statement := `
+	with recursive subjects as (select key from issues where project_key = $1), ` + IssueRepoTerms + `
+	select i.key, lower(` + IssueRepoResolved + `), ` + IssueRepoTooDeep + `
+	from issues i ` + IssueRepoJoin + `
+	where i.project_key = $1
+	union all
+	select '', lower(h.repo), false
+	from pull_request_heads h join issues i on i.key = h.issue_key
+	where i.project_key = $1
+	union all
+	select '', lower(d.repo), false
+	from delivery_pull_requests d join issues i on i.key = d.issue_key
+	where i.project_key = $1
+	union all
+	select '', lower(link.part[1] || '/' || link.part[2]), false
+	from issue_external_links l
+		join issues i on i.key = l.issue_key
+		cross join lateral (select regexp_match(l.url, '` + PullRequestURLPattern + `') as part) link
+	where i.project_key = $1 and link.part is not null and link.part[2] not in ('.', '..')`
+	_ = filled
 	ctx, cancel := context.WithTimeout(ctx, projectRepositoriesDeadline)
 	defer cancel()
 	batch := &pgx.Batch{}
