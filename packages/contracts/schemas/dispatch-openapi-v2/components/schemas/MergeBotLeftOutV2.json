@@ -33,7 +33,8 @@
         "waits_for_cap",
         "not_judged",
         "fact_not_read",
-        "left_staging"
+        "left_staging",
+        "in_group_ahead"
       ],
       "type": "string"
     }

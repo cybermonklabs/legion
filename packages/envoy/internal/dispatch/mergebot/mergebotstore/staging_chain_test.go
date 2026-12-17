@@ -84,3 +84,51 @@ func TestMergeBotStagingStartsUpToTheRepositorysDepth(t *testing.T) {
 		startBuilt(t, s, chainLink(t, first.ID, "sha-1", 3), 2, "sha-2") // control: the same follower, rightly named
 	})
 }
+
+// A group ahead does not reset a cooldown: a follower discarded with its group ahead ends
+// discarded, and that ending is no step of its members' cooldown chain, so their next third cancel
+// cools them down twice as long as the one before.
+func TestMergeBotStagingADiscardedFollowerKeepsItsMembersCooldownChain(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	unit := chainLink(t, uuid.Nil, "main", 1)
+	cancelledThrice := func(st mergebot.Staging) int {
+		t.Helper()
+		if ok, err := s.StartStaging(t.Context(), st, 2); !ok || err != nil {
+			t.Fatalf("start %s = %v, %v", st.ID, ok, err)
+		}
+		if ok, err := s.EndStaging(t.Context(), chainRepo, st.ID, 0, 0, mergebot.StagingCancelledThrice, nil, nil, mergebot.ModeStage); !ok || err != nil {
+			t.Fatalf("end %s = %v, %v", st.ID, ok, err)
+		}
+		var count int
+		if err := p.QueryRow(t.Context(), `select cooldown_count from merge_bot_stagings where repo=$1 and id=$2`, chainRepo, st.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=ended_at-interval '5 hours' where repo=$1 and id=$2`, chainRepo, st.ID); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if count := cancelledThrice(unit); count != 1 {
+		t.Fatalf("first cooldown count = %d, want 1", count)
+	}
+	ahead := chainLink(t, uuid.Nil, "main", 3)
+	startBuilt(t, s, ahead, 2, "sha-ahead")
+	follower := unit
+	follower.ID, follower.Ahead, follower.BaseSHA = newID(t), ahead.ID, "sha-ahead"
+	startBuilt(t, s, follower, 2, "sha-follower")
+	if ok, err := s.EndStaging(t.Context(), chainRepo, ahead.ID, 0, 0, mergebot.StagingLeaves, nil, nil, mergebot.ModeStage); !ok || err != nil {
+		t.Fatalf("end the group ahead = %v, %v", ok, err)
+	}
+	if discarded, err := s.DiscardFollowers(t.Context(), chainRepo); discarded != 1 || err != nil {
+		t.Fatalf("discarded %d followers, %v", discarded, err)
+	}
+	if got, found, err := s.Staging(t.Context(), chainRepo, follower.ID); err != nil || !found || got.Verdict != mergebot.StagingDiscarded || got.EndedAt.IsZero() {
+		t.Fatalf("the follower with no push sent = %+v, %t, %v; want ended discarded", got, found, err)
+	}
+	again := unit
+	again.ID = newID(t)
+	if count := cancelledThrice(again); count != 2 {
+		t.Fatalf("cooldown count after a discarded follower = %d, want 2: the discard reset the chain", count)
+	}
+}
