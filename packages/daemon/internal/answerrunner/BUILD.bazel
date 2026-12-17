@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/answerrunner",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/subreaper",

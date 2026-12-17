@@ -18,6 +18,10 @@ go_library(
 go_test(
     name = "answerchains_test",
     srcs = ["answerchains_test.go"],
+    # The pinned Oh My Pi its tests run (testbin.OMP): the path names the bytes, and its release
+    # ships linux-x64 alone (x86_64).
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         ":answerchains",
         "//packages/daemon/internal/claim",

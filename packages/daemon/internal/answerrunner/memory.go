@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 const (
@@ -128,9 +130,11 @@ func (w *memoryWatch) check(group string) error {
 	if w.groups[pgid] != groups[pgid] {
 		return nil
 	}
-	if err := w.kill(-pgid, syscall.SIGKILL); err != nil {
-		if !errors.Is(err, syscall.ESRCH) {
-			w.logf("memory watch: cannot stop group=%d rss_bytes=%d use_bytes=%d limit_bytes=%d: %v", pgid, rss, use, limit, err)
+	// A group already gone (fault.ProcKillError's Gone) holds nothing left to stop, so its ESRCH
+	// is not logged.
+	if f := fault.ProcKillError(w.kill(-pgid, syscall.SIGKILL)); f != nil {
+		if f.Class != fault.Gone {
+			w.logf("memory watch: cannot stop group=%d rss_bytes=%d use_bytes=%d limit_bytes=%d: %v", pgid, rss, use, limit, f.Err)
 		}
 		return nil
 	}

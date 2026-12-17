@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
@@ -98,7 +99,12 @@ func (w *answerWork) remove() error {
 // procgroup's stop for those descendants too. Keep the files if the group cannot be reaped.
 func waitForGroup(cmd *exec.Cmd, stopped bool) bool {
 	group := -cmd.Process.Pid
-	gone := func() bool { return errors.Is(syscall.Kill(group, 0), syscall.ESRCH) }
+	// Only ESRCH proves the group gone (fault.ProcKillError's Gone); any other error leaves it
+	// unproved, so the wait goes on.
+	gone := func() bool {
+		f := fault.ProcKillError(syscall.Kill(group, 0))
+		return f != nil && f.Class == fault.Gone
+	}
 	if gone() {
 		return true
 	}
