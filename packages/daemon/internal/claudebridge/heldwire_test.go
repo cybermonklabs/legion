@@ -1655,17 +1655,19 @@ const runningScript = "script queued,started,init,echo,gate:run,assistant,result
 
 // A Send G waits behind a running turn and behind the frame queued after that turn. G's own 20 s
 // end 3 s after that frame's hand-over, while Claude Code has not started it yet, as Claude Code
-// starts each frame it runs in turn some seconds after its hand-over. G is never reported held
+// starts each frame it runs in turn some seconds after its hand-over. G is not reported held
 // behind_undecided nor counted in the session's holds: its wait behind a message whose arrival is
-// not known began only at that hand-over, and Claude Code started the frame 5 s into it. Then the
-// frame, and after it G, are taken in turn.
+// not known began only at that hand-over, and Claude Code started the frame 5 s into it. From then
+// on G waits behind that frame's running turn, behind which nothing is held, however long the turn
+// runs: it is still not reported 20 s past the hand-over. Then the frame, and after it G, are taken
+// in turn.
 func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
 	chain := r.dialInbox()
 	chain.writeLine(marked("running", dispatchUUID, runningScript))
 	r.logged("Envoy delivery running is taken: its echo")
-	chain.writeLine(marked("next", otherUUID, "script gate:go,queued,started,init,echo,assistant,result:self:1,completed"))
+	chain.writeLine(marked("next", otherUUID, "script gate:go,queued,started,init,echo,gate:more,assistant,result:self:1,completed"))
 	r.logged("Envoy delivery next waits for the next step")
 	clock.advance(time.Second)
 	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
@@ -1674,7 +1676,9 @@ func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(
 	queued := clock.time()
 	clock.advance(17 * time.Second)
 	r.release("run")
+	r.takenOnceSynced(chain, "running")
 	r.waitFor("Claude Code to read the next frame as the running turn ends", func() bool { return r.writes(otherUUID) == 1 })
+	handed := clock.time()
 	shown := func() bool {
 		calls := held.taken()
 		return slices.Contains(attemptReasons(calls, gAttempt), HeldBehindUndecided) || counted(calls)
@@ -1686,11 +1690,11 @@ func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(
 	clock.advance(2 * time.Second)
 	r.release("go")
 	r.logged("Envoy delivery next is taken: its echo")
-	clock.advance(untakenReportAfter)
+	clock.advance(handed + untakenReportAfter + time.Second - clock.time())
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, shown) {
-		t.Fatalf("G was reported held after the next frame started:\n%s", heldCallsString(held.taken()))
+		t.Fatalf("G was reported held behind the next frame's running turn:\n%s", heldCallsString(held.taken()))
 	}
-	r.takenOnceSynced(chain, "running")
+	r.release("more")
 	r.takenOnceSynced(chain, "next")
 	r.takenOnceSynced(chain, "g")
 	writtenInOrder(t, r, dispatchUUID, otherUUID, gLine["uuid"].(string))
