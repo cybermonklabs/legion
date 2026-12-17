@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1658,75 +1659,155 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 // definition. The test loses the answer as a process that stops after its commit does: a trigger
 // refuses the statement that keeps the answer under the key, so the key holds its recovery point
 // and no answer, and the key's lease is then dated past its end. A repeat of a Define whose answer
-// the key kept is answered that answer.
+// the key kept is answered that answer. A model reply whose item is blank is saved and replayed the
+// same way, as the failed definition of the words selected: no definition, a failure, and the one
+// malformed call, after one model request whatever the model would answer again.
 func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	t.Parallel()
+	const served = "reviewer-2026-11-01"
 	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		t.Run(path, func(t *testing.T) {
-			t.Parallel()
-			rig := newRewriteRig(t, nil)
-			askID := rig.ask(rewriteQuestion + " The store holds it.")
-			ctx := context.Background()
-			send := func(key string) *httptest.ResponseRecorder {
-				t.Helper()
-				return keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
-			}
+		for _, variant := range []struct {
+			name, reply string
+			definitions []reviewer.Definition
+			fault       string
+		}{
+			{
+				name:  "a definition",
+				reply: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":["dispatch://RWD-1/spec"]}]}`,
+				definitions: []reviewer.Definition{
+					{Words: "store", Meaning: "The table where a held text waits until it posts.", Links: []string{"dispatch://RWD-1/spec"}},
+				},
+			},
+			{
+				name:        "a blank reply",
+				reply:       `{"definitions":[{"words":"","meaning":"","links":[]}]}`,
+				definitions: []reviewer.Definition{},
+				fault:       string(agentloop.FaultMalformed),
+			},
+		} {
+			t.Run(variant.name+" at "+path, func(t *testing.T) {
+				t.Parallel()
+				rig := newRewriteRigWith(t, nil, rewriteRigOptions{
+					rules:  []modeltest.Rule{{Contains: defineMarker, Reply: modeltest.Reply{Text: variant.reply}}},
+					served: served,
+				})
+				askID := rig.ask(rewriteQuestion + " The store holds it.")
+				ctx := context.Background()
+				send := func(key string) *httptest.ResponseRecorder {
+					t.Helper()
+					return keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", key)
+				}
+				counted := func(step string, want int64) {
+					t.Helper()
+					calls := int64(rig.defineCalls())
+					definitions := countRows(t, rig.database, `select count(*) from definitions`)
+					uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
+					if calls != want || definitions != want || uses != want {
+						t.Fatalf("after %s: %d model requests, %d definitions and %d Define uses, want %d of each",
+							step, calls, definitions, uses, want)
+					}
+				}
+				saved := func(step string, response *httptest.ResponseRecorder) definitionRead {
+					t.Helper()
+					t.Logf("%s answered %d %s", step, response.Code, response.Body.String())
+					defined := decodeBody[definitionRead](t, response)
+					if !reflect.DeepEqual(defined.Definitions, variant.definitions) || (defined.Failure == "") != (variant.fault == "") ||
+						!slices.Equal(defined.Words, []string{"store"}) || defined.Person != "alice" || defined.AskID == nil || *defined.AskID != askID {
+						t.Fatalf("%s answered %+v, want alice's definition of [store] on the ask %s with definitions %+v and a failure only for a fault %q",
+							step, defined, askID, variant.definitions, variant.fault)
+					}
+					if len(defined.Calls) != 1 || defined.Calls[0].Purpose != reviewer.PurposeDefine || defined.Calls[0].Deployment != "reviewer" ||
+						defined.Calls[0].Served != served || defined.Calls[0].Attempts != 0 || defined.Calls[0].Fault != variant.fault {
+						t.Fatalf("%s kept the calls %+v, want one define call of one try to reviewer, served by %s, ending on %q",
+							step, defined.Calls, served, variant.fault)
+					}
+					read := dispatchRequest(t, rig.handler, http.MethodGet, path+"/"+defined.ID, nil, "alice")
+					t.Logf("the read of %s answered %d %s", step, read.Code, read.Body.String())
+					if read.Code != http.StatusOK {
+						t.Fatalf("alice's read of %s: %d %s", step, read.Code, read.Body.String())
+					}
+					if got := decodeBody[definitionRead](t, read); !reflect.DeepEqual(got, defined) {
+						t.Fatalf("alice's read of %s = %+v, want the answer %+v", step, got, defined)
+					}
+					var words []string
+					var definitions, calls []byte
+					var failure string
+					if err := rig.database.Pool.QueryRow(ctx, `
+						select words, definitions, coalesce(failure, ''), calls from definitions where id = $1::uuid`,
+						defined.ID).Scan(&words, &definitions, &failure, &calls); err != nil {
+						t.Fatalf("read the row of %s: %v", step, err)
+					}
+					t.Logf("the row of %s holds words %q, definitions %s, failure %q and calls %s", step, words, definitions, failure, calls)
+					var storedDefinitions []reviewer.Definition
+					var storedCalls []reviewerCall
+					if err := json.Unmarshal(definitions, &storedDefinitions); err != nil {
+						t.Fatalf("decode the definitions of %s: %v", step, err)
+					}
+					if err := json.Unmarshal(calls, &storedCalls); err != nil {
+						t.Fatalf("decode the calls of %s: %v", step, err)
+					}
+					if !slices.Equal(words, defined.Words) || !reflect.DeepEqual(storedDefinitions, defined.Definitions) ||
+						failure != defined.Failure || !reflect.DeepEqual(storedCalls, defined.Calls) {
+						t.Fatalf("the row of %s holds words %q, definitions %+v, failure %q and calls %+v; want what it answered, %+v",
+							step, words, storedDefinitions, failure, storedCalls, defined)
+					}
+					return defined
+				}
 
-			kept := send("define-kept")
-			if kept.Code != http.StatusCreated || replayed(kept) {
-				t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
-			}
-			if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
-				t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
-					again.Code, again.Body.String(), replayed(again), kept.Body.String())
-			}
+				kept := send("define-kept")
+				if kept.Code != http.StatusCreated || replayed(kept) {
+					t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
+				}
+				saved("alice's keyed Define", kept)
+				counted("alice's keyed Define", 1)
+				if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
+					t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
+						again.Code, again.Body.String(), replayed(again), kept.Body.String())
+				}
+				counted("the repeat of the answered Define", 1)
 
-			if _, err := rig.database.Pool.Exec(ctx, `
-				create function lose_define_answer() returns trigger language plpgsql as $$
-				begin raise exception 'the test loses the answer'; end $$;
-				create trigger lose_define_answer before update on request_keys
-					for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
-					execute function lose_define_answer()`); err != nil {
-				t.Fatalf("refuse to keep the answer: %v", err)
-			}
-			first := send("define-lost")
-			if first.Code != http.StatusCreated {
-				t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
-			}
-			lost := decodeBody[definitionRead](t, first)
-			if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
-				t.Fatal(err)
-			}
-			var status *int
-			var point string
-			if err := rig.database.Pool.QueryRow(ctx, `
-				select status, coalesce(recovery->>'definition_id', '') from request_keys
-				where login = 'alice' and idempotency_key = 'define-lost'`).Scan(&status, &point); err != nil || status != nil || point != lost.ID {
-				t.Fatalf("the lost answer's key holds status %v and recovery point %q (%v), want no answer and the point %s",
-					status, point, err, lost.ID)
-			}
-			if _, err := rig.database.Pool.Exec(ctx, `
-				update request_keys set leased_at = now() - make_interval(secs => $1)
-				where login = 'alice' and idempotency_key = 'define-lost'`, (rig.served.keyLease() + time.Second).Seconds()); err != nil {
-				t.Fatalf("date the lost answer's lease past its end: %v", err)
-			}
+				if _, err := rig.database.Pool.Exec(ctx, `
+					create function lose_define_answer() returns trigger language plpgsql as $$
+					begin raise exception 'the test loses the answer'; end $$;
+					create trigger lose_define_answer before update on request_keys
+						for each row when (new.idempotency_key = 'define-lost' and new.status is not null)
+						execute function lose_define_answer()`); err != nil {
+					t.Fatalf("refuse to keep the answer: %v", err)
+				}
+				first := send("define-lost")
+				if first.Code != http.StatusCreated {
+					t.Fatalf("the Define whose answer is lost: %d %s, want 201", first.Code, first.Body.String())
+				}
+				lost := saved("the Define whose answer is lost", first)
+				counted("the Define whose answer is lost", 2)
+				if _, err := rig.database.Pool.Exec(ctx, `drop trigger lose_define_answer on request_keys`); err != nil {
+					t.Fatal(err)
+				}
+				var status *int
+				var point string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select status, coalesce(recovery->>'definition_id', '') from request_keys
+					where login = 'alice' and idempotency_key = 'define-lost'`).Scan(&status, &point); err != nil || status != nil || point != lost.ID {
+					t.Fatalf("the lost answer's key holds status %v and recovery point %q (%v), want no answer and the point %s",
+						status, point, err, lost.ID)
+				}
+				if _, err := rig.database.Pool.Exec(ctx, `
+					update request_keys set leased_at = now() - make_interval(secs => $1)
+					where login = 'alice' and idempotency_key = 'define-lost'`, (rig.served.keyLease() + time.Second).Seconds()); err != nil {
+					t.Fatalf("date the lost answer's lease past its end: %v", err)
+				}
 
-			repeat := send("define-lost")
-			if repeat.Code != http.StatusCreated || !replayed(repeat) {
-				t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
-					repeat.Code, repeat.Body.String(), replayed(repeat))
-			}
-			if got := decodeBody[definitionRead](t, repeat); got.ID != lost.ID || got.Person != "alice" ||
-				got.AskID == nil || *got.AskID != askID || len(got.Definitions) != 1 {
-				t.Fatalf("the repeat answered %+v, want alice's definition %s of the ask %s", got, lost.ID, askID)
-			}
-			definitions := countRows(t, rig.database, `select count(*) from definitions`)
-			uses := countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`)
-			if calls := rig.defineCalls(); calls != 2 || definitions != 2 || uses != 2 {
-				t.Fatalf("two keyed Defines and their repeats made %d model calls, %d definitions and %d uses, want 2 of each",
-					calls, definitions, uses)
-			}
-		})
+				repeat := send("define-lost")
+				if repeat.Code != http.StatusCreated || !replayed(repeat) {
+					t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
+						repeat.Code, repeat.Body.String(), replayed(repeat))
+				}
+				if got := decodeBody[definitionRead](t, repeat); !reflect.DeepEqual(got, lost) {
+					t.Fatalf("the repeat answered %+v, want alice's definition %+v", got, lost)
+				}
+				counted("the repeat of the Define whose answer was lost", 2)
+			})
+		}
 	}
 }
 

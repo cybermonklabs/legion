@@ -15,8 +15,9 @@ import (
 // that id in each job's check_run_url (delivery.FetchedJob.CheckRunID). The zip must
 // hold only FailedTargetsName, which delivery.ReadArtifactFile reads.
 //
-// This reader does not supply the producer step. CI may have no producer, in which
-// case missing files leave causes unknown. A missing file can also mean that a job
+// ci.yaml's test legs are the producer: on a merge group and on the bot's staging run, a leg whose
+// verdict step failed writes the file (merge-bot-check failed-targets) and uploads it. A run with
+// no file leaves its causes unknown. A missing file can also mean that a job
 // failed outside the leg's verdict step or before the producer could run.
 //
 // A file may explain only the targets of the verdict step identified by
