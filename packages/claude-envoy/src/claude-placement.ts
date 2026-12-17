@@ -37,13 +37,15 @@ export interface StepAnchor {
 
 /** One row the stream projected, and what it goes out by: the uuid of the row the mod appended,
  *  whose place the follower gives, the step it belongs to, or nothing, for the publisher's own
- *  place. */
+ *  place; and whether it waits for its own line rather than going out early when a row reported
+ *  after it is read (`isEngineAttachment`). */
 export type ProjectedRow = [
   subject: string,
   message: StreamInput,
   streaming: boolean,
   dispatchId: string | undefined,
   anchor: string | StepAnchor | undefined,
+  waitsForLine: boolean,
 ]
 
 export interface ClaudePlacementOptions {
@@ -68,10 +70,15 @@ export interface ClaudePlacementOptions {
  * follower has not read yet waits for that place while the follower looks for the transcript or
  * reads it: Claude Code writes a row a plugin appends during a request only with that request's
  * response, seconds after the mod reports it, and a row that went out sooner would move once its
- * line was read. The mod is expected to report rows in the order Claude Code writes them, so a held
- * row the follower has not read by the time it reads a row reported after it is taken for one
- * Claude Code never wrote - a note in a response a Stop cut short, which the row the Stop writes
- * then follows - and goes out at the publisher's own place. The order can fail: the mod reports a
+ * line was read. When the follower reads that line and publishes an event of the row's own, the
+ * mod's projection of the row as an event does not go out at all, whether it waits for the line or
+ * is reported after it: the transcript's event holds the public words, the mod's may not, and the
+ * publisher keeps the first event of an id it is given. A row marked to wait for its own line
+ * (`isEngineAttachment`) does not go out early when a row reported after it is read.
+ * The mod is expected to report rows in the order Claude Code writes them, so a held row the
+ * follower has not read by the time it reads a row reported after it is taken for one Claude Code
+ * never wrote - a note in a response a Stop cut short, which the row the Stop writes then follows -
+ * and goes out at the publisher's own place. The order can fail: the mod reports a
  * composer prompt once it is stored, a plugin's own row once its append answers and any other row
  * as it enters the hook, so two rows in flight can be reported in one order and written in the
  * other. A row that went out early still moves to the place the follower gives its line if the
@@ -106,6 +113,10 @@ export class ClaudePlacement {
   readonly #unplacedSteps = new Map<string, StepAnchor>()
   /** The events the follower published, which a mod row of the same id does not repeat. */
   readonly #transcriptRows = new Set<string>()
+  /** The rows the follower read that carry an event of their own, which goes out through `record`
+   *  or, while it catches up, `backfill`: a copy of the mod's of the same row, held or reported
+   *  later, does not go out in its place. */
+  readonly #followerEvents = new Set<string>()
   /** The follower's chain, and the newest place this stream has given any frame: a row or a step
    *  that went out before the follower placed its first row. */
   #timeline: TimelineChain = { lastSlot: undefined, placed: undefined }
@@ -177,13 +188,16 @@ export class ClaudePlacement {
 
   /**
    * Places the row `uuid` the follower has read, of time `time`, and publishes what waits for that
-   * place; `takesPlace` says whether the row takes one by itself. Answers its place, or undefined
-   * for a row that takes none, whose place is kept for a report of it.
+   * place; `takesPlace` says whether the row takes one by itself, and `ownEvent` whether the
+   * follower publishes an event of the row's own, in whose place no held event of the mod's goes
+   * out. Answers its place, or undefined for a row that takes none, whose place is kept for a
+   * report of it.
    */
   place(
     uuid: string,
     time: number | undefined,
     takesPlace: boolean,
+    ownEvent: boolean,
   ): AgentStreamPosition | undefined {
     const reportedAt = this.#reportOrder.get(uuid)
     if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
@@ -216,6 +230,7 @@ export class ClaudePlacement {
       this.#awaitingPosition.delete(uuid)
       for (const target of waiting) this.#placeTarget(target, position)
     }
+    if (ownEvent) rememberBounded(this.#followerEvents, uuid, AGENT_STREAM_SEEN_ROWS_MAX)
     for (const row of this.#takeHeld(uuid) ?? []) this.publish(row)
     return position
   }
@@ -272,9 +287,9 @@ export class ClaudePlacement {
     this.#options.publisher.backfill(this.#options.framesSubject(), rows)
   }
 
-  /** Whether the follower published the row `uuid` as an event of the transcript's own. */
+  /** Whether the follower read the row `uuid` as an event of the transcript's own. */
   transcriptHolds(uuid: string): boolean {
-    return this.#transcriptRows.has(uuid)
+    return this.#transcriptRows.has(uuid) || this.#followerEvents.has(uuid)
   }
 
   /** The place below which a restore of `read` draws the rows: the rows the follower read before
@@ -301,6 +316,7 @@ export class ClaudePlacement {
     this.#slots.clear()
     this.#unplacedSteps.clear()
     this.#transcriptRows.clear()
+    this.#followerEvents.clear()
     this.#timeline = { lastSlot: undefined, placed: undefined }
     this.#newest = undefined
     this.#stepAnchor = undefined
@@ -332,7 +348,7 @@ export class ClaudePlacement {
 
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
     const [subject, message, streaming, dispatchId] = row
-    if (message.role === "event" && this.#transcriptRows.has(message.id)) return false
+    if (message.role === "event" && this.transcriptHolds(message.id)) return false
     return this.#options.publisher.record(subject, message, streaming, dispatchId, position)
   }
 
@@ -367,10 +383,14 @@ export class ClaudePlacement {
   }
 
   /** Publishes at the publisher's own place every held row reported before the one reported
-   *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them. */
+   *  `reportedAt`, whose line the follower has read: Claude Code is expected never to write them.
+   *  A row marked to wait for its own line waits on: if Claude Code writes it after all, the
+   *  follower's event of it is what goes out. */
   #releaseReportedBefore(reportedAt: number): void {
     for (const [uuid, held] of this.#held) {
-      if (held.reportedAt < reportedAt) this.#releaseUnplaced(uuid)
+      if (held.reportedAt < reportedAt && !held.rows.some((row) => row[5])) {
+        this.#releaseUnplaced(uuid)
+      }
     }
   }
 

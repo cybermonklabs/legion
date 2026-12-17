@@ -24,6 +24,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -47,7 +48,10 @@ export type Cleanup = (() => Promise<void>)[];
 /**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
- * a case writes none of them.
+ * a case writes none of them, and its extension loader's parse cache starts as the fullest one an
+ * earlier home of the same binary left (omp-parse-cache.ts), so a start parses no extension source
+ * an earlier start parsed. The home leaves its own parse cache for the next once the case's later
+ * cleanup steps, which stop its Oh My Pi, have run.
  *
  * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
  * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
@@ -77,6 +81,11 @@ export async function ompRoot(
     await mkdir(directory, { recursive: true });
   }
   await linkOmpNatives(binary, home);
+  const kept = await keptParseCache(binary);
+  await seedParseCache(kept, home);
+  // After the root's removal in the list, so it runs before it, and after every step a later call
+  // pushes, which stop the home's Oh My Pi.
+  cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
 
