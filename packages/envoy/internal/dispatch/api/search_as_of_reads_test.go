@@ -1171,9 +1171,11 @@ const explainSearchStatement = "explain_search_statement"
 // connection after the rollback, a failed measurement's too: pgx's Deallocate sends a protocol
 // Close, which drops a statement PREPARE made and is no error where none was made.
 //
-// Where options count shared buffers, the message fences the counted runs from a reset of the
-// backend's caches. Postgres keeps one queue of 4,096 catalog-change messages for every database
-// on the server and resets a backend that falls that far behind it (SICleanupQueue, sinvaladt.c).
+// Where options count shared buffers, the runs read one block at a time (explainOneBlockReads), so
+// that a block another session reads beside a run is counted all the same, and the message fences
+// the counted runs from a reset of the backend's caches. Postgres keeps one queue of 4,096
+// catalog-change messages for every database on the server and resets a backend that falls that
+// far behind it (SICleanupQueue, sinvaladt.c).
 // The backend takes the reset at its next AcceptInvalidationMessages (ReceiveSharedInvalidMessages,
 // sinval.c): it drops its catalog caches and builds again, at once, every relcache entry the
 // statement holds open (RelationCacheInvalidate, relcache.c). EXPLAIN counts the catalog reads of
@@ -1227,7 +1229,12 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			t.Errorf("deallocate the %s: %v", what, err)
 		}
 	}()
-	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan") {
+	fenced := explainCountsBuffers(options)
+	settings := append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
+	if fenced {
+		settings = append(settings, explainOneBlockReads)
+	}
+	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -1235,7 +1242,6 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	if countedRuns > 1 {
 		explainHoldPlannerInputs(t, tx, what)
 	}
-	fenced := explainCountsBuffers(options)
 	var fence explainFence
 	if fenced {
 		fence = newExplainFence(t, tx, what)
@@ -1341,6 +1347,22 @@ func explainCountsBuffers(options string) bool {
 	}
 	return false
 }
+
+// explainOneBlockReads is the setting under which explainSearchSamples counts shared buffers: each
+// read reads one block. PostgreSQL 18 reads the consecutive blocks a read stream asks for (a bitmap
+// heap scan's, a sequential scan's) as one I/O of up to io_combine_limit blocks. EXPLAIN counts a
+// block when the backend pins it already in shared buffers (PinBufferForBlock), when it starts its
+// read, or when it waits out another backend's read of it (AsyncReadBuffers). Where another backend
+// is reading a block of the run, AsyncReadBuffers stops this backend's I/O at that block, and the
+// blocks after it, pinned and not yet counted, pass to the next StartReadBuffers, which takes each
+// that the other read has made valid as a hit and counts it nowhere (StartReadBuffersImpl; bufmgr.c
+// lines 1286 to 1341 and 1924 in 18.6). So a run counts fewer blocks than it reads when its blocks
+// are not in shared buffers and another session reads them beside it: the searches of a case of
+// TestASearchAtACutKeepsMainsWindowsAndAnswers run beside each other on one database, and CI's
+// server keeps PostgreSQL's default 128 MB of shared buffers for every database its test binaries
+// open at once. With one block a read no I/O is cut short, and each block a run reads is counted
+// once, whatever other sessions read.
+const explainOneBlockReads = "set local io_combine_limit = 1"
 
 // explainFence is the statements the message of explainSearchSamples sends around counted runs
 // that count shared buffers: lock reads every TOAST table of the database's own tables through its
