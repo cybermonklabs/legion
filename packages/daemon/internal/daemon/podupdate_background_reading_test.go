@@ -112,7 +112,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateRetired),
+					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateQueued),
 				}
 			},
 			now:  before,

@@ -410,7 +410,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	held := r.pauseLegion()
 	sup, _ := r.supervisor()
 	for role, state := range map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateQueued,
-		claim.RoleMerger: supervise.StateLaunchUncertain} {
+		claim.RoleMerger: supervise.StateLaunching} {
 		c := r.claim(role, state)
 		if _, _, err := sup.Create(r.ctx, c, ""); err != nil {
 			t.Fatalf("create the %s's machine: %v", role, err)
@@ -448,7 +448,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 		t.Fatalf("the merger's stops after the resume = %+v, want the resume's cancel alone", got)
 	}
 	m, _ := sup.Machine(mustClaimToken(t, pauseIssue, claim.RoleMerger))
-	if state := m.Claim().State; state != supervise.StateLaunchUncertain {
+	if state := m.Claim().State; state != supervise.StateLaunching {
 		t.Fatalf("the merger is %s after its ended pause's stop, want it untouched", state)
 	}
 }

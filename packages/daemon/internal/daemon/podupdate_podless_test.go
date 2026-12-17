@@ -145,7 +145,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
 	// heldAsk is a member that holds the round's ask: its process went while it held the ask, and
 	// no launch has run since, so the boot restored it as launch_uncertain.
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, false)
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	for _, tc := range []struct {
 		name  string
 		roles []podUpdateRole
@@ -463,7 +463,7 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		// heldAsk is a member that holds the round's ask: its process went while it held the ask,
 		// and no launch has run since, so the boot restored it as launch_uncertain. Before the
 		// bound it keeps the pod.
-		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, false)
+		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	)
 	// launchTurn is a minute past the round's bound, and pastTheBound is the wake pacing of a wave
 	// that gives the launch its turn then, as INFRA-4455's tester waited 1745 s for its turn. A start
@@ -753,7 +753,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 	t.Run("another member holds the ask", func(t *testing.T) {
 		const launching, holder = claim.RoleTester, claim.RoleImplementer
 		rig := newPodUpdateRig(t, releasedUnasked(launching),
-			podlessMember(holder, supervise.StateLaunchUncertain, false))
+			podlessMember(holder, supervise.StateLaunching, false))
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 
 		rig.intoRoundPod(launching)
@@ -768,7 +768,7 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 		// its session into the pod a process of the issue runs in now.
 		if m, ok := rig.sup.Machine(rig.tokens[holder]); !ok {
 			t.Fatalf("the %s is not supervised", holder)
-		} else if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+		} else if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 			t.Fatalf("release the %s's unfinished launch: %v", holder, err)
 		}
 		rig.intoRoundPod(holder)

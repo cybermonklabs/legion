@@ -563,10 +563,10 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	failed := queuedClaim()
 	failed.State, failed.Generation = StateFailed, 1
 	failed.FailureCause, failed.Failure, failed.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
-	retired := queuedClaim()
-	retired.State, retired.Generation = StateRetired, 1
-	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	ended := queuedClaim()
+	ended.State, ended.Generation = StateQueued, 1
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -584,12 +584,15 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
 		},
 		{
-			name: "launch_uncertain: the release of an uncertain launch", claim: uncertain,
+			// The row read again still names a launch no process carries, which the rebuild leaves
+			// to be launched again at the probe interval (rebuild, relaunchLater).
+			name: "an unfinished launch: the boot's release", claim: unfinished,
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
+			relaunch: true,
 		},
 		{
 			name: "launching: the shim's hello", claim: queuedClaim(),
@@ -653,7 +656,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
 		},
 		{
-			name: "retired: a retry", claim: retired,
+			name: "queued after a launch: a retry", claim: ended,
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestRetry{Claim: h.token}) },
 		},
@@ -1212,16 +1215,18 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // (Machine.writesWaitUntil): no process starts inside the window, and once the clock has passed its
 // end one start is made and the claim records its process.
 //
-// The boot releases an uncertain launch and spawns it only once the release answers released, and
-// its sweep tries again a release that answered an error, keeping the claim for that retry
-// (internal/daemon's launchUnfinished). A release inside the window cannot be written, so it answers
-// a wait until the window's end and leaves the claim launch_uncertain in memory as in the store,
-// and the sweep's release after the window launches it. A request inside the window, a spawn or an
-// operator's resume, is taken, and the machine makes its launch at the window's end over the claim
-// as the request found it, with nothing posted again.
+// The boot releases an unfinished launch (launching, no process) and spawns it only once the
+// release answers released (internal/daemon's launchUnfinished). A release whose write is refused
+// rebuilds the machine over the row, still launching with no process, and the rebuild leaves that
+// launch to be made again at the probe interval, the window's end (rebuild, relaunchLater), since
+// nothing else would make it. So the sweep's release inside the window releases nothing — the
+// machine's own relaunch is armed (launchMet) — and leaves the claim launching in memory as in the
+// store, and the relaunch makes the launch once at the window's end. A request inside the window,
+// a spawn or an operator's resume, is taken, and the machine makes its launch at the window's end
+// over the claim as the request found it, with nothing posted again.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
-	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	unfinished := queuedClaim()
+	unfinished.State, unfinished.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -1230,48 +1235,32 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		before func(h *harness)
 		refuse func(method string, c Claim) bool
 		open   func(h *harness) error
-		inside func(t *testing.T, h *harness, until time.Time) (again bool)
-		after  func(t *testing.T, h *harness)
+		inside func(t *testing.T, h *harness)
 	}{
 		{
-			name: "the boot's release, then its launch", claim: uncertain,
+			name: "the boot's release, then the rebuild's relaunch", claim: unfinished,
 			refuse: func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued },
 			open: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
-			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				released, err := h.m.ReleaseUncertainLaunch(h.ctx)
-				if at, waits := wait.UntilAt(err); released || !errors.Is(err, wait.ErrWaiting) || !waits || !at.Equal(until) {
-					t.Errorf("the release inside the window = %t, %v; want a wait until the window's end, %s", released, err, until)
+			inside: func(t *testing.T, h *harness) {
+				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); released || err != nil {
+					t.Errorf("the release inside the window = %t, %v; want nothing released: the rebuild's relaunch makes the launch", released, err)
 				}
-				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunchUncertain || stored != StateLaunchUncertain {
-					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launch_uncertain", got, stored)
+				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunching || stored != StateLaunching {
+					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launching", got, stored)
 				}
-				if err != nil {
-					return true
-				}
-				if released {
-					_ = h.handle(RequestSpawn{Claim: h.token})
-				}
-				return false
-			},
-			after: func(t *testing.T, h *harness) {
-				if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
-					t.Fatalf("the sweep's release after the window = %t, %v; want it released", released, err)
-				}
-				h.must(RequestSpawn{Claim: h.token})
 			},
 		},
 		{
 			name: "a request's spawn", claim: queuedClaim(),
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
-			inside: func(t *testing.T, h *harness, _ time.Time) bool {
+			inside: func(t *testing.T, h *harness) {
 				if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
 					t.Errorf("the spawn inside the window answered %v, want it taken", err)
 				}
-				return false
 			},
 		},
 		{
@@ -1281,11 +1270,10 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			open: func(h *harness) error {
 				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 			},
-			inside: func(t *testing.T, h *harness, _ time.Time) bool {
+			inside: func(t *testing.T, h *harness) {
 				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
 					t.Errorf("the resume inside the window answered %v, want it taken", err)
 				}
-				return false
 			},
 		},
 	} {
@@ -1311,16 +1299,13 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			}
 
 			h.advance(testProbe / 2)
-			again := tc.inside(t, h, until)
+			tc.inside(t, h)
 			h.advance(until.Sub(h.clock.Now()) - time.Second)
 			if n := starts(); n != 0 {
 				t.Fatalf("%d processes started inside the window, want none", n)
 			}
 
 			h.advance(time.Second)
-			if again {
-				tc.after(t, h)
-			}
 			if n := starts(); n != 1 {
 				t.Fatalf("once the window ended %d processes started, want the launch made once", n)
 			}

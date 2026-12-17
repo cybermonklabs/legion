@@ -398,8 +398,8 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	second.Wait()
 	third.Wait()
 
-	if state := second.Claim().State; state != StateRetired {
-		t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
+	if state := second.Claim().State; state != StateQueued {
+		t.Fatalf("the stopped claim is %s, want %s", state, StateQueued)
 	}
 	h.wantStarts(secondToken, 0)
 	h.wantStarts(thirdToken, 1)
@@ -1511,7 +1511,7 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 	if _, armed := h.m.timers[TimerRegistration]; armed {
 		t.Fatal("the registration deadline is armed inside the wait, want nothing of the dead process watching it until the turn")
 	}
-	if got := h.claim(); got.State == StateRetired {
+	if got := h.claim(); got.State == StateQueued {
 		t.Fatal("the claim was retired by a deadline inside the wait, want the launch's turn to decide it")
 	}
 
@@ -2750,11 +2750,10 @@ func TestAnOperatorsDeliveryOverAParkedLaunchArmsTheNextProcessesTimers(t *testi
 }
 
 // A request the table refuses or ignores runs no launch. The claim here is parked over a process
-// it records and is then put in the one live state whose deliver row is an ignore, which no
-// decision of this package reaches with a process recorded (the table's launch_uncertain row);
-// it is set here because the rule is the table's answer rather than the state, and a row that
-// becomes an ignore later must not start a launch either. The launch keeps its turn, and the
-// operator is answered the ignore's own refusal.
+// it records and is then put in a state whose deliver row is an ignore (failed), which no decision
+// of this package reaches with a launch parked over a process; it is set here because the rule is
+// the table's answer rather than the state, and a row that becomes an ignore later must not start a
+// launch either. The launch keeps its turn, and the operator is answered the ignore's own refusal.
 //
 // The negative control is the row test reverted (runParkedLaunchNow's table lookup): the launch
 // then runs for a request the table ignores, and the row of the state that launch leaves queues
@@ -2766,13 +2765,13 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.m.claim.State = StateLaunchUncertain
+	h.m.claim.State = StateFailed
 
 	err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the production check"})
 
 	var refusal *RefusedError
-	if !errors.As(err, &refusal) || refusal.State != StateLaunchUncertain {
-		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateLaunchUncertain)
+	if !errors.As(err, &refusal) || refusal.State != StateFailed {
+		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateFailed)
 	}
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)

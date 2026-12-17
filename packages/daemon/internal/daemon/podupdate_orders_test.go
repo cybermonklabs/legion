@@ -1083,11 +1083,11 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 func (r *podUpdateRig) resumedRefused(role claim.Role) {
 	r.t.Helper()
 	m := r.machineOf(role)
-	// A launch the previous daemon did not finish is restored uncertain, and the boot releases it
+	// A launch the previous daemon did not finish is restored unfinished, and the boot releases it
 	// before it starts the claim again (supervision.releaseUnfinishedClaim).
-	if r.claimOf(role).State == supervise.StateLaunchUncertain {
-		if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
-			r.t.Fatalf("release the %s's uncertain launch: %v", role, err)
+	if r.claimOf(role).UnfinishedLaunch() {
+		if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
+			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
 	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[role], Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {

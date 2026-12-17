@@ -203,7 +203,7 @@ func (r *backstopRig) settled(c supervise.Claim) {
 	r.sup.post(c.Token, supervise.RequestTreeClose{Claim: c.Token})
 	testwait.Eventually(r.t, "the claim to answer a close posted behind the sweep's own events", func() bool {
 		m, ok := r.sup.Machine(c.Token)
-		return ok && m.Claim().State == supervise.StateRetired
+		return ok && m.Claim().State == supervise.StateQueued
 	})
 }
 

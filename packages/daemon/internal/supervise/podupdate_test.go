@@ -1022,7 +1022,7 @@ func TestPodUpdateARetiredClaimLeavesNoRoundBehind(t *testing.T) {
 
 			retire(h)
 
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			c := h.wantRound("")
 			if c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateOpenedAt != nil ||
 				c.UpdateTaskedAt != nil || c.UpdateReasons != "" {

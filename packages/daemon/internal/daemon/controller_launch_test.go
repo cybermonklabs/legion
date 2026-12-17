@@ -374,7 +374,7 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateRetired) {
+	if state := d.claim(token).State; state != string(supervise.StateQueued) {
 		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want retired", state)
 	}
 	released := false
@@ -442,7 +442,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateRetired) {
+	if state := d.claim(token).State; state != string(supervise.StateQueued) {
 		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want retired", state)
 	}
 	if locator := d.state().ControllerLocator; locator != nil {
@@ -501,7 +501,7 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusOK {
 		t.Errorf("the re-adopted controller's grant = %d %s, want 200", status, body)
 	}
-	if state := d.claim(token).State; state == string(supervise.StateRetired) {
+	if state := d.claim(token).State; state == string(supervise.StateQueued) {
 		t.Errorf("the controller's claim is %s after the refused switch back, want it re-adopted", state)
 	}
 	d.stop()
@@ -509,7 +509,7 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateRetired) {
+	if state := d.claim(token).State; state != string(supervise.StateQueued) {
 		t.Errorf("the controller's claim is %s once the operator's daemon stopped it, want retired", state)
 	}
 	if locator := d.state().ControllerLocator; locator != nil {
@@ -604,7 +604,7 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if c := d.claim(token); c.State != string(supervise.StateRetired) || c.Session != "" {
+	if c := d.claim(token); c.State != string(supervise.StateQueued) || c.Session != "" {
 		t.Fatalf("the never-registered controller's claim is %s with session %q, want retired with none", c.State, c.Session)
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
@@ -646,7 +646,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateRetired) {
+	if state := d.claim(token).State; state != string(supervise.StateQueued) {
 		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
 	}
 	time.Sleep(5 * o.orphanSweep)

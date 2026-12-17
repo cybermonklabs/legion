@@ -946,9 +946,8 @@ func (f *lookIDFixture) stopImplementer() {
 		return
 	}
 	token := f.token(claim.RoleImplementer)
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to stop the implementer's claim", func() bool {
-		state := f.d.claim(token).State
-		return state == string(supervise.StateRetired) || state == string(supervise.StateQueued)
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to end the implementer's session", func() bool {
+		return f.d.claim(token).State == string(supervise.StateQueued)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil

@@ -109,7 +109,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateFailed, retired: supervise.StateRetired} {
+	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateFailed, retired: supervise.StateQueued} {
 		if c := d.claim(token); c.State != string(want) {
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}
@@ -170,7 +170,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	stopped := d.claim(retired)
-	if stopped.State != string(supervise.StateRetired) || stopped.Session == "" {
+	if stopped.State != string(supervise.StateQueued) || stopped.Session == "" {
 		t.Fatalf("the stopped reviewer is %s on session %q, want it retired with its session recorded", stopped.State, stopped.Session)
 	}
 	d.stop()
@@ -192,7 +192,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
 	}
 	retried := restarted.claim(retired)
-	if retried.State == string(supervise.StateRetired) || retried.Session != stopped.Session {
+	if retried.State == string(supervise.StateQueued) || retried.Session != stopped.Session {
 		t.Errorf("the retried reviewer is %s on session %q, want it brought back on its recorded session %q", retried.State, retried.Session, stopped.Session)
 	}
 }

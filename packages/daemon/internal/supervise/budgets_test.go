@@ -928,7 +928,7 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.reach(StateIdle)
 		last := h.locator()
 		h.must(RequestExit{Claim: testToken, Generation: h.generation(), Session: session, Reason: "phase complete"})
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		wantRetryWaitsOut(t, h, last)
 	})
 	t.Run("failed with its suspension refused", func(t *testing.T) {

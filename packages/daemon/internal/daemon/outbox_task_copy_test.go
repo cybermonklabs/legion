@@ -219,7 +219,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForAnyDeliveryOnItsBranch(t *testing.T) {
 		Role: claim.RoleImplementer, Generation: 1, Linger: 1}, time.Now())); err != nil {
 		t.Fatalf("close the implementer's claim: %v", err)
 	}
-	if held := machine.Claim(); held.State != supervise.StateRetired {
+	if held := machine.Claim(); held.State != supervise.StateQueued {
 		t.Fatalf("premise: the implementer's claim is retired by its tree's close, claim %+v", held)
 	}
 	if err := rig.runner.execute(ctx, row); err != nil {

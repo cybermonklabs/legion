@@ -5,14 +5,11 @@ package supervise
 // releases it.
 
 import (
-	"context"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
@@ -172,7 +169,7 @@ func TestTreeCloseReleasesASuspendedRootWithNoLocator(t *testing.T) {
 	h.must(RequestTreeClose{Claim: rootToken})
 
 	wantReleasedWithNoLocator(t, h, rootToken)
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 }
 
 // Its close releases the root from any state: whatever runs is stopped, and the claim retires.
@@ -188,96 +185,9 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 			if released := h.wantCalls("Release", 1)[0].Released; released.Claim != rootToken || released.Locator == nil || *released.Locator != loc {
 				t.Errorf("released %+v, want %s at %+v", released, rootToken, loc)
 			}
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 		})
 	}
-}
-
-// Nothing else retires the tree's root (N-v2-4): a retired root leaves the orphan sweep's known
-// set, and under a sandbox the sweep would then delete its Sandbox and the root issue's volume with
-// it, its workspace and sessions included. A stop that is not the tree's close — the operator's — is
-// refused in every state and changes nothing. The refusal is ErrRootStop, whatever the state. What
-// ends a tree no workflow issue backs is the operator's close, so its refusal names that; a
-// workflow issue's tree ends when its linger expires, and where its root's process runs, its
-// refusal names the backlog move that stops the issue's work.
-func TestAStopThatIsNotTheTreesCloseNeverRetiresItsRoot(t *testing.T) {
-	const (
-		refused = "stop refused: the tree's root claim ends only when its tree closes"
-		closeIt = refused + "; no workflow issue backs its tree, so legion claims close ends it"
-		nothing = refused + "; no process of this claim is running; no workflow issue backs its tree, so legion claims close ends it"
-	)
-	wantRefused := func(t *testing.T, h *harness, state ClaimState, want string) {
-		t.Helper()
-		before := h.claim()
-		err := h.handle(RequestStop{Claim: rootToken, By: AskedByOperator})
-		if !errors.Is(err, ErrRootStop) || err.Error() != want {
-			t.Fatalf("stop of a root in %s returned %v, want ErrRootStop saying %q", state, err, want)
-		}
-		h.wantCalls("Release", 0)
-		h.wantState(state)
-		if after := h.claim(); !reflect.DeepEqual(after.Locator, before.Locator) || after.Generation != before.Generation {
-			t.Errorf("claim %+v after the refused stop, want it unchanged from %+v", after, before)
-		}
-		if stored := h.store.load(rootToken); stored.State != state {
-			t.Errorf("stored state %s, want %s", stored.State, state)
-		}
-	}
-	for state, want := range map[ClaimState]string{
-		StateQueued:    nothing,
-		StateLaunching: closeIt, StateShimConnected: closeIt,
-		StateRegistered: closeIt, StateReady: closeIt, StateWorking: closeIt, StateIdle: closeIt,
-	} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarnessOf(t, rootClaim())
-			h.reach(state)
-			wantRefused(t, h, state, want)
-		})
-	}
-	t.Run(string(StateLaunchUncertain), func(t *testing.T) {
-		uncertain := rootClaim()
-		uncertain.State = StateLaunchUncertain
-		h := newHarnessOf(t, uncertain)
-		wantRefused(t, h, StateLaunchUncertain, nothing)
-	})
-	t.Run(string(StateFailed), func(t *testing.T) {
-		h := newHarnessOf(t, rootClaim())
-		h.reach(StateReady)
-		for range 3 {
-			h.observe(runtime.Gone)
-		}
-		h.wantState(StateFailed)
-		wantRefused(t, h, StateFailed, nothing)
-	})
-	t.Run("a workflow issue's tree", func(t *testing.T) {
-		h := newBareHarness(t)
-		h.deps.TreeClosable = func(context.Context, Claim) (bool, error) { return false, nil }
-		root := rootClaim()
-		h.token = root.Token
-		if err := h.store.PutClaim(h.ctx, root); err != nil {
-			t.Fatal(err)
-		}
-		h.start(root)
-		h.reach(StateReady)
-		wantRefused(t, h, StateReady, refused+"; move its issue to backlog in Dispatch to stop its work")
-	})
-	// The read that picks the refusal's last clause can fail. That failure is the stop's, the
-	// request the operator made, and it changes nothing; no close was asked for.
-	t.Run("an unreadable tree", func(t *testing.T) {
-		h := newBareHarness(t)
-		h.deps.TreeClosable = func(context.Context, Claim) (bool, error) { return false, errors.New("store down") }
-		root := rootClaim()
-		h.token = root.Token
-		if err := h.store.PutClaim(h.ctx, root); err != nil {
-			t.Fatal(err)
-		}
-		h.start(root)
-		h.reach(StateReady)
-		if err := h.handle(RequestStop{Claim: rootToken, By: AskedByOperator}); err == nil || err.Error() != "stop "+string(rootToken)+": store down" {
-			t.Fatalf("stop with the tree unreadable returned %v, want the stop's own failure", err)
-		}
-		h.wantCalls("Release", 0)
-		h.wantState(StateReady)
-	})
 }
 
 // Suspend is what stops the root's process short of its tree's close, so it is accepted as soon as

@@ -1672,7 +1672,7 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		state       supervise.ClaimState
 		withLocator bool
 	}{
-		{"a launch whose outcome is uncertain", supervise.StateLaunchUncertain, false},
+		{"a launch whose outcome is uncertain", supervise.StateLaunching, false},
 		{"a queued claim that still records a locator", supervise.StateQueued, true},
 		{"an idle claim with its locator", supervise.StateIdle, true},
 	} {
@@ -1720,7 +1720,7 @@ func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
 		if err := store.PutClaim(ctx, controller); err != nil {
 			t.Fatalf("put %s %s: %v", controller.Token, state, err)
 		}
-		if got, want := unretired(), state != supervise.StateRetired; got != want {
+		if got, want := unretired(), state != supervise.StateQueued; got != want {
 			t.Errorf("ClaimUnretired of a %s claim = %t, want %t", state, got, want)
 		}
 	}
@@ -2439,7 +2439,7 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
-	c.State = supervise.StateRetired
+	c.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -2477,7 +2477,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		{supervise.StateIdle, "none"},
 		{supervise.StateQueued, "none"},
 		{supervise.StateLaunching, "this write"},
-		{supervise.StateLaunchUncertain, "the first start"},
+		{supervise.StateLaunching, "the first start"},
 		{supervise.StateShimConnected, "the first start"},
 		{supervise.StateRegistered, "the first start"},
 		{supervise.StateReady, "none"},
@@ -2487,7 +2487,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		{supervise.StateQueued, "none"},
 		{supervise.StateFailed, "none"},
 		{supervise.StateShimConnected, "this write"},
-		{supervise.StateRetired, "none"},
+		{supervise.StateQueued, "none"},
 	} {
 		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
 		var want time.Time

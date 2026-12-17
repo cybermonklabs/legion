@@ -65,7 +65,7 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 		want  string
 	}{
 		{supervise.StateQueued, []runtime.Known{{Claim: controller}}, "Running"},
-		{supervise.StateRetired, nil, "deleted"},
+		{supervise.StateQueued, nil, "deleted"},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -83,7 +83,7 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 			t.Cleanup(func() { cancel(); server.Close() })
 			// The store holds the claim as knownClaims reads it: unretired while suspended.
 			trees := liveTrees{}
-			if tc.state != supervise.StateRetired {
+			if tc.state != supervise.StateQueued {
 				trees.unretired = controller
 			}
 			rt, err := sandbox.New(ctx, sandboxRESTConfig(server.URL), sandbox.Options{

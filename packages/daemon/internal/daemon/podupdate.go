@@ -267,7 +267,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 	byIssue := map[string][]supervise.Claim{}
 	var issues []string
 	for _, c := range claims {
-		if c.Issue == "" || c.State == supervise.StateRetired {
+		if c.Issue == "" {
 			continue
 		}
 		// c is a copy of the claim in claims, so what is set on it stays in the group. Only a
@@ -2832,7 +2832,7 @@ func (s *supervision) endRoundALaunchReplaced(ctx context.Context, issue string,
 func (s *supervision) viewsRecordRound(issue, round string) bool {
 	for _, m := range s.supervisor.supervised() {
 		c := m.Published()
-		if c.Issue == issue && c.State != supervise.StateRetired && memberOf(c, round) {
+		if c.Issue == issue && memberOf(c, round) {
 			return true
 		}
 	}
@@ -2950,9 +2950,6 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 				viewed.ActivityKinds, viewed.ActivityNextReminderAt = nil, time.Time{}
 			}
 			busy = m.Deciding() != nil
-		}
-		if viewed.State == supervise.StateRetired {
-			continue
 		}
 		if busy {
 			deciding = append(deciding, len(read))
@@ -4781,7 +4778,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // claim and each claim the round passed over that it did not wait for and that had not answered
 // (notWaitedFor), and what the read found.
 func roundAsks(c supervise.Claim, round string, clock roundClock) bool {
-	return c.Session != "" && c.State != supervise.StateFailed && c.State != supervise.StateRetired &&
+	return c.Session != "" && c.State != supervise.StateFailed &&
 		!c.LeftPodRound(round) && !c.PassedOverByRound()
 }
 

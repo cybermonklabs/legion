@@ -1137,9 +1137,11 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // an hour of it on 2026-11-23 (dispatch://INFRA-5482). The person is asking for the claim to run,
 // and the launch the dropped wake holds is the one that runs it, so that launch runs here, unpaced,
 // exactly as its turn would have run it: the claim is put back launching, where the park wrote it
-// (waitOnMachine), and the wake goes through runWake, lifecycle recheck and all. ran is false, and
-// nothing is done, for every other request, for a claim whose gate-found state a retry row decides
-// (failed, retired), and for any launch while a project pause holds the claim (pauseHolds): the API
+// (waitOnMachine), and the wake goes through runWake, lifecycle recheck and all. It is reached for
+// a queued claim whose launch waits too, which a retry row would otherwise retry
+// (retriesParkedLaunch). ran is false, and nothing is done, for every other request, for a claim
+// whose gate-found state a retry row decides (failed), and for any launch while a project pause
+// holds the claim (pauseHolds): the API
 // refuses the operator's retry while the project is paused (refusedWhilePaused), and a pause that
 // opened after that refusal was read holds this launch as it holds every other, so the retry is
 // refused and the wake parked again, for its turn, or the pause's gate, to take it (wakeNow,

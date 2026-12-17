@@ -181,7 +181,7 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateRetired, time.Minute)
+	r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateQueued, time.Minute)
 	r.seedClaim(issue, claim.RoleReviewer, "ses-3", supervise.StateQueued, time.Minute)
 	r.seedClaim(issue, claim.RolePlanner, "", supervise.StateQueued, time.Minute)
 	reviewer := dispatch.RoleHolder{Role: "reviewer", Session: "ses-3", Claim: heldClaim(t, issue, claim.RoleReviewer), WorksStep: true}
@@ -212,7 +212,7 @@ func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T)
 	r := newRoleHoldersRig(t)
 	r.seedClaim(issue, claim.RoleTester, "ses-t", supervise.StateWorking, time.Minute)
 	r.seedClaim(issue, "checker", "ses-c", supervise.StateReady, time.Minute)
-	r.seedClaim(issue, "linter", "ses-l", supervise.StateRetired, time.Minute)
+	r.seedClaim(issue, "linter", "ses-l", supervise.StateQueued, time.Minute)
 
 	r.enqueue(issue)
 	want := []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{
@@ -420,8 +420,8 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
 	r.seedClaim("LEGION-1", claim.RoleTester, "ses-1", supervise.StateIdle, 30*24*time.Hour)
-	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateRetired, 24*time.Hour)
-	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateRetired, 10*24*time.Hour)
+	r.seedClaim("LEGION-2", claim.RoleTester, "ses-2", supervise.StateQueued, 24*time.Hour)
+	r.seedClaim("LEGION-3", claim.RoleTester, "ses-3", supervise.StateQueued, 10*24*time.Hour)
 	r.seedClaim("OTHER-1", claim.RoleTester, "ses-4", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGIONX-1", claim.RoleTester, "ses-5", supervise.StateReady, time.Minute)
 	r.seedClaim("LEGION-40", claim.RoleArchitect, "ses-ended", supervise.StateQueued, 30*24*time.Hour)
@@ -554,7 +554,7 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 		state supervise.ClaimState
 		event func(claim.Token) supervise.Event
 	}{
-		{supervise.StateRetired, func(token claim.Token) supervise.Event {
+		{supervise.StateQueued, func(token claim.Token) supervise.Event {
 			return supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}
 		}},
 		{supervise.StateQueued, func(token claim.Token) supervise.Event {
@@ -899,7 +899,7 @@ func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	}
 	// The fake holds that PUT, so the retirement is queued while the run that sends it is in its
 	// send; the PUT answers only once the retirement has committed.
-	write("the retirement", supervise.StateRetired)
+	write("the retirement", supervise.StateQueued)
 	close(d.release)
 	answered := testwait.Receive(t, "the answer to the first PUT", d.answered)
 	second := testwait.ReceiveWithin(t, time.Second, "the PUT of the retirement's set",

@@ -691,7 +691,7 @@ func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	if status := <-answered; status != http.StatusOK {
 		t.Errorf("the operator's stop was answered %d, want 200; the stop logged:\n%s", status, stopLog)
 	}
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateRetired || c.Locator != nil {
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateQueued || c.Locator != nil {
 		t.Errorf("the store holds %s with locator %+v, want retired with none; the stop logged:\n%s", c.State, c.Locator, stopLog)
 	}
 	neededNoBudget(t, stopLog)
@@ -1038,7 +1038,7 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	if !had {
 		t.Errorf("the worker's stop reached the runtime with no worker stream connection, which under tmux kill-panes its agent without its shutdown frame")
 	}
-	if c := storedClaim(t, cfg, worker); c.State != supervise.StateRetired {
+	if c := storedClaim(t, cfg, worker); c.State != supervise.StateQueued {
 		t.Errorf("the worker is stored %s, want retired", c.State)
 	}
 	quietStop(t, stopLog)

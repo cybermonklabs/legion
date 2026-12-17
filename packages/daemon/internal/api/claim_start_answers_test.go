@@ -300,7 +300,7 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 
 // R2: once the fresh session has left the session behind, the workflow's refusal of the restart
 // changes nothing of that: the claim has changed, so both doors answer 200 with the refusal, and
-// the claim stays retired with no session. It takes the place of
+// the claim stays queued with no session. It takes the place of
 // TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
@@ -315,12 +315,12 @@ func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
 			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateRetired)
+				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateQueued)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
-			if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "" || after.SessionFile != "" {
-				t.Errorf("the claim is %s recording session %q (%q), want it retired with no session", after.State, after.Session, after.SessionFile)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it queued with no session", after.State, after.Session, after.SessionFile)
 			}
 		})
 	}
@@ -480,7 +480,7 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("the fresh session asked at %d = %d, want 200; body %s", contract, recorder.Code, recorder.Body)
 				}
-				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateRetired); got != want {
+				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateQueued); got != want {
 					t.Errorf("the answer says %q, want %q", got, want)
 				}
 			})

@@ -18,24 +18,23 @@ func TestAnAskedRetryInANewSessionLeavesTheSessionBehindFirst(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fresh bool
-		state ClaimState
+		stop  bool
 		want  string
 	}{
-		{name: "a fresh retry of a stopped claim", fresh: true, state: StateRetired, want: session},
-		{name: "a fresh retry of a claim whose session the daemon ended", fresh: true, state: StateQueued, want: session},
-		{name: "control: a retry in the claim's own session", fresh: false, state: StateRetired},
+		{name: "a fresh retry of a stopped claim", fresh: true, stop: true, want: session},
+		{name: "a fresh retry of a claim whose session the daemon ended", fresh: true, want: session},
+		{name: "control: a retry in the claim's own session", fresh: false, stop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateIdle)
-			switch tc.state {
-			case StateRetired:
+			if tc.stop {
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-			case StateQueued:
+			} else {
 				h.must(RequestEnd{Claim: h.token})
 			}
-			h.wantState(tc.state)
+			h.wantState(StateQueued)
 
 			forgot, err := h.m.PrepareAskedRetry(h.ctx, AskedByController, tc.fresh)
 			if err != nil {
@@ -54,7 +53,7 @@ func TestAnAskedRetryInANewSessionLeavesTheSessionBehindFirst(t *testing.T) {
 			if stored.Session != "" || stored.Abandoned.Session != session || !strings.Contains(stored.Abandoned.Why, "controller") {
 				t.Fatalf("a fresh retry stored session %q, abandoned %+v; want no session and %s abandoned for the controller", stored.Session, stored.Abandoned, session)
 			}
-			h.wantState(tc.state)
+			h.wantState(StateQueued)
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -562,21 +563,19 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 			wantReleasedAt(t, h, testToken, loc)
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			if h.claim().Locator != nil || h.clock.Live() != 0 {
 				t.Errorf("retired claim %+v with %d timers armed, want no locator and no timers", h.claim(), h.clock.Live())
 			}
 		})
 	}
-	for _, state := range []ClaimState{StateQueued, StateQueued} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-			wantReleasedWithNoLocator(t, h, testToken)
-			h.wantState(StateRetired)
-		})
-	}
+	t.Run(string(StateQueued), func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateQueued)
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		wantReleasedWithNoLocator(t, h, testToken)
+		h.wantState(StateQueued)
+	})
 	t.Run("failed", func(t *testing.T) {
 		h := newHarness(t)
 		h.specs.err = errBoom
@@ -586,14 +585,20 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 		h.wantState(StateFailed)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		wantReleasedWithNoLocator(t, h, testToken)
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 	})
-	t.Run("retired", func(t *testing.T) {
+	// A second stop of a claim the first one ended releases again, the runtime's own no-op over a
+	// claim it has let go, and leaves the stored row as it was (the repeat close's rule).
+	t.Run("stopped twice", func(t *testing.T) {
 		h := newHarness(t)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+		first := h.store.load(testToken)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-		h.wantCalls("Release", 1)
-		h.wantState(StateRetired)
+		h.wantCalls("Release", 2)
+		h.wantState(StateQueued)
+		if second := h.store.load(testToken); !reflect.DeepEqual(second, first) {
+			t.Fatalf("stored %+v after the second stop, want the row the first left, %+v", second, first)
+		}
 	})
 }
 
@@ -639,7 +644,7 @@ func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
 
 			wantReleasedAt(t, h, testToken, loc)
 			h.wantCalls("Suspend", 0)
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			if h.claim().Locator != nil {
 				t.Error("a retired claim kept its locator")
 			}
@@ -713,8 +718,8 @@ func TestAWorkerExitWhoseReleaseFailsStillRetiresIt(t *testing.T) {
 
 	h.must(RequestExit{Claim: testToken, Generation: h.generation(), Session: session, Reason: "phase complete"})
 
-	h.wantState(StateRetired)
-	if stored := h.store.load(testToken); stored.State != StateRetired || stored.Locator != nil || stored.CapabilityHash != nil {
+	h.wantState(StateQueued)
+	if stored := h.store.load(testToken); stored.State != StateQueued || stored.Locator != nil || stored.CapabilityHash != nil {
 		t.Errorf("stored %+v, want the claim retired with no process and no capability", stored)
 	}
 	if lines := h.logs.lines("release", errBoom.Error()); len(lines) != 1 {
@@ -730,7 +735,7 @@ func TestAnExitAfterTheDaemonEndedTheProcessIsAccepted(t *testing.T) {
 		ended func(*harness)
 	}{
 		{StateQueued, func(h *harness) { h.must(RequestEnd{Claim: testToken}) }},
-		{StateRetired, func(h *harness) { h.must(RequestStop{Claim: testToken, By: AskedByOperator}) }},
+		{StateQueued, func(h *harness) { h.must(RequestStop{Claim: testToken, By: AskedByOperator}) }},
 		{StateFailed, func(h *harness) {
 			for range 3 {
 				h.observe(runtime.Gone)

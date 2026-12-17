@@ -403,7 +403,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if recorder := rig.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("the operator's stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateRetired || got.Session != oldSession {
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued || got.Session != oldSession {
 		t.Fatalf("after the operator's stop the implementer is %s on session %q, want it retired with its session still recorded", got.State, got.Session)
 	}
 	if current, from := rig.recordedPhase(); current != phase.Implementing || from != "" {

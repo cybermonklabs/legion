@@ -171,7 +171,7 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed && state != supervise.StateRetired {
+	if state != supervise.StateFailed {
 		// The claim left the state a refused retry holds it in, whatever it moved to.
 		k.leaveHeld()
 	}
@@ -184,7 +184,7 @@ func (k *controllerKeeper) keep() error {
 		// it comes up ahead of the queue it is reading: holding it behind a wave of workers
 		// would leave nobody able to say what that wave is doing.
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed, supervise.StateRetired:
+	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -334,8 +334,8 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 }
 
 // startMessageRefusedLine is the keeper's Info line for a start message the machine refused with a
-// *RefusedError (ready): a controller that left its ready before the message — failed, retired or
-// launch-uncertain, each of which ignores a delivery. The next launch's ready sends the message
+// *RefusedError (ready): a controller that left its ready before the message — failed, which
+// ignores a delivery. The next launch's ready sends the message
 // again.
 const startMessageRefusedLine = "controller: the start message is not sent: the controller left its ready before it"
 
@@ -343,24 +343,25 @@ const startMessageRefusedLine = "controller: the start message is not sent: the 
 // its operator (`controller: operator`). A claim an earlier boot under `controller: daemon` stored
 // would otherwise be re-adopted and relaunched at every death, its pod contending with the
 // operator's `legion controller start` for the one controller record, which the register route
-// refuses it on this daemon. First it stops the claim, unless it is retired already: the stop
-// releases its process (its Sandbox, under the Sandbox runtime) and retires it before anything
-// relaunches it. Then it ends the claim's registration (endLaunchedRegistration), for a claim
-// retired before this boot too. The stop comes first: a stop that fails refuses the boot with the
+// refuses it on this daemon. First it stops the claim, unless it runs nothing already: the stop
+// releases its process (its Sandbox, under the Sandbox runtime) and leaves the claim queued before
+// anything relaunches it. Then it ends the claim's registration (endLaunchedRegistration), for a
+// claim stopped before this boot too. The stop comes first: a stop that fails refuses the boot with the
 // record untouched, so a daemon switched to `controller: daemon` again re-adopts a controller whose
 // registration, grants and wakes still work, where a record ended ahead of a pod that kept running
 // would leave that pod unable to act until it died. Each step reads the state it repairs at every
 // boot, so a boot that fails partway leaves nothing the next one does not finish: a registration
-// ending that fails after the stop is retried, since the retired claim still names its session.
+// ending that fails after the stop is retried, since the stopped claim still names its session.
 // Either failure refuses the boot, naming the claim, rather than leave this daemon supervising a
-// controller it does not run. When it returns nil the controller's claim is absent or retired.
+// controller it does not run. When it returns nil the controller's claim is absent or runs nothing.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
 		return nil
 	}
-	if state := m.Claim().State; state != supervise.StateRetired {
+	if c := m.Claim(); !c.RunsNothing() {
+		state := c.State
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
 		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err != nil {

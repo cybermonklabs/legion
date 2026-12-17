@@ -65,7 +65,7 @@ func lifecycleHarness(t *testing.T, store *epochStore, c Claim) *harness {
 
 func retiredOfEpoch(epoch uint64) Claim {
 	c := queuedClaim()
-	c.State, c.TreeEpoch, c.Session, c.SessionFile, c.Generation = StateRetired, epoch, "ses_kept", "/sessions/kept.jsonl", 3
+	c.State, c.TreeEpoch, c.Session, c.SessionFile, c.Generation = StateQueued, epoch, "ses_kept", "/sessions/kept.jsonl", 3
 	c.Budgets.LaunchFailures = 2
 	return c
 }
@@ -97,7 +97,7 @@ func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *test
 		t.Fatalf("runtime starts during a reserved cleanup = %d, want 0", calls)
 	}
 	stored := h.store.load(h.token)
-	if stored.State != StateRetired || stored.Budgets.LaunchFailures != 2 || stored.TreeEpoch != 1 {
+	if stored.State != StateQueued || stored.Budgets.LaunchFailures != 2 || stored.TreeEpoch != 1 {
 		t.Fatalf("stored claim after the refused retry = %s, launch failures %d, epoch %d; want retired, 2, epoch 1",
 			stored.State, stored.Budgets.LaunchFailures, stored.TreeEpoch)
 	}
@@ -477,7 +477,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {
 		t.Errorf("after the stop the timers are %v with relaunch %t, want the retry and its relaunch both gone", h.m.timers, h.m.relaunch != nil)
 	}

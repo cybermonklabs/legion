@@ -33,7 +33,7 @@ func TestTheOperatorsRetryRelaunchesAStoppedClaim(t *testing.T) {
 			resumes := len(h.calls("Resume"))
 
 			h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 
 			h.must(RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 

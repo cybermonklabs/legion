@@ -53,7 +53,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 	elsewhere := intake.DispatchIssue{Key: "LEGION-900", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "an issue of another team", Rank: "Z"}
 
-	pool := stopped(t, supervise.StateRetired)
+	pool := stopped(t, supervise.StateQueued)
 	admission := quiet(t, 1)
 	for _, pass := range []struct {
 		name string

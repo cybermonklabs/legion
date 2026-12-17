@@ -483,13 +483,13 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 	t.Run("the stop that ends a start owed a worker the operator stopped", func(t *testing.T) {
 		rows := []owedRepairRow{
 			{name: "a retired claim stopped before its owed row was written", root: "LEGION-710", key: "LEGION-711",
-				stands: phase.Implementing, state: supervise.StateRetired, kept: true,
+				stands: phase.Implementing, state: supervise.StateQueued, kept: true,
 				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
 			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true, kept: true,
+				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true, holdsTask: true, kept: true,
 				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
 			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true,
+				stands: phase.Implementing, state: supervise.StateQueued, stoppedAfterTheRow: true,
 				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
 		}
 		pool := migratedPool(t)
@@ -582,7 +582,7 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 	t.Parallel()
 	row := owedRepairRow{root: "LEGION-810", key: "LEGION-811", stands: phase.Implementing,
-		state: supervise.StateRetired, stoppedAfterTheRow: true, kept: true,
+		state: supervise.StateQueued, stoppedAfterTheRow: true, kept: true,
 		why: "the retry wrote this row after the stop, through the row the issue already owed, so it is the workflow's own next start of this worker"}
 	pool := migratedPool(t)
 	// One slot, taken, so the pass promotes nothing and the issue stands where the retry left

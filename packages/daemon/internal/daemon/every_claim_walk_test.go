@@ -413,11 +413,11 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the reviewer start of the left issue %s = %v, want it finished without acting", issue.Key, err)
 	}
-	if got := machines[own].Claim(); got.State != supervise.StateRetired {
+	if got := machines[own].Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the role's own unstarted claim %s of the left issue %s is %s, want retired: the start's fence retires each claim no start has run against",
 			own, issue.Key, got.State)
 	}
-	if got := machines[second].Claim(); got.State != supervise.StateRetired {
+	if got := machines[second].Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the second unstarted claim %s of the left issue %s is %s, want retired: retireUnstartedOfLeftIssue must retire every unstarted claim of the role",
 			second, issue.Key, got.State)
 	}

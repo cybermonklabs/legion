@@ -54,7 +54,7 @@ func (h *harness) abandonSession() string {
 	h.t.Helper()
 	h.reach(StateIdle)
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	h.must(RequestRetry{Claim: h.token, FreshSession: true})
 	return "the retry asked for a new session"
 }
@@ -132,7 +132,7 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 			h.reach(StateIdle)
 			if tc.stopped {
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 			}
 
 			h.must(tc.event)

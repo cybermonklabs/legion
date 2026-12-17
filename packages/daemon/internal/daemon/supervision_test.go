@@ -830,7 +830,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	testwait.Eventually(t, "the store to refuse the release", func() bool {
 		return strings.Contains(logs.String(), `"msg":"supervise: release an uncertain launch`)
 	})
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunchUncertain || c.Locator != nil {
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil {
 		t.Fatalf("after the refused release the store holds %s with locator %+v, want launch_uncertain with none", c.State, c.Locator)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
@@ -983,7 +983,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunchUncertain || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
+	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
 		t.Fatalf("the repaired store claim is %+v, want launch_uncertain with no capability or enrollment", stored)
 	}
 }
@@ -1233,7 +1233,7 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
 		root: supervise.StateQueued, failed: supervise.StateFailed,
-		retired: supervise.StateRetired,
+		retired: supervise.StateQueued,
 	} {
 		if c := d.claim(token); c.State != string(want) || c.Locator != nil {
 			t.Fatalf("%s is %s with locator %+v, want %s with none", token, c.State, c.Locator, want)

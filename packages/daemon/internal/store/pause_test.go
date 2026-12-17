@@ -35,7 +35,7 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-legion-legion-210-reviewer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
 			Role: claim.RoleReviewer, Generation: 1, State: supervise.StateFailed},
 		{Token: "legion-legion-legion-210-merger", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-210",
-			Role: claim.RoleMerger, Generation: 1, State: supervise.StateRetired},
+			Role: claim.RoleMerger, Generation: 1, State: supervise.StateQueued},
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: supervise.StateIdle},
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},

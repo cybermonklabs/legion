@@ -134,12 +134,12 @@ func aRetirementOfTheWaitingClaim(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	h.stopsWithoutWaiting(second, RequestStop{Claim: second.token, By: AskedByOperator}, StateRetired)
+	h.stopsWithoutWaiting(second, RequestStop{Claim: second.token, By: AskedByOperator}, StateQueued)
 
 	// Nothing waits on the retired claim to launch it again.
 	h.clock.Advance(testProbe)
 	second.m.Wait()
-	h.wantClaimState(second, StateRetired)
+	h.wantClaimState(second, StateQueued)
 	h.wantStarts(second.token, 0)
 	h.loadEnds(first)
 	h.wantGrantedStart(third, 1)
@@ -179,19 +179,19 @@ func aDeletionOfThePodDuringAWait(t *testing.T) {
 	// An issue that closes has its pod deleted, and its close retires every claim of the pod,
 	// one row at a time: the waiting one, then the loading one.
 	closed := func(r *podRole) Event { return RequestIssueClose{Claim: r.token} }
-	h.stopsWithoutWaiting(second, closed(second), StateRetired)
+	h.stopsWithoutWaiting(second, closed(second), StateQueued)
 
 	if err := promptly(t, "the loading claim's close", h.postAsync(first.m, closed(first))); err != nil {
 		t.Fatalf("the loading claim's close: %v", err)
 	}
-	h.wantClaimState(first, StateRetired)
-	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "retirement"})
+	h.wantClaimState(first, StateQueued)
+	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "end"})
 	h.wantCalls("Release", 2)
 
 	// The start behind the closed one, whose own close has not come yet, is the next the gate
 	// grants.
 	h.wantGrantedStart(third, 1)
-	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "retirement"})
+	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "end"})
 
 	// A close keeps each claim's session whole, for a reopen to resume.
 	for _, r := range []*podRole{first, second} {
@@ -207,7 +207,7 @@ func aCloseOfTheTreeDuringAWait(t *testing.T) {
 	h := podHarness(t, "")
 	first, second, third := h.waitingTrio()
 
-	h.stopsWithoutWaiting(second, RequestTreeClose{Claim: second.token}, StateRetired)
+	h.stopsWithoutWaiting(second, RequestTreeClose{Claim: second.token}, StateQueued)
 
 	h.loadEnds(first)
 	h.wantGrantedStart(third, 1)
@@ -268,10 +268,10 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		{name: "the daemon's end", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestEnd{Claim: r.token, Reason: "a person stops the role"})
 		}},
-		{name: "a retirement", state: StateRetired, ended: "retirement", cut: func(h *harness, r *podRole) error {
+		{name: "a stop", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestStop{Claim: r.token, By: AskedByOperator})
 		}},
-		{name: "a close of the issue", state: StateRetired, ended: "retirement", cut: func(h *harness, r *podRole) error {
+		{name: "a close of the issue", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestIssueClose{Claim: r.token})
 		}},
 		// A turn-outcome report, which every live state takes, of a turn that ran no prompt of

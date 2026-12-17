@@ -166,7 +166,7 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 		{issue: "LEGION-452", tree: mainPathRoot, stands: phase.Admitted, role: claim.RoleArchitect,
 			state: supervise.StateIdle, why: "a child's own sub-architect claim is outside the rule, since its start carries no task and raises no entry"},
 		{issue: "LEGION-454", tree: mainPathRoot, stands: phase.Implementing, role: claim.RoleImplementer,
-			state: supervise.StateRetired, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
+			state: supervise.StateQueued, why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped"},
 	}
 	left := map[string]claim.Token{}
 	for index, row := range aside {

@@ -334,7 +334,7 @@ func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	}
 	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
 		stopped := r.api.claim(token)
-		return stopped.State == string(supervise.StateRetired) && stopped.Locator == nil
+		return stopped.State == string(supervise.StateQueued) && stopped.Locator == nil
 	})
 	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
 		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",

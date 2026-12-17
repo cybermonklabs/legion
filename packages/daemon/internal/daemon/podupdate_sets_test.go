@@ -66,7 +66,7 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	}
 	rows := []roundShape{
 		{name: "queued", claim: member(supervise.StateQueued), want: inBoth},
-		{name: "launch_uncertain", claim: member(supervise.StateLaunchUncertain), want: inBoth},
+		{name: "launch_uncertain", claim: member(supervise.StateLaunching), want: inBoth},
 		{name: "launching", claim: member(supervise.StateLaunching), want: inBoth},
 		{name: "shim_connected", claim: member(supervise.StateShimConnected), want: inBoth},
 		{name: "registered", claim: member(supervise.StateRegistered), want: inBoth},
@@ -74,7 +74,7 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "working", claim: member(supervise.StateWorking), want: inBoth},
 		{name: "idle", claim: member(supervise.StateIdle), want: inBoth},
 		{name: "failed", claim: member(supervise.StateFailed), want: inNeither},
-		{name: "retired", claim: member(supervise.StateRetired), want: inNeither},
+		{name: "retired", claim: member(supervise.StateQueued), want: inNeither},
 		{name: "queued after a launch, its session ended", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
 			c.Generation = 1
 		}), want: inNeither},

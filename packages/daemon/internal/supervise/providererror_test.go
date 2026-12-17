@@ -540,7 +540,7 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	owed := h.pending()
 
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
@@ -728,7 +728,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	p := h.pending()
 	if p.ID != owed.ID || p.Task != owed.Task {
 		t.Fatalf("the stopped architect holds %+v, want the task %s it owes: no retry of its outbox row gives it again", p, owed.ID)
@@ -774,26 +774,28 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 		t.Fatalf("pending %+v, want the round's question unconfirmed and waiting on the ladder", p)
 	}
 
+	before := len(h.store.history())
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p != nil {
 		t.Errorf("the stopped claim holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
 	}
 	if d, ok := h.store.delivery(testToken); ok {
 		t.Errorf("the store holds %+v for the stopped claim, want no delivery", d)
 	}
+	// The stop's own writes: the claim was written queued before it launched, too.
 	var stopped []Claim
-	for _, written := range h.store.history() {
-		if written.State == StateRetired {
+	for _, written := range h.store.history()[before:] {
+		if written.State == StateQueued {
 			stopped = append(stopped, written)
 		}
 	}
 	if len(stopped) != 1 {
-		t.Fatalf("the store saw %d writes of the retired claim, want one", len(stopped))
+		t.Fatalf("the stop made %d writes of the stopped claim, want one", len(stopped))
 	}
 	if round := stopped[0].UpdateRound; round != "" {
-		t.Errorf("the one write of the retired claim records round %q, want none", round)
+		t.Errorf("the one write of the stopped claim records round %q, want none", round)
 	}
 }
 

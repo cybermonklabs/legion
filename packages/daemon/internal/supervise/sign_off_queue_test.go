@@ -308,12 +308,12 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		// The daemon stops while the launch waits. Its boot restores the claim it finds launching
 		// with no process as uncertain, releases it and relaunches it, and runs no start row.
 		stored := h.store.load(h.token)
-		stored.State = StateLaunchUncertain
+		stored.State = StateLaunching
 		if err := h.store.PutClaim(h.ctx, stored); err != nil {
 			t.Fatal(err)
 		}
 		h.restart()
-		if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+		if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 			t.Fatalf("the boot's release = %t, %v; want the uncertain launch released", released, err)
 		}
 		h.must(RequestSpawn{Claim: h.token, Unfinished: true})

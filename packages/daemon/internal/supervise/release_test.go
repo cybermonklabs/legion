@@ -37,7 +37,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
-			uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+			uncertain.State, uncertain.Generation = StateLaunching, 1
 			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
@@ -50,7 +50,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 			ctx, cancel := context.WithCancel(h.ctx)
 			h.deps.Store = cancelAtCheckLaunch{memStore: h.store, cancel: cancel}
 			h.start(uncertain)
-			if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 				t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 			}
 
@@ -78,10 +78,10 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 // boot's reconciliation had shown it has none (LEGION-650).
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
 	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation, uncertain.TreeEpoch = StateLaunchUncertain, 1, 1
+	uncertain.State, uncertain.Generation, uncertain.TreeEpoch = StateLaunching, 1, 1
 	store := &epochStore{epoch: 1, reserved: true}
 	h := lifecycleHarness(t, store, uncertain)
-	if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 		t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 	}
 
@@ -110,15 +110,15 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
-			uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+			uncertain.State, uncertain.Generation = StateLaunching, 1
 			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
 			h.start(uncertain)
 			h.store.fail("PutClaim", tc.err)
 
-			released, err := h.m.ReleaseUncertainLaunch(h.ctx)
-			want := StateLaunchUncertain
+			released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
+			want := StateLaunching
 			if tc.owed {
 				want = StateQueued
 				if !released || err != nil {
@@ -136,7 +136,7 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 			if owed := h.m.owedWrite != nil; owed != tc.owed {
 				t.Fatalf("the release write is owed = %t, want %t", owed, tc.owed)
 			}
-			if got := h.store.load(uncertain.Token).State; got != StateLaunchUncertain {
+			if got := h.store.load(uncertain.Token).State; got != StateLaunching {
 				t.Fatalf("the store holds %s, want the launch_uncertain the failed write left", got)
 			}
 		})
@@ -146,12 +146,12 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testing.T) {
 	h := newBareHarness(t)
 	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation, uncertain.Session, uncertain.SessionFile = StateLaunchUncertain, 1, session, sessionFile
+	uncertain.State, uncertain.Generation, uncertain.Session, uncertain.SessionFile = StateLaunching, 1, session, sessionFile
 	if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 		t.Fatal(err)
 	}
 	h.start(uncertain)
-	if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 		t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 	}
 	if got := h.m.Claim(); got.State != StateQueued || got.Session != session || got.SessionFile != sessionFile {

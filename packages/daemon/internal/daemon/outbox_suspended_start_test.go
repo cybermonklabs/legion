@@ -40,7 +40,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 		works string
 	}{
 		{"suspended by the linger", supervise.StateQueued, owedTask},
-		{"retired by the tree's close", supervise.StateRetired, kept},
+		{"retired by the tree's close", supervise.StateQueued, kept},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

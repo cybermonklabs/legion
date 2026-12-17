@@ -78,7 +78,7 @@ func (r *onItsWayRig) shapedClaim(role claim.Role, state supervise.ClaimState, s
 	token := r.token("LEGION", onItsWayHolder, role)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: onItsWayHolder, Issue: onItsWayHolder,
 		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses_" + string(role)}
-	if state != supervise.StateQueued && state != supervise.StateLaunchUncertain && !supervise.IsGone(state) {
+	if state != supervise.StateQueued && state != supervise.StateLaunching && !supervise.IsGone(state) {
 		c.Locator = controllerClaimPodLocator(token, "legion-legion-legion-208", "6e1f0b3a-2c94-4d7e-9a58-1b3c5d7e9f20", runtime.IssuePodContainer)
 	}
 	if shape != nil {
@@ -217,7 +217,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			return "working", queued
 		}},
 		{name: "a claim queued, holding its task", seed: startingWithTask(supervise.StateQueued)},
-		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunchUncertain)},
+		{name: "a claim whose launch is uncertain, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim launching, holding its task", seed: startingWithTask(supervise.StateLaunching)},
 		{name: "a claim whose shim connected, holding its task", seed: startingWithTask(supervise.StateShimConnected)},
 		{name: "a claim registered, holding its task", seed: startingWithTask(supervise.StateRegistered)},

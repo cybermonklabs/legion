@@ -69,7 +69,7 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 			name: "the retry of a retired claim",
 			stop: func(h *harness) {
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 			},
 			start: func(agent plan.AgentID) Event { return RequestRetry{Claim: testToken, Start: StartWork{Agent: agent}} },
 		},
@@ -194,7 +194,7 @@ func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 // that hour.
 func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	t.Parallel()
-	c := byIDClaim(StateRetired, 3)
+	c := byIDClaim(StateQueued, 3)
 	c.SessionAgent = stepAgentA
 	r := newByIDRig(t, c, nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -447,7 +447,7 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			name: "a fresh-session retry through a refused launching write",
 			claim: func() Claim {
 				c := releasedOfA()
-				c.State, c.Generation, c.Budgets.LaunchFailures = StateRetired, 3, 2
+				c.State, c.Generation, c.Budgets.LaunchFailures = StateQueued, 3, 2
 				c.EndedWork = endedTells
 				return c
 			},
@@ -506,7 +506,7 @@ func TestAnotherAgentsReasonForLeavingASessionWinsOverANewSessions(t *testing.T)
 	h := newHarnessOf(t, c)
 	h.reach(StateIdle)
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 
 	h.must(RequestRetry{Claim: h.token, FreshSession: true, Start: StartWork{Agent: keyAgentB}})
 

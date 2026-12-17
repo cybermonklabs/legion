@@ -1418,7 +1418,7 @@ func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		state, _ := l.listed(w.token)["state"].(string)
-		if state == string(supervise.StateRetired) || state == string(supervise.StateFailed) || state == "" {
+		if state == string(supervise.StateQueued) || state == string(supervise.StateFailed) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}

@@ -251,7 +251,7 @@ func TestABootWithNoControllerOfItsOwnRelaunchesNoIdleSession(t *testing.T) {
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), jsonLogger(logs))
 
 	awaitHeldForTurn(t, logs, seed.working)
-	if c := storedClaim(t, cfg, seed.controller); c.State != supervise.StateRetired {
+	if c := storedClaim(t, cfg, seed.controller); c.State != supervise.StateQueued {
 		t.Fatalf("the controller's claim an earlier daemon left is %s, want it retired: this daemon runs no controller", c.State)
 	}
 	if lines := loggedLines(t, logs.String(), staleRelaunchMessage); len(lines) != 0 {

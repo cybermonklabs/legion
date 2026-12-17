@@ -8,22 +8,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stoppedSending is the claim state the claim-suspension-removed entry takes out of what the
-// daemon sends.
-var stoppedSending = []supervise.ClaimState{"suspended"}
+// stoppedSending is each claim state an entry takes out of what the daemon sends, with the entry
+// that takes it out: the claim-suspension-removed entry `suspended`, and the claim-words entry
+// `retired` and `launch_uncertain`.
+var stoppedSending = map[supervise.ClaimState]string{
+	"suspended":        "claim-suspension-removed",
+	"retired":          "claim-words",
+	"launch_uncertain": "claim-words",
+}
 
-// The entry takes `suspended` out of what the daemon sends and adds none: no state a claim can be
-// in (claimStates, read from the supervise package's source) is the word, so no claim view, issue
-// record or agent action carries it; and the word stays a recorded value of the claim view's and
-// the agent actions' state, because a value, once a contract admits it, stays admitted.
-func TestTheDaemonSendsNoSuspendedClaimAndStillRecordsTheWord(t *testing.T) {
+// Each of those entries takes values out of what the daemon sends and adds none: no state a claim
+// can be in (claimStates, read from the supervise package's source) is such a word, so no claim
+// view, issue record or agent action carries it; and each word stays a recorded value of the claim
+// view's and the agent actions' state, because a value, once a contract admits it, stays admitted.
+func TestTheDaemonSendsNoClaimStateAnEntryTookOutAndStillRecordsEach(t *testing.T) {
 	states := claimStates(t)
 	if len(states) == 0 {
 		t.Fatal("read no claim state from the supervise package: this proves nothing")
 	}
-	for _, gone := range stoppedSending {
+	for gone, entry := range stoppedSending {
 		if slices.Contains(states, gone) {
-			t.Errorf("a claim can be %s, a state the claim-suspension-removed entry says the daemon sends no more", gone)
+			t.Errorf("a claim can be %s, a state the %s entry says the daemon sends no more", gone, entry)
 		}
 		for _, recorded := range [][]EnumeratedValue{claimViewStates, agentActionStates} {
 			if !slices.ContainsFunc(recorded, func(value EnumeratedValue) bool { return value.Value == string(gone) }) {

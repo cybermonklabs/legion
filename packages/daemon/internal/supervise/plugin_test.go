@@ -243,8 +243,8 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 // the table row ignores it outright for every other state besides the four live states above.
 func TestAStalePluginIsIgnoredWhileLaunchingOrGone(t *testing.T) {
 	for _, state := range []ClaimState{
-		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected,
-		StateQueued, StateFailed, StateRetired,
+		StateQueued, StateLaunching, StateLaunching, StateShimConnected,
+		StateQueued, StateFailed, StateQueued,
 	} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarnessOf(t, fixture(state))

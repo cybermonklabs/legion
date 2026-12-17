@@ -256,10 +256,10 @@ func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 	t.Run("a start that recorded no process is released and relaunched", func(t *testing.T) {
 		t.Parallel()
 		c := queuedClaim()
-		c.State, c.Generation = StateLaunchUncertain, 2
+		c.State, c.Generation = StateLaunching, 2
 		h := newHarnessOf(t, c)
 		spawns := len(h.calls("Spawn"))
-		released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+		released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 		if err != nil || !released {
 			t.Fatalf("the release = %t, %v; want the unfinished launch released", released, err)
 		}
@@ -274,7 +274,7 @@ func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {
 		c := queuedClaim()
 		c.Generation, c.Session, c.SessionFile = 2, session, sessionFile
 		h := newHarnessOf(t, c)
-		released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+		released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 		if err != nil || released {
 			t.Fatalf("the release of a queued claim = %t, %v; want nothing released", released, err)
 		}

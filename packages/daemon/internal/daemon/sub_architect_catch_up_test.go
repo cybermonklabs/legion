@@ -94,7 +94,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			held bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
-			{name: "its claim retired", state: supervise.StateRetired},
+			{name: "its claim retired", state: supervise.StateQueued},
 			{name: "its claim suspended, its issue in the workflow", state: supervise.StateQueued, held: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			// A park suspends the child's architect and keeps its claim (workflow's leave).
 			{name: "parked to backlog", status: "backlog", state: supervise.StateQueued},
 			// A close as done retires it, its session kept for a reopen (supervise's issue close).
-			{name: "closed as done", status: "done", state: supervise.StateRetired},
+			{name: "closed as done", status: "done", state: supervise.StateQueued},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)

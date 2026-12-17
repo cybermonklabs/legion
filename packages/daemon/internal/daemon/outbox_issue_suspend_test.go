@@ -148,7 +148,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
 		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
 	}
-	stored.State = supervise.StateRetired
+	stored.State = supervise.StateQueued
 	if err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	// are rows in a session database (Options.SessionStore above), not files on the volume the
 	// close deletes, so the path still names a session its store holds and the close leaves it
 	// alone.
-	if got := storedClaim(planner.Token); got.State != supervise.StateRetired || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
+	if got := storedClaim(planner.Token); got.State != supervise.StateQueued || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
 		t.Fatalf("done child's planner after the close = %+v, want retired with its session, its resume path and no locator", got)
 	}
 	if got := storedClaim(architect.Token); got.State != supervise.StateWorking || got.Session != "saved-architect" {
@@ -821,7 +821,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 		rig.run("the child's close, with a start queued before it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -838,7 +838,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		start := rig.enqueueStart(child.Key, claim.RolePlanner, rig.base.Add(time.Second))
 		rig.run("the child's close, with a start queued after it")
 		departed(t, rig, child, start)
-		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateRetired {
+		if got := rig.storedClaim(child.suspended.Token); got.State != supervise.StateQueued {
 			t.Fatalf("the closed issue's planner = %s, want it left retired as its close retired it", got.State)
 		}
 	})
@@ -1108,7 +1108,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			}
 			machine.Wait()
 			stopped := machine.Claim()
-			if stopped.State != supervise.StateRetired || stopped.SessionFile == "" {
+			if stopped.State != supervise.StateQueued || stopped.SessionFile == "" {
 				t.Fatalf("%s after the linger closed the tree = %s with session file %q, want it retired with its session kept", tok, stopped.State, stopped.SessionFile)
 			}
 			if err := trees.PutClaim(ctx, stopped); err != nil {

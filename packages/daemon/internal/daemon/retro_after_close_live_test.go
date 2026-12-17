@@ -847,7 +847,7 @@ func (r *retroLive) memberOpenAtRootClose() {
 	if c == "" || agent == nil {
 		r.fail("step 3 left no retro to complete: it got no retro task after the close")
 	}
-	if held := r.d.claim(agent.token); held.State == string(supervise.StateRetired) || held.State == string(supervise.StateQueued) {
+	if held := r.d.claim(agent.token); held.State == string(supervise.StateQueued) {
 		r.fail("the root's close stopped the retro's agent of %s: its claim is %s, want it kept while its retro is open", c, held.State)
 	}
 	r.note("read back: %s's retro agent %s stands %s after the root's close", c, agent.token, r.d.claim(agent.token).State)
@@ -991,7 +991,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	token := architect.token
 	endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
 	r.until(root+"'s architect retired by its linger's end", retroWait*3, func() bool {
-		return r.d.claim(token).State == string(supervise.StateRetired)
+		return r.d.claim(token).State == string(supervise.StateQueued)
 	})
 	time.Sleep(liveSettle)
 	started, epoch := r.treeCleanup(root)
@@ -1057,7 +1057,7 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	if expired {
 		endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
 		r.until("every claim of "+root+" retired by its linger's end", retroWait*3, func() bool {
-			return r.d.claim(implementer.token).State == string(supervise.StateRetired)
+			return r.d.claim(implementer.token).State == string(supervise.StateQueued)
 		})
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
 	}

@@ -92,7 +92,7 @@ func convergeRows() []convergeRow {
 			flip: func(r *convergeRow) {
 				r.state, r.started = supervise.StateQueued, true
 			},
-			claimed: true, state: supervise.StateRetired, given: seededEntry - 1,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1,
 			why: "this row changes the claim's state alone, to the one a stop leaves: starting the phase again would hand the operator back the worker they stopped",
 		},
 		{

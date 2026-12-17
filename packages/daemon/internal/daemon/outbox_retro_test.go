@@ -462,13 +462,13 @@ func TestARetroStartRelaunchesTheRetiredImplementerInItsKeptSession(t *testing.T
 	t.Parallel()
 	closed := retroClosedChild()
 	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
-	machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateRetired)
+	machine, token := r.claimOf(closed, claim.RoleImplementer, supervise.StateQueued)
 	run := r.openRetroAfterClose(closed, token)
 
 	if err := r.runner.execute(r.ctx, retroStart(t, closed, claim.RoleImplementer, run, 72)); err != nil {
 		t.Fatalf("the retro start of the retired implementer = %v, want it relaunched", err)
 	}
-	if got := machine.Claim(); got.State == supervise.StateRetired || got.LastStartRow != 72 || got.Session != retroAgentSession {
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.LastStartRow != 72 || got.Session != retroAgentSession {
 		t.Fatalf("the implementer after the retro start = %s with last start %d on session %q, want relaunched by row 72 on %q",
 			got.State, got.LastStartRow, got.Session, retroAgentSession)
 	}
@@ -844,7 +844,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 		}
 		drain("the close rows that waited")
 	}
-	if got, gotArchitect := machine.Claim().State, architect.Claim().State; got != supervise.StateRetired || gotArchitect != supervise.StateRetired {
+	if got, gotArchitect := machine.Claim().State, architect.Claim().State; got != supervise.StateQueued || gotArchitect != supervise.StateQueued {
 		t.Fatalf("the implementer and the architect after the linger's end = %s and %s, want both retired", got, gotArchitect)
 	}
 	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 1 {
@@ -865,7 +865,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle after the retro's start = %+v, want epoch 2 open under the workflow", lc)
 	}
-	if got := machine.Claim(); got.State == supervise.StateRetired || got.TreeEpoch != 2 || got.LastStartRow != startRow {
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.LastStartRow != startRow {
 		t.Fatalf("the implementer after the retro's start = %s in epoch %d with last start %d, want relaunched by row %d in epoch 2",
 			got.State, got.TreeEpoch, got.LastStartRow, startRow)
 	}
@@ -885,10 +885,10 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	applyFact(t, r.pool, "listener", "finding-of-"+root.Key, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architectToken),
 		At: time.Now(), Report: "finding-of-" + root.Key}, engine)
 	drain("the retro's end and the finding's wake")
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the implementer after the retro's end = %s, want retired", got)
 	}
-	if got := architect.Claim(); got.State == supervise.StateRetired || got.TreeEpoch != 2 || got.Pending == nil || !got.Pending.RetroWake() {
+	if got := architect.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.Pending == nil || !got.Pending.RetroWake() {
 		t.Fatalf("the architect after the finding's wake = %s in epoch %d holding %+v, want it relaunched in epoch 2 holding the wake's task",
 			got.State, got.TreeEpoch, got.Pending)
 	}
@@ -917,11 +917,11 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 			t.Fatalf("bring the tree's close and the rows ahead of it due: %v", err)
 		}
 		drain("the tree's close the hour after its last retro ended")
-		if architect.Claim().State == supervise.StateRetired {
+		if architect.Claim().State == supervise.StateQueued {
 			break
 		}
 	}
-	if got := architect.Claim().State; got != supervise.StateRetired {
+	if got := architect.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the architect once the hour has passed = %s, want retired: the tree closed again", got)
 	}
 	if lc := r.lifecycle(root.Tree); !lc.CleanupStarted || lc.CleanupConfirmedAt.IsZero() || lc.Epoch != 2 {

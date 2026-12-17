@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -27,13 +26,13 @@ import (
 // works in that copy: a generation gives a name to one task, but a later generation gives the
 // names of an earlier one again, so a late row finishes without acting.
 //
-// A claim of the issue that is not retired may still work in the copy: the row waits while one
-// holds a pending delivery on the branch (supervise.Delivery.Branch), since its turn works in the
-// copy, and its task's `legion working-copy` line makes the copy again where it is gone. The
-// claims of the issue are told from the claim each machine last published
-// (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision another issue's
-// claim has in flight holds no removal; only theirs is read whole (supervise.Machine.Claim), which
-// waits out a decision of its own in flight.
+// A claim of the issue may still work in the copy: the row waits while one holds a pending
+// delivery on the branch (supervise.Delivery.Branch), since its turn works in the copy, and its
+// task's `legion working-copy` line makes the copy again where it is gone. The claims of the issue
+// are told from the claim each machine last published (supervise.Machine.Published), as
+// claimsOfIssueWhere tells them, so a decision another issue's claim has in flight holds no
+// removal; only theirs is read whole (supervise.Machine.Claim), which waits out a decision of its
+// own in flight.
 //
 // The removal takes the issue's turn, then the clone's store lock, which a role's `legion
 // working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock), as removeWorkspace
@@ -77,7 +76,7 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 			continue
 		}
 		held := machine.Claim()
-		if held.Issue == issue.Key && held.State != supervise.StateRetired && held.Pending != nil && held.Pending.Branch == payload.Branch {
+		if held.Issue == issue.Key && held.Pending != nil && held.Pending.Branch == payload.Branch {
 			return wait.Errorf("the removal of task %s's working copy of %s waits for claim %s (%s), whose delivery %s is on %s",
 				payload.Task, issue.Key, held.Token, held.State, held.Pending.ID, payload.Branch)
 		}

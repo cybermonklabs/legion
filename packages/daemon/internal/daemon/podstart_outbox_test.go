@@ -249,12 +249,12 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "the outbox's suspend row", state: supervise.StateQueued, row: testerSuspendRow},
-		{name: "the outbox's issue_close row", state: supervise.StateRetired,
+		{name: "the outbox's issue_close row", state: supervise.StateQueued,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "issue_close", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1}, time.Now())
 			}},
-		{name: "the outbox's tree_close row", lingers: true, state: supervise.StateRetired,
+		{name: "the outbox's tree_close row", lingers: true, state: supervise.StateQueued,
 			row: func(t *testing.T, _ *podStopRig) record.OutboxRow {
 				return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "tree_close", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1, Linger: 1}, time.Now())

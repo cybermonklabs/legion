@@ -257,7 +257,7 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 			why: "the notice that moved it there is what tells its architect",
 		},
 		{
-			name: "a root whose architect claim is retired", change: func(f *architectSweepFixture) { f.state = supervise.StateRetired },
+			name: "a root whose architect claim is retired", change: func(f *architectSweepFixture) { f.state = supervise.StateQueued },
 			why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped",
 		},
 		{
@@ -404,7 +404,7 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 	seedArchitectSweepRoot(t, pool, noClaim)
 	seedArchitectSweepRoot(t, pool, architectSweepRoot(behind))
 	operatorStopped := architectSweepRoot(stopped)
-	operatorStopped.state = supervise.StateRetired
+	operatorStopped.state = supervise.StateQueued
 	seedArchitectSweepRoot(t, pool, operatorStopped)
 
 	var first []convergeStart

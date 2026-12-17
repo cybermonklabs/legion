@@ -399,13 +399,13 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				if !stored.UnfinishedLaunch() {
 					t.Fatalf("the crash left %+v, want an unfinished launch", stored)
 				}
-				stored.State = StateLaunchUncertain
+				stored.State = StateLaunching
 				NormalizeClaim(&stored)
 				if err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
 					t.Fatal(err)
 				}
 				r.restart()
-				if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+				if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
 					t.Fatalf("release after the crash = %t, %v; want the unfinished launch released", released, err)
 				}
 				r.must(RequestSpawn{Claim: r.token})
