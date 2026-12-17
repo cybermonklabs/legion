@@ -254,7 +254,12 @@ async function main() {
     }
   }
 
-  const messages: { session: string; pairs: string[]; text: string }[] = [];
+  // One message per session, one item per new pair: the caller drops the items another notice
+  // already covers, then joins header, the "now" items, the "early" items and footer.
+  const messages: {
+    session: string;
+    items: { pair: string; now: boolean; line: string }[];
+  }[] = [];
   if (values.sent && !stale) {
     const sent = new Set(
       existsSync(values.sent)
@@ -264,41 +269,43 @@ async function main() {
             .map((l) => JSON.parse(l).pair as string)
         : []
     );
-    const bySession = new Map<string, { pairs: string[]; lines: string[] }>();
+    const bySession = new Map<string, { pair: string; now: boolean; line: string }[]>();
+    const short = (repo: string, n: number) => `${repo.split("/")[1]}#${n}`;
     for (const p of pairs) {
       const a = sessionOf(p.repo, p.first) as string;
       const b = sessionOf(p.repo, p.held) as string;
       const key = `${p.repo}#${Math.min(p.first, p.held)}-${Math.max(p.first, p.held)}`;
       if (a === b || sent.has(key)) continue;
-      for (const [session, mineN, otherN] of [
-        [a, p.first, p.held],
-        [b, p.held, p.first],
+      const now = [p.sides.first.state, p.sides.held.state].some(
+        (s) => s === "ready" || s === "queued"
+      );
+      const files = `${p.files.length} file(s): ${listFiles(p.files, 3).replaceAll("`", "")}`;
+      for (const [session, mine] of [
+        [a, p.first],
+        [b, p.held],
       ] as const) {
-        const entry = bySession.get(session) ?? { pairs: [], lines: [] };
-        entry.pairs.push(key);
-        entry.lines.push(
-          `- Your ${p.repo}#${mineN} and ${p.repo}#${otherN} of ${nameOf(p.repo, otherN)}: ` +
-            `the merge window finds a conflict in ${p.files.length} file(s): ` +
-            `${listFiles(p.files).replaceAll("`", "")}. ` +
-            `Order: #${p.first} merges first (higher delivery rank), then #${p.held} merges main.`
-        );
-        bySession.set(session, entry);
+        const who = (n: number, s: Side) =>
+          `${short(p.repo, n)} (${n === mine ? "yours" : nameOf(p.repo, n)}, ${s.state})`;
+        const items = bySession.get(session) ?? [];
+        items.push({
+          pair: key,
+          now,
+          line:
+            `- ${who(p.first, p.sides.first)} merges first, then ` +
+            `${who(p.held, p.sides.held)} merges main: ${files}`,
+        });
+        bySession.set(session, items);
       }
     }
-    const where = values["map-ref"] ? ` The whole map: ${values["map-ref"]}.` : "";
-    for (const [session, entry] of bySession) {
-      messages.push({
-        session,
-        pairs: entry.pairs,
-        text:
-          `New pull request overlap, from the hourly overlap map of INFRA-9230 ` +
-          `(the merge window's conflict worker, run at ${window.generated_at.slice(0, 16)}Z):\n` +
-          `${entry.lines.join("\n")}\n` +
-          `You get one message per overlap, and no second one for the same pair. ` +
-          `No reply is necessary.${where}`,
-      });
-    }
+    for (const [session, items] of bySession) messages.push({ session, items });
   }
+  const messageHeader =
+    `New pull request overlaps, from the hourly overlap map of INFRA-9230. The merge window's ` +
+    `conflict worker (run at ${window.generated_at.slice(0, 16)}Z) finds that each pair below ` +
+    `conflicts. The pull request of higher delivery rank merges first; the other merges main after it.`;
+  const messageFooter =
+    `Each overlap gets one message, and no second one for the same pair. No reply is necessary.` +
+    (values["map-ref"] ? ` The whole map: ${values["map-ref"]}.` : "");
 
   const md: string[] = [];
   md.push(`# Overlap map, ${readAt.toISOString().slice(0, 16).replace("T", " ")}Z`, "");
@@ -404,6 +411,8 @@ async function main() {
     pairs,
     outside,
     unknown,
+    message_header: messageHeader,
+    message_footer: messageFooter,
     messages,
   };
   if (values["out-json"]) writeFileSync(values["out-json"], `${JSON.stringify(record, null, 2)}\n`);
