@@ -334,3 +334,34 @@ func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
 		t.Fatalf("the daemon queued %d rows for %s after its tree's implementer's todo, want none", rows, waitChild)
 	}
 }
+
+// A todo on a child whose Dispatch parent the daemon holds no record of, under a live tree the
+// daemon's copy of Dispatch reaches through that parent, cannot start: the child waits for its
+// parent. The daemon records nothing, and tells the tree's architect why, naming the parent to set
+// todo first (R35: the reason where work cannot start).
+func TestATodoUnderAnUnrecordedParentTellsTheTreesArchitectWhy(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.engine.cfg.Repositories = testRepositories
+	rig.seedRoot(phase.Implementing, "in_progress")
+	const parent, child = "LEGION-210", "LEGION-211"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: parent, Project: "LEGION", Seq: 1,
+			Status: record.Carry("triage"), Parent: record.Carry(waitRoot)})
+	})
+	rig.fact(intake.DispatchIssue{Key: child, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: child, Parent: parent, Rank: "V", PersonActor: "person-1"})
+	if got := issueRecord(t, rig.pool, child); got != nil {
+		t.Fatalf("%s under the unrecorded %s = %+v, want no record", child, parent, got)
+	}
+	notices := noticesOfKind(t, rig.pool, waitRoot, "child-not-recorded")
+	if len(notices) != 1 || !strings.Contains(notices[0].Reason, child) || !strings.Contains(notices[0].Reason, parent) {
+		t.Fatalf("the child-not-recorded notices on %s = %+v, want one naming %s and its parent %s", waitRoot, notices, child, parent)
+	}
+	other := "OTHER-5"
+	rig.fact(intake.DispatchIssue{Key: "LEGION-299", ResolvedRepo: waitRepo, Seq: 3, Type: "issue.updated", Status: "todo",
+		StatusChanged: true, Title: "LEGION-299", Parent: other, Rank: "W", PersonActor: "person-1"})
+	if got := noticesOfKind(t, rig.pool, waitRoot, "child-not-recorded"); len(got) != 1 {
+		t.Fatalf("a todo under %s, which reaches no live tree, gave %d notices; want the one before", other, len(got))
+	}
+}
