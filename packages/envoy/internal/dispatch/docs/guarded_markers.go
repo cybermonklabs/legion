@@ -354,11 +354,8 @@ func (p *PgVersioned) refuseClients(ctx context.Context, room string, items []cr
 		}
 		from := refusedClocks(items)
 		for client := range from {
-			if refusal, found := recorded[client]; found {
+			if _, found := recorded[client]; found {
 				delete(from, client)
-				if refusal.unfinished {
-					refused[client] = refusal.from
-				}
 			}
 		}
 		if len(from) == 0 {
