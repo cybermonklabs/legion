@@ -67,12 +67,16 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
-		{"check suites", commitPath + "/check-suites", `{"check_suites":[{"id":1,"status":"completed"}]}`, `{"check_suites":[{"id":2,"status":"queued"}]}`, func(c *Client) (int, error) {
+		{"check suites", commitPath + "/check-suites", `{"check_suites":[{"id":1,"status":"completed","head_sha":"c0ffee"}]}`, `{"check_suites":[{"id":2,"status":"queued","head_sha":"c0ffee"}]}`, func(c *Client) (int, error) {
 			items, err := c.CommitCheckSuites(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
 			return len(items), err
 		}},
-		{"commit statuses", commitPath + "/status", `{"statuses":[{"id":1,"context":"one","state":"success"}]}`, `{"statuses":[{"id":2,"context":"two","state":"pending"}]}`, func(c *Client) (int, error) {
-			items, err := c.CommitStatuses(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+		{"commit statuses", commitPath + "/statuses", `[{"id":1,"context":"one","state":"success","created_at":"2026-11-17T05:00:00Z"}]`, `[{"id":2,"context":"two","state":"pending","created_at":"2026-11-17T05:01:00Z"}]`, func(c *Client) (int, error) {
+			items, err := c.CommitStatusList(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"workflow runs at a head commit", repoPath + "/actions/runs", `{"workflow_runs":[{"id":1,"check_suite_id":11,"event":"push"}]}`, `{"workflow_runs":[{"id":2,"check_suite_id":12,"event":"pull_request"}]}`, func(c *Client) (int, error) {
+			items, err := c.HeadWorkflowRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
 			return len(items), err
 		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {

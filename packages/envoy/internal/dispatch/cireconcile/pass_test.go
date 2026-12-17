@@ -66,29 +66,66 @@ func unfinished(run object) object {
 	return run
 }
 
-// failingWriter is a CI record writer with its first writes of check runs made to fail, so a
-// test can see what a read does with a head whose observations did not land: NATS refusing a
-// write, or a connection gone while the pass ran. Every other call goes to the writer it wraps,
-// which is the listener's own bucket.
+// failingWriter is a CI record writer with its first writes of check runs, of the workflow events
+// of a head's check suites, or of a completed suite, made to fail, so a test can see what a read
+// does with a head whose observations did not land: NATS refusing a write, or a connection gone
+// while the pass ran. Every other call goes to the writer it wraps, which is the listener's own
+// bucket.
 type failingWriter struct {
 	Writer
 
 	mu sync.Mutex
-	// records is how many more calls of RecordRuns fail before the writes land again.
+	// records is how many more calls of RecordRuns fail before the writes land again, events how
+	// many more calls of RecordSuiteEvents, and suites how many more calls of RecordSuite.
 	records int
+	events  int
+	suites  int
+}
+
+// fails reports whether the call left counts fails, counting it.
+func (w *failingWriter) fails(left *int) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if *left <= 0 {
+		return false
+	}
+	*left--
+	return true
 }
 
 func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	w.mu.Lock()
-	failing := w.records > 0
-	if failing {
-		w.records--
-	}
-	w.mu.Unlock()
-	if failing {
+	if w.fails(&w.records) {
 		return false, errors.New("the CI record store refused the write")
 	}
 	return w.Writer.RecordRuns(ctx, observations)
+}
+
+func (w *failingWriter) RecordSuiteEvents(ctx context.Context, observations []contracts.SuiteEventObservation) (bool, error) {
+	if w.fails(&w.events) {
+		return false, errors.New("the CI record store refused the write")
+	}
+	return w.Writer.RecordSuiteEvents(ctx, observations)
+}
+
+// failEvents makes the next events writes of suites' workflow events fail.
+func (w *failingWriter) failEvents(events int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.events = events
+}
+
+func (w *failingWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+	if w.fails(&w.suites) {
+		return false, errors.New("the CI record store refused the write")
+	}
+	return w.Writer.RecordSuite(ctx, observation)
+}
+
+// failSuites makes the next suites writes of completed suites fail.
+func (w *failingWriter) failSuites(suites int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.suites = suites
 }
 
 // failWrites makes the pass and the verify loop bind a writer whose first records writes of check
@@ -140,10 +177,11 @@ func (r *readRecorder) take() []recordedRead {
 
 // Beside a listener that marks records (besideAListenerThatMarksRecords), an open head an event
 // moved, which no webhook reached, is read once its grace has run out and settles: the pass finds
-// no record in the CI bucket, reads GitHub's own listings of the head, and records the completed
-// runs and the completed Actions suite, but not another App's suite. No webhook writes that record,
-// so the head is left unread for a read after a wait, and the pass after it, inside the wait, holds
-// it and reads nothing. The control is a pass that forgets the wait, which reads the head again at once.
+// no record in the CI bucket, reads GitHub's own listings of the head, the workflow runs that name
+// its Actions suite's event among them, and records the completed runs and the completed Actions
+// suite, but not another App's suite. No webhook writes that record, so the head is left unread for
+// a read after a wait, and the pass after it, inside the wait, holds it and reads nothing. The
+// control is a pass that forgets the wait, which reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -157,6 +195,7 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 		checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:20Z"),
 		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:30Z"),
 	)
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, workflowRun(7001, 900, "pull_request"))
 	settlements := h.subscribe()
 
 	h.pass()
@@ -173,8 +212,8 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 		t.Fatalf("a head whose record no webhook writes is stamped read at %q", read)
 	}
 	line := h.passLine()
-	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 2 {
-		t.Fatalf("the pass line is %v, want one unread head taken up, read in two requests and its record changed", line)
+	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 3 {
+		t.Fatalf("the pass line is %v, want one unread head taken up, read in three requests and its record changed", line)
 	}
 
 	sent := h.github.count()
@@ -287,8 +326,8 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 // A read of an unread head records by the record's own rules, which every read shares (record):
 // a run GitHub has not finished holds the head. The read records completed Actions suites,
 // not queued suites or suites of another App. It drops untrusted verdict checks and records
-// commit statuses if the token can read them. No webhook writes the record, so the head
-// stays unread for the next pass and the pass counts it as waiting.
+// commit statuses in any state, pending included, if the token can read them. No webhook writes
+// the record, so the head stays unread for the next pass and the pass counts it as waiting.
 func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -334,8 +373,8 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	if got := state.Statuses["ci"]; got.State != "failure" {
 		t.Fatalf("the record holds the ci status as %+v, want failure", got)
 	}
-	if _, held := state.Statuses["local/lint"]; held {
-		t.Fatalf("the record holds a pending status: %+v", state.Statuses)
+	if got := state.Statuses["local/lint"]; got.State != "pending" {
+		t.Fatalf("the record holds the local/lint status as %+v, want pending", got)
 	}
 	h.noSettlement(settlements, "while the record holds a running deploy")
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {

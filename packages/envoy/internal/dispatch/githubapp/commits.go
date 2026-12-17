@@ -3,8 +3,8 @@ package githubapp
 // commits.go holds this package's reads about one repository's commits: whether the repository
 // holds a commit at all, and the reads a recorded check result is placed by — whether a
 // commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites
-// and its commit statuses).
+// head a background pass fills Envoy's listener records in from (its check runs, its check suites,
+// its commit statuses and its GitHub Actions workflow runs).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -352,7 +352,9 @@ func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sh
 		})
 }
 
-// CommitCheckSuites lists every check suite of the commit.
+// CommitCheckSuites lists every check suite of the commit. A suite with no id, no status or no
+// head_sha fails the listing (readCommitPage): every caller takes a suite by its id, judges it by
+// its status and records it at its head.
 func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.CheckSuite, error) {
 	var suites []github.CheckSuite
 	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-suites", "check_suites", maxPages, before, appendPage(&suites),
@@ -368,6 +370,8 @@ func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha 
 				return "id"
 			case suite.GetStatus() == "":
 				return "status"
+			case suite.GetHeadSHA() == "":
+				return "head_sha"
 			}
 			return ""
 		})
@@ -377,25 +381,29 @@ func (c *Client) CommitCheckSuites(ctx context.Context, token, owner, repo, sha 
 	return suites, nil
 }
 
-// CommitStatuses lists the statuses of the commit from GitHub's combined
-// status endpoint. The combined state itself is not used.
-func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
+// CommitStatusList lists GET /repos/{owner}/{repo}/commits/{sha}/statuses: every status of every
+// context of the commit, newest first, each with the account that created it (creator, which
+// GitHub answers null where it names none). The combined GET .../commits/{sha}/status lists only
+// the newest status of each context and names no creator, so it cannot say who set a status. A
+// status with no context, no state or no created_at fails the listing (readCommitPage): every
+// caller takes a status by its context and keeps the newest of each by its created_at, so a listing
+// with one it cannot place is no whole listing. A token without Commit statuses is answered 403,
+// which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]github.RepoStatus, error) {
 	var statuses []github.RepoStatus
-	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/status", "statuses", maxPages, before, appendPage(&statuses),
+	err := scanCommitObjects(ctx, c, token, owner, repo, sha, "/statuses", "statuses", maxPages, before, appendPage(&statuses),
 		func(body []byte) ([]github.RepoStatus, error) {
-			var answer struct {
-				Statuses []github.RepoStatus `json:"statuses"`
-			}
-			err := json.Unmarshal(body, &answer)
-			return answer.Statuses, err
+			var listed []github.RepoStatus
+			err := json.Unmarshal(body, &listed)
+			return listed, err
 		}, func(status *github.RepoStatus) string {
 			switch {
-			case status.GetID() <= 0:
-				return "id"
 			case status.GetContext() == "":
 				return "context"
 			case status.GetState() == "":
 				return "state"
+			case status.GetCreatedAt().IsZero():
+				return "created_at"
 			}
 			return ""
 		})
@@ -403,6 +411,37 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 		return nil, err
 	}
 	return statuses, nil
+}
+
+// HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
+// suite it runs as, and the event that started it, lower case as GitHub spells it.
+type HeadWorkflowRun struct {
+	ID           int64  `json:"id"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+}
+
+// HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
+// PollResponseLimit, since each run carries its repository and its head repository whole, which
+// puts a full page past responseLimit. It takes of each run its id, its check suite's id and its
+// event. A check run and a check suite name no workflow event; this listing is where GitHub pairs
+// a suite with the event that started its workflow. A token without Actions read is answered 403,
+// which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]HeadWorkflowRun, error) {
+	var runs []HeadWorkflowRun
+	err := scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/actions/runs?head_sha="+url.QueryEscape(sha),
+		"workflow runs", maxPages, before, appendPage(&runs),
+		func(body []byte) ([]HeadWorkflowRun, error) {
+			var answer struct {
+				Runs []HeadWorkflowRun `json:"workflow_runs"`
+			}
+			err := json.Unmarshal(body, &answer)
+			return answer.Runs, err
+		}, func(*HeadWorkflowRun) string { return "" })
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
 }
 
 func appendPage[Item any](items *[]Item) func([]Item) {
@@ -416,11 +455,13 @@ func appendPage[Item any](items *[]Item) func([]Item) {
 }
 
 func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, repo, sha, endpoint, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
+	return scanObjects(ctx, c, token, owner+"/"+repo, RepoPath(owner, repo)+"/commits/"+url.PathEscape(sha)+endpoint, field, maxPages, before, visit, decode, missing)
+}
+
+func scanObjects[Item any](ctx context.Context, c *Client, token, repoFull, path, field string, maxPages int, before func(), visit func([]Item), decode func([]byte) ([]Item, error), missing func(*Item) string) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + endpoint
-	repoFull := owner + "/" + repo
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			before()

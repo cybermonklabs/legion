@@ -88,12 +88,12 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 	}
 }
 
-// status records a commit status of h alone as Dispatch's read does, which leaves the record
-// unmarked.
+// status records a commit status of h alone as Dispatch's read does, a whole read that listed it,
+// which leaves the record unmarked.
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
+	if _, err := r.writer.RecordStatusRead(testnats.Context(r.t), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha()},
+		[]contracts.StatusObservation{{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}}, 0); err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
 }

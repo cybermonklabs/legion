@@ -41,6 +41,25 @@ Deleting a source removes its components and no other source's. A component id m
 across a project's sources: an import that brings an id another source already has fails for that
 source, naming the id and the repository that holds it.
 
+A source's import also reads the repository's `.dispatch/ci-checks.yaml`, where there is one, and
+keeps each version of it; a check that CI proves reads the version the newest import found. The
+file names which GitHub App's run proves a check (`app_id`, and `apps`, which gives another App to
+a check-run name), and the account whose commit status may prove a check that no counted run of
+that App proves (`status_creator`, its login and account id):
+
+```yaml
+app_id: 15368          # GitHub Actions, the default where the file names none
+apps:
+  CodeQL: 57789        # check runs named CodeQL come from this App
+status_creator:
+  login: ci-bot[bot]
+  id: 4242
+```
+
+A run of the same name by another App proves nothing. A commit status counts only where its
+creator's login and id are both the ones named; without `status_creator`, no status proves a
+check. A malformed file is refused and the version held before stays.
+
 The Architecture tab's header has a line for each source: its repository and branch, the commit
 it shows, when it was last checked, and its own **Refresh**. When a source's import fails, its line
 shows the error and the commit it is still showing; its components keep their last good version

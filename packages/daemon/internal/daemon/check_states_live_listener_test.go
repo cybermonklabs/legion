@@ -39,8 +39,15 @@ const statesListenerBinEnv = "CHECK_STATES_LISTENER_BIN"
 // statesWebhookSecret is the secret the listener checks each delivery's signature with.
 const statesWebhookSecret = "check-states-webhook-secret"
 
+// statesVerifyDebounce is the listener's CI debounce (ENVOY_CI_DEBOUNCE) while verify is on, a
+// fifth of its five-second default: older-delivery holds one of the CI reconcile pass's GitHub reads
+// open while the listener claims the head and Dispatch's verify loop reads it, and the held read
+// must be answered within Dispatch's bound on one GitHub request (githubapp.RequestTimeout, twenty
+// seconds) or the pass writes nothing of it.
+const statesVerifyDebounce = time.Second
+
 // statesListener is the run's listener: its binary, its broker, the socket it serves on, its log,
-// and the running process.
+// whether it starts with verify-before-announce on (ENVOY_CI_VERIFY), and the running process.
 type statesListener struct {
 	t       *testing.T
 	binary  string
@@ -49,6 +56,7 @@ type statesListener struct {
 	socket  *os.File
 	base    string
 	log     io.Writer
+	verify  bool
 	command *exec.Cmd
 	exited  chan error
 	// deliveries numbers the deliveries the run posts, so each carries an id of its own.
@@ -87,6 +95,9 @@ func (l *statesListener) start() {
 		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=check-states-proof",
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+	}
+	if l.verify {
+		command.Env = append(command.Env, "ENVOY_CI_VERIFY=on", "ENVOY_CI_DEBOUNCE="+statesVerifyDebounce.String())
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -154,21 +165,29 @@ func (l *statesListener) end(signal syscall.Signal) {
 	}
 }
 
-// post sends one GitHub webhook delivery of event to the listener's /webhook/github, signed with
-// the run's secret as GitHub signs it, and requires its 200: the route answers once it has
-// recorded a CI delivery in the CI record, or published every other delivery's envelope.
+// post sends one GitHub webhook delivery of event to the listener's /webhook/github (send) and
+// requires its 200: the route answers once it has recorded a CI delivery in the CI record, or
+// published every other delivery's envelope.
 func (l *statesListener) post(event string, body map[string]any) {
-	t := l.t
-	t.Helper()
+	l.t.Helper()
+	if err := l.send(event, body); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// send sends one GitHub webhook delivery of event to the listener's /webhook/github, signed with
+// the run's secret as GitHub signs it, and answers an error naming the listener's answer where it
+// is not 200.
+func (l *statesListener) send(event string, body map[string]any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		t.Fatalf("encode the %s delivery: %v", event, err)
+		return fmt.Errorf("encode the %s delivery: %w", event, err)
 	}
 	mac := hmac.New(sha256.New, []byte(statesWebhookSecret))
 	mac.Write(encoded)
 	request, err := http.NewRequest(http.MethodPost, l.base+"/webhook/github", bytes.NewReader(encoded))
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", event)
@@ -176,13 +195,14 @@ func (l *statesListener) post(event string, body map[string]any) {
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
-		t.Fatalf("post the %s delivery to the Envoy listener: %v", event, err)
+		return fmt.Errorf("post the %s delivery to the Envoy listener: %w", event, err)
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the Envoy listener answered the %s delivery %d %s, want 200", event, response.StatusCode, answer)
+		return fmt.Errorf("the Envoy listener answered the %s delivery %d %s, want 200", event, response.StatusCode, answer)
 	}
+	return nil
 }
 
 // statesRepositoryHook is the repository object of each delivery.
@@ -219,5 +239,25 @@ func checkRunHook(action string, pull statesPull, head string, run statesRun) ma
 		"check_run":  object,
 		"repository": statesRepositoryHook(),
 		"sender":     map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+	}
+}
+
+// workflowRunHook is the workflow_run delivery of action for run at pull's head, as GitHub sends
+// one of a pull request's workflow: it lists the pull request, and names the check suite the run
+// runs as and the event that started it.
+func workflowRunHook(action string, pull statesPull, head string, run statesWorkflowRun) map[string]any {
+	object := statesWorkflowRunObject(head, run)
+	object["head_branch"] = pull.branch
+	object["pull_requests"] = []any{map[string]any{
+		"number": pull.number,
+		"head":   map[string]any{"ref": pull.branch, "sha": head},
+		"base":   map[string]any{"ref": "main"},
+	}}
+	return map[string]any{
+		"action":       action,
+		"workflow_run": object,
+		"workflow":     map[string]any{"name": "CI", "path": ".github/workflows/ci.yaml"},
+		"repository":   statesRepositoryHook(),
+		"sender":       map[string]any{"login": "check-states-author", "type": "User"},
 	}
 }

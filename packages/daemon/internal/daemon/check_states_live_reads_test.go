@@ -29,12 +29,15 @@ import (
 // It expects a Dispatch build that appends check.state_changed (F0 withholds it): an F0 build fails it.
 
 // statesEvent is one check.state_changed event the bus carried: when the driver read it, its id in
-// the issue's Dispatch event log, and its payload's issue, check, head, state, reason and CI case.
+// the issue's Dispatch event log, and its payload's issue, check, head, state, reason, CI case and
+// results, the ids of the results the state stands on (a CI-derived one is `ci-run:<check run>`
+// or `ci-status:<the status's fields>`).
 type statesEvent struct {
 	at                                      time.Time
 	id                                      int64
 	issue, repo, check, head, state, reason string
 	ciCase                                  string
+	results                                 []string
 	serial                                  int64
 }
 
@@ -43,16 +46,46 @@ func (e statesEvent) String() string {
 	if e.ciCase != "" {
 		reason += "/" + e.ciCase
 	}
-	return fmt.Sprintf("#%d %s at %.12s: %s (%s) at %s", e.id, e.check, e.head, e.state, reason, e.at.UTC().Format("15:04:05.000"))
+	line := fmt.Sprintf("#%d %s at %.12s: %s (%s) at %s", e.id, e.check, e.head, e.state, reason, e.at.UTC().Format("15:04:05.000"))
+	if len(e.results) > 0 {
+		line += " on " + strings.Join(e.results, " ")
+	}
+	return line
 }
 
 // statesSettlement is one settlement of a pull request's checks the listener published
-// (notifications.github.<owner>.<name>.pr.<n>.checks): when the driver read it, and the pull
-// request.
+// (notifications.github.<owner>.<name>.pr.<n>.checks): when the driver read it, the pull request,
+// and the summary its envelope's payload carries, zero where the payload does not decode.
 type statesSettlement struct {
 	at      time.Time
 	subject string
 	number  int
+	summary statesSummary
+}
+
+// statesSummary is what a case reads of a settlement's summary (cistore.Summary): its head, the
+// generation and snapshot it settles, each check run it names, and the names of its passed and
+// running runs.
+type statesSummary struct {
+	SHA        string             `json:"sha"`
+	Generation uint64             `json:"generation"`
+	Snapshot   string             `json:"snapshot"`
+	CheckRuns  []statesSummaryRun `json:"check_runs"`
+	Passed     statesSummaryGroup `json:"passed"`
+	Running    statesSummaryGroup `json:"running"`
+}
+
+// statesSummaryRun is one check run a settlement's summary names.
+type statesSummaryRun struct {
+	Name       string `json:"name"`
+	ID         uint64 `json:"id"`
+	Conclusion string `json:"conclusion"`
+}
+
+// statesSummaryGroup is one group of a settlement's summary.
+type statesSummaryGroup struct {
+	Count  int      `json:"count"`
+	Checks []string `json:"checks"`
 }
 
 // statesBus is what the driver read off the run's broker, from before the first case on: every
@@ -108,14 +141,15 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 		ID      json.RawMessage `json:"id"`
 		Type    string          `json:"type"`
 		Payload struct {
-			Issue  string  `json:"issue"`
-			Repo   string  `json:"repo"`
-			Head   string  `json:"head"`
-			Check  *string `json:"check"`
-			State  *string `json:"state"`
-			Reason string  `json:"reason"`
-			CICase string  `json:"ci_case"`
-			Serial int64   `json:"serial"`
+			Issue   string   `json:"issue"`
+			Repo    string   `json:"repo"`
+			Head    string   `json:"head"`
+			Check   *string  `json:"check"`
+			State   *string  `json:"state"`
+			Reason  string   `json:"reason"`
+			CICase  string   `json:"ci_case"`
+			Results []string `json:"results"`
+			Serial  int64    `json:"serial"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(payload, &event) != nil || event.Type != "check.state_changed" {
@@ -133,7 +167,7 @@ func (b *statesBus) takeEvent(message *nats.Msg) {
 	b.seen[id] = true
 	b.events = append(b.events, statesEvent{at: at, id: id, issue: event.Payload.Issue, repo: event.Payload.Repo,
 		check: *event.Payload.Check, head: event.Payload.Head, state: *event.Payload.State, reason: event.Payload.Reason,
-		ciCase: event.Payload.CICase, serial: event.Payload.Serial})
+		ciCase: event.Payload.CICase, results: event.Payload.Results, serial: event.Payload.Serial})
 }
 
 // takeGitHub keeps one settlement of a pull request's checks.
@@ -150,9 +184,16 @@ func (b *statesBus) takeGitHub(message *nats.Msg) {
 	if err != nil {
 		return
 	}
+	var envelope struct {
+		Payload string `json:"payload"`
+	}
+	var summary statesSummary
+	if json.Unmarshal(message.Data, &envelope) == nil {
+		_ = json.Unmarshal([]byte(envelope.Payload), &summary)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number})
+	b.settlements = append(b.settlements, statesSettlement{at: time.Now(), subject: message.Subject, number: number, summary: summary})
 }
 
 // statesOf is each event of check at head of issue the bus carried at or after from, in the order

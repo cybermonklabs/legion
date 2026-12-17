@@ -65,9 +65,19 @@
 // per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
-// statuses of the head as well. Each status in success, failure or error is mapped through
-// githubRepoStatusObservation into contracts.NormalizeStatusObservation and recorded, and a
-// pending one is not. GitHub refusing a head's statuses costs that head its statuses alone.
+// statuses of the head as well, every status GitHub lists, and records the newest of each context
+// in any state, pending included, with the account that created it
+// (contracts.NormalizeStatusObservation). GitHub refusing a head's statuses costs that head its
+// statuses alone.
+//
+// A check run and a check suite name no GitHub Actions workflow event, and GitHub counts an Actions
+// run for a pull request only where its workflow ran for one of a few events
+// (contracts.CountedWorkflowEvent): a workflow_dispatch run at the head's commit is not one. So a
+// read lists the workflow runs at the head where an Actions suite of it, in any status, has an event
+// the head's record does not hold, and writes the events of those suites before the head's runs
+// (readSuiteEvents, recordSuiteEvents), which takes a run of an uncounted suite out of the record
+// (cistore's State.SuiteEvents). A suite whose event the listing does not give counts, and is
+// named at INFO; GitHub refusing the listing costs the head those events alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every

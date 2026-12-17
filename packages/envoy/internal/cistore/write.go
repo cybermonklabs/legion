@@ -130,7 +130,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		beforeHash := st.Hash()
 		generation := st.Generation
-		if !b.apply(&st, true) {
+		if !b.apply(&st, true, false) {
 			return nil
 		}
 		checks = len(st.Checks)
@@ -260,13 +260,18 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 // passes a bound (refused, boundsRefusal's error). Commit statuses give way, in this order, so a
 // status never costs the head the settlements of its check runs:
 //
-//   - The batch is applied again without the statuses it carries. None of them that changed the
-//     record is recorded: each logs one WARN line naming the head and the context, and counts as
-//     no change (batch.answer). With nothing else changed the record stays as it was, not
-//     Overflowed, and where the rest fits it is written without them.
+//   - Where a read of the head's commit statuses changed the record, the batch is applied again
+//     without the statuses its reads carry (statusRead.apply). None of them that changed the record
+//     is recorded, each logging one WARN line naming the head and the context, and the read marks
+//     the statuses the record holds unread, so the status it kept of that context decides nothing.
+//     With nothing else changed the record stays as it was, not Overflowed, and where the rest fits
+//     it is written without them.
 //   - Where the rest still passes a bound and the record holds statuses, the rest is applied once
 //     more, to the record without its statuses: where that fits it is written so, the record's
-//     statuses dropped, with one WARN line naming the head and how many it dropped.
+//     statuses dropped, with one WARN line naming the head and how many it dropped. The drop is a
+//     change of its own, which re-arms the head, so it is written even where nothing of the batch
+//     changes the record without them, and a read of the head's statuses in the batch marks them
+//     unread there, where the drop leaves the mark room: no status the record kept stays usable.
 //   - Otherwise the record is written as it was, marked Overflowed, as a record with no status to
 //     give way always was (one already Overflowed is not written again), and the write answers the
 //     refusal.
@@ -276,26 +281,29 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 // latest refusal is the one the record's dropped statuses and the write's answer name; a status
 // of the batch that gave way names the refusal of the batch applied whole.
 func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
-	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
+	refusedStatuses, readChanged := b.statuses()
+	bounded := boundWrite{refusedStatuses: refusedStatuses, refusedFor: refused}
 	// fit applies b, without the statuses it carries, to the record as read, the record's own
 	// statuses dropped first when drop is set. It answers the record to write, nil where b then
-	// changes nothing, or the bound's refusal (bus.ErrTooLarge) where the result still passes a
-	// bound.
+	// changes nothing and no status was dropped, or the bound's refusal (bus.ErrTooLarge) where
+	// the result still passes a bound.
 	fit := func(drop bool) ([]byte, error) {
 		st, err := stored()
 		if err != nil {
 			return nil, err
 		}
 		hash, generation := st.Hash(), st.Generation
-		if drop {
+		dropped := drop && len(st.Statuses) > 0
+		if dropped {
 			st.Statuses = nil
+			rearm(&st)
 		}
-		if !b.apply(&st, false) {
+		if !b.apply(&st, false, dropped) && !dropped {
 			return nil, nil
 		}
 		return sealRecord(key, &st, existing, hash, generation)
 	}
-	if len(bounded.refusedStatuses) > 0 {
+	if readChanged {
 		buf, err := fit(false)
 		if err == nil {
 			bounded.buf = buf

@@ -152,8 +152,9 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, ok := strings.Cut(r.PathValue("ref"), ":"); !ok || dir != architecture.SourceDir {
-			t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), architecture.SourceDir)
+		_, dir, ok := strings.Cut(r.PathValue("ref"), ":")
+		if !ok || (dir != ".dispatch" && dir != architecture.SourceDir) {
+			t.Errorf("tree read %q is neither .dispatch nor the %s subtree", r.PathValue("ref"), architecture.SourceDir)
 		}
 		repo := f.repo(r)
 		if repo == nil {
@@ -169,15 +170,29 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 		sort.Strings(names)
 		digest := sha256.New()
-		entries := []map[string]any{}
 		for _, name := range names {
 			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
+		}
+		subtree := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		// The importer lists .dispatch first: its architecture entry is the subtree above, and
+		// these repositories hold no .dispatch/ci-checks.yaml.
+		if dir == ".dispatch" {
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"sha": "dispatch-" + subtree, "truncated": false,
+				"tree": []map[string]any{{"path": "architecture", "mode": "040000", "type": "tree", "sha": subtree}},
+			}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
+		entries := []map[string]any{}
+		for _, name := range names {
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subtree, "truncated": false, "tree": entries,
 		}); err != nil {
 			t.Errorf("encode tree: %v", err)
 		}

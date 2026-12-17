@@ -6,8 +6,10 @@
 // case filter and the rig every case shares; check_states_live_github_test.go holds the stand-in
 // of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
-// the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
-// case group ci-results-from-record.
+// the broker, the CI record, Dispatch and the daemon, check_states_live_ci_results_test.go the
+// case group ci-results-from-record, check_states_live_ci_rows_test.go what the groups
+// ci-counted-events and ci-status-fallback share, check_states_live_ci_events_test.go the group
+// ci-counted-events and check_states_live_ci_status_test.go the group ci-status-fallback.
 //
 // Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
 // listener is the real envoy-listener this checkout builds, with its GitHub webhook route on and
@@ -16,9 +18,9 @@
 // watch and its CI reconcile pass running, and a GitHub App of the run's own whose every call goes
 // to the stand-in; and the daemon is the whole daemon (run, through startDaemonLogging), consuming
 // Dispatch's events off the broker, over the fake runtime, which launches no agent. A case drives
-// GitHub's side alone: it posts each pull_request and check_run delivery to the listener's
-// /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds of each
-// head, which only a read of GitHub by a process of the run can learn.
+// GitHub's side alone: it posts each pull_request, check_run and workflow_run delivery to the
+// listener's /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds
+// of each head, which only a read of GitHub by a process of the run can learn.
 //
 // What the rig seeds is what every whole-daemon proof seeds: the project, its default repository
 // and each case's issues are made through Dispatch's own routes, as a person makes them, and the
@@ -88,19 +90,23 @@ type statesCase struct {
 // statesCaseOrder is every case, in the order a run makes them.
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+	{name: statesCIEventsGroup, issues: statesCIEventsIssues, run: (*statesProof).ciCountedEvents},
+	{name: statesCIStatusGroup, issues: statesCIStatusIssues, run: (*statesProof).ciStatusFallback},
 }
 
-// statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
+// statesIssueSpec is one issue a case files: the row of the case it is driven by, its title, and
+// its Verification document, statesCIVerification where it names none.
 type statesIssueSpec struct {
-	row, title string
+	row, title, verification string
 }
 
 // statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
-// driven by, and the number and branch of its pull request.
+// driven by, the number and branch of its pull request, and the spec it was filed from.
 type statesIssue struct {
 	key, title, row string
 	number          int
 	branch          string
+	spec            statesIssueSpec
 }
 
 // head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
@@ -135,6 +141,11 @@ type statesProof struct {
 	failed  []string
 	// dispatchStarted is when a row last started Dispatch again, zero before one does.
 	dispatchStarted time.Time
+	// evidence is the directory the run keeps its logs in, dispatch.log among them, "" for none.
+	evidence string
+	// ciChecksImported says the stand-in's `.dispatch/ci-checks.yaml` of the groups has been
+	// imported (importCIChecks).
+	ciChecksImported bool
 }
 
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
@@ -206,6 +217,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		evidence = filepath.Dir(daemonLog)
 	}
+	r.evidence = evidence
 	r.github = startStatesGitHub(t)
 	r.bus = watchStatesBus(t, natsURL)
 	r.ciRecords = r.bus.makeCIBucket(t, statesRecordLifetime)
@@ -245,17 +257,24 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 // with its events published on natsURL, the run's broker, where the listener's envelopes reach its
 // delivery intake and the daemon consumes its events; with a GitHub App of the run's own whose
 // calls go to github; and with its CI reconcile pass at its start and every
-// statesReconcileInterval. Its log goes to dispatch.log in evidence when evidence names a
-// directory.
+// statesReconcileInterval. Each pass is bound at the test's give-up, not at that interval
+// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE): older-delivery holds one of a pass's GitHub reads
+// open while Dispatch's verify loop reads the head, longer than the interval leaves the pass. Its
+// log goes to dispatch.log in evidence when evidence names a directory.
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
 	}
+	passDeadline := "none"
+	if giveUp, bounded := t.Deadline(); bounded {
+		passDeadline = giveUp.UTC().Format(time.RFC3339Nano)
+	}
 	options := scratchDispatchOptions{root: root, natsURL: natsURL, github: github, binary: os.Getenv(statesDispatchBinEnv), env: []string{
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
+		"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=" + passDeadline,
 	}}
 	if evidence != "" {
 		options.log = evidenceFile(t, filepath.Join(evidence, "dispatch.log"))
@@ -265,8 +284,9 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *
 
 // setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and files
 // each chosen case's issues, in progress and carrying the legion label, as a running daemon leaves
-// them, each with the Verification document of the CI check k3 (statesCIVerification). The
-// duplicate gate is forced: the titles of one case share words on purpose.
+// them, each with its spec's Verification document (statesCIVerification, the CI check k3, where
+// the spec names none). The duplicate gate is forced: the titles of one case share words on
+// purpose.
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
@@ -285,13 +305,17 @@ func (r *statesProof) setUpDispatch() {
 			if created.Key == "" {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}
+			verification := spec.verification
+			if verification == "" {
+				verification = statesCIVerification
+			}
 			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": statesCIVerification}, http.StatusCreated, nil)
+			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
 			base++
-			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key), spec: spec}
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
-			r.note("%s filed %s %q with the Verification document of k3, whose ci_check names %s; its pull request will be #%d on %s",
-				spec.row, issue.key, issue.title, statesCIJob, issue.number, issue.branch)
+			r.note("%s filed %s %q with its Verification document, whose CI checks name %s; its pull request will be #%d on %s",
+				spec.row, issue.key, issue.title, strings.Join(statesCIChecksOf(verification), ", "), issue.number, issue.branch)
 		}
 	}
 }

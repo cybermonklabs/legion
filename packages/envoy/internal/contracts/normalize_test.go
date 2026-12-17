@@ -1351,10 +1351,11 @@ func TestGithubCIObservationsSkipMalformedCheckRunIDs(t *testing.T) {
 	}
 }
 
-// GitHub's REST listing GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns each check run
-// outside any webhook body, with a short check_suite that carries no head_branch, so a caller
-// reading it names the pull request number itself and the mapper attributes nothing.
-func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
+// A check run object maps with the pull request number its caller names, whatever pull request
+// the object lists or omits. The run's check_suite.id is its suite, which tells a pull request's
+// run from a run of another workflow event at the same head; a run whose object names no suite
+// maps with none.
+func TestGithubCIObservationMapsACheckRunAndItsSuite(t *testing.T) {
 	t.Parallel()
 	object := map[string]any{
 		"id":           float64(126934155799),
@@ -1372,7 +1373,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 	if !ok {
 		t.Fatalf("a listed check run mapped to nothing")
 	}
-	if want := (CIObservation{
+	want := CIObservation{
 		Owner:      "sjawhar",
 		Repo:       "legion",
 		Number:     "42",
@@ -1380,12 +1381,19 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		AppID:      "12345",
 		CheckName:  "ci-ok",
 		CheckRunID: 126934155799,
+		SuiteID:    "900",
 		URL:        "https://example-host/checks/126934155799",
 		Status:     "completed",
 		Conclusion: "failure",
 		ObservedAt: "2026-09-07T03:00:00Z",
-	}); obs != want {
+	}
+	if obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
+	}
+	delete(object, "check_suite")
+	want.SuiteID = ""
+	if obs, ok := GithubCIObservation("check_run", object, "sjawhar", "legion", "42"); !ok || obs != want {
+		t.Fatalf("a run naming no suite = %+v, %v; want %+v", obs, ok, want)
 	}
 }
 

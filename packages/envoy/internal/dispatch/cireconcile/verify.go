@@ -169,7 +169,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // runs in it is written but not answered; a GitHub Actions suite that has not completed holds the
 // answer only while one of its runs on the head has not, for actionsSuiteQuiet after its newest
 // change (the latest of its updated_at and its runs' completed_at) or while one of those times
-// does not parse, and while a read finds a run in it that the read before did not
+// is missing, and while a read finds a run in it that the read before did not
 // (judgeSuites). A held answer writes the request's revision as the record's hold
 // (cistore.Writer.MarkHeld), which the waiting listener reads to log no ERROR of a head GitHub
 // still runs. Only where a suite holds the answer, a fresh read of its own pull request may
@@ -506,11 +506,11 @@ type requestedRead struct {
 	pull     pullHead
 }
 
-// readRequested reads the head a request names from GitHub whole (readWhole) and records what it
-// read (record); then, for a verify request, answered writes the answer, both behind the gate
-// Verify describes. before is the head's classification the caller read before the GitHub read,
-// nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
+// readRequested reads the head a request names from GitHub whole (readWhole, readSuiteEvents) and
+// records what it read (record); then, for a verify request, answered writes the answer, both
+// behind the gate Verify describes. before is the head's classification the caller read before the
+// GitHub read, nil where that read failed. created is when the request was stored, zero for a
+// verify request, which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
@@ -526,7 +526,13 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
 	// unpaced count leaves no gap between requests (pace).
-	answer, err := r.readWhole(ctx, pull, c)
+	answer, err := r.readWhole(ctx, writer, pull, c)
+	if err == nil {
+		// A record read that fails holds no event, so the read lists the event of every Actions
+		// suite of the head.
+		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
+		err = r.readSuiteEvents(ctx, pull, held, &answer, c)
+	}
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -689,7 +695,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	var judged suiteJudgement
 	var unanswered error
 	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
-		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
+		judged = judgeSuites(answer.suites, answer.runs, answer.uncounted, failed.suiteRuns, now)
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
 			return
@@ -1167,12 +1173,15 @@ type passedSuite struct {
 // one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
 // suite is judged, so runs holds the run ids of every such suite, whichever suite holds. A GitHub
 // Actions suite with no updated_at, or one of whose runs has no completed_at, holds too. The read
-// refuses a suite with no id or status (githubapp.Client.CommitCheckSuites), so none reaches here.
+// refuses a suite with no id or no status (githubapp.Client.CommitCheckSuites), so none reaches
+// here. A suite in uncounted, an Actions suite whose workflow ran on an event GitHub does not count
+// for the pull request, holds nothing: its runs are in no list of the record, so no settlement
+// waits on them.
 //
 // A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
 // after now for any other, and never later than verifyRetry after now. Suite and run ids are
 // decimal strings; a run that names no suite belongs to none.
-func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[string][]string, now time.Time) suiteJudgement {
+func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, uncounted map[string]bool, seen map[string][]string, now time.Time) suiteJudgement {
 	var judged suiteJudgement
 	retry := now.Add(verifyRetry)
 	// latest is the latest end of the holds met: a quiet hold's end, and retry for any other.
@@ -1192,7 +1201,10 @@ func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[st
 			continue
 		}
 		id := strconv.FormatInt(suite.GetID(), 10)
-		if suite.GetApp().GetSlug() != githubActionsSlug {
+		switch {
+		case uncounted[id]:
+			continue
+		case suite.GetApp().GetSlug() != githubActionsSlug:
 			hold(id, "another App's suite has not completed", retry)
 			continue
 		}

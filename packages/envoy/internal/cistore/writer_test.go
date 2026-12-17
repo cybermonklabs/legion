@@ -228,8 +228,8 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
-			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
-				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
+			_, err := writer.RecordStatusRead(ctx, contracts.CIHead{Owner: owner, Repo: repo, Number: "42", SHA: sha},
+				[]contracts.StatusObservation{{Owner: owner, Repo: repo, Number: "42", SHA: sha, Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"}}, 0)
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {

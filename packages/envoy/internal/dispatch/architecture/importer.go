@@ -31,7 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const SourceDir = ".dispatch/architecture"
+const (
+	dispatchDir    = ".dispatch"
+	archSubdirName = "architecture"
+	SourceDir      = dispatchDir + "/" + archSubdirName
+)
 
 var ErrNoSource = errors.New("no architecture source configured")
 
@@ -103,11 +107,25 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
-	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
-	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
-	// clock.
+	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the default
+	// branches the importer read are believed on (defaultBranchTTL). Nil, which every deployment
+	// leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the deadline once
+	// the flight has armed it, rather than waiting the deadline out on the wall clock.
 	Clock clock.Clock
+
+	// refusedMaps holds, for each repository whose .dispatch/ci-checks.yaml this process refused,
+	// the blob it refused and the newest commit it listed that blob at (refusedCIChecksMap). A
+	// refused file stores no row and moves no head row, so without it every sync would read the
+	// same refused blob again and log it again, and a repository with no head row would list
+	// .dispatch at every pass of an unmoved head (readCIChecksMap, syncOnce). It is this process's
+	// memory alone, one entry for each repository, so a restart reads each refused file once more.
+	refusedMaps sync.Map
+
+	// defaultBranches holds what the importer knows of each repository's default branch, by its
+	// lower-cased owner/name (mapAuthority). defaultBranchesMu guards it, and is never held over a
+	// read of GitHub.
+	defaultBranchesMu sync.Mutex
+	defaultBranches   map[string]*defaultBranchState
 
 	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
 	// delivery intake's durable hands each push of a branch to its importer
@@ -438,9 +456,12 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 // touch is the unchanged-model short-circuit's only write: last_sync_at and
 // succeeded_at (and the moved head's commit), guarded by the repo/branch/state
 // and the row version the sync began from, so neither a concurrent PUT nor
-// another sync that recorded since is overstamped. No event either way.
-func (i *Importer) touch(ctx context.Context, source loadedSource, commit string) (model.ArchitectureSource, error) {
+// another sync that recorded since is overstamped. No event either way. The CI
+// checks map version the sync takes, if any, and the head row that names it are
+// written in the same transaction under that row version's guard.
+func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
+	var mapMoved, mapAdded bool
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
@@ -449,9 +470,14 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and xmin::text = $6
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
+		if err != nil {
+			return err
+		}
+		mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite)
 		return err
 	})
 	if err == nil {
+		logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 		return updated, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -683,6 +709,7 @@ func (i *Importer) project(
 	files map[string][]byte,
 	parsed notes.Model,
 	flight *syncFlight,
+	mapWrite *ciChecksMapWrite,
 ) (model.ArchitectureSource, error) {
 	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
@@ -785,6 +812,10 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
+	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 
 	// State change of this source only: a new commit, or the source recovering
 	// from a recorded failure, judged from its row as it was under the lock. A
@@ -808,6 +839,7 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
 		flight.eventID = event.ID
@@ -939,7 +971,7 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 // kilobytes per event. The event fires only when the error text first appears
 // or changes, so a source that has been broken for a day emits one event, not
 // one every five minutes.
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
@@ -970,6 +1002,10 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
+	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
@@ -986,6 +1022,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
 		flight.eventID = event.ID

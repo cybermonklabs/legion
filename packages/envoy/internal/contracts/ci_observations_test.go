@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -128,16 +129,85 @@ func TestGithubCIObservationsLeavesOutASuiteRequestToItsApp(t *testing.T) {
 	})
 }
 
-// A commit status keeps the fields it is given, its state lower-cased: a status whose state is
-// written in upper case, such as FAILURE, maps to the observation of the same status in lower
-// case. A status with no link and no description maps with both empty.
-func TestNormalizeStatusObservationKeepsAStatusAndLowerCasesItsState(t *testing.T) {
+// A check run or check suite, from a webhook body or a REST listing, goes through one normaliser.
+// It keeps a run with a head, an id and a name, with or without a suite, and a suite with a head
+// and an id; it refuses a run or a suite missing any of those. Each text is capped as an
+// envelope's, and a run's name past the cap keeps a digest of the whole name (checkName), since
+// the CI store keys a run by its name.
+func TestNormalizeCIObservationRefusesAnIncompleteCheckAndCapsEachText(t *testing.T) {
+	t.Parallel()
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	run := CIObservation{
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, AppID: "15368",
+		CheckName: "unit", CheckRunID: 41, SuiteID: "900", Status: "completed", Conclusion: "success",
+		URL: "https://github.com/acme/widgets/runs/41", ObservedAt: "2026-11-17T05:00:00Z",
+	}
+	suite := CIObservation{
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, AppID: "15368",
+		SuiteID: "900", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:00:00Z",
+	}
+	if got, ok := NormalizeCIObservation(run, true); !ok || got != run {
+		t.Fatalf("NormalizeCIObservation(run) = %+v, %v; want %+v", got, ok, run)
+	}
+	unsuited := run
+	unsuited.SuiteID = ""
+	if got, ok := NormalizeCIObservation(unsuited, true); !ok || got != unsuited {
+		t.Fatalf("NormalizeCIObservation(a run naming no suite) = %+v, %v; want %+v", got, ok, unsuited)
+	}
+	if got, ok := NormalizeCIObservation(suite, false); !ok || got != suite {
+		t.Fatalf("NormalizeCIObservation(suite) = %+v, %v; want %+v", got, ok, suite)
+	}
+	for name, edit := range map[string]func(*CIObservation){
+		"no head": func(o *CIObservation) { o.SHA = "" },
+		"no id":   func(o *CIObservation) { o.CheckRunID = 0 },
+		"no name": func(o *CIObservation) { o.CheckName = "" },
+	} {
+		incomplete := run
+		edit(&incomplete)
+		if got, ok := NormalizeCIObservation(incomplete, true); ok {
+			t.Errorf("a run with %s mapped to %+v; want none", name, got)
+		}
+	}
+	for name, edit := range map[string]func(*CIObservation){
+		"no head":     func(o *CIObservation) { o.SHA = "" },
+		"no suite id": func(o *CIObservation) { o.SuiteID = "" },
+	} {
+		incomplete := suite
+		edit(&incomplete)
+		if got, ok := NormalizeCIObservation(incomplete, false); ok {
+			t.Errorf("a suite with %s mapped to %+v; want none", name, got)
+		}
+	}
+	long := strings.Repeat("u", 600_000)
+	name := strings.Repeat("c", 3000)
+	wordy := run
+	wordy.CheckName, wordy.Status, wordy.Conclusion, wordy.URL, wordy.ObservedAt = name, long, long, long, long
+	got, ok := NormalizeCIObservation(wordy, true)
+	if !ok {
+		t.Fatalf("NormalizeCIObservation(a run with long texts) mapped to nothing")
+	}
+	if got.CheckName != checkName(name) || got.CheckName == name {
+		t.Fatalf("a long name is %.60q, want it keyed as the CI store keys a name (checkName)", got.CheckName)
+	}
+	for field, value := range map[string]string{"Status": got.Status, "Conclusion": got.Conclusion, "URL": got.URL, "ObservedAt": got.ObservedAt} {
+		if value != strings.Repeat("u", maxEnvelopeTextRunes)+"…" {
+			t.Errorf("%s has %d runes, want the first %d and an ellipsis", field, len([]rune(value)), maxEnvelopeTextRunes)
+		}
+	}
+}
+
+// A commit status keeps the fields it is given and its creator, its state lower-cased: GraphQL's
+// StatusState is upper case (FAILURE) where REST's is lower case, and both map to one observation.
+// A status with no link and no description maps with both empty, and one whose creator GitHub
+// named none maps with no creator.
+func TestNormalizeStatusObservationKeepsAStatusAndItsCreator(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	listed := StatusObservation{
 		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
 		Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
 		URL: "https://ci.example.com/acme/widgets/4021", Description: "The preview build failed",
+		CreatorLogin: "ci-bot", CreatorID: 9001,
 	}
 	want := listed
 	if got, ok := NormalizeStatusObservation(listed); !ok || got != want {
@@ -149,27 +219,29 @@ func TestNormalizeStatusObservationKeepsAStatusAndLowerCasesItsState(t *testing.
 		t.Fatalf("NormalizeStatusObservation(FAILURE) = %+v, %v; want %+v", got, ok, want)
 	}
 	bare := StatusObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Context: "ci/preview", State: "success", CreatedAt: "2026-11-17T05:00:00Z"}
-	if got, ok := NormalizeStatusObservation(bare); !ok || got.URL != "" || got.Description != "" || got.State != "success" {
-		t.Fatalf("NormalizeStatusObservation(no link, no description) = %+v, %v; want a success with both empty", got, ok)
+	if got, ok := NormalizeStatusObservation(bare); !ok || got != bare {
+		t.Fatalf("NormalizeStatusObservation(no link, description or creator) = %+v, %v; want %+v", got, ok, bare)
 	}
 }
 
-// The record keeps a status in success, failure or error alone, whatever the case of its state.
-// Every other state maps to no observation in either case: pending, which GitHub's REST listing
-// gives a context that has not finished, and any other word. Neither does a status with no
-// context or a head with no sha.
-func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
+// The record keeps the newest status of a context in success, failure, error or pending, whatever
+// the case of its state, so a newer pending status replaces an earlier success there. GraphQL's
+// EXPECTED, which names a context no status was posted for, and any other word map to no
+// observation, and neither does a status with no context or a head with no sha.
+func TestNormalizeStatusObservationKeepsEachStateTheRecordKeeps(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	status := func(context, state string) StatusObservation {
-		return StatusObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Context: context, State: state, CreatedAt: "2026-11-17T05:00:00Z"}
+		return StatusObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: sha, Context: context, State: state, CreatedAt: "2026-11-17T05:00:00Z",
+			CreatorLogin: "ci-bot", CreatorID: 9001}
 	}
-	for _, state := range []string{"success", "failure", "error", "SUCCESS", "FAILURE", "ERROR"} {
-		if got, ok := NormalizeStatusObservation(status("ci/build", state)); !ok || got.State != strings.ToLower(state) {
-			t.Errorf("a status in %s = %+v, %v; want it mapped in %s", state, got, ok, strings.ToLower(state))
+	for _, state := range []string{"success", "failure", "error", "pending", "SUCCESS", "FAILURE", "ERROR", "PENDING"} {
+		got, ok := NormalizeStatusObservation(status("ci/build", state))
+		if !ok || got.State != strings.ToLower(state) || got.CreatorLogin != "ci-bot" || got.CreatorID != 9001 {
+			t.Errorf("a status in %s = %+v, %v; want it mapped in %s with its creator", state, got, ok, strings.ToLower(state))
 		}
 	}
-	for _, state := range []string{"pending", "PENDING", "EXPECTED", "expected", "", "cancelled"} {
+	for _, state := range []string{"EXPECTED", "expected", "", "cancelled"} {
 		if got, ok := NormalizeStatusObservation(status("ci/build", state)); ok {
 			t.Errorf("a status in %q mapped to %+v; want none", state, got)
 		}
@@ -182,14 +254,14 @@ func TestNormalizeStatusObservationKeepsOnlyATerminalStatus(t *testing.T) {
 	if got, ok := NormalizeStatusObservation(noHead); ok {
 		t.Errorf("a status of no head mapped to %+v; want none", got)
 	}
-	for _, state := range []string{"success", "failure", "error"} {
-		if !TerminalStatusState(state) {
-			t.Errorf("TerminalStatusState(%q) = false, want true", state)
+	for _, state := range []string{"success", "failure", "error", "pending"} {
+		if !CommitStatusState(state) {
+			t.Errorf("CommitStatusState(%q) = false, want true", state)
 		}
 	}
-	for _, state := range []string{"pending", "expected", "SUCCESS", ""} {
-		if TerminalStatusState(state) {
-			t.Errorf("TerminalStatusState(%q) = true, want false", state)
+	for _, state := range []string{"expected", "SUCCESS", "PENDING", ""} {
+		if CommitStatusState(state) {
+			t.Errorf("CommitStatusState(%q) = true, want false", state)
 		}
 	}
 }
@@ -228,10 +300,78 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		t.Fatalf("capped context %.60q (%d runes) does not keep the first 2,048 runes, an ellipsis and a digest", first, len([]rune(first)))
 	}
 	long := strings.Repeat("u", 600_000)
-	got := observe(t, StatusObservation{URL: long, Description: long, CreatedAt: long})
-	for field, value := range map[string]string{"URL": got.URL, "Description": got.Description, "CreatedAt": got.CreatedAt} {
+	got := observe(t, StatusObservation{URL: long, Description: long, CreatedAt: long, CreatorLogin: long})
+	for field, value := range map[string]string{"URL": got.URL, "Description": got.Description, "CreatedAt": got.CreatedAt, "CreatorLogin": got.CreatorLogin} {
 		if value != strings.Repeat("u", 2048)+"…" {
 			t.Fatalf("%s has %d runes, want the first 2,048 and an ellipsis", field, len([]rune(value)))
+		}
+	}
+}
+
+// workflowRunBody is a workflow_run delivery of acme/widgets whose run, check suite 136000000001,
+// was started by event at sha and lists pullRequests.
+func workflowRunBody(event, sha string, pullRequests ...float64) map[string]any {
+	listed := make([]any, 0, len(pullRequests))
+	for _, number := range pullRequests {
+		listed = append(listed, map[string]any{"number": number})
+	}
+	return map[string]any{
+		"action": "completed",
+		"workflow_run": map[string]any{
+			"id": float64(44860519340), "check_suite_id": float64(136000000001), "event": event,
+			"head_sha": sha, "path": ".github/workflows/ci.yaml", "pull_requests": listed,
+		},
+		"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+	}
+}
+
+// A workflow_run names its check suite and the event that started it: it maps to one observation
+// for each pull request it lists, and to none where it lists no pull request, for another event's
+// body, or for a body that names no suite, no event or no head.
+func TestGithubSuiteEventObservationsMapsAWorkflowRun(t *testing.T) {
+	t.Parallel()
+	const sha = "a368687e0000000000000000000000000000beef"
+	got := GithubSuiteEventObservations("workflow_run", workflowRunBody("workflow_dispatch", sha, 3513, 3514))
+	want := []SuiteEventObservation{
+		{Owner: "acme", Repo: "widgets", Number: "3513", SHA: sha, SuiteID: "136000000001", Event: "workflow_dispatch"},
+		{Owner: "acme", Repo: "widgets", Number: "3514", SHA: sha, SuiteID: "136000000001", Event: "workflow_dispatch"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("GithubSuiteEventObservations = %+v, want %+v", got, want)
+	}
+	for name, body := range map[string]map[string]any{
+		"no pull request": workflowRunBody("pull_request", sha),
+		"no suite": func() map[string]any {
+			body := workflowRunBody("pull_request", sha, 3513)
+			delete(body["workflow_run"].(map[string]any), "check_suite_id")
+			return body
+		}(),
+		"no event": workflowRunBody("", sha, 3513),
+		"no head":  workflowRunBody("pull_request", "", 3513),
+	} {
+		if got := GithubSuiteEventObservations("workflow_run", body); got != nil {
+			t.Errorf("a workflow run with %s mapped to %+v, want none", name, got)
+		}
+	}
+	if got := GithubSuiteEventObservations("check_suite", workflowRunBody("pull_request", sha, 3513)); got != nil {
+		t.Errorf("a check_suite body mapped to suite events %+v, want none", got)
+	}
+}
+
+// GitHub counts a GitHub Actions run for a pull request only where one of six events started its
+// workflow run ("Troubleshooting required status checks", docs.github.com, "Checks from some
+// workflow jobs are not evaluated"); every other event, a workflow_dispatch run of the branch among
+// them, and an empty event are not counted.
+func TestCountedWorkflowEventHoldsTheSixEventsGitHubEvaluates(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"push", "pull_request", "pull_request_review", "pull_request_target", "deployment", "deployment_status"} {
+		if !CountedWorkflowEvent(event) {
+			t.Errorf("CountedWorkflowEvent(%q) = false, want true", event)
+		}
+	}
+	for _, event := range []string{"workflow_dispatch", "merge_group", "dynamic", "repository_dispatch", "schedule", "", "PUSH"} {
+		if CountedWorkflowEvent(event) {
+			t.Errorf("CountedWorkflowEvent(%q) = true, want false", event)
 		}
 	}
 }

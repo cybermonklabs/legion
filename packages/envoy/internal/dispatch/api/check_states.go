@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -404,10 +405,15 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	reads := make([]subjectCI, len(subjects))
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
+	ciMaps, err := c.ciChecksMaps(ctx, checks, subjects)
+	if err != nil {
+		return computed, err
+	}
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped,
+			pullRequests: subject.pullRequests, ciMap: ciMaps[subject.repo]})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -445,6 +451,22 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		computed.heads = append(computed.heads, head)
 	}
 	return computed, nil
+}
+
+// ciChecksMaps is the CI checks map of each subject's repository, as the newest import of its
+// `.dispatch/ci-checks.yaml` stored it (cichecks.ReadHeads), keyed as subjects key repositories,
+// lower-cased: one read for a compute that holds a check CI proves, and none otherwise. A
+// repository with no stored map takes the empty one, whose App is GitHub Actions and which trusts
+// no commit status.
+func (c *checkStatesSettler) ciChecksMaps(ctx context.Context, checks []displaymodel.CheckBlock, subjects []checkStateSubject) (map[string]cichecks.Map, error) {
+	if len(subjects) == 0 || !slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool { return check.CICheck != "" }) {
+		return nil, nil
+	}
+	repos := make([]string, 0, len(subjects))
+	for _, subject := range subjects {
+		repos = append(repos, subject.repo)
+	}
+	return cichecks.ReadHeads(ctx, c.pool, repos)
 }
 
 // stateAtSubject is check's state at subject, check's results placed for it: the results route's

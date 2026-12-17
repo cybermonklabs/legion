@@ -18,13 +18,13 @@ type keyCombiner struct {
 
 // pendingMutation is one caller's mutation and the channel that tells it the outcome: the error of
 // the write that carried it, or that it now writes the next batch itself. The channel receives at
-// most one message, so a send never blocks. status is the context of the commit status the
-// mutation records (recordStatus), and empty for a check run's or a check suite's: at the record's
-// bounds a status gives way (write).
+// most one message, so a send never blocks. statuses is set, in mutate's place, for a read of the
+// head's commit statuses (recordStatusRead), and nil for a check run's, a check suite's or a suite
+// event's mutation: at the record's bounds a read's statuses give way (write).
 type pendingMutation struct {
-	mutate func(*State) bool
-	status string
-	done   chan combineOutcome
+	mutate   func(*State) bool
+	statuses *statusRead
+	done     chan combineOutcome
 }
 
 type combineOutcome struct {
@@ -53,17 +53,19 @@ type combineOutcome struct {
 // changed answers whether this caller's own mutation changed the record, which writeBatch's own
 // answers below are. A caller whose write failed, and one whose write was refused for bounds
 // (write answers boundsRefusal's error while still writing the record marked Overflowed), changed
-// nothing it meant to either, so changed is false whenever err is non-nil. A commit status the
-// bounds refused changed nothing and failed nothing either, whatever the bounds did with the
+// nothing it meant to either, so changed is false whenever err is non-nil. A commit status read
+// the bounds refused changed nothing and failed nothing either, whatever the bounds did with the
 // batch it rode (batch.answer); a write that failed for another cause fails it too.
-//
-// status is the context of the commit status mutate records, and empty for a check run or a check
-// suite (pendingMutation).
-func (s *Store) update(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
+func (s *Store) update(ctx context.Context, owner, repo, number, sha string, mutate func(*State) bool) (changed bool, err error) {
+	return s.combine(ctx, State{Owner: owner, Repo: repo, Number: number, SHA: sha}, &pendingMutation{mutate: mutate})
+}
+
+// combine queues own for the record of identity's head and answers its outcome, as update says.
+func (s *Store) combine(ctx context.Context, identity State, own *pendingMutation) (changed bool, err error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	key := Key(owner, repo, number, sha)
-	own := &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)}
+	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
+	own.done = make(chan combineOutcome, 1)
 	s.combineMu.Lock()
 	c := s.combiners[key]
 	writer := c == nil
@@ -93,7 +95,7 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 			return false, err
 		}
 	}
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha})
+	return s.writeBatch(ctx, key, c, own, identity)
 }
 
 // leave ends the wait of a queued caller whose ctx ended, returning cause unless the write that
@@ -198,38 +200,45 @@ type batch struct {
 	changed []bool
 }
 
-// apply applies the batch's mutations to st in arrival order, a commit status's only when
-// statuses is set, and reports whether any of them changed st. Each apply answers for every
-// caller afresh, since a retry applies the batch to a record it has read again, and a write at a
-// bound applies it again without its statuses (write), so what the apply whose record was written
-// left is what each caller is told; a status left out changed nothing.
-func (b *batch) apply(st *State, statuses bool) bool {
+// apply applies the batch's mutations to st in arrival order, a commit status read with its
+// statuses only when statuses is set (statusRead.apply), and reports whether any of them changed
+// st. dropped says the write dropped the statuses st held to fit its bound (atBounds). Each apply
+// answers for every caller afresh, since a retry applies the batch to a record it has read again,
+// and a write at a bound applies it again without its statuses (write), so what the apply whose
+// record was written left is what each caller is told.
+func (b *batch) apply(st *State, statuses, dropped bool) bool {
 	changed := false
 	for i, pending := range b.pending {
-		b.changed[i] = (statuses || pending.status == "") && pending.mutate(st)
+		if pending.statuses != nil {
+			b.changed[i] = pending.statuses.apply(st, statuses, dropped)
+		} else {
+			b.changed[i] = pending.mutate(st)
+		}
 		changed = changed || b.changed[i]
 	}
 	return changed
 }
 
-// statuses returns the contexts of the commit statuses that changed the record at the batch's
-// last apply, in arrival order.
-func (b *batch) statuses() []string {
-	var contexts []string
+// statuses returns the contexts of the commit statuses the batch's reads recorded at its last
+// apply, in arrival order, and whether a read changed the record at that apply at all, which its
+// statuses or its unread mark can.
+func (b *batch) statuses() (contexts []string, changed bool) {
 	for i, pending := range b.pending {
-		if pending.status != "" && b.changed[i] {
-			contexts = append(contexts, pending.status)
+		if pending.statuses != nil && b.changed[i] {
+			contexts = append(contexts, pending.statuses.recorded...)
+			changed = true
 		}
 	}
-	return contexts
+	return contexts, changed
 }
 
 // answer is caller i's outcome of a write that answered err: whether its own mutation changed the
-// record, which is false whenever err is non-nil, and err. A commit status that rode a write the
-// bounds refused for its checks (bus.ErrTooLarge, the record written marked Overflowed) answers no
-// change and no error instead: at a bound a status is not recorded, which is no failure (write).
+// record, which is false whenever err is non-nil, and err. A commit status read that rode a write
+// the bounds refused for its checks (bus.ErrTooLarge, the record written marked Overflowed) answers
+// no change and no error instead: no reader takes a decision from an Overflowed record, so its
+// statuses not being recorded is no failure (write).
 func (b *batch) answer(i int, err error) (bool, error) {
-	if err != nil && b.pending[i].status != "" && errors.Is(err, bus.ErrTooLarge) {
+	if err != nil && b.pending[i].statuses != nil && errors.Is(err, bus.ErrTooLarge) {
 		return false, nil
 	}
 	return err == nil && b.changed[i], err

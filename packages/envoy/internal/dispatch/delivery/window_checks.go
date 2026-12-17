@@ -74,13 +74,16 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 //   - Applied, it decides every name it reports, and a failed or cancelled check it leaves out
 //     stays as held; the newest run of each name, over every observation applied, then decides
 //     whether that name failed, whatever an older run of it came to.
-//   - Its commit statuses are ordered apart, by each context's created_at, since a status has no
-//     run id and a recreated record numbers its generations afresh: an observation that is
-//     otherwise older still applies a status created after the held one of its context, and
-//     changes nothing else.
+//   - Its commit statuses, its pending ones among them (cistore.Summary.PendingStatuses), are
+//     ordered apart, by each context's created_at, since a status has no run id and a recreated
+//     record numbers its generations afresh: an observation that is otherwise older still applies
+//     a status created after the held one of its context, and changes nothing else. So a newer
+//     pending status takes the place of the success or failure held of its context, and the view
+//     keeps it among its statuses, where windowCheckResults reads it as running.
 func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
+	in.Statuses, in.PendingStatuses = mergeWindowStatuses(in.Statuses, in.PendingStatuses, false), nil
 	if held == nil {
-		return windowView(in.CheckRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks, mergeWindowStatuses(nil, in.Statuses, false))
+		return windowView(in.CheckRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks, in.Statuses)
 	}
 	known := windowCheckRuns(*held)
 	var higher, lower bool

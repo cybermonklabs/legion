@@ -159,6 +159,36 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	}
 }
 
+// The record's bound counts every run it keeps, the runs of one name in each of its suites among
+// them: a batch of one name's runs in 200 suites, each counted or of an unknown event and each kept,
+// is past the bound and refused whole, the record written as it was and marked Overflowed, as a
+// batch of many names' runs is.
+func TestRecordRunsOfOneNameInManySuitesPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	ctx := context.Background()
+	if err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), 0)
+	runs := make([]contracts.CIObservation, 0, 200)
+	for i := range 200 {
+		run := recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:06:00Z")
+		run.SuiteID = fmt.Sprint(5000 + i)
+		runs = append(runs, run)
+	}
+
+	changed, err := s.recordRuns(ctx, runs)
+	if !errors.Is(err, bus.ErrTooLarge) || changed {
+		t.Fatalf("recordRuns past the bound = %v, %v; want bus.ErrTooLarge and no change", changed, err)
+	}
+	st, _ := recordRunsStored(t, s)
+	if !st.Overflowed || len(st.Checks) != 1 || st.Checks["seed"].CheckRunID != 1 {
+		t.Fatalf("the record is overflowed %v with %d checks, want it marked Overflowed with the seed alone", st.Overflowed, len(st.Checks))
+	}
+}
+
 // waitCacheOverflowed waits (testwait.Until) until the store's cache holds recordRunsHead's record
 // marked Overflowed, so a summary pass reads the record the bucket holds.
 func waitCacheOverflowed(t *testing.T, s *Store) {

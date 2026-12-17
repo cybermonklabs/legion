@@ -42,6 +42,7 @@ go_library(
 go_test(
     name = "cireconcile_test",
     srcs = [
+        "checks_test.go",
         "ciresults_test.go",
         "github_test.go",
         "harness_test.go",
@@ -55,6 +56,8 @@ go_test(
         "skips_test.go",
         "start_spellings_test.go",
         "start_test.go",
+        "status_read_test.go",
+        "suite_events_test.go",
         "summary_test.go",
         "verdict_suite_test.go",
         "verify_order_test.go",

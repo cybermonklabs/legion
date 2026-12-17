@@ -518,11 +518,11 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 
 // decodeWindowSettlement is the part of a checks settlement's payload its order and its failed
 // checks read: its check runs, generation and snapshot, its failed and cancelled groups as the
-// listener classified them, and its statuses.
+// listener classified them, and its statuses, the pending ones among them.
 func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var s cistore.Summary
 	for name, into := range map[string]any{"check_runs": &s.CheckRuns, "generation": &s.Generation, "snapshot": &s.Snapshot,
-		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses} {
+		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "pending_statuses": &s.PendingStatuses} {
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
