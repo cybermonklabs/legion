@@ -60,8 +60,8 @@ func failNextSync(t *testing.T, files *journalFiles, held journalHeld) {
 }
 
 // B, output after a hand-over: the first assistant line after a frame is handed over, a tool_use,
-// is recorded, naming the frame, its response and the tool, and forwarded only once that record
-// is durable; the turn's later lines wait behind it in order.
+// is recorded, naming the frame, its response and the tool, by its id and its name, and forwarded
+// only once that record is durable; the turn's later lines wait behind it in order.
 func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -75,8 +75,8 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 	output := heldSyncWith(t, files, "the output record's sync", func() bool { return len(r.journalOf(JournalOutput)) > 0 })
 	r.quiet()
 	records := r.journalOf(JournalOutput)
-	want := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "msg_toolu_1", ToolUseIDs: []string{"toolu_1"}}
-	if len(records) != 1 || !slices.Equal(records[0].Handovers, want.Handovers) || records[0].MessageID != want.MessageID || !slices.Equal(records[0].ToolUseIDs, want.ToolUseIDs) {
+	want := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "msg_toolu_1", ToolUseIDs: []string{"toolu_1"}, ToolNames: []string{"toolu_1"}}
+	if len(records) != 1 || !slices.Equal(records[0].Handovers, want.Handovers) || records[0].MessageID != want.MessageID || !slices.Equal(records[0].ToolUseIDs, want.ToolUseIDs) || !slices.Equal(records[0].ToolNames, want.ToolNames) {
 		t.Fatalf("output records %+v, want one like %+v", records, want)
 	}
 	output.free()

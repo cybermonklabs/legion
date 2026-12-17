@@ -330,6 +330,7 @@ type JournalRecord struct {
 	Handovers         []JournalAttempt `json:"handovers,omitempty"`
 	MessageID         string           `json:"message_id,omitempty"`
 	ToolUseIDs        []string         `json:"tool_use_ids,omitempty"`
+	ToolNames         []string         `json:"tool_names,omitempty"`
 	Outcome           string           `json:"outcome,omitempty"`
 	Count             int              `json:"count,omitempty"`
 	Of                string           `json:"of,omitempty"`
