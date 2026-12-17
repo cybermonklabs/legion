@@ -693,257 +693,34 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
-// plantedTransaction is a file of package daemon that no build sees, which the guard loads in an
-// overlay. Each line marked "reported" must be listed with its rule, and nothing else of it.
-const plantedTransaction = `package daemon
-
-import (
-	"context"
-	"database/sql"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
-)
-
-// plantedTypedAndPool implements pg.Tx, since no name clashes, and has the pool's own statements
-// besides; plantedRawAndPool is the same shape over pgx.Tx.
-type plantedTypedAndPool struct {
-	pg.Tx
-	*pg.Pool
-}
-
-type plantedRawAndPool struct {
-	pgx.Tx
-	*pg.Pool
-}
-
-// Each planted shadow type holds pg.Tx or pgx.Tx at depth 2 and, at depth 1, a field with a method
-// of the same name and signature, which Go promotes in its place: the type implements the
-// interface, and the method called is the shallower field's.
-type plantedCopier interface {
-	CopyFrom(ctx context.Context, table pg.Identifier, columns []string, src pg.CopyFromSource) (int64, error)
-}
-
-type plantedRawSQL interface {
-	Exec(ctx context.Context, sql string, args ...any) (pg.CommandTag, error)
-}
-
-type plantedInnerTyped struct{ pg.Tx }
-
-type plantedInnerRaw struct{ pgx.Tx }
-
-type plantedShadowCopy struct {
-	plantedCopier
-	plantedInnerTyped
-}
-
-type plantedShadowStore struct {
-	*store.Pool
-	plantedInnerRaw
-}
-
-type plantedShadowRaw struct {
-	plantedRawSQL
-	plantedInnerRaw
-}
-
-var (
-	_ pg.Tx  = plantedShadowCopy{}
-	_ pgx.Tx = plantedShadowStore{}
-	_ pgx.Tx = plantedShadowRaw{}
-)
-
-func plantedOwner(ctx context.Context, pool *store.Pool, raw *pgxpool.Pool, conn *pgx.Conn, tx pgx.Tx, typed pg.Tx,
-	both plantedTypedAndPool, overRaw plantedRawAndPool, holder interface {
-		pg.Tx
-		ExecText(ctx context.Context, sql string, args ...any) (pg.CommandTag, error)
-	}, shadowCopy plantedShadowCopy, shadowStore plantedShadowStore, shadowRaw plantedShadowRaw, q interface {
-		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	}, db *sql.DB) {
-	_ = pgx.BeginFunc(ctx, raw, func(pgx.Tx) error { return nil })  // L1 reported: R1
-	_, _ = pool.BeginTx(ctx, pgx.TxOptions{})                       // L2 reported: R2
-	_, _ = raw.Acquire(ctx)                                         // L3 reported: R2
-	_, _ = pool.Exec(ctx, "update issues set title = 'x'")          // L4 reported: R3
-	_ = pool.QueryRow(ctx, "select count(*) from issues")           // L5 reported: R3, a read outside a transaction
-	_ = pool.QueryRow(ctx, ` + "`" + `select "nextval"('outbox_id_seq')` + "`" + `)     // L6 reported: R3
-	_, _ = conn.Query(ctx, "select 1")                              // L7 reported: R3, on a connection
-	_ = q.QueryRow(ctx, "select 1")                                 // L8 reported: R3, through an interface
-	exec := raw.Exec                                                // L10 reported: R3, a method value
-	_ = exec
-	_, _ = (*pgxpool.Pool).Exec(raw, ctx, "select 1")               // L11 reported: R3, a method expression
-	_, _ = raw.Exec(struct{ context.Context }{ctx}, "select 1")     // L12 reported: R3, a context of another type
-	_, _ = db.ExecContext(ctx, "update issues set title = 'x'")    // L13 reported: R3, database/sql
-	_, _ = pg.TryLock(ctx, pool, pg.KeyMergeRead)                   // L24 reported: R3
-	_, _ = pg.Unlock(ctx, pool, pg.KeyMergeRead)                    // L25 reported: R3
-	lockLater := pg.TryLock                                        // L26 reported: R3, a function value
-	_, _ = pool.PG().BeginRaw(ctx, pgx.TxOptions{})                 // L27 reported: R2
-	_, _ = pool.PG().QueryText(ctx, "select 1")                     // L28 reported: R3
-	_ = pool.PG().QueryRowText(ctx, "select 1")                     // L29 reported: R3
-	_, _ = pool.PG().ExecText(ctx, "select 1")                      // L30 reported: R3
-	_ = lockLater
-	_, _ = pg.TryLock(ctx, tx, pg.KeyMergeRead)                     // a lock in a transaction
-	_, _ = db.Conn(ctx)                                            // L14 reported: R2, database/sql
-	_ = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "select count(*) from issues").Scan(new(int)) // inside the boundary
-	})
-	_, _ = tx.Begin(ctx)                                 // a savepoint
-	_, _ = tx.Exec(ctx, "update issues set title = 'x'") // a statement in a transaction
-	_, _ = typed.Exec(ctx, pg.Write("update issues set title = 'x'")) // a typed statement
-	_, _ = typed.Query(ctx, pg.Read("select 1"))                       // a typed read
-	_ = conn.PgConn().StartPipeline(ctx)                               // L31 reported: R3, pgconn's pipeline
-	_, _ = both.ExecText(ctx, "update issues set title = 'x'")   // L33 reported: R3, the pool's statement on a receiver that implements pg.Tx
-	_, _ = holder.ExecText(ctx, "update issues set title = 'x'") // L34 reported: R3, through an interface that holds pg.Tx
-	_, _ = both.BeginRaw(ctx, pgx.TxOptions{})                   // L35 reported: R2, the pool's opener on such a receiver
-	_, _ = overRaw.ExecText(ctx, "update issues set title = 'x'") // L36 reported: R3, the same shape over pgx.Tx
-	_, _ = shadowCopy.CopyFrom(ctx, pg.Identifier{"issues"}, []string{"title"}, nil) // L37 reported: R3, a COPY a depth-1 field shadows over pg.Tx
-	_, _ = shadowStore.Exec(ctx, "update issues set title = 'x'")                   // L38 reported: R3, the pool's statement shadowing pgx.Tx's
-	_ = shadowStore.QueryRow(ctx, "select count(*) from issues")                   // L39 reported: R3, the same, a read
-	_, _ = shadowRaw.Exec(ctx, "update issues set title = 'x'")                    // L40 reported: R3, a raw-SQL interface at depth 1 over pgx.Tx
-	_, _ = shadowCopy.Exec(ctx, pg.Write("update issues set title = 'x'"))          // a typed statement promoted from depth 2
-}
-
-func apply(ctx context.Context, raw *pgxpool.Pool) error { // a name the allowlist holds, in another package
-	return pgx.BeginFunc(ctx, raw, func(pgx.Tx) error { return nil }) // L9 reported: R1
-}
-`
-
-// plantedDotTransaction is a second overlay file of package daemon, which imports pgx into its
-// own scope, so its opener is named with no selector.
-const plantedDotTransaction = `package daemon
-
-import (
-	"context"
-
-	. "github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-)
-
-func plantedDotOwner(ctx context.Context, raw *pgxpool.Pool) error {
-	return BeginFunc(ctx, raw, func(Tx) error { return nil }) // L15 reported: R1, through a dot import
-}
-`
-
-// plantedContextTransaction is a third overlay file of package daemon, whose transaction bodies,
-// one passed straight to store.Transact, one a wrapper runs, one store.ReadOnly runs and one a
-// named function given where a body goes, pass contexts from outside the body to calls inside it
-// and inside literals nested in it (R4), beside the forms R4 admits.
-const plantedContextTransaction = `package daemon
-
-import (
-	"context"
-	"net/http"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
-)
-
-// plantedWrapper runs write in a transaction, as serializedTx does: write is a body all the same.
-func plantedWrapper(ctx context.Context, pool *store.Pool, write func(context.Context, pgx.Tx) error) error {
-	return store.Transact(ctx, pool, write)
-}
-
-func plantedMixed(ctx context.Context, pool *store.Pool, r *http.Request) error {
-	listing := ctx
-	if err := plantedWrapper(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(listing, "select 1") // L19 reported: R4, a context from outside a body a wrapper runs
-		return err
-	}); err != nil {
-		return err
-	}
-	if _, err := store.ReadOnly(ctx, pool, "read the planted row", func(ctx context.Context, tx pgx.Tx) (int, error) {
-		var n int
-		err := tx.QueryRow(listing, "select 1").Scan(&n) // L20 reported: R4, a context from outside a ReadOnly body
-		return n, err
-	}); err != nil {
-		return err
-	}
-	if err := pool.PG().Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		if _, err := tx.Exec(listing, pg.Read("select 1")); err != nil { // L32 reported: R4, a context from outside a typed body
-			return err
-		}
-		_, err := tx.Exec(ctx, pg.Read("select 1")) // a typed body's own context
-		return err
-	}); err != nil {
-		return err
-	}
-	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(r.Context(), "select 1"); err != nil { // L16 reported: R4, the request's context
-			return err
-		}
-		read := r.Context()
-		if _, err := tx.Exec(read, "select 1"); err != nil { // L18 reported: R4, a local alias of the request's context
-			return err
-		}
-		if _, err := tx.Exec(listing, "select 1"); err != nil { // L17 reported: R4, a context from outside the body
-			return err
-		}
-		settled, settle := intake.OpenSettlers(ctx)
-		if _, err := tx.Exec(settled, "select 1"); err != nil { // the first result of a derivation of the body's own
-			return err
-		}
-		if err := settle(settled, tx); err != nil { // the same derived context, passed on
-			return err
-		}
-		if err := func() error {
-			_, err := tx.Exec(listing, "select 1") // L21 reported: R4, a literal called at once, which runs before the commit
-			return err
-		}(); err != nil {
-			return err
-		}
-		defer func() { plantedNote(listing) }() // L22 reported: R4, a deferred literal, which runs before the commit
-		func() { plantedNote(ctx) }() // a nested literal passing the body's own context
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "select 1") // a nested body's own context
-			return err
-		}); err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() { plantedNote(listing) }) // a hook, which runs once the commit is over
-		_, err := tx.Exec(ctx, "select 1") // the body's own context
-		return err
-	})
-}
-
-// plantedNote takes a context, as a call inside a body does.
-func plantedNote(ctx context.Context) { _ = ctx.Err() }
-
-// plantedOther is a context from outside every body.
-var plantedOther = context.Background()
-
-func plantedNamedBody(ctx context.Context, tx pgx.Tx) (int, error) {
-	var n int
-	err := tx.QueryRow(plantedOther, "select 1").Scan(&n) // L23 reported: R4, a named function given where a body goes
-	return n, err
-}
-
-func plantedNamedOwner(ctx context.Context, pool *store.Pool) error {
-	_, err := store.ReadOnly(ctx, pool, "read the planted named body", plantedNamedBody)
-	return err
-}
-`
-
-// plantedFile is one overlay file the guard loads, and the function each of its marked lines is
-// in.
+// plantedFile is one file of package daemon that no build sees, kept in testdata/planted, which
+// the guard loads in an overlay as if it were in internal/daemon; and the function each of its
+// marked lines is in. Each line marked "reported" must be listed with its rule, and nothing else
+// of it.
 type plantedFile struct {
-	name, source string
-	function     func(mark string) string
+	name     string
+	function func(mark string) string
 }
+
+// plantedDir holds the planted sources, relative to the module. go build, go vet and Gazelle skip
+// a testdata directory, so no build sees them but this test's overlay.
+var plantedDir = filepath.Join("internal", "textcheck", "testdata", "planted")
 
 var plantedFiles = []plantedFile{
-	{"planted_transaction.go", plantedTransaction, func(mark string) string {
+	// Calls outside the boundary of every receiver kind, and the forms inside it.
+	{"planted_transaction.go", func(mark string) string {
 		if mark == "L9" {
 			return "apply"
 		}
 		return "plantedOwner"
 	}},
-	{"planted_dot_transaction.go", plantedDotTransaction, func(string) string { return "plantedDotOwner" }},
-	{"planted_context_transaction.go", plantedContextTransaction, func(mark string) string {
+	// pgx imported into the file's own scope, so its opener is named with no selector.
+	{"planted_dot_transaction.go", func(string) string { return "plantedDotOwner" }},
+	// Transaction bodies, one passed straight to store.Transact, one a wrapper runs, one
+	// store.ReadOnly runs and one a named function given where a body goes, that pass contexts from
+	// outside the body to calls inside it and inside literals nested in it (R4), beside the forms R4
+	// admits.
+	{"planted_context_transaction.go", func(mark string) string {
 		if mark == "L23" {
 			return "plantedNamedBody"
 		}
@@ -977,8 +754,12 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 		if _, err := os.Stat(planted); err == nil {
 			t.Fatalf("%s exists on disk; the planted file is an overlay only", planted)
 		}
-		overlay[planted] = []byte(file.source)
-		for number, line := range strings.Split(file.source, "\n") {
+		source, err := os.ReadFile(filepath.Join(dir, plantedDir, file.name))
+		if err != nil {
+			t.Fatalf("UNKNOWN: the planted source %s cannot be read: %v", file.name, err)
+		}
+		overlay[planted] = source
+		for number, line := range strings.Split(string(source), "\n") {
 			mark := plantedMark.FindStringSubmatch(line)
 			if mark == nil {
 				continue
