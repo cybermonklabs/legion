@@ -100,6 +100,11 @@ type connLife struct {
 	// production is one atomic load for each such report, which comes only on a change of the
 	// connection's status.
 	reportTaken atomic.Pointer[func()]
+	// follows counts the calls of lifeOf that returned this life, the one that made it among them.
+	// connLives' lock guards it, and lifeOf counts under that lock, which it takes anyway, so it
+	// costs no lock of its own. Nothing outside a test reads it: a row reads it to know that nothing
+	// but the client's own install followed a connection before a call of the row's (followsOf).
+	follows uint64
 }
 
 // reconnectRead is the reconnect count check read, and the channel the drain closes once it has
@@ -128,6 +133,9 @@ var connLives struct {
 func lifeOf(conn *nats.Conn) *connLife {
 	connLives.mu.Lock()
 	life := connLives.of[conn]
+	if life != nil {
+		life.follows++
+	}
 	connLives.mu.Unlock()
 	if life != nil {
 		return life
@@ -136,6 +144,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	states := conn.StatusChanged(nats.CONNECTING, nats.CONNECTED, nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	connLives.mu.Lock()
 	if existing := connLives.of[conn]; existing != nil {
+		existing.follows++
 		connLives.mu.Unlock()
 		go conn.RemoveStatusListener(reports)
 		go conn.RemoveStatusListener(states)
@@ -144,7 +153,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
+	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
