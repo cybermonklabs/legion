@@ -1,0 +1,43 @@
+import Cores.Notice.Cases
+
+/-!
+# F1: a notice to an owner that holds no role and has not ended waits with no cap
+
+Today (daemon-cutover `8ddf85a2`): after a publish the listener answered 404, `noticeAnswered`
+reads the owner's claim (`notice_exceptions.go:259`); a claim suspended by the controller, an
+operator or admission, or a tree in the admission line, holds no role and "has not ended"
+(`record/owning_architect.go:138-150`, `notice_routing.go:434-442`), so the row returns
+`errNoticeWaits` (`notice_exceptions.go:287`) and retries on the outbox's backoff with no cap
+(`outbox.go:1127-1129`, `fault/fault.go:85-87`). The controller is not told. Prod: BET-2512 row
+1131457, 3,912 attempts from 2026-12-14T20:55:01Z to 2026-12-17T18:42:54Z
+(`prod-triage.md:161-162`, `:180-205`).
+
+The plant: a notice whose target's holder is suspended or not admitted waits there, unpublished and
+with no keep. It breaks `NoticeReachesSomeone` clause 3: the raise of a notice to a suspended owner
+leaves it held at that owner and moves it nowhere, where the model sends it to the controller.
+-/
+
+namespace Notice.Faults.F1UnheldWaits
+
+open Notice Notice.Cases
+
+/-- A holder with no role whose claim has not ended. -/
+def unheld (h : Holder) : Bool := h.state == .suspended || h.state == .notAdmitted
+
+def rules : Rules :=
+  { Rules.model with
+    raise := fun l s x => if unheld (holderOf s x.target) then (some x, []) else publish l s x
+    settle := fun l s x => if unheld (holderOf s x.target) then (some x, []) else settle l s x }
+
+def step : StepFn := rules.step
+
+def before : State := after [ctlUp, role1 (held .suspended)]
+def raise : Event := .raise 1 r1 .plain 1
+
+/-- The plant keeps the notice at the suspended owner and sends it nowhere; the model sends it to the
+controller in the same step. -/
+example : ¬ MayWait (step l before raise).1 r1 .plain ∧ ¬ MovesOn 1 r1 .plain (step l before raise).2 ∧
+    find 1 (step l before raise).1.notices ≠ none ∧ (Notice.step l before raise).2 = [.escalate 1 1] := by
+  decide
+
+end Notice.Faults.F1UnheldWaits

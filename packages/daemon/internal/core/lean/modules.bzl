@@ -424,6 +424,102 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.Notice": [
+        "Cores.Notice.Cases",
+        "Cores.Notice.Faults.C1NoControllerWaits",
+        "Cores.Notice.Faults.C2ControllerWaits",
+        "Cores.Notice.Faults.C3NoControllerDropped",
+        "Cores.Notice.Faults.F10CopiesSpent",
+        "Cores.Notice.Faults.F11ListenerTook",
+        "Cores.Notice.Faults.F12TableTellsLater",
+        "Cores.Notice.Faults.F1UnheldWaits",
+        "Cores.Notice.Faults.F2Fence",
+        "Cores.Notice.Faults.F3ComingWaits",
+        "Cores.Notice.Faults.F4EndedDropped",
+        "Cores.Notice.Faults.F5LingerDropped",
+        "Cores.Notice.Faults.F6UnroutableDropped",
+        "Cores.Notice.Faults.F7ModeDropped",
+        "Cores.Notice.Faults.F8DeniedDropped",
+        "Cores.Notice.Faults.F9RefusedDropped",
+        "Cores.Notice.Faults.ObligationControllerPoint",
+        "Cores.Notice.Faults.R1ReleasedDropped",
+        "Cores.Notice.Faults.R2KeptOnIssue",
+        "Cores.Notice.Faults.R3ConflictDropped",
+        "Cores.Notice.Faults.U1UpgradeToController",
+        "Cores.Notice.Spec",
+        "Cores.Notice.State",
+        "Cores.Notice.Step",
+    ],
+    "Cores.Notice.Cases": [
+        "Cores.Notice.Spec",
+    ],
+    "Cores.Notice.Faults.C1NoControllerWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C2ControllerWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.C3NoControllerDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F10CopiesSpent": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F11ListenerTook": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F12TableTellsLater": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F1UnheldWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F2Fence": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F3ComingWaits": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F4EndedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F5LingerDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F6UnroutableDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F7ModeDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F8DeniedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.F9RefusedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.ObligationControllerPoint": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R1ReleasedDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R2KeptOnIssue": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.R3ConflictDropped": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Faults.U1UpgradeToController": [
+        "Cores.Notice.Cases",
+    ],
+    "Cores.Notice.Spec": [
+        "Cores.Notice.Step",
+    ],
+    "Cores.Notice.State": [],
+    "Cores.Notice.Step": [
+        "Cores.Notice.State",
+    ],
     "Cores.Tree": [
         "Cores.Tree.Cases",
         "Cores.Tree.Faults.AnyUnlabelledStops",
