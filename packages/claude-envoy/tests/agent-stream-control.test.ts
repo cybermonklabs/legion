@@ -1114,8 +1114,12 @@ test("Claude projects public attachment text once in live and replay order", asy
         ),
         poll,
         native("overflow", "large_context", {}, rendered(overflow)),
-        native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
       ].join(""),
+    )
+    const liveMessages = () => conversation(live.frames(SESSION))
+    await waitFor(
+      async () => liveMessages().some(({ id }) => id === "e:overflow"),
+      "the last journal row",
     )
     const notice = (
       id: string,
@@ -1129,31 +1133,37 @@ test("Claude projects public attachment text once in live and replay order", asy
       message: { content: [{ text, type: "text" }], name, type },
       origin: { kind: "engine" },
     })
+    const queued: ModEvent = {
+      ...prompt("queued", "My queued input."),
+      at: 1_001,
+      door: "delivery",
+      message: {
+        content: [{ text: "My queued input.", type: "text" }],
+        name: "queued_command",
+        role: "user",
+        type: "attachment",
+      },
+      origin: { kind: "composer" },
+    }
     live.mod.push(
       notice("mcp", "mcp_resource", "attachment", raw),
       notice("private-mod", "prefix_delta", "attachment", raw),
       notice("poll", "poll_events", "attachment", pollMod),
       notice("poll-mod-only", "poll_events", "attachment", pollMod),
-      {
-        ...prompt("queued", "My queued input."),
-        at: 1_001,
-        door: "delivery",
-        message: {
-          content: [{ text: "My queued input.", type: "text" }],
-          name: "queued_command",
-          role: "user",
-          type: "attachment",
-        },
-        origin: { kind: "composer" },
-      },
+      queued,
       notice("note", "prefix_delta", "system", "Unrelated note."),
     )
-    const liveMessages = () => conversation(live.frames(SESSION))
+    // The mod reports the queued input before Claude Code writes its row, so the row goes into the
+    // transcript only once the stream has handed the report on: a row the follower read first
+    // would take a slot, not a place (`ClaudePlacement`).
+    await waitFor(async () => live.observed.includes(queued), "the stream to take the queued input")
+    await appendFile(
+      path,
+      native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
+    )
     await waitFor(
-      async () =>
-        liveMessages().some(({ id }) => id === "e:overflow") &&
-        liveMessages().some(({ id }) => id === "u:queued"),
-      "the last journal row and the queued input",
+      async () => liveMessages().some(({ id }) => id === "u:queued"),
+      "the queued input",
     )
     await live.control(SESSION, replayRequest, "_INBOX.attachments")
     await waitFor(
