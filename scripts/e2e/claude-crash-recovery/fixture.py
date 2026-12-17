@@ -4676,7 +4676,10 @@ def owned_gap_rows(c, rows, wanted, later, durable):
         if not any(key in (r.get('rows') or []) for r in done):
             problems.append(f'no repair_done record names gap {key}')
         walked = loader_walk(rows, child['uuid'])
-        if len(walked) < 2 or walked[-2]['uuid'] != key:
+        at = next((i for i, r in enumerate(walked) if r['uuid'] == key), None)
+        # Claude Code writes a prompt's attachments in the prompt's own millisecond, so its step past
+        # the missing parent passes through them before it reaches the gap row timed 1 ms earlier.
+        if at is None or any(r['uuid'] not in descendants for r in walked[at + 1:]):
             problems.append(f'the loader does not step from {child["uuid"]} to its gap row {key}')
         if later and child['uuid'] == later['uuid']:
             if parent['uuid'] != wanted[-1]['uuid']:
@@ -4746,7 +4749,11 @@ def owned_gap_resume(c, wanted, later, label, latest=None):
     if len(probe_at) != 1 or probe_at[0] <= last_lost:
         problems.append(f'the probe is at {probe_at}, not after the restored turn at {order}')
     if latest and len(probe_at) == 1:
-        before_probe = [b for b in blocks[:probe_at[0]] if b[2]]
+        # The probe's own message opens with the reminders Claude Code adds to a prompt, so the turn
+        # before the probe is the messages before the probe's.
+        messages = body.get('messages', [])
+        own = next(i for i, m in enumerate(messages) if ('user', 'text', probe['content']) in conversation(dict(messages=[m])))
+        before_probe = [b for b in conversation(dict(messages=messages[:own])) if b[2]]
         if not tail or not before_probe or before_probe[-1] != tail[-1]:
             problems.append(f'the resumed request does not end before the probe with newest row {latest["uuid"]}')
     c.fact(**{label: dict(probe=probe, answer=answer, request=number, expected=expected, blocks=blocks, problems=problems)})
@@ -4761,6 +4768,8 @@ def owned_gap(c, persistent=False):
     if persistent:
         c.tool = True
         c.new_attempt()
+        # The restore needs the session's row: the keeper's save of the transcript before the fault.
+        c.await_save()
         lost = lose_writes(c, 'shm')
         try:
             answer = c.answer(c.send())
