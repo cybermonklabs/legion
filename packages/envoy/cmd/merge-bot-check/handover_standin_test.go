@@ -84,8 +84,8 @@ func (s *handoverStandIn) next(kind string) string {
 }
 
 // required is the ruleset's required checks, by context and pinned App.
-func (s *handoverStandIn) required() []requiredCheck {
-	var out []requiredCheck
+func (s *handoverStandIn) required() []handoverCheck {
+	var out []handoverCheck
 	for _, rule := range s.rules {
 		rule := rule.(map[string]any)
 		if rule["type"] != "required_status_checks" {
@@ -94,7 +94,7 @@ func (s *handoverStandIn) required() []requiredCheck {
 		for _, check := range rule["parameters"].(map[string]any)["required_status_checks"].([]any) {
 			check := check.(map[string]any)
 			app, _ := check["integration_id"].(float64)
-			out = append(out, requiredCheck{check["context"].(string), int64(app)})
+			out = append(out, handoverCheck{check["context"].(string), int64(app)})
 		}
 	}
 	return out

@@ -22,13 +22,13 @@
 # walk `<rule> lists <label> in its data`, replayed on targets job 153098762465's own stderr), the
 # legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
-# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags, the
-# docker fact of a ci-step test (the test Docker's canary: in no part; where the route keeps it and
-# no leg of its class has docker already, exactly one leg of its class gets it, the least loaded
-# leg, which is the class's one empty leg where it selected no test; an unimpacted canary, or one
-# of a class the route leaves out, gives none), the time limits, the `legs` output every test job
-# builds its matrix from, and the manifest and part files every leg validates. Every selected test
-# that inherits ENVOY_SMOKE_IMAGE or
+# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# daily list, the docker fact of a ci-step test (the test Docker's canary: in no part; where the
+# route keeps it and no leg of its class has docker already, exactly one leg of its class gets it,
+# the least loaded leg, which is the class's one empty leg where it selected no test; an unimpacted
+# canary, or one of a class the route leaves out, gives none), the time limits, the `legs` output
+# every test job builds its matrix from, and the manifest and part files every leg validates. Every
+# selected test that inherits ENVOY_SMOKE_IMAGE or
 # ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
@@ -171,7 +171,7 @@ GRAPH = {
     "//a:arm_test": {"kind": "go_test"},
     "//a:arm2_test": {"kind": "sh_test", "tags": ["deadline:3600"], "data": ["//a:arm2_test_inner"]},
     "//a:arm2_test_inner": {"kind": "go_test", "tags": ["ci-inner", "manual"]},
-    "//a:slow_test": {"kind": "go_test", "tags": ["slow"]},
+    "//a:slow_test": {"kind": "go_test", "tags": ["slow", "external"]},
     # #8816's with_tools_test: @bun_checkout's install in its own data, in its canonical form.
     "//a:api_test": {"kind": "sh_test",
                      "data": ["//a:api_inner", "@@+_repo_rules+bun_checkout//:install", "//a:fixture.json"]},
@@ -324,12 +324,12 @@ class Graph:
             handle.write(text)
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
-    def env(self, event="pull_request", ref="refs/pull/1/merge"):
+    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
-                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
+                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge"):
+    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -337,7 +337,7 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
-        return self.run(args, event=event, ref=ref)
+        return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -915,7 +915,7 @@ class Partition(unittest.TestCase):
     def table(self, **overrides):
         rows = {label: {"uncached_seconds": 10} for label in EVERYTHING}
         rows.update(overrides)
-        return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "setup_minutes": 10}}}
+        return {"targets": rows, "limits": {"test-arm64": {"ordinary_minutes": 40, "pair_minutes": 70, "setup_minutes": 10}}}
 
     def test_packed_partition_is_longest_processing_time_first(self):
         table = self.table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
@@ -1027,7 +1027,7 @@ class Legs(unittest.TestCase):
     def leg_of(self, graph, job, label):
         return next(leg for leg in graph.selection()["legs"][job].values() if label in leg["labels"])
 
-    def test_flags_follow_the_part(self):
+    def test_flags_and_daily_follow_the_part(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]
@@ -1041,6 +1041,28 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
+                self.assertEqual(entry["daily"], [label for label in entry["labels"]
+                                                  if label not in ["//a:slow_test", *IMAGE]], entry)
+                self.assertEqual(sorted(entry["daily_withheld"]), sorted(labels & set(IMAGE)), entry)
+        daily = [label for entries in legs.values() for entry in entries.values() for label in entry["daily"]]
+        placed = [label for entries in legs.values() for entry in entries.values() for label in entry["labels"]]
+        withheld = {label: why for entries in legs.values() for entry in entries.values()
+                    for label, why in entry["daily_withheld"].items()}
+        self.assertIn("//a:slow_test", placed)
+        self.assertNotIn("//a:slow_test", daily)
+        self.assertIn("reads ENVOY_SMOKE_IMAGE, which the leg's prepare step builds with the cache",
+                      withheld["//packages/envoy/internal/smoke:smoke_test"])
+        self.assertIn("reads ENVOY_SMOKE_HELD_PORT_IMAGE", withheld["//packages/envoy/infra/host:host_pulumilive_test"])
+        self.assertIn("//x:smoke_name_test", daily)
+        self.assertEqual(len(daily), len(placed) - 1 - len(IMAGE))
+        stack = {**GRAPH, "//a:stack_test": {"kind": "sh_test", "env_inherit": ["LEGION_ENVOY_STACK_BIN"]},
+                 "//a:stack_external_test": {"kind": "sh_test", "tags": ["external"], "env_inherit": ["LEGION_ENVOY_STACK_BIN"]}}
+        graph = Graph(stack)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
+        withheld = {label: why for entries in graph.selection()["legs"].values() for entry in entries.values()
+                    for label, why in entry["daily_withheld"].items()}
+        self.assertIn("reads LEGION_ENVOY_STACK_BIN", withheld.get("//a:stack_test", ""))
+        self.assertNotIn("//a:stack_external_test", withheld)
         # The walk loads this repository's labels alone, a wrapper at a time.
         walks = [query for query in graph.queries() if query.startswith("set(")]
         self.assertTrue(walks)
@@ -1301,10 +1323,21 @@ class Legs(unittest.TestCase):
         # It names none for test-x86_64: each leg's, the image leg's too, comes from its estimated work.
         for n, leg in graph.selection()["legs"]["test-x86_64"].items():
             self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
-        # The scheduled run of main takes the same limits.
-        scheduled = Graph(table=table)
-        self.assertEqual(scheduled.select("full", event="schedule", ref="refs/heads/main").returncode, 0, scheduled.stderr)
-        self.assertEqual({n: scheduled.timeouts()[f"test-arm64-{n}"] for n in scheduled.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
+        for event, ref in (("schedule", "refs/heads/main"), ("workflow_dispatch", "refs/heads/feature")):
+            with self.subTest(event=event):
+                pair = Graph(table=table)
+                self.assertEqual(pair.select("full", event=event, ref=ref, daily_pair="true").returncode, 0, pair.stderr)
+                self.assertEqual(sorted({pair.timeouts()[f"test-arm64-{n}"] for n in pair.leg_numbers()["test-arm64"]}),
+                                 [70])
+        ordinary = Graph(table=table)
+        self.assertEqual(ordinary.select("full", event="schedule", ref="refs/heads/main",
+                                         daily_pair="false").returncode, 0, ordinary.stderr)
+        self.assertEqual(sorted({ordinary.timeouts()[f"test-arm64-{n}"] for n in ordinary.leg_numbers()["test-arm64"]}),
+                         [40, 70])
+        refused = Graph(table=table)
+        self.assertEqual(refused.select("full", event="schedule", daily_pair="yes").returncode, 1)
+        self.assertIn("CI_DAILY_PAIR is 'yes'; want true, false or empty", refused.stderr)
+        self.assertEqual(refused.queries(), [])
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
