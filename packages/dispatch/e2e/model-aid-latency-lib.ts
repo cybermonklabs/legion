@@ -20,14 +20,15 @@ export interface AnswerWatch {
   readonly failed: { readonly selector: string; readonly text?: string };
 }
 
-/** One press as the page drew it. Times are milliseconds from the press's keydown; `wordsAt` is
- *  the epoch milliseconds of the first word's render, on the clock the stand-in model stamps its
- *  replies with. */
+/** One press as the page drew it. Times are milliseconds from the press's keydown; `pressedAt`
+ *  and `wordsAt` are the epoch milliseconds of the keydown and of the first word's render, on the
+ *  clock the stand-in model stamps its calls with. */
 export type Press =
   | {
       readonly outcome: "shown";
       readonly firstWordMs: number;
       readonly wholeMs: number;
+      readonly pressedAt: number;
       readonly wordsAt: number;
     }
   | { readonly outcome: "failed"; readonly failedMs: number };
@@ -129,6 +130,7 @@ export async function pressEnded(page: Page, timeoutMs: number): Promise<Press> 
   return {
     firstWordMs: Math.round(firstWordAt - pressAt),
     outcome: "shown",
+    pressedAt: pressAt,
     wholeMs: Math.round(wholeAt - pressAt),
     wordsAt: firstWordAt,
   };

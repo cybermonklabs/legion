@@ -41,8 +41,9 @@ import { expect, type Page, type TestInfo, test } from "./test";
  * the key that pressed to the render that drew the words, on fresh asks whose record is about
  * 13,000 tokens. Each row presses `MODEL_AID_PRESSES` times (3 unless set) and prints each press's
  * first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that
- * showed words. With the stand-in model each press must draw its words within 1,000 ms of the
- * stand-in's reply; with a model group of the caller's own each row must meet its aid's bars. A
+ * showed words. With the stand-in model the stand-in must get each press's call within 1,000 ms of
+ * the press, and the page draw its words within 1,000 ms of the stand-in's reply; with a model
+ * group of the caller's own each row must meet its aid's bars. A
  * failed press fails its row.
  *
  * The first row is the control: it holds every read that can carry the words back by the bar and
@@ -64,8 +65,10 @@ if (!Number.isInteger(PRESSES) || PRESSES < 1) {
  *  stand-in's (`e2e/run-server.sh`). */
 const OWN_MODEL = Boolean(process.env.DISPATCH_REWRITE_DEFINE_MODEL_KIND);
 
-/** With the stand-in: how long after the stand-in's reply a press may draw its words. */
-const AFTER_REPLY_MS = 1_000;
+/** With the stand-in: how long after the press the stand-in may get the press's call, and how long
+ *  after its reply the page may draw the words. A reply alone would not do: a run that waits for
+ *  an answer before it calls the model gets its reply as late, and draws its words as soon after. */
+const STAND_IN_GAP_MS = 1_000;
 
 /** With a model of the caller's own: each aid's bars. Both draw their answer whole, so its first
  *  word is the whole answer: Rewrite's first word at most 15 s, and every whole answer at most
@@ -125,20 +128,23 @@ async function seedRecord(): Promise<Seeded> {
   return seeded;
 }
 
-/** One press measured: how it ended, and with the stand-in how long after the stand-in's reply it
- *  drew its words. */
+/** One press measured: how it ended, and with the stand-in how long after the press the stand-in
+ *  got its call and how long after the stand-in's reply the page drew its words. */
 interface Measured {
   readonly press: Press;
-  readonly afterReplyMs?: number;
+  readonly standIn?: { readonly calledMs: number; readonly drawnMs: number };
 }
 
-/** With the stand-in: how long after the stand-in answered the first call of `prompt` since the
- *  last forget the press drew its words. */
-async function afterReply(press: Press, prompt: string): Promise<number | undefined> {
+/** With the stand-in: the two gaps of a shown press (`Measured.standIn`), read from the first call
+ *  of `prompt` since the last forget. */
+async function standInGaps(press: Press, prompt: string): Promise<Measured["standIn"]> {
   if (press.outcome !== "shown") return undefined;
   const call = (await modelRequests()).find((request) => request.text.includes(prompt));
   expect(call?.answeredAt, `the stand-in answered no call of ${prompt}`).toBeDefined();
-  return Math.round(press.wordsAt - (call?.answeredAt ?? 0));
+  return {
+    calledMs: Math.round((call?.receivedAt ?? 0) - press.pressedAt),
+    drawnMs: Math.round(press.wordsAt - (call?.answeredAt ?? 0)),
+  };
 }
 
 /** Presses `r` on the card in hand, and measures the press. */
@@ -165,14 +171,15 @@ async function measureRewrite(
   const hand = await openSurface(page, "reading pane", seeded);
   beforePress();
   const press = await pressRewrite(page, hand);
-  return { afterReplyMs: OWN_MODEL ? undefined : await afterReply(press, REWRITE_PROMPT), press };
+  return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, REWRITE_PROMPT) };
 }
 
 /**
  * Presses one row's `count` presses one after another, prints its table, and judges it: no press
- * failed, and with the stand-in each press drew its words within `AFTER_REPLY_MS` of the
- * stand-in's reply, or with the caller's own model each p90 met its aid's bar. Every press is
- * printed before any is judged, so a row that fails still shows its times.
+ * failed, and with the stand-in each press's call reached the stand-in, and its words were drawn
+ * after the reply, each within `STAND_IN_GAP_MS`, or with the caller's own model each p90 met its
+ * aid's bar. Every press is printed before any is judged, so a row that fails still shows its
+ * times.
  */
 async function measureRow(
   testInfo: TestInfo,
@@ -190,10 +197,21 @@ async function measureRow(
     expectBars(figures, BARS[aid]);
     return;
   }
-  const afterReplies = measured.map((entry) => entry.afterReplyMs);
-  console.log(`${label}: words drawn after the stand-in's reply, ms: ${afterReplies.join(", ")}`);
+  const gaps = measured.map((entry) => entry.standIn);
+  console.log(
+    `${label}: the stand-in's call after the press, and the words after its reply, ms: ${gaps
+      .map((gap) => (gap === undefined ? "-" : `${gap.calledMs}/${gap.drawnMs}`))
+      .join(", ")}`
+  );
   expect(figures.failed, "a press failed").toBe(0);
-  for (const ms of afterReplies) expect(ms).toBeLessThanOrEqual(AFTER_REPLY_MS);
+  for (const gap of gaps) {
+    expect(gap?.calledMs, "the stand-in's call after the press").toBeLessThanOrEqual(
+      STAND_IN_GAP_MS
+    );
+    expect(gap?.drawnMs, "the words after the stand-in's reply").toBeLessThanOrEqual(
+      STAND_IN_GAP_MS
+    );
+  }
 }
 
 // SLOW(>=2s): one Rewrite whose words reach the page 5 s past the bar.
@@ -202,7 +220,7 @@ test("the control: words held back past the bar fail it", async ({ page }, testI
   await seedProject();
   const held = await delayWordReads(
     page,
-    (OWN_MODEL ? BARS.rewrite.firstWordMs : AFTER_REPLY_MS) + 5_000,
+    (OWN_MODEL ? BARS.rewrite.firstWordMs : STAND_IN_GAP_MS) + 5_000,
     (path) => /^\/api\/v[12]\/(asks\/|inbox)/.test(path)
   );
   await measureRow(testInfo, "control", "rewrite", 1, async () =>
@@ -278,6 +296,6 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await page.keyboard.press("d");
     const press = await pressEnded(page, PRESS_LIMIT_MS);
     await page.keyboard.press("Escape");
-    return { afterReplyMs: OWN_MODEL ? undefined : await afterReply(press, DEFINE_PROMPT), press };
+    return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, DEFINE_PROMPT) };
   });
 });
