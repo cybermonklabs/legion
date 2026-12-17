@@ -292,13 +292,29 @@ export function buildShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, built with `go install` in the caller's directory (buildShfmtIn) or in a
- *  directory of the scan's own, which the process's exit removes. It is built again where that
- *  directory has changed or the binary is gone, as the next file of a bun process finds once the
- *  first file's afterAll has removed its directory. Throws, naming the build, when it cannot be
- *  built: the scan cannot read shell without it, and must not pass over it. A directory of the
- *  scan's own is removed before that throw. */
+/** The shfmt binary: the one SOURCE_SCAN_SHFMT names, a Bazel target's declared build of the
+ *  pinned release (bazel/tools/defs.bzl's shfmt tool), which must print that release; else one
+ *  built with `go install` in the caller's directory (buildShfmtIn) or in a directory of the
+ *  scan's own, which the process's exit removes. It is built again where that directory has changed
+ *  or the binary is gone, as the next file of a bun process finds once the first file's afterAll
+ *  has removed its directory. Throws, naming the build, when it cannot be built: the scan cannot
+ *  read shell without it, and must not pass over it. A directory of the scan's own is removed before
+ *  that throw. */
 function shfmt(): string {
+  const declared = process.env.SOURCE_SCAN_SHFMT ?? "";
+  if (declared !== "") {
+    if (shfmtPath === declared) return declared;
+    const release = shfmtModule.slice(shfmtModule.lastIndexOf("@") + 1);
+    const said = spawnSync(declared, ["--version"], { encoding: "utf8", timeout: 30_000 });
+    const printed = (said.stdout ?? "").trim();
+    if (said.error !== undefined || said.status !== 0 || printed !== release) {
+      throw new Error(
+        `the source scan cannot parse shell: SOURCE_SCAN_SHFMT=${declared} printed ${JSON.stringify(printed)} for --version, not ${release}, the release of ${shfmtModule}`
+      );
+    }
+    shfmtPath = declared;
+    return declared;
+  }
   if (
     shfmtPath !== undefined &&
     (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&
