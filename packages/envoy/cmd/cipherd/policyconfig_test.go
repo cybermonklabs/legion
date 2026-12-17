@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -168,13 +167,13 @@ func configFlags(t *testing.T) []string {
 
 // buildBrokerWithUppercaseDefault builds the broker with this image's BROKER_UPPERCASE_NAMES
 // default at value, the parser's default seam (config's uppercaseNamesDefault), set at link time
-// as an image whose default changed would have it; no setting reaches the seam.
+// as an image whose default changed would have it; no setting reaches the seam. Under Bazel,
+// cipherd_test takes the build of value off from ENVOY_TEST_BINARIES (cipherd_test_uppercase_off).
 func buildBrokerWithUppercaseDefault(t *testing.T, value string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "broker",
 		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=" + value},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 

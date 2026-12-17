@@ -98,6 +98,15 @@ go_binary(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+# The broker whose BROKER_UPPERCASE_NAMES default is off, set at link time in config's
+# uppercaseNamesDefault: policyconfig_test.go's buildBrokerWithUppercaseDefault(t, "off").
+# keep
+go_binary(
+    name = "cipherd_test_uppercase_off",
+    embed = [":cipherd_lib"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
+)
+
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
 # command its tests name (cmdtest.Command's Name), with the flags they build it with.
 _CIPHERD_BINARIES = [
@@ -119,10 +128,19 @@ _CIPHERD_BINARIES = [
         "command": "agent-secrets-test-time-unit",
     },
     {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath :cipherd)",
-        }],
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :cipherd)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=off",
+                ],
+                "path": "$(rlocationpath :cipherd_test_uppercase_off)",
+            },
+        ],
         "command": "broker",
     },
     {
@@ -236,6 +254,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
