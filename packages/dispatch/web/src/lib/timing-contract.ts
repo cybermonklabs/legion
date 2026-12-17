@@ -9,6 +9,7 @@ export const TIMING_MARK = {
   send: "dispatch.send",
   display: "dispatch.display",
   displayMissing: "dispatch.display-missing",
+  firstLoad: "dispatch.first-load",
 } as const;
 
 export const TIMING_ACTION = {
@@ -159,6 +160,26 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
+/** One first load of a view (`lib/first-load.ts`): the issue page's tab, or the Board. Each
+ *  answer and live frame it received counts, a repeated path each time it answered;
+ *  `refetch_bytes` is the part of `json_bytes` that answered a path already answered in it. */
+export type FirstLoadRecord = {
+  view: "issue" | "board";
+  tab?: string;
+  lanes?: boolean;
+  issue_key?: string;
+  trigger: "navigation" | "press";
+  total_bytes: number;
+  json_bytes: number;
+  socket_bytes: number;
+  refetch_bytes: number;
+  reads: number;
+  first_screen_ms: number | null;
+  first_screen_missing: boolean;
+  lcp_ms: number | null;
+  settled_ms: number;
+};
+
 export type TimingMarkContexts = Record<
   WritePressName,
   NamedPressTiming<MeasuredRequest, OverBoundRequest>
@@ -177,6 +198,7 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
+  [TIMING_MARK.firstLoad]: FirstLoadRecord;
 };
 type Fields<T> = T extends unknown ? keyof T : never;
 /** RUM input is unknown until the report checks the fields it uses. */

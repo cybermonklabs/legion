@@ -125,7 +125,6 @@ import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWr
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
-import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
@@ -715,7 +714,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
-    if (!rumTracking()) return;
     const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
     if (route?.path === undefined) return;
     const screen: BrowserScreen | undefined = route.handle?.screen;
