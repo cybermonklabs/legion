@@ -355,22 +355,22 @@ export const ISSUE_1196 = {
 const CHILD_REQUIREMENTS = 14;
 /** The length of a paragraph that links, which the references read quotes beside the link. */
 const LINKING_PARAGRAPH = 700;
-/** The blocks of each document that cites the workload: about 730 bytes each, so a document stays
- *  under the 1 MiB a markdown document may hold (`CAP_EXCEEDED`), and under the 2,000 blocks a
- *  write indexes in its own request (`deferBlockIndexBlocks`); four of them hold 4,612. */
-const CITING_BLOCKS = 1_153;
+/** The workload's comments written right after its issue, in the events read's first page, and
+ *  the length of each. */
+const EARLY_COMMENTS = 40;
+const EARLY_COMMENT_LENGTH = 8_000;
+/** The length of each comment that cites the workload, which the references read quotes. */
+const CITING_LENGTH = 1_400;
 
-/** The lengths the seed runs of 2026-12-17 (14:19Z and 14:29Z) showed each read needs to reach
+/** The lengths the seed runs of 2026-12-17 (14:19Z to 14:50Z) showed each read needs to reach
  *  production's bytes: a requirement's text, which coverage reads with its tree; an older
  *  version's summary, which the issue read and the artifact list carry for every version; a
- *  comment's body against production's lengths, the newest 200 longer still; an answer, which
- *  the decisions read quotes; a result's observed words, which the results read and the newest
- *  page of the events read carry (`result.recorded`; the events read leaves comments out). */
+ *  comment's body against production's lengths; an answer, which the decisions read quotes; a
+ *  result's observed words, which the results read carries. */
 const REQUIREMENT_LENGTH = 2_800;
 const VERSION_SUMMARY_LENGTH = 420;
-const COMMENT_SCALE = 1.25;
-const NEWEST_COMMENT_SCALE = 2.3;
-const ANSWER_LENGTH = 1_400;
+const COMMENT_SCALE = 1.5;
+const ANSWER_LENGTH = 1_700;
 const OBSERVED_LENGTH = 2_800;
 
 const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
@@ -451,12 +451,10 @@ async function writeWorkloadComments(
   asks: readonly string[],
   children: readonly string[]
 ) {
-  const { count, lengths, onAsks, replies } = ISSUE_1196.comments;
+  const { lengths, onAsks, replies } = ISSUE_1196.comments;
+  const count = ISSUE_1196.comments.count - EARLY_COMMENTS;
   const rows = Array.from({ length: count }, (_value, index) => {
-    // The newest 200 are the events read's page (`events?limit=200`), whose events carry the
-    // comments' bodies: they are the longest, as the events of INFRA-1196's newest page are.
-    const scale = index >= count - 200 ? NEWEST_COMMENT_SCALE : COMMENT_SCALE;
-    const length = Math.round(lengthAt(lengths, ((index * 7_919) % count) / count) * scale);
+    const length = Math.round(lengthAt(lengths, ((index * 7_919) % count) / count) * COMMENT_SCALE);
     const link =
       index % 6 === 0
         ? ` See [part ${index}](dispatch://${children[index % children.length]}).`
@@ -493,16 +491,99 @@ async function writeWorkloadComments(
   );
 }
 
+/** The workload's oldest comments, written right after the issue: the events read pages the log
+ *  from its start (`events?limit=200`), and INFRA-1196's first page holds 30 comments among its
+ *  documents' events, so these long roots stand in its first page. */
+function writeEarlyComments(key: string) {
+  const issue = sqlLiteral(key);
+  return writeCommentsWithEvents(
+    key,
+    EARLY_COMMENTS,
+    `written as (
+       insert into comments (issue_key, author, body, created_at)
+       select ${issue}, ${authorLiteral(plannerActor)},
+              ${sqlLiteral("Early note ")} || g || ': ' || ${sqlLiteral(wordsOf(EARLY_COMMENT_LENGTH, 3))},
+              now() - (${EARLY_COMMENTS} - g + 1) * interval '1 second'
+       from generate_series(1, ${EARLY_COMMENTS}) g
+       returning id, author, body, reply_to, answers, ask_id, null::text as turn, created_at
+     )`
+  );
+}
+
+/**
+ * The nodes that link to the workload: one comment on each of the first `ISSUE_1196.links.in`
+ * issues of `citing`, each citing the workload's issue or a requirement of its spec, written in
+ * one transaction as `writeCommentsWithEvents` writes one issue's (its file says why): each issue's
+ * `last_seq` moves on by one and its comment's `comment.created` event takes that `seq`.
+ */
+async function writeCitingComments(citing: string, key: string): Promise<void> {
+  const project = sqlLiteral(citing);
+  const body = sqlLiteral(`${wordsOf(CITING_LENGTH, 11)} Cites `);
+  const payload = `jsonb_build_object(
+      'id', w.id::text, 'issue_key', w.issue_key, 'artifact_id', null, 'author', w.author,
+      'body', w.body, 'anchor', null, 'reply_to', null, 'answers', null, 'ask_id', null,
+      'turn', null, 'resolved', false, 'resolved_by', null, 'resolved_at', null, 'edited_at', null,
+      'deleted_at', null, 'deleted_by', null, 'suggestion', null,
+      'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+      'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
+      'artifact_name', '', 'suppress_route', false)`;
+  const out = await sql(
+    "begin",
+    "select pg_current_xact_id()",
+    `select setval('events_id_seq', greatest(nextval('events_id_seq'),
+       (select coalesce(max(event_id), 0) + 1 from block_index_event_cursors)))`,
+    `with targets as (
+       select key, number from issues where project_key = ${project} order by number limit ${ISSUE_1196.links.in}
+     ),
+     written as (
+       insert into comments (issue_key, author, body, created_at)
+       select t.key, ${authorLiteral(plannerActor)},
+              ${body} || case when t.number % 2 = 0 then ${sqlLiteral(`[the measure](dispatch://${key}).`)}
+                              else '[its requirement](dispatch://' || ${sqlLiteral(key)} || '/spec#b-r-' || (1 + t.number % ${ISSUE_1196.requirements}) || ').' end,
+              now()
+       from targets t
+       returning id, issue_key, author, body, created_at
+     ),
+     bumped as (
+       update issues i set last_seq = i.last_seq + 1 from written w where i.key = w.issue_key
+       returning i.key, i.last_seq
+     ),
+     logged as (
+       insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+       select w.issue_key, b.last_seq, 'comment.created', w.author, ${payload}, false, now()
+       from written w join bumped b on b.key = w.issue_key
+       returning seq
+     )
+     select 'cited=' || count(*) from logged`,
+    "commit"
+  );
+  if (!out.includes(`cited=${ISSUE_1196.links.in}`)) {
+    throw new Error(
+      `the citing comments wrote ${JSON.stringify(out.trim())}, not ${ISSUE_1196.links.in}`
+    );
+  }
+}
+
+/** Keys of the first `count` issues of `project`, as the INFRA-shape seed numbers them. */
+function issuesOf(project: string, count: number): string[] {
+  return Array.from({ length: count }, (_value, index) => `${project}-${index + 1}`);
+}
+
 /**
  * One issue of INFRA-1196's workload in a project of its own: its 82 children, each with a spec
  * of 14 requirements; its spec, Verification document and plan of INFRA-1196's blocks; its other
  * documents, its images and its files, with their versions; its asks, answered, declined and
- * resolved as INFRA-1196's are; its checks' results, its messages and its comments. Its own
- * documents link out to the children and their requirements, 1,230 nodes, and three documents of
- * a child cite it from 4,611 blocks. It waits for the block index to take everything in, then
- * reads each read back against production's bytes (`expectAtLeast`). Answers the issue.
+ * resolved as INFRA-1196's are; its checks' results, its messages and its comments. The
+ * references read lists each node once, a document for every block of it, so its own documents
+ * link out to the children and to issues of `citing`, a project of INFRA's shape seeded first
+ * (`seedProjectInfraShape`), and one comment on each of 4,611 of those issues cites it. It waits
+ * for the block index to take everything in, then reads each read back against production's
+ * bytes. Answers the issue.
  */
-export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: string }> {
+export async function seedIssue1196Workload(
+  citing: string,
+  project = "LOAD"
+): Promise<{ key: string }> {
   await createProject({ key: project, name: "One issue of a large workload" });
   await awaitBlockIndexCursor();
   const issue = await createIssue({
@@ -512,6 +593,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
     title: "Measure the page an issue of the largest workload draws",
   });
   const key = issue.key;
+  await writeEarlyComments(key);
   const children = (
     await tenAtATime(ISSUE_1196.children, (index) =>
       createIssue({
@@ -531,14 +613,11 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
     content: sizedPlan(key, ISSUE_1196.blocks.plan),
     name: "plan.md",
   });
-  // The nodes the workload's own documents link to: each child, and each requirement of its spec.
-  const targets = children.flatMap((child) => [
-    `dispatch://${child}`,
-    ...Array.from(
-      { length: CHILD_REQUIREMENTS },
-      (_value, index) => `dispatch://${child}/spec#b-r-${index + 1}`
-    ),
-  ]);
+  // The nodes the workload's own documents link to: each child, and issues of the citing project.
+  const targets = [
+    ...children.map((child) => `dispatch://${child}`),
+    ...issuesOf(citing, ISSUE_1196.links.out).map((other) => `dispatch://${other}`),
+  ];
   const others = ISSUE_1196.documentVersions.length - 3;
   const perDocument = spread(Math.max(ISSUE_1196.links.out, targets.length), others);
   let linked = 0;
@@ -568,20 +647,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
       name: image ? `figure-${index + 1}.png` : `trace-${index + 1}.bin`,
     });
   });
-  // The four citing documents, on the first child, each block linking to the workload or to a
-  // requirement of its spec.
-  await tenAtATime(Math.ceil(ISSUE_1196.links.in / CITING_BLOCKS), (part) =>
-    createIssueArtifact(children[0] ?? key, {
-      content: `${Array.from({ length: CITING_BLOCKS }, (_value, index) => {
-        const target =
-          (part * CITING_BLOCKS + index) % 2 === 0
-            ? `dispatch://${key}`
-            : `dispatch://${key}/spec#b-r-${(index % ISSUE_1196.requirements) + 1}`;
-        return `${wordsOf(LINKING_PARAGRAPH, part * CITING_BLOCKS + index)} Cites [the measure](${target}).`;
-      }).join("\n\n")}\n`,
-      name: `citations-${part + 1}.md`,
-    })
-  );
+  await writeCitingComments(citing, key);
   // Versions: the most to the spec, the Verification document and the plan, then the others in
   // order; the images' and files' beyond their first spread over them.
   const documentIds = [
@@ -653,7 +719,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
     )
   );
   await writeWorkloadComments(key, asks, children);
-  await awaitBlockIndexDrained([key, ...children]);
+  await awaitBlockIndexDrained([key, ...children, ...issuesOf(citing, ISSUE_1196.links.in)]);
   const reads = ISSUE_1196.reads;
   const paths: Record<keyof typeof reads, string> = {
     artifacts: `/api/v1/issues/${key}/artifacts`,

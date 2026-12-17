@@ -41,8 +41,9 @@ let shape: { project: string; issueKey: string };
 
 test.beforeAll(async () => {
   test.setTimeout(1_800_000);
-  workload = await seedIssue1196Workload();
+  // The workload links to, and is cited from, issues of INFRA's shape, so that project comes first.
   shape = await seedProjectInfraShape();
+  workload = await seedIssue1196Workload(shape.project);
 });
 
 function cpuRateOf(testInfo: TestInfo): number {
