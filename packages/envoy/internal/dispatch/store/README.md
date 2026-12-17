@@ -421,6 +421,11 @@ The maintenance pass records when it first sees each committed entry.
 It repairs that owner only after earlier transactions of the Dispatch login in this database end and no prepared transactions remain.
 The prewarm pass's own sessions are not counted: its clean's connection and the transactions of its partition and rows prewarms run under the application name `dispatch meaning vector pass` (`store.MeaningVectorPassApplicationName`), and none of them writes an embeddings row or a copy, while a VACUUM or a prewarm of a large partition runs for minutes and would hold every repair observed after it began (`TestThePassesOwnSessionsHoldNoRepair`).
 No other session of Dispatch sets that name; an operator who gives it to a session that writes vectors steps outside this, as with a vector write under another login.
+A backend running a command PostgreSQL refuses inside a transaction block is not counted either, found by what it runs, with its parallel workers: a `VACUUM` (`pg_stat_progress_vacuum`), and a `CREATE INDEX CONCURRENTLY` or `REINDEX CONCURRENTLY` (`pg_stat_progress_create_index`).
+Its transaction is the command's own and writes no embeddings row or copy, while a freeze `VACUUM` or a concurrent rebuild of a graph runs for minutes to hours and would hold every repair observed after it began; the stall warning names none of them (`TestVacuumsAndConcurrentIndexBuildsHoldNoRepair`).
+A plain `CREATE INDEX` or `REINDEX` is counted, since it can run in a transaction that wrote rows.
+A command still waiting for its table's lock has not begun its progress report, so it is counted for that wait, which the command's `lock_timeout` bounds where it sets one.
+A login needs neither superuser, which Cloud SQL's Dispatch login is not, nor `pg_read_all_stats` to read the command and the parallel workers of its own backends in these views, as it reads their `xact_start`.
 Repair takes source embedding locks without waiting and leaves a busy owner queued.
 It takes no owner-row locks and warns rather than repairing if transaction activity is hidden.
 When an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an older transaction blocking the drain when no entry is eligible.

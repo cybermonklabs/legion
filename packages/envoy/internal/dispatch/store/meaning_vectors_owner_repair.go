@@ -94,11 +94,25 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	// no embeddings row and no copy, so no copy a repair makes can race one of theirs, and their
 	// VACUUMs and prewarm reads run for minutes, which would hold every repair observed after they
 	// began for as long.
+	// So is a backend running a command PostgreSQL refuses inside a transaction block, found by
+	// what it runs, with its parallel workers (leader_pid): a VACUUM (pg_stat_progress_vacuum), and
+	// a CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY (pg_stat_progress_create_index). Its
+	// transaction is the command's own and writes no embeddings row and no copy, while a VACUUM of
+	// a large table or a concurrent build of a graph runs for minutes to hours; the stall warning
+	// names none of them either. A plain CREATE INDEX or REINDEX is counted: it can run in a
+	// transaction that wrote rows. A command still waiting for its table's lock has not begun its
+	// progress report, so it is counted while it waits. A login reads the command of its own
+	// backends in these views as it reads their xact_start, and one statistics snapshot gives
+	// pg_stat_activity and the progress views the same copy of each backend.
 	var oldest *time.Time
 	var oldestPID *int32
 	var unknown bool
 	if err := tx.QueryRow(ctx, `with in_transaction as materialized (
 		select distinct pid from pg_locks where locktype = 'virtualxid'
+	), maintenance as materialized (
+		select pid from pg_stat_progress_vacuum
+		union
+		select pid from pg_stat_progress_create_index where command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY')
 	)
 	select min(a.xact_start),
 	       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false),
@@ -106,7 +120,8 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	from pg_stat_activity a left join in_transaction x on x.pid = a.pid
 	where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
 	  and a.usesysid = (select oid from pg_roles where rolname = session_user)
-	  and a.application_name is distinct from $1`, MeaningVectorPassApplicationName).Scan(&oldest, &unknown, &oldestPID); err != nil {
+	  and a.application_name is distinct from $1
+	  and not exists (select from maintenance m where m.pid = coalesce(a.leader_pid, a.pid))`, MeaningVectorPassApplicationName).Scan(&oldest, &unknown, &oldestPID); err != nil {
 		return false, 0, fmt.Errorf("read open transactions for meaning vector owner repair: %w", err)
 	}
 	if unknown {
