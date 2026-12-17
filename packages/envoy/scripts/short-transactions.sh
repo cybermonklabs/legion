@@ -3095,12 +3095,8 @@ st_post_window_cases() {
 # meaning-cases.json). The writer drives put the queue's token budget in debt (its rate from the
 # stub's quota) and arm the stub's throttle for their own target's text (its URL, and its key,
 # certificate and log in --work); the project-key fill's drive ran at the first boot
-# (key-fill-drive.json). A failed case stops nothing: the summary judges the record. The cases'
-# cold resets read and empty shared_buffers through pg_buffercache, which st_cache_state creates
-# on the diagnostic's route and nothing creates on a meaning-only one, so it is created here first.
+# (key-fill-drive.json). A failed case stops nothing: the summary judges the record.
 st_meaning_cases() {
-  st_psql "$admin_conninfo" -c 'create extension if not exists pg_buffercache' ||
-    st_die "could not create pg_buffercache for the meaning cases' cold resets in $database"
   ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
     timeout --signal=TERM --kill-after=30 "${1}s" bun "$st_ts" meaning-cases \
     --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
