@@ -221,22 +221,44 @@ func (s *identifierRoleStack) compactionReading(ctx context.Context, serving tim
 // b8d58194 and H), which every stack holds among its idle duties (identifierIdleDuties).
 const identifierCompactionSweepLease = "document-compaction"
 
-// identifierSweepPass is one pass of the hourly document compaction sweep that a process's own log
+// identifierMaintenanceSweepLease is the lease Dispatch's maintenance sweep runs under
+// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :27 at B b8d58194 and
+// H), one pass each DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, a day on a comparing stack
+// (identifierQuietBackground), the first one interval after the start (duty.TickAfterInterval,
+// maintenance.go:67 at W, :69 at B and H). The pass ends with the delivery sweep (resumeDeliveries,
+// :93 at W, :108 at B and H), which sends each pending attempt no claim holds past the claim lease:
+// the attempts no window's settle waits for (identifierDeliveryOwedSQL). The lease carries the
+// suggestion outcome sweep's old name, but the hold a window takes of that sweep
+// (identifierTakeSweepHold, a lock of its cursor table) does not hold this one.
+const identifierMaintenanceSweepLease = "suggestion-outcomes"
+
+// identifierWindowSweeps names, by its lease, each leased sweep whose pass no window may start
+// inside, since the pass writes what the window's settle did not wait for.
+var identifierWindowSweeps = map[string]string{
+	identifierCompactionSweepLease:  "the hourly document compaction sweep",
+	identifierMaintenanceSweepLease: "the maintenance sweep, whose delivery sweep sends the attempts no claim holds",
+}
+
+// identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
 // records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass
 // ends (duty/exclusive.go:431 at W 6cece6d2, :430 at B b8d58194 and H), with the moment its tick was
-// due, after which the pass starts (Due), and the aligned period it served. The sweep's only
-// caller is the goroutine each process starts with its store loops (startup_store_loops.go:149 at
-// W, :177 at B and H), a tick at its start and one each hour (compaction_sweep.go:47-50).
+// due, after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
+// duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, B and H). The compaction
+// sweep's only caller is the goroutine each process starts with its store loops
+// (startup_store_loops.go:149 at W, :177 at B and H), a tick at its start and one each hour
+// (compaction_sweep.go:47-50); the maintenance sweep's is startup_late_background.go:51 at W, :58 at
+// B and H.
 type identifierSweepPass struct {
+	Lease       string
 	Due, Logged time.Time
 	Period      string
 }
 
-// identifierSweepPassesIn is each pass of the hourly compaction sweep output records.
+// identifierSweepPassesIn is each pass of a sweep of identifierWindowSweeps output records.
 func identifierSweepPassesIn(output string) []identifierSweepPass {
 	var passes []identifierSweepPass
 	for line := range strings.Lines(output) {
-		if !strings.Contains(line, "lease="+identifierCompactionSweepLease) {
+		if !strings.Contains(line, "dispatch duty: leased pass ran") {
 			continue
 		}
 		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
@@ -247,7 +269,7 @@ func identifierSweepPassesIn(output string) []identifierSweepPass {
 		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
 			attrs[attr[1]] = strings.Trim(attr[2], `"`)
 		}
-		if attrs["lease"] != identifierCompactionSweepLease {
+		if _, watched := identifierWindowSweeps[attrs["lease"]]; !watched {
 			continue
 		}
 		due, err := time.Parse(time.RFC3339Nano, attrs["due"])
@@ -255,13 +277,13 @@ func identifierSweepPassesIn(output string) []identifierSweepPass {
 			continue
 		}
 		logged, _ := time.Parse(time.RFC3339Nano, parts[1])
-		passes = append(passes, identifierSweepPass{Due: due, Logged: logged, Period: attrs["period"]})
+		passes = append(passes, identifierSweepPass{Lease: attrs["lease"], Due: due, Logged: logged, Period: attrs["period"]})
 	}
 	return passes
 }
 
-// identifierSweepPassesOn is each pass of the hourly compaction sweep that a process the stack
-// launched on the database at databaseURL records in its log now (identifierLaunches).
+// identifierSweepPassesOn is each pass of a sweep of identifierWindowSweeps that a process the
+// stack launched on the database at databaseURL records in its log now (identifierLaunches).
 func identifierSweepPassesOn(databaseURL string) []identifierSweepPass {
 	identifierPresentedMu.Lock()
 	outputs := slices.Clone(identifierLaunches[identifierDatabaseKey(databaseURL)])
@@ -281,8 +303,8 @@ func identifierSweepsStartedIn(passes []identifierSweepPass, window identifierTi
 	var lines []string
 	for _, pass := range passes {
 		if identifierInsideWindow(pass.Due, window) {
-			lines = append(lines, fmt.Sprintf("a pass of the hourly document compaction sweep (lease %s) started inside the window from %s to %s: its tick was due at %s, and it ended at %s serving the period %s",
-				identifierCompactionSweepLease, identifierCompactionMoment(window.Start), identifierCompactionMoment(window.End), identifierCompactionMoment(pass.Due), identifierCompactionMoment(pass.Logged), pass.Period))
+			lines = append(lines, fmt.Sprintf("a pass of %s (lease %s) started inside the window from %s to %s: its tick was due at %s, and it ended at %s serving the period %s",
+				identifierWindowSweeps[pass.Lease], pass.Lease, identifierCompactionMoment(window.Start), identifierCompactionMoment(window.End), identifierCompactionMoment(pass.Due), identifierCompactionMoment(pass.Logged), pass.Period))
 		}
 	}
 	return lines
@@ -610,10 +632,11 @@ func TestIdentifierSettleCountsOtherWorkInFullBesideACompactionRun(t *testing.T)
 	}
 }
 
-// TestIdentifierSweepStartedInsideAWindowFailsIt holds the sweep's tripwire to the passes its log
-// lines say started inside a window: a pass of the document compaction sweep whose tick was due in
-// the window is named, with its due moment and period, and a pass due before the window, a skipped
-// tick, another lease's pass and a pass due after the window are not.
+// TestIdentifierSweepStartedInsideAWindowFailsIt holds the sweeps' tripwire to the passes its log
+// lines say started inside a window: a pass of the document compaction sweep, and one of the
+// maintenance sweep, whose tick was due in the window is named, with its sweep, its due moment and
+// period, and a pass due before the window, a skipped tick, another lease's pass and a pass due
+// after the window are not.
 func TestIdentifierSweepStartedInsideAWindowFailsIt(t *testing.T) {
 	t.Parallel()
 	start := identifierCompactionTestStart
@@ -622,17 +645,24 @@ func TestIdentifierSweepStartedInsideAWindowFailsIt(t *testing.T) {
 		return fmt.Sprintf("time=%s level=INFO msg=%q %s\n", logged, msg, attrs)
 	}
 	output := line("2026-12-16T11:59:50.300Z", "dispatch duty: leased pass ran", "lease=document-compaction due=2026-12-16T11:59:50.000000001Z period=2026-12-16T11:00:00Z") +
+		line("2026-12-16T11:59:55.200Z", "dispatch duty: leased pass ran", "lease=suggestion-outcomes due=2026-12-16T11:59:55.000000001Z period=2026-12-16T11:59:00Z") +
 		line("2026-12-16T12:00:05.100Z", "dispatch duty: leased pass skipped", "lease=document-compaction due=2026-12-16T12:00:05.000000001Z period=2026-12-16T12:00:00Z") +
 		line("2026-12-16T12:00:08.100Z", "dispatch duty: leased pass ran", "lease=block-index due=2026-12-16T12:00:08.000000001Z period=2026-12-16T12:00:00Z") +
 		line("2026-12-16T12:00:12.400Z", "dispatch duty: leased pass ran", "lease=document-compaction due=2026-12-16T12:00:12.000000001Z period=2026-12-16T12:00:00Z") +
+		line("2026-12-16T12:00:15.300Z", "dispatch duty: leased pass ran", "lease=suggestion-outcomes due=2026-12-16T12:00:15.000000001Z period=2026-12-16T12:00:00Z") +
 		line("2026-12-16T12:00:25.100Z", "dispatch duty: leased pass ran", "lease=document-compaction due=2026-12-16T12:00:25.000000001Z period=2026-12-16T12:00:00Z")
 	found := identifierSweepsStartedIn(identifierSweepPassesIn(output), window)
-	if len(found) != 1 {
-		t.Fatalf("the tripwire named %d passes, want the one due inside the window: %q", len(found), found)
+	if len(found) != 2 {
+		t.Fatalf("the tripwire named %d passes, want the two due inside the window: %q", len(found), found)
 	}
-	for _, part := range []string{"lease document-compaction", "due at 2026-12-16T12:00:12.000Z", "ended at 2026-12-16T12:00:12.400Z", "period 2026-12-16T12:00:00Z"} {
-		if !strings.Contains(found[0], part) {
-			t.Errorf("finding %q does not name %q", found[0], part)
+	for i, parts := range [][]string{
+		{"document compaction sweep", "lease document-compaction", "due at 2026-12-16T12:00:12.000Z", "ended at 2026-12-16T12:00:12.400Z", "period 2026-12-16T12:00:00Z"},
+		{"maintenance sweep", "lease suggestion-outcomes", "due at 2026-12-16T12:00:15.000Z", "ended at 2026-12-16T12:00:15.300Z", "period 2026-12-16T12:00:00Z"},
+	} {
+		for _, part := range parts {
+			if !strings.Contains(found[i], part) {
+				t.Errorf("finding %q does not name %q", found[i], part)
+			}
 		}
 	}
 }
