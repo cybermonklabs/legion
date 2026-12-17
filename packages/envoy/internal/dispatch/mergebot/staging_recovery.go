@@ -134,7 +134,6 @@ var stagingSetupSteps = [...]string{
 	"Download the dashboard again, after a first attempt that did not complete",
 	"Download every leg's blob report",
 	"Download the legs' Bazel test logs",
-	"Download the Go workspace's modules for legion-carry's offline build",
 	"Download the docker provider plugin the live tests install",
 	"Check out again, after a first attempt that did not complete",
 	"Fetch history for HEAD's contract entries in main's merge order",

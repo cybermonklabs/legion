@@ -94,7 +94,7 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
-the test-arm64 legs' api_census_test, supervise_table_pins_test, legion-carry_test and the daemon's
+the test-arm64 legs' api_census_test, supervise_table_pins_test and the daemon's
 textcheck_go_list_test do. Bazel compiles a job's own Go tests with its own Go SDK and reads no
 family, and a test that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh)
 reads none either: its GOCACHE and GOMODCACHE are its own, under `$TEST_TMPDIR`. The
