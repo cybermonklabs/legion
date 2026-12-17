@@ -3,7 +3,10 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../threads/quote-reply";
 import {
+  type EntryVerdict,
   entryNames,
+  judgeEntry,
+  loginOf,
   pageStorage,
   readEntry,
   removeEntry,
@@ -58,8 +61,9 @@ export interface DraftStore<D = string> {
   /** `login` signed out, and the sign-out landed - in this tab or another of the browser, or
    *  under a lapse that landed it (`Writes.onSignedOut`) - so whoever signs in next at this
    *  browser must find nothing they typed: every draft of theirs is forgotten in the page, with
-   *  every entry the tab keeps for them, and the store takes no draft until someone signs in,
-   *  since what a field hands it meanwhile - the shell going, its fields with it - is theirs too.
+   *  every entry the tab keeps that names them - under the store's name, and under a store name
+   *  that is none of `STORE_NAMES` - and the store takes no draft until someone signs in, since
+   *  what a field hands it meanwhile - the shell going, its fields with it - is theirs too.
    *  Another person's drafts, and what the tab keeps for them, stay. */
   signedOut(login: string): void;
   /** The key's draft and its setter; the component re-renders whenever any field for that key
@@ -90,7 +94,7 @@ export interface DraftKind<D> {
    *  build kept has none, which `parse` reads as it reads a field's absence. */
   readonly fields?: (draft: D) => Readonly<Record<string, boolean | string | readonly string[]>>;
   /** The draft an entry holds - its `text`, and the entry, which holds the fields `fields`
-   *  wrote - or undefined for an entry that holds none, which a load drops. */
+   *  wrote - or undefined for an entry this kind cannot read, which a store leaves as it stands. */
   readonly parse: (text: string, entry: Readonly<Record<string, unknown>>) => D | undefined;
   readonly same: (left: D, right: D) => boolean;
 }
@@ -111,10 +115,13 @@ const TEXT_DRAFTS: DraftKind<string> = {
  * store keeps the draft as (`DraftKind.kept`), any fields its kind keeps beside them
  * (`DraftKind.fields`), and the login of the person who typed it. A store reads the words of an
  * entry beside any field it does not know, and ignores that field. A store reads its entries back
- * only for that person, at the first sign-in it is told of, and drops each entry of another
- * person's, of another format, or that holds no draft; a sign-out drops every entry that names
- * the person who signed out, of whatever format. No store reads the entries of a store name that
- * is none of `STORE_NAMES`, so the first store to load over a tab's storage drops those.
+ * only for that person, at the first sign-in it is told of. It drops each entry whose text does
+ * not parse and each one another person kept, under its own name or under one that is none of
+ * `STORE_NAMES`, and an entry of its format that holds no draft; a sign-out drops every entry
+ * that names the person who signed out, of whatever format, under any store name. An entry it
+ * cannot read - another format's, another version's, or one under a store name that is none of
+ * `STORE_NAMES` - it leaves byte for byte as it stands: it never takes it up, deletes it or
+ * writes a draft over it.
  */
 const ENTRY_PREFIX = "dispatch.draft:";
 
@@ -127,10 +134,7 @@ export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as cons
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
-/** The storages a store has loaded over, whose entries of no store's name are dropped. */
-const swept = new WeakSet<Storage>();
-
-/** The format's version: an entry of any other is dropped on load, never read. */
+/** The format's version: an entry of any other is left as it stands, never read. */
 const FORMAT_VERSION = 1;
 
 const keptDraftShape = shape.record({
@@ -138,6 +142,12 @@ const keptDraftShape = shape.record({
   text: shape.string,
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<{ readonly login: string; readonly text: string; readonly version: 1 }>;
+
+/** What a store makes of one of its entries (`judgeEntry`), the draft its kind reads in it where
+ *  it reads one, with the words it was kept as. */
+type EntryJudged<D> =
+  | Exclude<EntryVerdict<unknown>, { readonly verdict: "read" }>
+  | { readonly verdict: "read"; readonly draft: D; readonly text: string };
 
 /**
  * The longest draft a store keeps for a reload, in UTF-16 code units of the words it keeps for a
@@ -159,12 +169,13 @@ export const DRAFT_KEPT_UNITS = 65_536;
 export const STORE_KEPT_UNITS = 262_144;
 
 /** Why the tab does not keep a draft for a reload, which the page says (`DraftsNotKept`): it is
- *  longer than `DRAFT_KEPT_UNITS`, its store holds `STORE_KEPT_UNITS` already, or the browser
- *  refused the write (its storage for the tab is full, or the page has none). */
-export type NotKeptReason = "too long" | "store full" | "refused";
+ *  longer than `DRAFT_KEPT_UNITS`, its store holds `STORE_KEPT_UNITS` already, the browser
+ *  refused the write (its storage for the tab is full, or the page has none), or its key holds an
+ *  entry this page cannot read, which it leaves as it stands (`taken`). */
+export type NotKeptReason = "too long" | "store full" | "refused" | "taken";
 
 /** The order the page names the reasons in. */
-const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused"];
+const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "taken"];
 
 /** Every draft of every store the tab does not keep, by its entry's name, with the reason. */
 const notKept = new Map<string, NotKeptReason>();
@@ -191,14 +202,30 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
 }
 
-/** Drops, once for each storage, every draft entry of a store name none of `STORE_NAMES` is,
- *  whoever kept it: an entry of a store the app has is that store's own load to judge. */
-function dropUnknownStores(storage: Storage): void {
-  if (swept.has(storage)) return;
-  swept.add(storage);
+/** The names of the entries under a store name none of `STORE_NAMES` is: a later build's store,
+ *  or one the app no longer has. No store of this page reads them. */
+function unknownStoreEntries(storage: Storage): string[] {
   const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
-  for (const entry of entryNames(storage, ENTRY_PREFIX)) {
-    if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
+  return entryNames(storage, ENTRY_PREFIX).filter(
+    (entry) => !known.some((prefix) => entry.startsWith(prefix))
+  );
+}
+
+/** Drops every entry of a store name none of `STORE_NAMES` is that no build can read (its text
+ *  does not parse) or that another person than `login` kept, and leaves every other as it stands:
+ *  an entry of a store the app has is that store's own load to judge. */
+function dropUnknownStores(storage: Storage, login: string): void {
+  for (const entry of unknownStoreEntries(storage)) {
+    const { verdict } = judgeEntry(storage, entry, shape.unknown, login);
+    if (verdict === "damaged" || verdict === "another person's") removeEntry(storage, entry);
+  }
+}
+
+/** Drops every entry of a store name none of `STORE_NAMES` is that names `login`, whose sign-out
+ *  landed: no store's own sign-out walks such an entry. */
+function dropUnknownStoresOf(storage: Storage, login: string): void {
+  for (const entry of unknownStoreEntries(storage)) {
+    if (loginOf(readEntry(storage, entry)) === login) removeEntry(storage, entry);
   }
 }
 
@@ -250,11 +277,30 @@ export function draftStore<D>(
 
   const read = (key: string): D => drafts.get(key) ?? kind.empty;
 
+  /** What the store makes of the entry `entry` holds, as kept for `login` (undefined where the
+   *  caller names nobody): an entry of its format is one it reads only where its kind reads the
+   *  draft in it, and is otherwise one it cannot read, as an entry of another format is. */
+  const judge = (entry: string, login: string | undefined): EntryJudged<D> => {
+    if (storage === undefined) return { verdict: "absent" };
+    const judged = judgeEntry(storage, entry, keptDraftShape, login);
+    if (judged.verdict !== "read") return judged;
+    const draft = kind.parse(judged.value.text, judged.value);
+    return draft === undefined
+      ? { value: judged.value, verdict: "unreadable" }
+      : { draft, text: judged.value.text, verdict: "read" };
+  };
+
   /** Writes the key's entry for `draft`, whose words are `text`, or says why the tab does not
-   *  keep it. The kind's own fields come first, so none of them can stand for the entry's own. */
+   *  keep it: an entry under the key this page cannot read stays as it stands, and the draft is
+   *  not kept (`taken`), whatever room the store has. A key whose entry the store wrote or read
+   *  (`keptUnits`) holds its own, so only another key's entry is judged. The kind's own fields
+   *  come first, so none of them can stand for the entry's own. */
   const write = (key: string, draft: D, text: string): NotKeptReason | undefined => {
     const before = keptUnits.get(key) ?? 0;
     if (text.length > DRAFT_KEPT_UNITS) return "too long";
+    if (!keptUnits.has(key) && judge(`${prefix}${key}`, owner).verdict === "unreadable") {
+      return "taken";
+    }
     if (keptTotal - before + text.length > STORE_KEPT_UNITS) return "store full";
     if (storage === undefined) return "refused";
     try {
@@ -275,10 +321,13 @@ export function draftStore<D>(
     return undefined;
   };
 
-  /** Drops what the tab keeps for `key`, which stands for nothing once the draft changed. */
+  /** Drops what the tab keeps for `key`, which stands for nothing once the draft changed; an
+   *  entry under the key this page cannot read stays as it stands. */
   const unkeep = (key: string): void => {
     const units = keptUnits.get(key);
-    removeEntry(storage, `${prefix}${key}`);
+    if (units !== undefined || judge(`${prefix}${key}`, owner).verdict !== "unreadable") {
+      removeEntry(storage, `${prefix}${key}`);
+    }
     if (units === undefined) return;
     keptUnits.delete(key);
     keptTotal -= units;
@@ -318,32 +367,33 @@ export function draftStore<D>(
     tell(key);
   };
 
-  /** Takes up the drafts the tab kept for `login` before the page loaded, and drops every entry
-   *  of this store's that another person kept, that is of another format or whose text holds no
-   *  draft; the first load over a storage drops every entry of no store's name too
-   *  (`dropUnknownStores`). A draft already in the page wins over the one the tab kept for its
-   *  key, and is kept in its place. */
+  /** Takes up the drafts the tab kept for `login` before the page loaded. It drops every entry of
+   *  this store's whose text does not parse, that another person kept, or that is of its format
+   *  and holds no draft, and leaves as it stands every entry it cannot read; under a store name
+   *  that is none of `STORE_NAMES` it drops each entry whose text does not parse or that another
+   *  person kept, and leaves every other (`dropUnknownStores`). A draft already in the page wins
+   *  over the one the tab kept for its key, and is kept in its place. */
   const load = (login: string): void => {
     const loaded = new Set<string>();
     if (storage !== undefined) {
-      dropUnknownStores(storage);
+      dropUnknownStores(storage, login);
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
-        const kept = readEntry(storage, entry);
-        if (!keptDraftShape(kept) || kept.login !== login) {
+        const judged = judge(entry, login);
+        if (judged.verdict === "damaged" || judged.verdict === "another person's") {
           removeEntry(storage, entry);
           continue;
         }
-        const draft = kind.parse(kept.text, kept);
-        if (draft === undefined || kind.isEmpty(draft)) {
+        if (judged.verdict !== "read") continue;
+        if (kind.isEmpty(judged.draft)) {
           removeEntry(storage, entry);
           continue;
         }
-        keptUnits.set(key, kept.text.length);
-        keptTotal += kept.text.length;
+        keptUnits.set(key, judged.text.length);
+        keptTotal += judged.text.length;
         if (drafts.has(key)) continue;
         loaded.add(key);
-        drafts.set(key, draft);
+        drafts.set(key, judged.draft);
         tell(key);
       }
     }
@@ -377,11 +427,15 @@ export function draftStore<D>(
     waiting.clear();
   };
 
+  /** Forgets every draft, in the page and every entry of this store's in the tab but one it
+   *  cannot read, which stays as it stands: another person's sign-in, and the unit-test preload. */
   const reset = (): void => {
     ended = false;
     forget();
     if (storage !== undefined) {
-      for (const entry of entryNames(storage, prefix)) removeEntry(storage, entry);
+      for (const entry of entryNames(storage, prefix)) {
+        if (judge(entry, undefined).verdict !== "unreadable") removeEntry(storage, entry);
+      }
     }
   };
 
@@ -435,11 +489,9 @@ export function draftStore<D>(
       }
       if (storage === undefined) return;
       for (const entry of entryNames(storage, prefix)) {
-        const kept = readEntry(storage, entry);
-        if (typeof kept === "object" && kept !== null && Reflect.get(kept, "login") === login) {
-          removeEntry(storage, entry);
-        }
+        if (loginOf(readEntry(storage, entry)) === login) removeEntry(storage, entry);
       }
+      dropUnknownStoresOf(storage, login);
     },
     useDraft,
     useSelected,

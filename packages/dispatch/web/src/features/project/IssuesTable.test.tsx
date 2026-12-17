@@ -86,17 +86,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     ...overrides,
   };
 }
-/** An issue as a Dispatch process of the release before the one that added `created_by` and
- *  `created_at` answers it: neither member is there, nor the due date that came after them. While
- *  a release rolls out, a page of this build reads such a row ("Two builds at once",
- *  `packages/envoy/cmd/dispatch/README.md`). */
-function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
-  const row: Partial<IssueSummary> = issue(key, overrides);
-  delete row.created_at;
-  delete row.created_by;
-  delete row.due_date;
-  return row as IssueSummary;
-}
 function savedIssue(key: string): Issue {
   return {
     ...issue(key),
@@ -915,39 +904,18 @@ test("created-by sessions use their live name and state, and a null creator is U
   ).toBeDefined();
 });
 
-/** The rows below give the issue a server sent without the two members the lower key, so neither
- *  the key order nor the order they are listed in can stand in for the ordering under test. */
-test("a row a server sends without created_by or created_at renders, with no author and no time", async () => {
-  table([issue("CORE-2"), issueFromOlderServer("CORE-1")], "?sort=created");
-  const row = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  expect(within(row).getByRole("link", { name: "CORE-1" }).getAttribute("href")).toContain(
-    "CORE-1"
-  );
-  expect(within(row).getByText("Unknown")).toBeDefined();
-  expect(row.querySelector("time")).toBeNull();
-  expect(
-    screen.getByRole("row", { name: "CORE-2 Work CORE-2" }).querySelector("time")
-  ).not.toBeNull();
-  // Created sorts without throwing on the absent time, and keeps that row after the one that
-  // carries a time, although its key sorts first.
-  expect(
-    screen
-      .getAllByRole("row")
-      .filter((candidate) => candidate.hasAttribute("data-issue-row"))
-      .map((candidate) => candidate.getAttribute("data-issue-row"))
-  ).toEqual(["CORE-2", "CORE-1"]);
-});
-
-test("the Legion queue puts an issue with no created_at after one of the same rank that has one", async () => {
+// Two issues of one rank in the Legion queue go in the order they were created: the issue with the
+// higher key was created first here, so the key order cannot stand in for it.
+test("the Legion queue puts the earlier created of two issues of the same rank first", async () => {
   table([
-    issueFromOlderServer("CORE-1", { labels: ["legion"], rank: "m" }),
-    issue("CORE-2", { labels: ["legion"], rank: "m" }),
+    issue("CORE-1", { created_at: "2026-09-10T00:00:01Z", labels: ["legion"], rank: "m" }),
+    issue("CORE-2", { created_at: "2026-09-10T00:00:00Z", labels: ["legion"], rank: "m" }),
   ]);
-  const older = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const later = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(
     within(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).getByText("#1")
   ).toBeDefined();
-  expect(within(older).getByText("#2")).toBeDefined();
+  expect(within(later).getByText("#2")).toBeDefined();
 });
 
 test("a refused merge move leaves the source open and does not post the close reason", async () => {

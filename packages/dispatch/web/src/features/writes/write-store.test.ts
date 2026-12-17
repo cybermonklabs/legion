@@ -1087,6 +1087,145 @@ const draftWrite = defineWriteKind<{ readonly draft: string }>({
   name: "test-draft",
 });
 
+// A kept write of a kind this page does not know, and one whose record its kind does not read, are
+// neither made nor dropped: each stays in the tab byte for byte, and a write this page presses
+// under the same key keeps nothing over it (`WriteStorage.leave`). A write of a kind and a record
+// it reads is taken up as before.
+test("a kept write of a kind, or a record, this page does not read stays in the tab byte for byte", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const textOf = (key: string) => tab.storage.getItem(`dispatch.write:${key}`);
+    try {
+      keptEntry(tab, "later-kind", { status: "sending" }, patch, {
+        detail: null,
+        kind: "test-later-kind",
+      });
+      keptEntry(tab, "unread-record", { status: "sending" }, patch, {
+        detail: { words: 3 },
+        kind: draftWrite.name,
+      });
+      keptEntry(tab, "read-record", { status: "sending" }, patch, {
+        detail: { draft: "Mine" },
+        kind: draftWrite.name,
+      });
+      const before = {
+        "later-kind": textOf("later-kind"),
+        "unread-record": textOf("unread-record"),
+      };
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      const taken = writes.rows().map((write) => write.key);
+      void writes
+        .run({
+          detail: null,
+          key: "later-kind",
+          kind: plainWrite,
+          label: "Pressed here",
+          presentation: "indicator",
+          request: patch,
+        })
+        .catch(() => {});
+      await settle();
+      expect({
+        after: { "later-kind": textOf("later-kind"), "unread-record": textOf("unread-record") },
+        taken,
+      }).toEqual({ after: before, taken: ["read-record"] });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+/** Alice's writes kept in `tab` and taken up by a page signed in as her: one of a kind this page
+ *  does not know, which it leaves as it stands, and one it resumes; then, as another tab of this
+ *  browser would write them after the load, an entry of hers of a later version, one of Bob's of a
+ *  later version, and one of a later format that names nobody. */
+async function alicesTab() {
+  const tab = keptTab();
+  keptEntry(tab, "later-kind", { status: "sending" }, patch, {
+    detail: null,
+    kind: "test-later-kind",
+  });
+  keptEntry(tab, "readable", { status: "sending" });
+  const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+  writes.resume("alice");
+  await settle();
+  const written = {
+    bobs: JSON.stringify({ key: "bobs", login: "bob", version: 2 }),
+    newer: JSON.stringify({ key: "newer", login: "alice", version: 2 }),
+    nobodys: JSON.stringify({ format: "a later build's", key: "nobodys" }),
+  };
+  for (const [key, text] of Object.entries(written)) {
+    tab.storage.setItem(`dispatch.write:${key}`, text);
+  }
+  const kept = () =>
+    Object.fromEntries(
+      ["bobs", "later-kind", "newer", "nobodys", "readable"].map((key) => [
+        key,
+        tab.storage.getItem(`dispatch.write:${key}`),
+      ])
+    );
+  return { kept, resumed: writes.rows().map((write) => write.key), tab, writes, written };
+}
+
+// Alice's sign-out, landed in another tab of this browser (or under a lapse here), drops every
+// entry the tab keeps that names her - the write this page resumed, one of a kind it left as it
+// stands, and one of a version it cannot read - so the next person at this browser finds none of
+// her records. Bob's entry, and one that names nobody, stay byte for byte.
+test("a landed sign-out drops every entry naming the person, readable or not, and leaves another person's", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const { kept, resumed, tab, writes, written } = await alicesTab();
+    try {
+      writes.dropLogin("alice");
+      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
+        kept: {
+          bobs: written.bobs,
+          "later-kind": null,
+          newer: null,
+          nobodys: written.nobodys,
+          readable: null,
+        },
+        resumed: ["readable"],
+        rows: 0,
+      });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// Bob's sign-in over Alice's page, with no reload, drops every write of hers and every entry the
+// tab keeps that names her, readable or not, as a load would. His own entry, and one that names
+// nobody, stay byte for byte.
+test("another person's sign-in drops every entry naming the person before, readable or not, and leaves the newcomer's", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const { kept, resumed, tab, writes, written } = await alicesTab();
+    try {
+      writes.signedIn("bob");
+      expect({ kept: kept(), resumed, rows: writes.rows().length }).toEqual({
+        kept: {
+          bobs: written.bobs,
+          "later-kind": null,
+          newer: null,
+          nobodys: written.nobodys,
+          readable: null,
+        },
+        resumed: ["readable"],
+        rows: 0,
+      });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 /** Alice's writes when her session lapses: one being tried (an upload, its file kept), and one
  *  Dispatch refused, holding her draft. */
 async function lapsedWrites() {

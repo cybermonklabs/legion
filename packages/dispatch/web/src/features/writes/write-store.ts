@@ -1083,7 +1083,12 @@ export class Writes {
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
-    if (changed) this.#resetKinds();
+    if (changed) {
+      // What the tab keeps of another person's - an entry this page cannot read or left as it
+      // stands included - goes with their writes, as a load drops it (`WriteStorage.keepOnly`).
+      this.#kept.keepOnly(login);
+      this.#resetKinds();
+    }
     void this.#files.keepOnly(login);
     this.#advanceEvery();
   }
@@ -1107,13 +1112,15 @@ export class Writes {
   }
 
   /** Drops every write `login` pressed, out or refused, its trying stopped and everything kept
-   *  of it, its file included, and tells every listener (`onSignedOut`): that person's sign-out
-   *  landed in another tab of this browser, which discards their writes in every tab
-   *  (`app.tsx`), or under a lapse here (`signedIn`). */
+   *  of it, its file included, and every entry the tab keeps that names them, one this page
+   *  cannot read or left as it stands included (`WriteStorage.dropLogin`), and tells every
+   *  listener (`onSignedOut`): that person's sign-out landed in another tab of this browser,
+   *  which discards their writes in every tab (`app.tsx`), or under a lapse here (`signedIn`). */
   dropLogin(login: string): void {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
     this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#kept.dropLogin(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
@@ -1220,8 +1227,10 @@ export class Writes {
    * only read what became of it (`WriteKind.checksOnTakeUp`) is made again at once whatever its
    * age or state, under a key of its own, the record it was taken up from standing for it as long
    * as it stands (`Entry.takenUpFrom`). A record the release before kept as one Pending changes
-   * shows goes back to its composer where its kind says so (`WriteKind.keptInIndicator`). The app
-   * calls this once signed in.
+   * shows goes back to its composer where its kind says so (`WriteKind.keptInIndicator`). A write
+   * of a kind this page does not know, or whose record its kind does not read, stays in the tab as
+   * it stands, never made and never written over (`WriteStorage.leave`). The app calls this once
+   * signed in.
    */
   resume(login: string): void {
     if (this.#resumed) return;
@@ -1243,8 +1252,10 @@ export class Writes {
       // the question a second way.
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
+      // A write of a kind this page does not know, or a record its kind does not read, stays in
+      // the tab as it stands, never resumed and never written over (`WriteStorage.leave`).
       if (kind === undefined || !kind.kept(kept.detail)) {
-        this.#kept.forget(kept.key);
+        this.#kept.leave(kept.key);
         continue;
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);

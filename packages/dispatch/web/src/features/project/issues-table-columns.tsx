@@ -32,8 +32,6 @@ import {
   COLUMNS,
   COMPACT_COLUMN_MIN,
   type ColumnId,
-  createdAt,
-  createdBy,
   ISSUE_TABLE_COLUMNS,
   type Item,
   matchesFilters,
@@ -259,12 +257,8 @@ const renderings = (
     header: "Created by",
     accessorFn: (item) => item.author,
     cell: ({ row }) => {
-      // A server of the release before the one that added `created_by` sends none, so the cell
-      // asks `createdBy`: an absent creator reads as the unknown one rather than reaching
-      // `AgentName` as undefined, which would throw and take the whole table with it. Without
-      // it, `IssuesTable.test.tsx`'s "a row a server sends without created_by or created_at
-      // renders, with no author and no time" fails in `AgentName`.
-      const actor = createdBy(row.original.issue);
+      // Dispatch names no creator for an issue made before it recorded one.
+      const actor = row.original.issue.created_by;
       return actor === null ? (
         <span className={textSecondaryOnCanvas}>Unknown</span>
       ) : (
@@ -293,19 +287,17 @@ const renderings = (
   },
   created: {
     header: "Created",
-    accessorFn: (item) => createdAt(item.issue),
+    accessorFn: (item) => item.issue.created_at,
     // Every listing row carries `created_at` (`issue_queries.go` writes it for each row from a
     // NOT NULL column), so what `compareTimestamps` compares is always a time it can parse.
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
-    cell: ({ row }) => {
-      // The cell is empty for a row that server sent, which carries no time to show, which the
-      // same row of `IssuesTable.test.tsx` reads.
-      const at = createdAt(row.original.issue);
-      return at === undefined ? null : (
-        <Timestamp at={at} className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`} />
-      );
-    },
+    cell: ({ row }) => (
+      <Timestamp
+        at={row.original.issue.created_at}
+        className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}
+      />
+    ),
   },
   updated: {
     header: "Updated",

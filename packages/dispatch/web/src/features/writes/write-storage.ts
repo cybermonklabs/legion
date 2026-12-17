@@ -14,7 +14,16 @@ import {
   SendStoppedError,
   stoppedErrorFor,
 } from "./keyed-write";
-import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
+import {
+  entryNames,
+  judgeEntry,
+  loginOf,
+  pageStorage,
+  readEntry,
+  removeEntry,
+  type Shape,
+  shape,
+} from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
 
 /**
@@ -28,15 +37,17 @@ import { DEFAULT_MADE } from "./write-words";
  * and how it is shown, the login of the person who pressed it and when, the target its line is
  * ordered on, where it stood and its refusal, the request as it last went out, what its key has
  * carried, what it does once it lands, and its kind's own record.
- * An entry that does not parse - another version's, or damaged - is dropped when the page loads,
- * as is every entry of another person's. While any of them the reader sees is unconfirmed the
- * page asks the browser to confirm leaving (`beforeunload`), since a closed tab would lose it; a
- * quiet one (a read mark) is never shown, so it never asks.
+ * An entry the page cannot read - another version's, one filed under another key, or one of a
+ * shape or a kind it does not know - is left byte for byte as it stands: the page never resumes
+ * it, deletes it or writes another under its name. An entry whose text does not parse, and every
+ * entry of another person's, is dropped when the page loads. While any write the reader sees is
+ * unconfirmed the page asks the browser to confirm leaving (`beforeunload`), since a closed tab
+ * would lose it; a quiet one (a read mark) is never shown, so it never asks.
  */
 
 const ENTRY_PREFIX = "dispatch.write:";
 
-/** The format's version: an entry of any other is dropped on load, never read. */
+/** The format's version: an entry of any other is left as it stands, never read. */
 const FORMAT_VERSION = 1;
 
 /** How long after its press a write a reload interrupted is made again on its own. One kept longer
@@ -290,6 +301,9 @@ export class WriteStorage {
   /** The keys of the writes still out - queued, sending, late or stopping - that the reader sees:
    *  a quiet one (a read mark) is never shown, so leaving never asks for it. */
   readonly #unconfirmed = new Set<string>();
+  /** The names of the entries of this format the store left as they stand: each holds a write of
+   *  a kind, or a record, this page does not read (`leave`). */
+  readonly #left = new Set<string>();
   #retired = false;
   /** Whether the page is leaving for the sign-in and coming back to this tab (`letLeave`). */
   #leavingToSignIn = false;
@@ -307,9 +321,28 @@ export class WriteStorage {
     return write.state.status === "refused" || write.presentation === "quiet";
   }
 
+  /** The page's own format for the entry `name`: an entry of this version filed under its key. */
+  static #readableAt(name: string): Shape<KeptEntry> {
+    return (value): value is KeptEntry =>
+      keptEntryShape(value) && `${ENTRY_PREFIX}${value.key}` === name;
+  }
+
+  /** Whether the page may write over or remove the entry `name` holds, as kept for `login`
+   *  (undefined where the caller names nobody): anything but an entry it cannot read (`load`),
+   *  or one it left as it stands (`leave`). */
+  #mayReplace(name: string, login: string | undefined): boolean {
+    const storage = this.#storage;
+    if (storage === undefined) return true;
+    if (this.#left.has(name)) return false;
+    return (
+      judgeEntry(storage, name, WriteStorage.#readableAt(name), login).verdict !== "unreadable"
+    );
+  }
+
   /** Keeps `write` under its key, replacing what was kept there, and says whether a reload will
-   *  find it there: `false` where the page has no storage, or once this storage is retired. One the
-   *  storage refuses to write (full, or refused the page) removes what was kept under its key
+   *  find it there: `false` where the page has no storage, once this storage is retired, or where
+   *  its key holds an entry this page cannot read, which stays as it stands (`#mayReplace`). One
+   *  the storage refuses to write (full, or refused the page) removes what was kept under its key
    *  before rather than leaving it to stand for it, so a reload never resumes a state the write has
    *  left - a write the reader stopped never comes back as one still being tried - and is `false`
    *  too. */
@@ -317,12 +350,16 @@ export class WriteStorage {
     if (this.#retired) return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
     let kept = this.#storage !== undefined;
-    try {
-      this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
-    } catch {
-      // The write is still made; only its reload is lost.
-      removeEntry(this.#storage, name);
+    if (!this.#mayReplace(name, write.login)) {
       kept = false;
+    } else {
+      try {
+        this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
+      } catch {
+        // The write is still made; only its reload is lost.
+        removeEntry(this.#storage, name);
+        kept = false;
+      }
     }
     this.#confirm(write.key, WriteStorage.#settled(write));
     return kept;
@@ -336,15 +373,25 @@ export class WriteStorage {
    *  reads rather than a whole record, since its caller has no reason to build one. */
   keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    const name = `${ENTRY_PREFIX}${write.key}`;
+    if (this.#mayReplace(name, undefined)) removeEntry(this.#storage, name);
     this.#confirm(write.key, WriteStorage.#settled(write));
   }
 
-  /** Drops the write kept under `key`: it landed, or the reader dropped its refusal. */
+  /** Drops the write kept under `key`: it landed, or the reader dropped its refusal. An entry
+   *  under the key this page cannot read stays as it stands (`#mayReplace`). */
   forget(key: string): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
+    const name = `${ENTRY_PREFIX}${key}`;
+    if (this.#mayReplace(name, undefined)) removeEntry(this.#storage, name);
     this.#confirm(key, true);
+  }
+
+  /** Leaves the entry under `key` as it stands, for good: it holds a write of a kind, or a record
+   *  of its kind, this page does not read (`Writes.resume`). Nothing this page keeps, keeps
+   *  nothing of, or forgets under the key removes it or writes over it. */
+  leave(key: string): void {
+    this.#left.add(`${ENTRY_PREFIX}${key}`);
   }
 
   /** Whether a write the reader sees is still out, which is while leaving the page asks to confirm:
@@ -353,8 +400,10 @@ export class WriteStorage {
     return this.#unconfirmed.size > 0;
   }
 
-  /** Every write `login` kept, in press order. An entry that is not one of this format's, or one
-   *  another person kept, is dropped. The one place an entry of an older shape becomes a write of
+  /** Every write `login` kept, in press order. An entry whose text does not parse, and one
+   *  another person kept, is dropped; one this page cannot read - another version's, one filed
+   *  under another key, or one of a shape it does not know - is left as it stands and not read.
+   *  The one place an entry of an older shape becomes a write of
    *  this one: it holds no `carried`, no `keyed`, or no `made`, and each is read as the release
    *  that wrote it read it, so none of the writes it kept is decided differently here, and one
    *  with no `made` is `saved`, the word that release said of every write. A write is marked
@@ -367,16 +416,11 @@ export class WriteStorage {
     const storage = this.#storage;
     if (storage === undefined || this.#retired) return [];
     const loaded: KeptWrite[] = [];
+    this.keepOnly(login);
     for (const name of entryNames(storage, ENTRY_PREFIX)) {
-      const entry = readEntry(storage, name);
-      if (
-        !keptEntryShape(entry) ||
-        `${ENTRY_PREFIX}${entry.key}` !== name ||
-        entry.login !== login
-      ) {
-        removeEntry(storage, name);
-        continue;
-      }
+      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), login);
+      if (judged.verdict !== "read") continue;
+      const entry = judged.value;
       const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       // What that older release derived, read only where the entry itself holds no record: one
       // this release wrote is read as written, the `null` of a key nothing went out under too.
@@ -399,11 +443,47 @@ export class WriteStorage {
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);
   }
 
-  /** Drops every kept write, and stops asking to confirm leaving: the person who pressed them
-   *  signed out, or someone else signed in. */
+  /** Drops every entry whose text does not parse, which no build can read, and every one another
+   *  person than `login` kept, of whatever format, and leaves every other as it stands: what a
+   *  load does first, and what a sign-in of another person does (`Writes.signedIn`). */
+  keepOnly(login: string): void {
+    const storage = this.#storage;
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const { verdict } = judgeEntry(storage, name, WriteStorage.#readableAt(name), login);
+      if (verdict !== "damaged" && verdict !== "another person's") continue;
+      removeEntry(storage, name);
+      this.#left.delete(name);
+    }
+  }
+
+  /** Drops every entry that names `login`, of whatever format, one this page cannot read or left
+   *  as it stands (`leave`) included: that person's sign-out landed (`Writes.dropLogin`). */
+  dropLogin(login: string): void {
+    const storage = this.#storage;
+    if (storage === undefined || this.#retired) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      if (loginOf(readEntry(storage, name)) !== login) continue;
+      removeEntry(storage, name);
+      this.#left.delete(name);
+    }
+  }
+
+  /** Lets every kept write go, and stops asking to confirm leaving: the person who pressed them
+   *  signed out. Every entry of this format goes, and every one whose text does not parse, and of
+   *  the entries this page cannot read, every one that names a person; one that names nobody
+   *  stays as it stands. */
   clear(): void {
     if (this.#retired) return;
-    this.#dropAll();
+    this.#forgetUnconfirmed();
+    const storage = this.#storage;
+    if (storage === undefined) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const judged = judgeEntry(storage, name, WriteStorage.#readableAt(name), undefined);
+      if (judged.verdict === "unreadable" && loginOf(judged.value) === undefined) continue;
+      removeEntry(storage, name);
+      this.#left.delete(name);
+    }
   }
 
   /** Ends this storage, for the unit-test preload between tests: what it kept goes, and it keeps
@@ -413,11 +493,17 @@ export class WriteStorage {
     this.#dropAll();
   }
 
-  #dropAll(): void {
+  /** Stops asking to confirm leaving for every write. */
+  #forgetUnconfirmed(): void {
     if (this.#unconfirmed.size > 0) {
       this.#unload.removeEventListener("beforeunload", this.#confirmLeaving);
     }
     this.#unconfirmed.clear();
+  }
+
+  #dropAll(): void {
+    this.#forgetUnconfirmed();
+    this.#left.clear();
     const storage = this.#storage;
     if (storage === undefined) return;
     for (const name of entryNames(storage, ENTRY_PREFIX)) removeEntry(storage, name);

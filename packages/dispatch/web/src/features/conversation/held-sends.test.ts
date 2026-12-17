@@ -1616,10 +1616,10 @@ test("a change written over an edit an older page kept replaces that page's reco
 
 // A comment on a statement keeps the statement's row beside its document and its words across a
 // reload, so the issue page's box that mounts again over the send lands the comment on that row.
-// A record whose statement is no statement - a document that is no string, or no row - is
-// dropped as every malformed record is, rather than restored and sent again with an anchor the
-// server cannot read, or held on a statement the page cannot land on.
-test("a held statement keeps its row across a reload, and a record with a malformed statement is dropped", async () => {
+// A record whose statement is no statement - a document that is no string, or no row - is one the
+// page cannot read: it is neither restored and sent again with an anchor the server cannot read,
+// nor held on a statement the page cannot land on, and it stays in the tab byte for byte.
+test("a held statement keeps its row across a reload, and a record with a malformed statement stays as it was kept", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -1640,12 +1640,16 @@ test("a held statement keeps its row across a reload, and a record with a malfor
     const before = heldOf(tab).held;
     for (const sendKey of sendKeys) before.send(keyOf(sendKey), { ...request, sendKey, statement });
     await settle();
+    const written: Record<string, string> = {};
     for (const [sendKey, held] of Object.entries(malformed)) {
       const kept = tab.kept(sendKey) as { detail: { request: object } };
       const detail = { ...kept.detail, request: { ...kept.detail.request, statement: held } };
-      tab.storage.setItem(`dispatch.write:${sendKey}`, JSON.stringify({ ...kept, detail }));
+      written[sendKey] = JSON.stringify({ ...kept, detail });
     }
     for (const sendKey of sendKeys) pressedLongAgo(tab, sendKey);
+    for (const [sendKey, text] of Object.entries(written)) {
+      tab.storage.setItem(`dispatch.write:${sendKey}`, text);
+    }
 
     const { held: after, writes } = heldOf(tab);
     writes.resume("alice");
@@ -1653,9 +1657,9 @@ test("a held statement keeps its row across a reload, and a record with a malfor
     expect(after.get(keyOf("send-whole"))?.request.statement).toEqual(statement);
     for (const sendKey of Object.keys(malformed)) {
       expect(after.get(keyOf(sendKey)), sendKey).toBeUndefined();
-      expect(tab.kept(sendKey), sendKey).toBeUndefined();
+      expect(tab.storage.getItem(`dispatch.write:${sendKey}`), sendKey).toBe(written[sendKey]);
     }
-    // Each press went out once, and no dropped record went out again.
+    // Each press went out once, and no record left as it stands went out again.
     expect(createComment).toHaveBeenCalledTimes(3);
   } finally {
     createComment.mockRestore();
@@ -1667,9 +1671,9 @@ test("a held statement keeps its row across a reload, and a record with a malfor
 // box that mounts again over the send after a reload takes those out when the reply ends, and no
 // link the reader wrote; the request goes out with the body alone. A record kept before the box
 // kept them holds none and loads with none. A record whose mentions are not mentions - a target
-// that is no string - is dropped as every malformed record is, rather than restored for the box
-// to read.
-test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones is dropped", async () => {
+// that is no string - is one the page cannot read: it is not restored for the box to read, and it
+// stays in the tab byte for byte.
+test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones stays as it was kept", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -1699,10 +1703,11 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect("seeds" in unseeded.detail.request).toBe(false);
     const kept = tab.kept("send-malformed") as { detail: { request: object } };
     const detail = { ...kept.detail, request: { ...kept.detail.request, seeds: [{ target: 1 }] } };
-    tab.storage.setItem("dispatch.write:send-malformed", JSON.stringify({ ...kept, detail }));
     for (const sendKey of ["send-seeded", "send-unseeded", "send-malformed"]) {
       pressedLongAgo(tab, sendKey);
     }
+    const malformed = JSON.stringify({ ...kept, detail, pressedAt: 0 });
+    tab.storage.setItem("dispatch.write:send-malformed", malformed);
 
     const { held: after, writes } = heldOf(tab);
     writes.resume("alice");
@@ -1711,7 +1716,7 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect(after.get(keyOf("send-unseeded"))?.status).toBe("refused");
     expect(after.get(keyOf("send-unseeded"))?.request.seeds).toBeUndefined();
     expect(after.get(keyOf("send-malformed"))).toBeUndefined();
-    expect(tab.kept("send-malformed")).toBeUndefined();
+    expect(tab.storage.getItem("dispatch.write:send-malformed")).toBe(malformed);
     // Each press went out once, with the body alone: the mentions are the page's own.
     expect(createComment).toHaveBeenCalledTimes(3);
     expect(createComment.mock.calls[0]?.[1]).toEqual({
