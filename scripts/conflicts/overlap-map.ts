@@ -88,15 +88,23 @@ const TRAILER = /^Omp-Session:\s*([0-9a-f-]{36})\s*$/gm;
 /** A window map older than this is stale: the map says so and no message goes out. */
 const STALE_MINUTES = 90;
 
+/** One `gh` call. A GitHub 5xx (seen as `HTTP 502` from the token broker's mint at 14:20Z on
+ * 2026-12-17) is tried twice more, 15 seconds apart; any other failure throws at once. */
 async function gh(args: string[]): Promise<string> {
-  const proc = Bun.spawn(["gh", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0) throw new Error(`gh ${args[0]} ${args[1]} failed (${code}): ${stderr.trim()}`);
-  return stdout;
+  for (let attempt = 1; ; attempt++) {
+    const proc = Bun.spawn(["gh", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    if (code === 0) return stdout;
+    if (attempt < 3 && /HTTP 5\d\d/.test(stderr)) {
+      await Bun.sleep(15_000);
+      continue;
+    }
+    throw new Error(`gh ${args[0]} ${args[1]} failed (${code}): ${stderr.trim()}`);
+  }
 }
 
 const PR_QUERY = `
