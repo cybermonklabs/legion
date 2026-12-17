@@ -13191,9 +13191,11 @@ export function intendedWaiters(
 
 /**
  * The contention sampler's spacing. Its reads must stand at most MAX_GAP_US apart, as the
- * samples' do, so it reads twice as often; a read takes a few milliseconds.
+ * samples' do, so it reads four times as often: a vCPU that stops for up to 75 ms (n4 nodes stop
+ * one for tens of ms, below the guest's scheduler) still leaves its reads within 100 ms. A read
+ * takes a few milliseconds.
  */
-const CONTENTION_INTERVAL_MS = 50;
+const CONTENTION_INTERVAL_MS = 25;
 
 /**
  * How many times the phase drives a site again whose window holds a shared node pause
@@ -24939,6 +24941,8 @@ interface NodePauseJudgement {
   node_pauses: NodePause[];
   drives_again: { site: string; pause: string; final: boolean }[];
   failures: string[];
+  /** Each of failures that is one sampler's coverage gap, the gap alone and no other record. */
+  coverage_gaps: string[];
 }
 
 /**
@@ -24951,6 +24955,7 @@ interface NodePauseJudgement {
  */
 function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
   const failures: string[] = [];
+  const coverageGaps: string[] = [];
   const samplers: PauseSampler[] = [];
   const add = (name: string, samples: Paced[], site?: string, final?: boolean) => {
     if (
@@ -25080,10 +25085,11 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
       input.outage !== null &&
       overlaps(gap.start, gap.end, input.outage.stop, input.outage.ready)
     ) {
-      if (input.outage.stop - gap.start > MAX_GAP_US || gap.end - input.outage.ready > MAX_GAP_US)
-        failures.push(
-          `${sampler.name}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
-        );
+      if (input.outage.stop - gap.start > MAX_GAP_US || gap.end - input.outage.ready > MAX_GAP_US) {
+        const failure = `${sampler.name}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`;
+        failures.push(failure);
+        coverageGaps.push(failure);
+      }
       explained.add(gap);
     }
   }
@@ -25245,10 +25251,11 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
     }
   }
   for (const { sampler, gap } of wide) {
-    if (!explained.has(gap))
-      failures.push(
-        `${sampler.name}: coverage gap ${gap.us / 1000} ms ending at ${isoOf(gap.end)} is not a node pause proved by every sampler under Verification v20`
-      );
+    if (!explained.has(gap)) {
+      const failure = `${sampler.name}: coverage gap ${gap.us / 1000} ms ending at ${isoOf(gap.end)} is not a node pause proved by every sampler under Verification v20`;
+      failures.push(failure);
+      coverageGaps.push(failure);
+    }
     if (sampler.name === "lock sampler") {
       for (const span of lockWindows.filter((span) =>
         overlaps(gap.start, gap.end, span.from, span.to)
@@ -25295,6 +25302,7 @@ function judgeNodePauses(input: NodePauseInput): NodePauseJudgement {
     node_pauses: pauses,
     drives_again: drivesAgain,
     failures,
+    coverage_gaps: coverageGaps,
   };
 }
 
@@ -40374,7 +40382,23 @@ async function runAnalyze(flags: Flags): Promise<number> {
             ready: outageEnd ?? coldCase.postmaster_start_us,
           },
   });
-  evidenceFailures.push(...nodePauses.failures);
+  // Verification v34 (c-short-transactions): where the database's own timer proves each
+  // transaction's length, that proof takes the place of the samplers in c-cold-index. So in a cold
+  // case whose timer windows are all evidence with nothing left unproven, a sampler's coverage gap
+  // is reported and fails nothing; every other sampler record keeps its rule.
+  const timerProves =
+    timer.problems.length === 0 &&
+    timer.windows.length > 0 &&
+    timer.windows.every((window) => window.evidence && window.unproven.length === 0);
+  const gapsUnderTimer = coldCase !== null && timerProves ? nodePauses.coverage_gaps : [];
+  evidenceFailures.push(
+    ...nodePauses.failures.filter((failure) => !gapsUnderTimer.includes(failure))
+  );
+  notes.push(
+    ...gapsUnderTimer.map(
+      (gap) => `the database's timer proves every length, so this fails nothing: ${gap}`
+    )
+  );
   if (sampleErrors > 0) notes.push(`the sampler failed ${sampleErrors} times inside the window`);
 
   // The two loads: each its length, and what each kind got. The measured window's is the one the
@@ -43052,7 +43076,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     fixture_embeddings_cosine_to_shared_buffers: pressure.index_to_shared_buffers,
     production_embeddings_cosine_to_shared_buffers: PRESSURE_INDEX_RATIO,
   };
-  const v12 = { ...nodePauses, verdict, failures };
+  const v12 = { ...nodePauses, gaps_under_timer: gapsUnderTimer, verdict, failures };
   const withPath = (judgement: Judged) => ({
     path: pathID(judgement.path),
     role: PATHS[judgement.path]?.role ?? "census",
