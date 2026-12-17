@@ -3336,6 +3336,25 @@ func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText strin
 	return "", false
 }
 
+// r4NativeMovedRoleHit reports whether a moved-role try's answer is the target read's reconnect
+// wait, the outcome the case stages: the 503 of RefreshFromLeader's "read session %s from the
+// bucket: %w" (r4NativeMovedRoleMiss's sources) of bus's ErrReconnecting with the context's
+// deadline, exactly, with the holder as the listener's build shows it or as it is. The holder's
+// spelling is judged by the case's leak scans and comparisons, which a hit reaches, never by this
+// match, so a hit whose holder leaked still reaches them.
+func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool {
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	for _, named := range []string{shown, holder} {
+		if errText == contracts.BusUnansweredPrefix+": read role holder session: read session "+named+
+			" from the bucket: bus: NATS is reconnecting: context deadline exceeded" {
+			return true
+		}
+	}
+	return false
+}
+
 // r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1190 at B
 // b8d58194 and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
 // a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
@@ -3505,6 +3524,43 @@ func TestR4NativeMovedRoleMissNamesEachMissByItsText(t *testing.T) {
 	}
 }
 
+// TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText holds the hit to the reconnect wait's whole
+// text: the holder as H shows a lone-CR one, as W and B show it, and as a leaking build would,
+// with its raw CR, is each a hit, so a leak reaches the case's scans rather than a miss's fatal;
+// another holder, another status, another tail and each miss's text are not.
+func TestR4NativeMovedRoleHitIsTheReconnectWaitByItsText(t *testing.T) {
+	t.Parallel()
+	const role, holder = "r4-d06-moved-role", "TRMVDCRAA\rTRMVDCRBB"
+	wait := func(named, tail string) string {
+		return contracts.BusUnansweredPrefix + ": read role holder session: read session " + named + " from the bucket: " + tail
+	}
+	const reconnecting = "bus: NATS is reconnecting: context deadline exceeded"
+	for _, c := range []struct {
+		name, shown string
+		status      int
+		text        string
+		hit         bool
+	}{
+		{"H's wait of its shown holder", r4NativeLoneCRWords, http.StatusServiceUnavailable, wait(r4NativeLoneCRWords, reconnecting), true},
+		{"W's wait of its raw holder", holder, http.StatusServiceUnavailable, wait(holder, reconnecting), true},
+		{"a leaking H's wait of the raw holder", r4NativeLoneCRWords, http.StatusServiceUnavailable, wait(holder, reconnecting), true},
+		{"the wait of another holder", r4NativeLoneCRWords, http.StatusServiceUnavailable, wait("r4-d06-disp-clean", reconnecting), false},
+		{"the wait in a 500", r4NativeLoneCRWords, http.StatusInternalServerError, wait(r4NativeLoneCRWords, reconnecting), false},
+		{"the wait cut short", r4NativeLoneCRWords, http.StatusServiceUnavailable, wait(r4NativeLoneCRWords, "bus: NATS is reconnecting"), false},
+		{"an overtaken target read", r4NativeLoneCRWords, http.StatusServiceUnavailable, wait(r4NativeLoneCRWords, "context deadline exceeded"), false},
+		{"a lost target read", holder, http.StatusServiceUnavailable, wait(holder, "bus: a JetStream call: bus: the request was lost with its NATS connection"), false},
+	} {
+		if hit := r4NativeMovedRoleHit(holder, c.shown, c.status, c.text); hit != c.hit {
+			t.Errorf("%s: hit=%t, want %t", c.name, hit, c.hit)
+		}
+		if c.hit {
+			if class, missed := r4NativeMovedRoleMiss(role, holder, c.shown, c.status, c.text); missed || class != "" {
+				t.Errorf("%s: a hit is also the miss %q", c.name, class)
+			}
+		}
+	}
+}
+
 func r4NativeCaseTargetReadMovedRoleSend(t *testing.T, h *identifierRefusalsHarness) {
 	for _, form := range r4NativeIdentifierForms("TRMVD") {
 		t.Run(form.name, func(t *testing.T) { r4NativeTargetReadMovedRoleSendForm(t, h, form) })
@@ -3603,11 +3659,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				t.Fatalf("%s target-read/moved-role-send try %d: the cut fell elsewhere than just after the role's two claim reads: %s", role, try, r4NativeCutLandingLine(landing))
 			}
 			_, lastErr := r4NativeJSONErrorField(t, lastAns.body)
-			// BoundedOn returns a bare deadline when the cut overtakes an already-started
-			// call. Only the reconnect-wait outcome satisfies this case's staging.
-			if lastAns.status == http.StatusServiceUnavailable &&
-				strings.Contains(lastErr, "read role holder session: read session ") &&
-				strings.Contains(lastErr, "from the bucket: bus: NATS is reconnecting:") {
+			if r4NativeMovedRoleHit(holderID, shownBy(role), lastAns.status, lastErr) {
 				t.Logf("r4-cut-tries: case=%s side=%s probe=native tries=%d", t.Name(), role, try)
 				return lastAns, r4Observation{
 					Role:    role,
@@ -3704,7 +3756,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					"previous_session_id": cleanSid,
 				})
 				var armed atomic.Bool
-				var firedCh <-chan struct{}
 				eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 					if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"+roleName) {
 						w.Header().Set("Content-Type", "application/json")
@@ -3717,7 +3768,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 						return true
 					}
 					if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && armed.CompareAndSwap(false, true) {
-						firedCh = natsProxy.ArmCutAfter(isClaim, 2)
+						natsProxy.ArmCutAfter(isClaim, 2)
 					}
 					return false
 				})
@@ -3751,36 +3802,33 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				if !r4NativeMovedRoleCutLanded(landing, isClaim) {
 					t.Fatalf("%s D06 dispatch message try %d: the cut fell elsewhere than just after the role's two claim reads: %s", role, try, r4NativeCutLandingLine(landing))
 				}
-				if mPtr != nil && *mPtr != "" && firedCh != nil {
-					select {
-					case <-firedCh:
-						if strings.Contains(*mPtr, "read role holder session: read session ") &&
-							!strings.Contains(*mPtr, cleanSid) &&
-							strings.Contains(*mPtr, "from the bucket: bus: NATS is reconnecting:") {
-							t.Logf("r4-cut-tries: case=%s side=%s probe=dispatch tries=%d", t.Name(), role, try)
-							var recPtr *string
-							r4NativeWaitUntil(t, 10*time.Second, role+" D06 receipt payload.error", func() bool {
-								return eph.Stack.Pool.QueryRow(context.Background(),
-									`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`,
-									mOut.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
-							})
-							attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
-							r4ObserveWindow(&attempts.obs, "message", window.end(t))
-							out := d06DispObs{
-								msgErr:        *mPtr,
-								attempts:      attempts,
-								logs:          mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
-								dispatchLines: mark.dispatchLines(),
-							}
-							eph.stop(t)
-							return out
-						}
-					default:
-					}
-				}
-				// Any other outcome is a miss only where the listener's own answer to the send names
-				// one (r4NativeMovedRoleMiss): a bare deadline is a cut that overtook a started read.
+				// Whether the try hit the target read is the listener's own answer to the send:
+				// Dispatch records that answer in its own words, which the case then judges.
 				status, answer, sent := r4NativeSendAnswer(t, eph.ListenerProxy)
+				if sent && r4NativeMovedRoleHit(holderID, shownBy(role), status, answer) {
+					if mPtr == nil || *mPtr == "" {
+						t.Fatalf("%s D06 dispatch message try %d: the listener answered the target read's reconnect wait, and Dispatch stored no error on the attempt (state=%s)", role, try, settledState)
+					}
+					t.Logf("r4-cut-tries: case=%s side=%s probe=dispatch tries=%d", t.Name(), role, try)
+					var recPtr *string
+					r4NativeWaitUntil(t, 10*time.Second, role+" D06 receipt payload.error", func() bool {
+						return eph.Stack.Pool.QueryRow(context.Background(),
+							`SELECT payload->>'error' FROM events WHERE type = 'message.delivery' AND payload->>'message_id' = $1 ORDER BY id ASC LIMIT 1`,
+							mOut.ID).Scan(&recPtr) == nil && recPtr != nil && *recPtr != ""
+					})
+					attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
+					r4ObserveWindow(&attempts.obs, "message", window.end(t))
+					out := d06DispObs{
+						msgErr:        *mPtr,
+						attempts:      attempts,
+						logs:          mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
+						dispatchLines: mark.dispatchLines(),
+					}
+					eph.stop(t)
+					return out
+				}
+				// Any other outcome is a miss only where the listener's answer names one
+				// (r4NativeMovedRoleMiss): a bare deadline is a cut that overtook a started read.
 				class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), status, answer)
 				if !sent || !missed {
 					t.Fatalf("%s D06 dispatch message try %d: the listener's answer to the send is neither the target read's reconnect wait nor a named miss (sent=%t status=%d class=%q error_sha=%s text=%s)",
