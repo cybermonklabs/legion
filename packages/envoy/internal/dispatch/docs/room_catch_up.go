@@ -99,30 +99,20 @@ const catchUpStatement = catchUpBounds + `
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
 // JSON array of the [client, clock, length] triples of the guarded ranges that name the row, null
 // for none (splitGuardedBlob), and whose sixth, the same on every row, is whether room $1 holds
-// any guarded range in that snapshot, as catchUpStatement's fifth is. The guarded part resolves
-// each of room $1's guarded ranges once, to the smallest retained row at or above its version, as
-// readGuardedCuts does, keeps those whose row is past $2 and groups them by that row, rather than
-// looking ranges up once per stored row as rowMarkersSQL does. It resolves no range whose version
-// is at or below the last stored row at or below $2: that row is retained, so such a range names a
-// row at or below $2, and a catch-up looks up only the ranges that can name a row past its cursor.
+// any guarded range in that snapshot, as catchUpStatement's fifth is. A range names the smallest
+// stored row at or above its version, as readGuardedCuts resolves it, so a row's ranges are those
+// whose version is above the stored row before it and at or below the row itself: two index reads
+// for each row the catch-up returns, and none for a range that names a row at or below $2. That
+// form plans in less time than one that resolves every range of the room and joins them to the
+// rows, and Postgres plans a prepared statement again on each of a connection's first five runs.
 // It reads its parameters as catchUpStatement does, each through a subquery of its own, so a
 // session keeps one plan of it too.
-const guardedCatchUpStatement = catchUpBounds + `, guarded as (
-		select retained.version, jsonb_agg(array[g.client, g.clock, g.length]) as markers
-		from doc_guarded_ranges g
-		cross join lateral (
-			select version from doc_updates
-			where artifact_id = g.artifact_id and version >= g.version
-			order by version limit 1
-		) retained
-		where g.artifact_id = (select $1::uuid)
-			and g.version > (select coalesce(max(version), 0) from doc_updates where artifact_id = (select $1::uuid) and version <= (select $2::bigint))
-			and retained.version > (select $2::bigint)
-		group by retained.version
-	)
-	select bounds.low, bounds.high, stored.version, stored.update, guarded.markers,
+const guardedCatchUpStatement = catchUpBounds + `
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
+	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
+	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
 	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
-	left join guarded on guarded.version = stored.version
 	order by stored.version`
 
 // storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
