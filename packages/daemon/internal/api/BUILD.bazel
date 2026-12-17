@@ -188,10 +188,10 @@ go_library(
 )
 
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
+# package, the workflow and intake from their source with the declared go in the tree of its
+# declared files (source_tree, testcheckout), whose go list reads the source of every package they
+# import. It runs in api_census_test, whose data is those sources (census_go_srcs); api_test skips
+# it, so a change outside this package's data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
@@ -536,8 +536,11 @@ go_test_part(
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
+# The census (PLAN_ROUTE_CENSUS), with the declared go and module proxy in the tree of the files
+# declared here (source_tree, testcheckout): the sources of this package, the workflow, intake and
+# every package of this repository they import (census_go_srcs), and the workspace and module files
+# (the go tool's //:go_work). The package's fixtures run jj (fixturegit): the declared tool, first
+# on PATH. Its own tags, not api_test's, which runs on the job's Postgres.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -546,13 +549,26 @@ go_test_part(
         "-test.run",
         anchored(PLAN_ROUTE_CENSUS),
     ],
-    data = ["//:tree"],
+    data = [":census_go_srcs"],
     deadline = 900,
     services = [],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "jj",
+        "source_tree",
+    ],
+)
+
+# The sources of this package, the workflow and intake and of every package of this repository they
+# import, which api_census_test's go list reads (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "census_go_srcs",
+    deps = [
+        ":api",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/workflow",
     ],
 )
 

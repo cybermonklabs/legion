@@ -1224,9 +1224,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the tests that run it (textcheck_go_list_test and
-# pg_source_walk_test), and the worker
-# image's build, which copies them.
+# The workspace files go list reads, for the test that runs it with the host go
+# (pg_source_walk_test), and the worker image's build, which copies them.
 # keep
 exports_files(
     [
@@ -1236,7 +1235,6 @@ exports_files(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

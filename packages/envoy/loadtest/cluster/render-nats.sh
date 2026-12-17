@@ -14,9 +14,10 @@
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm and needs no go: CI's
-# .github/actions/install-helm installs it, from the helm row of .github/ci-tools.yaml, which
-# .github/scripts/check-ci-tools.sh holds to HELM. Otherwise it needs go, and runs
+# `helm version --template '{{.Version}}'`, it runs that helm and needs no go: the helm tool of
+# bazel/tools/defs.bzl, which //packages/envoy/loadtest:cluster_test puts first on PATH, is the
+# release the helm row of .github/ci-tools.yaml pins, which .github/scripts/check-ci-tools.sh
+# holds to HELM. Otherwise it needs go, and runs
 # `go run "$HELM"`, which builds that helm from its module and fetches the module through go's
 # module proxy where the module cache does not hold it.
 #

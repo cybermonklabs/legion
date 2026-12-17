@@ -8,11 +8,17 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 
 # rules_go's compile and link actions reserve Bazel's default 250 MB of memory, and the largest
 # packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it out of
-# memory. The patch has each reserve memory by its size (the patch's comments give the measurements).
+# memory. The first patch has each reserve memory by its size (the patch's comments give the
+# measurements). The second names each SDK's LICENSE in its GoSDK provider, in no action's inputs,
+# so the declared go tool (bazel/tools/defs.bzl) holds it and a test that copies the standard
+# library's license (scripts/go-third-party-notices.sh) reads a declared file.
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
-    patches = ["//patches:rules_go-action-memory.patch"],
+    patches = [
+        "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-sdk-license.patch",
+    ],
     version = "0.65.0",
 )
 
@@ -481,6 +487,18 @@ npm_pinned_tarball(
     pin = "//:.codex-pin",
     pin_integrity = True,
     version = "{version}-linux-arm64",
+)
+
+# The source of the leak guard's push recorder: the strace archive
+# .github/actions/install-strace/source.json pins by URL and SHA-256, kept unextracted, which
+# //bazel/tools:prepush_strace builds with that directory's install.sh --archive. source.json is the
+# one pin: install.sh holds the archive to its size and SHA-256 again.
+source_manifest_archive = use_repo_rule("//bazel:ci_tools.bzl", "source_manifest_archive")
+
+source_manifest_archive(
+    name = "prepush_strace_source",
+    manifest = "//.github/actions/install-strace:source.json",
+    row = "prepush-strace",
 )
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
