@@ -29585,11 +29585,11 @@ function msPerBlock(blocks: number, readMs: number): number | null {
 }
 
 /**
- * estimateMs is a transaction's upper estimate: every page its own statements' plans read or hit,
- * shared or local, charged as one cold read at the storage floor (floorMs, --min-ms-per-block), so a
- * page the cache held cannot hide a cold cost; null where the log holds no buffer count of it. It
- * holds no planning: auto_explain reports no planning buffers, so planning's reads are carried by
- * the elapsed length alone, measured from the transaction's first message.
+ * estimateMs is a transaction's hit-charging upper estimate: every page its own statements' plans
+ * read or hit, shared or local, charged as one cold read at the storage floor (floorMs,
+ * --min-ms-per-block); null where the log holds no buffer count of it. It holds no planning:
+ * auto_explain reports no planning buffers. A figure only: a case judges its transactions by their
+ * measured lengths on the cache its cold reset evicted (coldJudged).
  */
 export function estimateMs(
   figures: Pick<MeaningFigures, "blocks_touched">,
@@ -29601,13 +29601,12 @@ export function estimateMs(
 }
 
 /**
- * boundJudgement judges finished transactions (noun names them) against a bound twice: each one's
- * length from the statement log, and its upper estimate (estimateMs). One at or past the bound by
- * its estimate or by its lower end (ran_ms: its own last line or its commit timestamp) fails. One
- * passes only where its upper end (length_ms, the next line its backend logged) came within the
- * bound from a start its first message's line proves: one whose upper end came later, one with no
- * end at all, one whose start the log does not prove, one with no buffer count and one with a
- * utility statement the recipe could not size are unproven.
+ * boundJudgement judges finished transactions (noun names them) against a bound by their lengths
+ * from the statement log. One at or past the bound by its lower end (ran_ms: its own last line or
+ * its commit timestamp) fails. One passes only where its upper end (length_ms, the next line its
+ * backend logged) came within the bound from a start its first message's line proves: one whose
+ * upper end came later, one with no end at all and one whose start the log does not prove are
+ * unproven. The largest upper estimate (estimateMs) is a figure only.
  */
 function boundJudgement(
   figures: MeaningFigures[],
@@ -29625,20 +29624,10 @@ function boundJudgement(
   const unproven: string[] = [];
   const unended = figures.filter((one) => one.length_ms === null).length;
   const unstarted = figures.filter((one) => one.start_by === null).length;
-  const uncounted = figures.filter((one) => one.blocks_touched === null).length;
-  const unsized = figures.filter((one) => one.unsized.length > 0);
   if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
   if (unstarted > 0)
     unproven.push(
       `${unstarted} ${noun} have no start the activity sampler proves (its reads did not bracket each at most ${ACTIVITY_INTERVAL_MS} ms apart: meaning-cases.json activity_sampler.cases lists each with why)`
-    );
-  if (uncounted > 0)
-    unproven.push(
-      `${uncounted} ${noun} have no buffer counts in the statement log, so no upper estimate`
-    );
-  if (unsized.length > 0)
-    unproven.push(
-      `${unsized.length} ${noun} have a utility statement whose relations the recipe could not size (${unsized[0]?.unsized[0]?.slice(0, 120)}), so their estimate is incomplete`
     );
   let longest: MeaningFigures | null = null;
   let costliest: MeaningFigures | null = null;
@@ -29659,12 +29648,12 @@ function boundJudgement(
     failures.push(
       `${longest.key} took ${Math.round(longestMs)} ms, not under ${boundMs} ms${report}`
     );
-  const largestEstimate = costliest === null ? null : estimateMs(costliest, floorMs);
-  if (costliest !== null && largestEstimate !== null && largestEstimate >= boundMs)
-    failures.push(
-      `${costliest.key}'s upper estimate, ${costliest.blocks_touched} pages read or hit at ${floorMs} ms each, is ${Math.round(largestEstimate)} ms, not under ${boundMs} ms${report}`
-    );
-  return { failures, unproven, longest_ms: longestMs, largest_estimate_ms: largestEstimate };
+  return {
+    failures,
+    unproven,
+    longest_ms: longestMs,
+    largest_estimate_ms: costliest === null ? null : estimateMs(costliest, floorMs),
+  };
 }
 
 /**
@@ -29700,8 +29689,10 @@ export interface FillKind {
  * of a kind the fill ended with fewer; a batch that failed for any reason but a refusal fails the
  * case (one its 3.5 s statement bound ended among them); a batch larger than the size the case
  * sized its uncopied span for (fill) leaves it unproven. Each successful batch is judged by its
- * elapsed length and its upper estimate (boundJudgement): it passes where both stay under 5 s
- * (MEANING_BOUND_MS) for every one. Each kind's and each size's p50, p90 and max of both are given.
+ * measured length (boundJudgement): it passes where every one stays under 5 s (MEANING_BOUND_MS).
+ * Each kind's and each size's p50, p90 and max of the lengths and of the upper estimates, a figure
+ * only, are given; the resets' qualification and the window's storage are judged around it
+ * (coldJudged).
  */
 export function fillBatchCase(
   batches: FillBatch[],
@@ -29916,15 +29907,14 @@ export function tryDriveCase(
 
 /**
  * meaningBoundedCase is a case of every attempt of one or more server operations under a bound,
- * each as the database ran it (txFigures). Each that committed is judged by its length and its
- * upper estimate (boundJudgement). A refusal (REFUSAL_ERROR) ended in an error, so its end is only
- * bounded by the next line its backend logged: it is exempt only where that bound came within the
- * bound from a start its first message's line proves, and fails where its own lines prove it ran
- * past it. It fails where a committed one is at or past the bound by its estimate or its lower
- * end, or where one's own statement or transaction timeout ended it; it is unproven where none
- * committed, a refusal is neither exempt nor proven long, one did not commit otherwise, or one's
- * start, upper end, buffer count or utility pages are not known within the bound. report adds to
- * the reasons of a failure.
+ * each as the database ran it (txFigures). Each that committed is judged by its measured length
+ * (boundJudgement), its upper estimate a figure only. A refusal (REFUSAL_ERROR) ended in an error,
+ * so its end is only bounded by the next line its backend logged: it is exempt only where that
+ * bound came within the bound from a start its first message's line proves, and fails where its
+ * own lines prove it ran past it. It fails where a committed one is at or past the bound by its
+ * lower end, or where one's own statement or transaction timeout ended it; it is unproven where
+ * none committed, a refusal is neither exempt nor proven long, one did not commit otherwise, or
+ * one's start or upper end is not known within the bound. report adds to the reasons of a failure.
  */
 export function meaningBoundedCase(
   id: string,
@@ -31553,20 +31543,107 @@ export function coldQualification(applied: boolean, targets: ColdTarget[]): stri
 }
 
 /**
- * requireCold is a case judged after cold resets: one whose resets did not all qualify cannot pass
- * (its plans' and reads' cold cost is not shown), so a pass is unproven with why.
+ * The fewest blocks a case's windows must read before their time per block read shows their
+ * storage's speed: the storage gate's own least (runStorageGate's --min-blocks).
  */
-export function requireCold(judged: SmallCase, resets: ColdReset[]): SmallCase {
-  const unqualified = resets.filter((one) => !one.qualified);
-  if (unqualified.length === 0) return judged;
+export const MEANING_WINDOW_MIN_BLOCKS = 1000;
+
+/**
+ * WindowReads is what one case log's window read from storage: the blocks every server transaction
+ * it holds read and the time they took, each transaction's own plans as txFigures counts them (a
+ * top plan holds its nested ones').
+ */
+export interface WindowReads {
+  blocks_read: number;
+  read_ms: number;
+}
+
+/** windowReads is the WindowReads of the server transactions of one case log. */
+export function windowReads(transactions: ServerTransaction[]): WindowReads {
+  let blocks = 0;
+  let readMs = 0;
+  for (const tx of transactions)
+    for (const plan of tx.plans)
+      if (!plan.nested || plan.own_pages) {
+        blocks += plan.blocks_read;
+        readMs += plan.read_ms;
+      }
+  return { blocks_read: blocks, read_ms: readMs };
+}
+
+/**
+ * CaseStorage is a meaning case's own storage over its windows (WindowReads): their blocks read,
+ * the time those took, their time per block read, production's (min_ms_per_block, the case's
+ * --min-ms-per-block) and the fewest blocks that show a speed (MEANING_WINDOW_MIN_BLOCKS).
+ */
+export interface CaseStorage {
+  blocks_read: number;
+  read_ms: number;
+  ms_per_block_read: number | null;
+  min_ms_per_block: number;
+  min_blocks: number;
+}
+
+/** caseStorage is the CaseStorage of a case's windows. */
+export function caseStorage(windows: WindowReads[], floorMs: number): CaseStorage {
+  const blocks = windows.reduce((sum, one) => sum + one.blocks_read, 0);
+  const readMs = windows.reduce((sum, one) => sum + one.read_ms, 0);
   return {
-    ...judged,
-    verdict: judged.verdict === "fail" ? "fail" : "unproven",
-    reasons: [
-      ...judged.reasons,
-      ...unqualified.map((one) => `its cold reset did not qualify: ${one.detail}`),
-    ],
+    blocks_read: blocks,
+    read_ms: Math.round(readMs * 1000) / 1000,
+    ms_per_block_read: msPerBlock(blocks, readMs),
+    min_ms_per_block: floorMs,
+    min_blocks: MEANING_WINDOW_MIN_BLOCKS,
   };
+}
+
+/**
+ * coldProof is why a case's measured lengths prove nothing of a cold cache, empty where they do:
+ * no cold reset came before it, one did not qualify (coldQualification), its windows read too few
+ * blocks to show their storage's speed, or read them faster per block than production's
+ * (min_ms_per_block), where a cold read costs less than it does there.
+ */
+export function coldProof(resets: ColdReset[], storage: CaseStorage): string[] {
+  const ms = storage.ms_per_block_read;
+  return [
+    ...(resets.length === 0 ? ["no cold reset came before it"] : []),
+    ...resets
+      .filter((one) => !one.qualified)
+      .map((one) => `its cold reset did not qualify: ${one.detail}`),
+    ...(ms === null || storage.blocks_read < storage.min_blocks
+      ? [
+          `its windows read ${storage.blocks_read} blocks, under the ${storage.min_blocks} that show its storage's time per block read`,
+        ]
+      : ms < storage.min_ms_per_block
+        ? [
+            `its windows read ${storage.blocks_read} blocks at ${ms} ms a block, faster than production's ${storage.min_ms_per_block} ms, so its lengths understate a cold read`,
+          ]
+        : []),
+  ];
+}
+
+/**
+ * coldJudged is a case judged by its transactions' measured lengths after its cold resets: those
+ * lengths are a cold cache's only where every reset qualified and the case's own windows read no
+ * faster per block than production's (coldProof). Otherwise a pass is unproven with why, and a
+ * failure stays one, since a warmer cache or faster storage only shortens a length. The windows'
+ * storage joins the witness beside the upper estimate, a figure only.
+ */
+export function coldJudged(
+  judged: SmallCase,
+  resets: ColdReset[],
+  storage: CaseStorage
+): SmallCase {
+  const why = coldProof(resets, storage);
+  const witness = { ...(judged.witness as object), storage };
+  return why.length === 0
+    ? { ...judged, witness }
+    : {
+        ...judged,
+        witness,
+        verdict: judged.verdict === "fail" ? "fail" : "unproven",
+        reasons: [...judged.reasons, ...why],
+      };
 }
 
 /**
@@ -31658,7 +31735,7 @@ export const COLD_TARGETS = `with targets as (
  * it) and its pages in the page cache (the hint's own mincore reading); the reset qualifies only
  * where the hint applied to every file, each planning catalog's target kept no page and each other
  * target at most COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did
- * not qualify cannot pass (requireCold). A qualification of the reset, within COLD_RESET_LIMITS.
+ * not qualify cannot pass (coldJudged). A qualification of the reset, within COLD_RESET_LIMITS.
  */
 async function makeCold(
   sql: SQL,
@@ -32800,6 +32877,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     const kinds: FillKind[] = [];
     const batches: FillBatch[] = [];
     const b1Colds: ColdReset[] = [];
+    const b1Windows: WindowReads[] = [];
     const uncopied = MEANING_UNCOPIED_BATCHES * fill.size;
     const graphsAtB1 = await graphIndexes();
     try {
@@ -32871,6 +32949,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           stage
         );
         noteBuilds("meaning-fill-batch", transactions);
+        b1Windows.push(windowReads(transactions));
         batches.push(...own(transactions).map((one) => one.batch));
         kinds.push({
           kind,
@@ -32890,7 +32969,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         b1Cut
       );
       cases.push(
-        requireCold(
+        coldJudged(
           {
             ...judged,
             witness: {
@@ -32898,7 +32977,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               cold_resets: b1Colds.map((one) => one.record),
             },
           },
-          b1Colds
+          b1Colds,
+          caseStorage(b1Windows, floorMs)
         )
       );
     } catch (error) {
@@ -32991,23 +33071,26 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         ": the architect must hear of it"
       );
       cases.push(
-        unprovenWith(requireCold(judged, [cold]), [
-          ...(graph.valid
-            ? []
-            : [
-                `the project's partition ${part} has no valid graph (${graph.index}), so the commit made no second HNSW insert`,
-              ]),
-          ...(landedUs === null
-            ? [
-                `the issue's new vector and its copy were not read written within ${MEANING_WRITE_AFTER_S} s of its PATCH`,
-              ]
-            : []),
-          ...(wrote.length === 0
-            ? [
-                `no commit of the server's queue that the statement log holds wrote the issue (${commits.length} carried it)`,
-              ]
-            : []),
-        ])
+        unprovenWith(
+          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
+          [
+            ...(graph.valid
+              ? []
+              : [
+                  `the project's partition ${part} has no valid graph (${graph.index}), so the commit made no second HNSW insert`,
+                ]),
+            ...(landedUs === null
+              ? [
+                  `the issue's new vector and its copy were not read written within ${MEANING_WRITE_AFTER_S} s of its PATCH`,
+                ]
+              : []),
+            ...(wrote.length === 0
+              ? [
+                  `no commit of the server's queue that the statement log holds wrote the issue (${commits.length} carried it)`,
+                ]
+              : []),
+          ]
+        )
       );
     } catch (error) {
       await closeLogs();
@@ -33108,18 +33191,21 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         }
       );
       cases.push(
-        unprovenWith(requireCold(judged, [cold]), [
-          ...(repairedUs === null
-            ? [
-                `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
-              ]
-            : []),
-          ...(committed.length !== lines.length
-            ? [
-                `the statement log holds ${committed.length} committed batches of the repair and the server logged ${lines.length} committed-batch lines, so the measured batches are not the repair's whole`,
-              ]
-            : []),
-        ])
+        unprovenWith(
+          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
+          [
+            ...(repairedUs === null
+              ? [
+                  `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
+                ]
+              : []),
+            ...(committed.length !== lines.length
+              ? [
+                  `the statement log holds ${committed.length} committed batches of the repair and the server logged ${lines.length} committed-batch lines, so the measured batches are not the repair's whole`,
+                ]
+              : []),
+          ]
+        )
       );
     } catch (error) {
       await closeLogs();
@@ -33237,7 +33323,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
       cases.push(
         unprovenWith(
-          requireCold(judged, [cold]),
+          coldJudged(judged, [cold], caseStorage([windowReads(transactions)], floorMs)),
           attachedUs === null
             ? [
                 `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
@@ -33368,7 +33454,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       serverLog,
       cleanups,
       caseSampling,
-      floorMs
+      floorMs,
+      tools
     );
     // B5: the liveness of every converted writer, from the staged drives and B5's span together.
     // Every hold is released before it. Each refusal logged in its span opens or extends its owner's
@@ -34017,11 +34104,11 @@ export interface AttachLivenessRun {
  * after the attach; where the read after every write had finished (run.final) found an owner
  * without exactly one copy of its final vector; where an attach or repair transaction of the
  * project, one that rolled back included, took longer than the 5 s rule (MEANING_BOUND_MS) by its
- * own bounds or estimate (boundJudgement), or an evidence line showed one open longer than that
- * (attachEvidence). It is unproven
- * where an owner's writes never wrote its row, where the canary was not written exactly once,
- * where the canary's embeddings row changed after staging, where a write failed, where the writes
- * left a stretch with none open between the release and the completing read, where no read
+ * own bounds (boundJudgement; its drive judges those lengths on the cache its cold reset evicted,
+ * coldJudged), or an evidence line showed one open longer than that (attachEvidence). It is
+ * unproven where an owner's writes never wrote its row, where the canary was not written exactly
+ * once, where the canary's embeddings row changed after staging, where a write failed, where the
+ * writes left a stretch with none open between the release and the completing read, where no read
  * followed the writes' end, where a transaction's start or end is not bounded, or where the log
  * holds no attach that committed.
  */
@@ -34199,17 +34286,20 @@ export function attachLivenessCase(
  * (MEANING_ATTACH_KEY), makes a project through the server (POST /api/v1/projects) with
  * MEANING_ATTACH_WRITERS issues and a canary issue, and waits, up to WRITER_BOUNDS.commit, for the
  * canary's own embedding to settle (ATTACH_CANARY_SETTLED); only then does it write the canary's
- * vector once, keeping the identity that write answers, and start a writer of each issue's vector
- * (ATTACH_EMBEDDING_WRITE), each write's transaction held MEANING_ATTACH_HOLD_MS. Once a read under
- * the key (ATTACH_STAGED_STATE) shows the repair debt (attachDebt), within MEANING_ATTACH_DEBT_S,
- * it opens the case's statement log and releases the key, bracketing the unlock by a moment before
- * it is sent and one after it is answered: the span runs from the earlier, since the server may
- * attach and repair before the answer arrives. Then it reads the project every second, from the
- * catalogs, the queue and the embeddings (ATTACH_AWAITED_STATE) and, once its partition is
- * attached, from that partition (attachCopyState), until it is complete (attachComplete) or
- * MEANING_ATTACH_LIVENESS_SPAN_S passes. It stops the writers, reads the project once more after
- * every write has finished, reads the project's attach and owner repair transactions from the log
- * (readCaseLog) and judges the run (attachLivenessCase).
+ * vector once, keeping the identity that write answers, make the cache cold (makeCold: the
+ * default partition the attach validates, the repair queue and the embeddings the repair reads,
+ * before any writer runs, so none of them refills a target before the reset's reading), and start
+ * a writer of each issue's vector (ATTACH_EMBEDDING_WRITE), each write's transaction held
+ * MEANING_ATTACH_HOLD_MS. Once a read under the key (ATTACH_STAGED_STATE) shows the repair debt
+ * (attachDebt), within MEANING_ATTACH_DEBT_S, it opens the case's statement log and releases the
+ * key, bracketing the unlock by a moment before it is sent and one after it is answered: the span
+ * runs from the earlier, since the server may attach and repair before the answer arrives. Then it
+ * reads the project every second, from the catalogs, the queue and the embeddings
+ * (ATTACH_AWAITED_STATE) and, once its partition is attached, from that partition
+ * (attachCopyState), until it is complete (attachComplete) or MEANING_ATTACH_LIVENESS_SPAN_S
+ * passes. It stops the writers, reads the project once more after every write has finished, reads
+ * the project's attach and owner repair transactions from the log (readCaseLog) and judges the run
+ * (attachLivenessCase) on the cache its reset evicted (coldJudged).
  */
 async function attachLivenessDrive(
   stage: SQL,
@@ -34219,7 +34309,8 @@ async function attachLivenessDrive(
   serverLog: string,
   cleanups: SiteResources["cleanups"],
   sampling: CaseSampling,
-  floorMs: number
+  floorMs: number,
+  tools: ColdTools
 ): Promise<SmallCase> {
   const startedUs = nowMicros();
   const what = (detail: string): SmallCase["invocation"] => ({
@@ -34318,6 +34409,12 @@ async function attachLivenessDrive(
       canaryRows.length === 1 && stagedCanary !== undefined
         ? { content_hash: stagedCanary.content_hash, digest: stagedCanary.digest }
         : null;
+    const cold = await makeCold(
+      reader,
+      tools,
+      ["public.meaning_vectors_default", "public.meaning_vectors_owner_repairs"],
+      ["public.embeddings", "public.embeddings_pkey"]
+    );
     const spans: [number, number][] = [];
     writing = true;
     loops = writers.map(async (writer, index) => {
@@ -34440,7 +34537,12 @@ async function attachLivenessDrive(
       .map((tx) =>
         txFigures(tx, "a batch of the server's owner repair (store.repairMeaningVectorOwnerBatch)")
       );
-    return attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
+    const judged = attachLivenessCase(run, readFileSync(serverLog, "utf8"), what(""));
+    return coldJudged(
+      { ...judged, witness: { ...(judged.witness as object), cold: cold.record } },
+      [cold],
+      caseStorage([windowReads(transactions)], floorMs)
+    );
   } catch (error) {
     return unrun(
       "meaning-attach-liveness",
