@@ -326,9 +326,12 @@ filegroup(
 )
 
 # The `dispatch` command as the plugins ship it (scripts/build-dispatch-cli.sh: <dir>/dispatch.js),
-# as a build output. //packages/daemon/internal/daemon's live chain runs it under bun as a person's
-# `dispatch` (LEGION_TEST_BUILD_DISPATCH_CLI) rather than the source entry, which would read the
-# checkout's node_modules.
+# as a build output: dispatch_cli_bundle/dispatch.js, from the command's entry, the sources it
+# imports and the workspace's install, on the pinned Bun. //packages/daemon/internal/daemon's live
+# chain runs it under bun as a person's `dispatch` (LEGION_TEST_BUILD_DISPATCH_CLI) rather than the
+# source entry, which would read the checkout's node_modules; the cacheable two-build targets of
+# //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it in this tree's own build
+# (dispatch_current_build).
 bun_output(
     name = "dispatch_cli_bundle",
     srcs = [
@@ -339,7 +342,10 @@ bun_output(
         "bash",
         "packages/envoy-client/scripts/build-dispatch-cli.sh",
     ],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.
