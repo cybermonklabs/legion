@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "topology",
-    srcs = ["command.go"],
+    srcs = [
+        "command.go",
+        "list.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
     deps = [
@@ -18,7 +21,10 @@ go_library(
 
 go_test(
     name = "topology_test",
-    srcs = ["command_test.go"],
+    srcs = [
+        "command_test.go",
+        "list_test.go",
+    ],
     deadline = 1800,  # keep
     race = "on",  # keep
     # Its tests build envoy-infra and calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
