@@ -119,13 +119,21 @@ func (w *landingWrites) Enqueue(ctx context.Context, repo, node, head, intent st
 	}
 	return position, nil
 }
+
+// Dequeue requires the durable intent the bot journals before it: a rollback's dequeue in
+// merge_bot_queue_actions, or a removal of an entry its journal did not write ("foreign-<id>") in
+// merge_bot_foreign_dequeues.
 func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent string) (int, error) {
+	query := `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='dequeue'`
+	if foreign, ok := strings.CutPrefix(intent, "foreign-"); ok {
+		intent, query = foreign, `select confirmed_at is null and failure='' from merge_bot_foreign_dequeues where id=$1 and repo=$2 and head=$3`
+	}
 	id, err := strconv.ParseInt(intent, 10, 64)
 	if err != nil {
 		return 0, err
 	}
 	var persisted bool
-	if err := w.pool.QueryRow(ctx, `select confirmed_at is null from merge_bot_queue_actions where id=$1 and repo=$2 and head=$3 and action='dequeue'`, id, repo, head).Scan(&persisted); err != nil || !persisted {
+	if err := w.pool.QueryRow(ctx, query, id, repo, head).Scan(&persisted); err != nil || !persisted {
 		return 0, fmt.Errorf("dequeue had no preceding durable intent: %v", err)
 	}
 	number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
