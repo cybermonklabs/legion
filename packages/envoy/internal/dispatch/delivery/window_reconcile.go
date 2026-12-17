@@ -768,7 +768,8 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if result.NotModified {
 		return cached, nil
 	}
-	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required}
+	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required,
+		maxEntriesToBuild: result.MaxEntriesToBuild, maxEntriesToMerge: result.MaxEntriesToMerge}
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {

@@ -465,7 +465,8 @@ type BranchRuleResult struct {
 	NotModified                          bool
 }
 
-// BranchRuleChecks lists required status contexts and code scanning tools. If a
+// BranchRuleChecks lists required status contexts and code scanning tools, and reads the
+// merge_queue rule's max_entries_to_build and max_entries_to_merge (queueSetting). If a
 // conditional first page returns 304 with a Link, discard its validator and read
 // the first page again unconditionally before following the new listing's links.
 func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
@@ -475,6 +476,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})
+	var builds, merges []int
 	var result BranchRuleResult
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
@@ -515,6 +517,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				Tools []struct {
 					Tool string `json:"tool"`
 				} `json:"code_scanning_tools"`
+				MaxEntriesToBuild int `json:"max_entries_to_build"`
+				MaxEntriesToMerge int `json:"max_entries_to_merge"`
 			}
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
@@ -538,6 +542,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				for _, tool := range rule.Parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
+			case "merge_queue":
+				builds = append(builds, rule.Parameters.MaxEntriesToBuild)
+				merges = append(merges, rule.Parameters.MaxEntriesToMerge)
 			}
 		}
 		return response, false, nil
@@ -554,5 +561,16 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		result.Required = append(result.Required, name)
 	}
 	slices.Sort(result.Required)
+	result.MaxEntriesToBuild, result.MaxEntriesToMerge = queueSetting(builds), queueSetting(merges)
 	return result, nil
+}
+
+// queueSetting is one setting of the merge_queue rules that apply to a branch, one value for each
+// rule: the smallest, since GitHub applies the most restrictive rule of several rulesets, and 0
+// where no rule applies or one answers the setting below 1 or not at all.
+func queueSetting(values []int) int {
+	if len(values) == 0 || slices.Min(values) < 1 {
+		return 0
+	}
+	return slices.Min(values)
 }

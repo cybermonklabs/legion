@@ -262,7 +262,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/graphql":
 		return h.graphQL(body)
 	case path == runtimeRepoPath+"/rules/branches/main":
-		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}, map[string]any{"context": "pr-title"}}}}})
+		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}, map[string]any{"context": "pr-title"}}}},
+			map[string]any{"type": "merge_queue", "parameters": map[string]any{"max_entries_to_build": 50, "max_entries_to_merge": 50}}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
 		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
 		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
