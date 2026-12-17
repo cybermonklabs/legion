@@ -573,6 +573,10 @@ type identifierComparisonConfig struct {
 	// every table it does not name; those images' times bind through it.
 	EffectPasses      [2]*identifierReconcilePass
 	EffectPriorPasses [2]map[string]*identifierReconcilePass
+	// RateLimitWaits is, left first, the wait each side's GitHub stand-in named in Retry-After for
+	// every rate limit this answer's window records, which each limit's end binds through on its
+	// side (identifierEffectContext.bindRateLimitUntil); a zero wait binds no end.
+	RateLimitWaits [2]time.Duration
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -12899,6 +12903,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindRateLimitUntil(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
@@ -13110,6 +13115,51 @@ func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string
 	}
 	if written := due.Add(-quiet); !win.contains(written) {
 		return fmt.Errorf("due_at %s less %s is outside its window", dueText, quiet)
+	}
+	return nil
+}
+
+// bindRateLimitUntil binds the until of a GitHub rate limit the window recorded on each side to
+// that row's own updated_at plus the wait its side's GitHub stand-in named
+// (identifierComparisonConfig.RateLimitWaits): ratelimit.Store.Record writes until as the
+// database's now() plus the wait and updated_at as that same now(), in one statement, keeping a
+// later until already recorded (githubapp/ratelimit/ratelimit.go:116-118 at W 6cece6d2, B b8d58194
+// and H), so an until the window moved is that now() plus the wait; the wait is Retry-After's
+// whole seconds (rateLimitWait's serverwait.Read, githubapp/deliveries.go:449 at W, :473 at B and
+// H; internal/serverwait/serverwait.go:55 at W, B and H). The clock rule holds updated_at inside
+// its side's window. An until the window left as it found it compares as any column does.
+func (c *identifierEffectContext) bindRateLimitUntil(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	waits := c.cfg.RateLimitWaits
+	written := func(prior, after map[string]any) bool {
+		return after["until"] != nil && (prior == nil || !jsonEqualExact(prior["until"], after["until"]))
+	}
+	if table != "github_rate_limits" || waits[0] <= 0 || waits[1] <= 0 || !written(lPrior, lAfter) || !written(rPrior, rAfter) {
+		return
+	}
+	times[root+".after.until"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lErr, rErr := identifierRateLimitUntilOwn(lAfter, waits[0]), identifierRateLimitUntilOwn(rAfter, waits[1])
+		if lErr == nil && rErr == nil {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "rate-limit-until",
+				Source: fmt.Sprintf("each side's own updated_at plus the Retry-After its GitHub stand-in named; left %s, right %s", waits[0], waits[1])})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not its own updated_at plus its side's Retry-After: left=%v right=%v", path, lErr, rErr),
+			identifierGeneratedFact("rate-limit-until", path, "limit's end is not its own updated_at plus its side's Retry-After", left, right))
+	}}
+}
+
+// identifierRateLimitUntilOwn is nil where image's until is its updated_at plus wait
+// (bindRateLimitUntil).
+func identifierRateLimitUntilOwn(image map[string]any, wait time.Duration) error {
+	untilText, _ := image["until"].(string)
+	updatedText, _ := image["updated_at"].(string)
+	until, uErr := time.Parse(time.RFC3339Nano, untilText)
+	updated, wErr := time.Parse(time.RFC3339Nano, updatedText)
+	if uErr != nil || wErr != nil {
+		return fmt.Errorf("until %q or updated_at %q is no time", untilText, updatedText)
+	}
+	if !until.Equal(updated.Add(wait)) {
+		return fmt.Errorf("until %s is not updated_at %s plus %s", untilText, updatedText, wait)
 	}
 	return nil
 }
@@ -15723,11 +15773,16 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				}
 			}
 		}
-		for _, call := range out {
-			if spec.Mint.matches(call) {
-				mint := maps.Clone(call)
-				delete(mint, "answered_token")
-				mints = append(mints, mint)
+		// The mints GitHub answered come before those it refused, so the answered pair as
+		// identifierPairMints holds them and the refused compare as calls do, by count and content in
+		// their order.
+		for _, answered := range []bool{true, false} {
+			for _, call := range out {
+				if spec.Mint.matches(call) && identifierMintAnswered(call) == answered {
+					mint := maps.Clone(call)
+					delete(mint, "answered_token")
+					mints = append(mints, mint)
+				}
 			}
 		}
 		named := slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })
@@ -15767,11 +15822,14 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 // tokens each pair of calls at one place carries then bind as a generated pair, one to one, so a
 // call carrying a token compares with the other side's call carrying its pair and with no other
 // (identifierEmbeddedBoundIDs): a pair binds by the calls that carry it rather than by the mints'
-// order, which is the two goroutines' interleaving.
+// order, which is the two goroutines' interleaving. Only a mint the stand-in answered
+// (identifierMintAnswered) is held so: a refused mint answers no token, so it stays with the other
+// calls, compared by count and content in its order.
 func identifierPairMints(spec identifierConcurrentCalls, left, right []map[string]any, keys map[string]*rsa.PublicKey, lWin, rWin identifierTimeWindow, binder *identifierIDBinder, res *identifierComparisonResult) ([]map[string]any, []map[string]any) {
 	at := "effect:" + spec.Log + "-calls"
+	answered := func(call map[string]any) bool { return spec.Mint.matches(call) && identifierMintAnswered(call) }
 	mints := func(calls []map[string]any) int {
-		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !spec.Mint.matches(call) }))
+		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !answered(call) }))
 	}
 	carriers := func(calls []map[string]any) int {
 		carried := map[bool]bool{}
@@ -15793,7 +15851,7 @@ func identifierPairMints(spec identifierConcurrentCalls, left, right []map[strin
 		var kept []map[string]any
 		seen := 0
 		for i, call := range calls {
-			if !spec.Mint.matches(call) {
+			if !answered(call) {
 				kept = append(kept, call)
 				continue
 			}
@@ -15822,6 +15880,21 @@ func identifierPairMints(spec identifierConcurrentCalls, left, right []map[strin
 		}
 	}
 	return left, right
+}
+
+// identifierMintAnswered is whether the stand-in answered call, a mint, with a token: a 2xx status,
+// at which a GitHub front logs the token the answer carried (githubProxyCall.Answered).
+func identifierMintAnswered(call map[string]any) bool {
+	var status float64
+	switch s := call["status"].(type) {
+	case int:
+		status = float64(s)
+	case float64:
+		status = s
+	case json.Number:
+		status, _ = s.Float64()
+	}
+	return status >= 200 && status < 300
 }
 
 // identifierSameMint is nil where mint, which pairs with no mint of the other side, is its side's
@@ -18291,6 +18364,30 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		if !equal(reads(lWin, 1, install, list, app), reads(rWin, 1, list, install, app), cfg) {
 			t.Error("a window whose goroutines carried no installation token mints none, and must compare equal")
 		}
+		// A mint the stand-in refused answers no token: it leaves the mints' bound and compares by
+		// count and content in its order after the answered mints, wherever it fell among the calls.
+		refused := func() map[string]any {
+			call := gh(http.MethodPost, "/app/installations/1/access_tokens", "", jwt)
+			call["status"] = http.StatusInternalServerError
+			return call
+		}
+		allRefused := reads(lWin, 1, install, list, refused(), app, refused())
+		if !equal(allRefused, reads(rWin, 1, list, refused(), install, refused(), app), cfg) {
+			t.Error("a window whose every mint was refused carried no token, and its refused mints must compare equal by count and content")
+		}
+		if !equal(reads(lWin, 1, install, list, app, refused(), mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok)),
+			reads(rWin, 1, list, install, mint(tok), app, pull(tok), refused(), repos(tok), workflows(tok), rate(tok)), cfg) {
+			t.Error("a refused mint beside an answered one must leave the answered one to its goroutines' bound and compare in its own order")
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"one-extra-refused-mint":         reads(rWin, 1, list, refused(), install, refused(), app, refused()),
+			"one-refused-mint-short":         reads(rWin, 1, list, refused(), install, app),
+			"a-refused-mint-of-another-path": reads(rWin, 1, list, refused(), install, gh(http.MethodPost, "/app/installations/2/access_tokens", "", jwt), app),
+		} {
+			if equal(allRefused, r, cfg) {
+				t.Errorf("%s: must fail", name)
+			}
+		}
 		for launched, name := range map[int]string{0: "a-window-that-launched-no-process", 2: "a-window-that-launched-two-processes"} {
 			if equal(reads(lWin, launched, install, list, app, mint(tok), repos(tok), pull(tok)), reads(rWin, launched, list, install, mint(tok), app, pull(tok), repos(tok)), cfg) {
 				t.Errorf("%s: its calls keep their one order, so another interleaving must fail", name)
@@ -20599,6 +20696,39 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		lFound, rFound := stamp(lShort.Start.Add(-time.Hour)), stamp(rShort.Start.Add(-2*time.Hour))
 		if res := effects(notice(lShort, image(1, lFound), image(2, lFound), day), notice(rShort, image(1, rFound), image(2, rFound), day)); !res.Equal || bound(res, "edit-notice-due", "") {
 			t.Fatalf("a due time the window left as it found it must compare as found, not through the quiet: %v", res.Differences)
+		}
+	})
+
+	t.Run("a-rate-limit's-end-binds-to-its-own-update-time-and-its-side's-retry-after", func(t *testing.T) {
+		const scope = "installation:1"
+		limit := func(win identifierTimeWindow, updated, until time.Time) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"github_rate_limits": {{Key: "scope=" + scope, Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"scope": scope, "until": stamp(until), "updated_at": stamp(updated), "strikes": nil, "struck_at": nil},
+			}}}})
+		}
+		limited := func(l, r *identifierRequestEffectDelta, lWait, rWait time.Duration) identifierComparisonResult {
+			return compare(answerOf(l), answerOf(r), identifierComparisonConfig{RateLimitWaits: [2]time.Duration{lWait, rWait}})
+		}
+		const wait = time.Minute
+		lUpdated, rUpdated := lWin.Start.Add(500*time.Millisecond), rWin.Start.Add(700*time.Millisecond)
+		l, r := limit(lWin, lUpdated, lUpdated.Add(wait)), limit(rWin, rUpdated, rUpdated.Add(wait))
+		if res := limited(l, r, wait, wait); !res.Equal || !bound(res, "rate-limit-until", "") {
+			t.Fatalf("each side's own updated_at plus the Retry-After its stand-in named must bind: %v", res.Differences)
+		}
+		if limited(l, r, 0, 0).Equal {
+			t.Fatal("an end past its window that no wait binds compared equal, so this test controls nothing")
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"one-second-past-its-wait":     limit(rWin, rUpdated, rUpdated.Add(wait+time.Second)),
+			"one-second-short-of-its-wait": limit(rWin, rUpdated, rUpdated.Add(wait-time.Second)),
+			"the-left's-update-time":       limit(rWin, rUpdated, lUpdated.Add(wait)),
+		} {
+			if limited(l, r, wait, wait).Equal {
+				t.Errorf("%s: an end that is not its own updated_at plus its side's wait must fail", name)
+			}
+		}
+		if limited(l, r, wait, wait+time.Second).Equal {
+			t.Error("an end held to a wait its side's stand-in did not name must fail")
 		}
 	})
 

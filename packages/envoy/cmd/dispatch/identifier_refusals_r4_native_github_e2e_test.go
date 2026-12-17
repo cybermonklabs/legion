@@ -787,6 +787,19 @@ func r4NativeBindFixtureTimes(cfg *r4ComparisonConfig, left, right r4Observation
 	}
 }
 
+// r4NativeBindLimitEnds holds the end of each GitHub rate limit the window answer records, on each
+// side, to its own updated_at plus wait, the Retry-After both sides' stand-ins named
+// (identifierEffectContext.bindRateLimitUntil).
+func r4NativeBindLimitEnds(cfg *r4ComparisonConfig, answer string, wait time.Duration) {
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	answerCfg := cfg.AnswerConfigs[answer]
+	answerCfg.RateLimitWaits = [2]time.Duration{wait, wait}
+	cfg.AnswerConfigs[answer] = answerCfg
+}
+
 // r4NativeLogFrontConnections logs each GitHub call s's front read, in the order it received them,
 // with the process's connection it read the call on (githubProxyCall.Connection): the client's
 // address, the call's place among the requests read on it, whether the connection was new or
@@ -1687,9 +1700,10 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 
 func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefusalsHarness) {
 	const (
-		repo    = "acme/r4resp"
-		deployW = ".github/workflows/deploy.yml"
-		prW     = ".github/workflows/pr-checks.yml"
+		repo       = "acme/r4resp"
+		deployW    = ".github/workflows/deploy.yml"
+		prW        = ".github/workflows/pr-checks.yml"
+		retryAfter = time.Minute
 	)
 
 	type contribCase struct {
@@ -1698,6 +1712,10 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		hasLoneCR bool
 		wantCut   bool
 		wantSub   string
+		// limitWait is the Retry-After of the limit the case's stand-in answers on every side, which
+		// the limit's stored end binds through in the pass's window (RateLimitWaits); zero where it
+		// answers none.
+		limitWait time.Duration
 		setup     func(gh *r4NativeGitHubStandIn, body string)
 	}
 	splitCRLF := strings.Repeat("a", 511) + "\r\n" + "tail"
@@ -1862,6 +1880,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			name:      "workflow-page-rate-limit-429",
 			bodyText:  "RL429AA\rRL429BB",
 			hasLoneCR: true,
+			limitWait: retryAfter,
 			// The limit answers pr-checks.yml, the last listing whose failure reaches last_error
 			// (delivery/reconcile.go runOnce): a request the client holds behind the limit fails with
 			// the limit's stored github_rate_limits.updated_at in its text (githubapp/deliveries.go:177).
@@ -1870,7 +1889,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 				gh.SetHandler(func(w http.ResponseWriter, r *http.Request) bool {
 					if strings.Contains(r.URL.Path, "pr-checks.yml") {
 						w.Header().Set("Content-Type", "application/json")
-						w.Header().Set("Retry-After", "60")
+						w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter/time.Second)))
 						w.WriteHeader(http.StatusTooManyRequests)
 						_, _ = io.WriteString(w, `{"message":"`+body+`"}`)
 						return true
@@ -2092,6 +2111,11 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
 			r4NativeBindFixtureTimes(&bToH, left.obs, hOut.obs, left.fixtures, hOut.fixtures)
 			r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
+			if tc.limitWait > 0 {
+				for _, cfg := range []*r4ComparisonConfig{&wToB, &bToH} {
+					r4NativeBindLimitEnds(cfg, "window:pass", tc.limitWait)
+				}
+			}
 			r4NativeAssertCompareTripleWitnessed(t, "r4/github/response/"+tc.name, &wOut.obs, bCmp, hOut.obs, wToB, bToH)
 			if strings.HasPrefix(tc.name, "workflow-page-") {
 				identifierWrongPassControls(t, "r4/github/response/"+tc.name, left.lastErr, hOut.lastErr, left.pass, hOut.pass)
@@ -2982,6 +3006,11 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d16-proxy-" + role + "-" + tc.name),
 		})
 		out.windows["proxy"] = proxyWindow.end(t)
+		if !slices.ContainsFunc(out.windows["proxy"].Calls["github"], func(call map[string]any) bool {
+			return identifierInstallationMint.matches(call) && call["status"] == http.StatusUnprocessableEntity
+		}) {
+			t.Errorf("%s %s: the unlisted proxy read sent no installation token mint that the stand-in refused with 422", role, tc.name)
+		}
 		code, message := r4NativeJSONErrorField(t, proxy.body)
 		out.unlisted = map[string]any{
 			"status": float64(proxy.status), "code": code,
