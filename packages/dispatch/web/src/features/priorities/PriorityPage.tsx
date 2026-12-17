@@ -300,6 +300,7 @@ const PriorityShown = memo(function PriorityShown({
                 onSave={(next, from, on) =>
                   describe(id, next, from, on, textWriteLabel("description", title, next))
                 }
+                references={item.priority.description_references}
               />
             </div>
           ) : null}

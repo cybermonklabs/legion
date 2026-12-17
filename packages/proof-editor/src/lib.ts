@@ -183,7 +183,7 @@ import {
   removeRecordMark,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
-import type { EditorReferences } from "./reference-decorations";
+import type { EditorReferences } from "./reference-titles";
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
@@ -278,7 +278,7 @@ export type {
   OfferedReference,
   ReferenceCandidate,
   ReferenceTarget,
-} from "./reference-decorations";
+} from "./reference-titles";
 export type {
   EditorReferencePicker,
   ReferenceInsertion,
