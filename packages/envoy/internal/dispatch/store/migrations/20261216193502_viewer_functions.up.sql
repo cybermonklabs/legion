@@ -109,7 +109,7 @@ $$;
 
 create function public.dispatch_rule_p(project text) returns boolean
 language sql stable parallel safe
-as $$ select true $$;
+as $$ select false $$;
 
 create function public.dispatch_limited_rule_p(project text) returns boolean
 language sql stable parallel safe

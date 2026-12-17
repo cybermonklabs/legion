@@ -30,3 +30,4 @@ create policy other_roles on public.agent_tokens for all to public
 	with check (not public.dispatch_request_role());
 create policy limited_reader on public.agent_tokens as restrictive for select to dispatch_row_limited
 	using (public.dispatch_limited_rule_w());
+create function public.scratch_in_row_security() returns boolean language sql as $$ select true $$;
