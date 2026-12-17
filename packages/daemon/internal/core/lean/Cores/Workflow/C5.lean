@@ -1524,6 +1524,18 @@ theorem Ok.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   repeat' ok_step
   all_goals split <;> simpa [emit] using h.lines
 
+theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Ok s e A st) : Ok s e A (tellReviewerOnce st t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' ok_step
+
+theorem Ok.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ok s e A st) :
+    Ok s e A (tellRejection st t row other) := by
+  unfold Workflow.tellRejection
+  split
+  · exact Ok.tellReviewerOnce h
+  · exact h
+
 theorem Ok.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ok s e A st) :
     Ok s e A (approveAttestation st t row).2 := by
   show OkP s e A _
