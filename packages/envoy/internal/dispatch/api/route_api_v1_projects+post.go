@@ -25,7 +25,8 @@ var _ = declareRoute(routeDecl{
 		"FFFF. Reserved default-ignorable code points include U+2065, U+FFF0–U+FFF8, and U+E0000–U+E0FFF. "+
 		"Combining marks, format characters, private-use characters, and whitespace do not count as visible. "+
 		"A name over %[1]d UTF-16 code units after trimming returns 400 CAP_EXCEEDED. A duplicate key returns "+
-		"409 PROJECT_EXISTS.",
+		"409 PROJECT_EXISTS. The default assignee becomes the project's owner, so a restricted member is 400 "+
+		"OWNER_NOT_ALLOWED.",
 		contracts.ProjectNameMax,
 	),
 	Handler:   (*server).createProject,

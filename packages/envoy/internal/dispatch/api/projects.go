@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -202,6 +204,19 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
+	// The default assignee becomes the project's owner (the insert trigger
+	// projects_owner_from_default), so it is held to the rule every write that names an owner holds:
+	// an owner is a full member (access.OwnerAllowed). OwnerAllowed reads their people row for share
+	// until the create commits, so a change of their kind to restricted waits for the create and
+	// then reads the project they own (access.SetMemberKind).
+	if _, err := access.OwnerAllowed(r.Context(), tx, projectDefault); err != nil {
+		if errors.Is(err, access.ErrOwnerNotAllowed) {
+			writeError(w, r, apicode.OwnerNotAllowed, "the default assignee becomes the project's owner, and an owner is a full member")
+			return createdProject{}, false
+		}
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)

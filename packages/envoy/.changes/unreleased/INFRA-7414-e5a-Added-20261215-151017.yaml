@@ -11,7 +11,8 @@ body: |-
   project's record only where it names it, as every full member's credential does.
   Administrators, signed in as themselves, list the members (`GET /api/v2/members`) and make a
   person full or restricted (`PUT /api/v2/members/{email}`); a person who owns a project or a
-  group is not made restricted.
+  group is not made restricted. A project's create makes its default assignee its owner, so a
+  create whose default assignee is a restricted member is refused `400 OWNER_NOT_ALLOWED`.
   A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
   restricted member's token lists at least one, and a full member's token reads a private project
   only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's

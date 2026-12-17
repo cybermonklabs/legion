@@ -144,6 +144,45 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 
 }
 
+// A create makes the project's default assignee its owner (the insert trigger
+// projects_owner_from_default), so a full member's create that names a restricted member as the
+// default is refused 400 OWNER_NOT_ALLOWED at both versions and creates nothing: no project, no
+// event, and the restricted member's sign-in reads no such project. A create that names a full
+// member stands and makes them the owner, so the refusal is the member kind's.
+func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	for _, create := range []struct{ version, refused, kept string }{
+		{"/api/v1", "NEWONE", "KEPTONE"},
+		{"/api/v2", "NEWTWO", "KEPTTWO"},
+	} {
+		send := func(key, assignee string) *httptest.ResponseRecorder {
+			return f.send(t, http.MethodPost, create.version+"/projects",
+				map[string]any{"key": key, "name": key, "default_assignee": assignee}, accessFull)
+		}
+		wantAccess(t, create.version+" a create naming a restricted default", send(create.refused, accessRestricted),
+			http.StatusBadRequest, apicode.OwnerNotAllowed)
+		var written int
+		if err := f.database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from projects where key = $1) + (select count(*) from events where project_key = $1)
+		`, create.refused).Scan(&written); err != nil {
+			t.Fatalf("read what the refused create of %s wrote: %v", create.refused, err)
+		}
+		if written != 0 {
+			t.Errorf("%s: the refused create of %s left %d rows of projects and events, want none", create.version, create.refused, written)
+		}
+		wantAccess(t, create.version+" the restricted member reads the refused project", f.send(t, http.MethodGet,
+			"/api/v2/projects/"+create.refused+"/access", nil, accessRestricted), http.StatusNotFound, apicode.Code{})
+
+		wantAccess(t, create.version+" a create naming a full member", send(create.kept, accessOwner), http.StatusCreated, apicode.Code{})
+		var owner string
+		if err := f.database.Pool.QueryRow(context.Background(), `select coalesce(owner, '') from projects where key = $1`, create.kept).Scan(&owner); err != nil ||
+			owner != accessOwner {
+			t.Errorf("%s: %s's owner reads %q (%v), want %s", create.version, create.kept, owner, err, accessOwner)
+		}
+	}
+}
+
 // No release before E6b makes a project private: the route refuses the switch to the owner's and
 // an administrator's sign-in alike, at both versions, and leaves the project's visibility, access
 // record and event log as they were. A switch to public of a project already private (seeded at

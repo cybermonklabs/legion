@@ -912,7 +912,8 @@ var (
 	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
 	// project's owner, each a full member.
 	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
-	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
+	// AccessOwnerNotAllowed is a new project owner who is no full member who has signed in: a
+	// transfer's, or a create's default assignee, who becomes the project's owner.
 	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
 	// AccessListAtCapacity is a person added to an access list that names its most already.
 	AccessListAtCapacity = Condition{"project access list full"}

@@ -222,14 +222,15 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
-// signed in with - is ErrOwnerNotAllowed. Every write of this package that names an owner holds it
-// to this: a transfer (SetOwner) and a group's write (PutGroup). It reads the person's row for
-// share, held until q's transaction ends, so a change of their kind (SetMemberKind, which takes the
-// row for update and then reads what they own) waits for the write that makes them an owner and
-// refuses them, or commits first and is read here. The access migration's fill and the insert
-// trigger store a default assignee as owner without it (projects_owner_from_default), so the access
-// routes, which read the owner, hold what they read to it too: a stored owner who is not a full
-// member does not act as one (api's project_access.go).
+// signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
+// transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
+// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// reads the person's row for share, held until q's transaction ends, so a change of their kind
+// (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
+// that makes them an owner and refuses them, or commits first and is read here. The access
+// migration's fill stored a default assignee as owner without it, so the access routes, which read
+// the owner, hold what they read to it too: a stored owner who is not a full member does not act as
+// one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
 	var kind string

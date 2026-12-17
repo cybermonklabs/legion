@@ -557,7 +557,8 @@ var (
 	// ProjectOwnerRequired refuses an access write by a caller who sees the project and is neither
 	// an administrator (DISPATCH_ADMINS) nor its owner while a full member.
 	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
-	// OwnerNotAllowed refuses a transfer to a new owner who is no full member who has signed in.
+	// OwnerNotAllowed refuses a new owner who is no full member who has signed in: a transfer's, or
+	// a project create's default assignee, who becomes the project's owner.
 	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest)
 	// AccessListFull refuses a person added to an access list that names its most already.
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
