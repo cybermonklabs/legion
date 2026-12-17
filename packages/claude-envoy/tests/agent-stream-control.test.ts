@@ -1671,6 +1671,9 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
   ].join("\n")
   try {
     await live.control(SESSION, watchRequest)
+    // The restore reads the empty transcript, so the rows written after it reach the view by the
+    // follower alone.
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       {
         ...prompt("task", wrapper),
@@ -1786,6 +1789,9 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     ])
   try {
     await live.control(SESSION, watchRequest)
+    // The restore reads the empty transcript, so the rows written after it reach the view by the
+    // follower alone.
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       { ...prompt("socket-first", "First input."), at: 1_001 },
       { ...answer("turn", "Draft."), at: 1_004, done: false },
