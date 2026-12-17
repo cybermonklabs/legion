@@ -5103,11 +5103,12 @@ It reports three alternating trials of changed and unchanged worker upserts with
 It also reports the paced fill's rows per second and cluster-wide WAL bytes; concurrent database activity contributes to the WAL figure.
 This mixed-size synthetic corpus is not a production workload.
 
-Migration `20261217015906_search_items_slash_words` adds three functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
+Migration `20261217015906_search_items_slash_words` adds four functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
 `search_token_words` reads the default parser's own tokens of a text: the words of each `file` token that holds a `/` and each `url` token that ends in punctuation the parser took into it, without that punctuation, each token's on a line of its own.
 `search_vector_with_words` adds their english lexemes to a vector with eight empty positions before each token's, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
 So a quoted phrase matches one token's words side by side, and a phrase that runs on from the text into the added words, or from one token's words into the next token's, matches only where it writes eight stop words or more in a row across that end; each token's line takes eight positions more toward 16,383, the last position a tsvector counts.
-The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and reads a `/` of its name as a space, as `store.SearchNameWords` now does.
+The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and stores a name the release before wrote as this build writes it (`search_items_name_of_the_release_before`, which reads a `/` as a space, as `store.SearchNameWords` does).
+The trigger and the functions it calls name every function and table with its schema, so a data-only restore, which loads with `search_path` empty, fires it as any write does.
 It adds nothing to a text that already ends with its words, whose words are those words again, so it leaves a stored row inserted again, as a data-only restore inserts it, as it was.
 Creating the trigger takes `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again; searches read on.
 A database that holds no search item records the refresh done at once.
@@ -5117,7 +5118,7 @@ A write's way to its row, bounded at 2 s at p95 with the worker's one-second tic
 
 The release before runs beside it with no change.
 Its worker writes through the same upsert, an insert, so the trigger adds the words to each row it writes and splits its name, during a roll and after a rollback alike, and the upsert compares the row the trigger made with the stored one, so an unchanged row stays as it is.
-Its words keep `/`, so it never reads the slug of a document named with one as the name's words, and writes them twice (`dispatch/legion dispatch legion` for `Dispatch/Legion` with the slug `dispatch-legion`, where this build writes `dispatch legion`); the trigger keeps one half of a document's name that, once `/` is a space, is two equal halves, the second its slug's words, so neither build leaves a name's words doubled.
+Its words keep `/`, so it never reads the slug of a document named with one as the name's words, and writes them twice (`dispatch/legion dispatch legion` for `Dispatch/Legion` with the slug `dispatch-legion`, where this build writes `dispatch legion`); `search_items_name_of_the_release_before` keeps one half of a document's name that, once `/` is a space, is two equal halves, the second its slug's words with the name's extension left off their end as `store.SearchNameOfDocument` leaves it, so neither build leaves a name's words doubled.
 So the two builds write the same row, and a roll forward after a rollback finds no row to refresh again.
 Its search keeps `/` in a typed name, so during a roll it misses through the title list a name with `/` that the trigger split; the body list still finds that row by the whole token.
 This build splits `/` in a typed name from the moment it serves, so a name query of a slash-joined title misses through the title list a row written before the migration until the refresh reaches it; the body list still finds that row by the whole token.
@@ -5125,7 +5126,7 @@ This build splits `/` in a typed name from the moment it serves, so a name query
 The refresh rewrites, through the fill's read and the upsert, each row written before the migration whose text holds such a token, after the BM25 counts fill and under its lease, pausing while answers reads are slow and resting after each batch as long as the batch took; `select done, completed_at from search_items_refresh` shows whether it has finished.
 pg_textsearch 1.5.1 keeps each old row version in the `bm25` indexes' statistics, and `VACUUM` does not take it out of an index built over the filled table, as production's indexes are: an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and one document's score for `legion` moved from -1.9815 to -2.0386.
 So the refresh leaves those statistics stale, and the scores and ranks of a search with them, until `pg_repack` copies `search_items` to a new heap and builds every index there.
-The order is the refresh finished, then the repack: a repack begun before the refresh's record reads done leaves the rows the refresh rewrites after it counted twice again.
+The order is: the refresh finishes (`select done from search_items_refresh` reads `true`), then the deployment's repack of `search_items` runs, by the deployment's repack runbook; a repack begun before the refresh's record reads done leaves the rows the refresh rewrites after it counted twice again.
 No `REINDEX` stands in for the repack: pg_textsearch 1.5.1 drops terms from multi-term scores in a `bm25` index built over a heap that holds HOT chains, and a `REINDEX` reads the same heap.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.

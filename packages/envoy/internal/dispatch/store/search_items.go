@@ -30,7 +30,8 @@ import (
 // no space at either end. Every stored name goes through it (SearchNameOfIssue,
 // SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
 // `infra-controller` are the one name `infra controller`, and `Dispatch/Legion/Envoy` holds the
-// word `legion`.
+// word `legion`. Migration 20261217015906's search_items_name_of_the_release_before reads `/` as a
+// space in SQL too, for a name the release before wrote, so the two must read it alike.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
@@ -54,6 +55,8 @@ func SearchNameOfIssue(key, title string) string {
 // `infra-controller-md`), so a document named for a file and a document named in words give one
 // name: SearchNameOfDocument("infra-controller.md", "infra-controller-md") and
 // SearchNameOfDocument("Infra_Controller", "infra-controller") are both `infra controller`.
+// search_items_name_of_the_release_before (migration 20261217015906) repeats its rule for a slug
+// that spells the extension, to store a name the release before wrote as this function's.
 func SearchNameOfDocument(name, slug string) string {
 	stem, extension := documentNameExtension(name)
 	nameWords := SearchNameWords(stem)
@@ -74,7 +77,8 @@ func SearchNameOfDocument(name, slug string) string {
 // and the extension in lower case, or the whole name and "" where it has none. An extension is
 // what follows the name's last `.`: 1 to 10 ASCII letters or digits, at least one of them a
 // letter, after a stem that holds a word. So `report.tar.gz` is `report.tar` and `gz`, while
-// `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem).
+// `v1.2` keeps its `2` (no letter) and `.env` keeps its `env` (no stem). Migration
+// 20261217015906's search_items_name_of_the_release_before reads an extension by the same rule.
 func documentNameExtension(name string) (stem, extension string) {
 	dot := strings.LastIndexByte(name, '.')
 	if dot < 0 {
@@ -160,6 +164,8 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	},
 	{
 		kind: "document",
+		// The text's first line is the name and then the slug, the line from which
+		// search_items_name_of_the_release_before (migration 20261217015906) reads both.
 		selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
@@ -300,14 +306,9 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row costs an entry in the bm25 indexes on the table.
 //
-// The statement hands each source's text, vector and name as read, and the table's trigger
-// (search_items_add_words, 20261217015906) adds to each row it inserts, before the `where`
-// compares it, the words of each slash-joined token of its text, and each URL without the
-// punctuation the parser took into it, after the text and after the vector's lexemes, and reads a
-// `/` of its name as a space. So `legion` finds a row that writes `Dispatch/Legion/Envoy` and a
-// URL query finds a link's URL, while a query that writes the token whole still matches it. The
-// table adds them rather than this statement so that every writer's row holds them, the release
-// before's too, which sends this statement with a name that keeps `/`.
+// Each source's text, vector and name go as read: the table's trigger adds the words and this
+// build's name to each row it inserts, before the `where` compares it (search_items_add_words,
+// migration 20261217015906), so that every writer's row holds them, the release before's too.
 const upsertSearchItemsQuery = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -598,6 +599,11 @@ type searchItemsWalk struct {
 	// batch and the cursor it moves commit together or not at all, and moveQuery moves the
 	// cursor and records the walk finished where $3 says so.
 	recordQuery, doneQuery, cursorQuery, moveQuery string
+	// paced is a walk that asks its pause before each batch and rests after each as long as the
+	// batch took, on the store's clock (clk), since each row it rewrites costs an entry in every
+	// index on the table: the refresh. The fill, whose record every search of the present waits
+	// on, runs at once.
+	paced bool
 }
 
 // Each walk's queries are written out whole, not built from its table's name, so the source
@@ -617,7 +623,7 @@ var (
 	   set kind = $1, id = $2, done = $3, completed_at = case when $3 then now() end`,
 	}
 	searchItemsRefresh = searchItemsWalk{
-		gone: ErrSearchItemsRefreshGone, what: "search items refresh",
+		gone: ErrSearchItemsRefreshGone, what: "search items refresh", paced: true,
 		beganLine:    "dispatch: the search items refresh began",
 		writingLine:  "dispatch: the search items refresh is writing",
 		finishedLine: "dispatch: the search items refresh finished",
@@ -677,14 +683,18 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 // the current form as it is, so only the rows the change touched are rewritten, each one an entry
 // in the bm25 and GIN indexes and, for a long text, a tokenization by the counts trigger. So it
 // paces itself as the BM25 counts fill does: it calls pause before each batch, which waits while
-// the serving process is busy, and rests after each batch as long as the batch took. A refresh
-// already finished costs one read of its record and writes no line.
+// the serving process is busy, and rests after each batch as long as the batch took. A nil pause
+// waits for nothing, and the refresh still rests. A refresh already finished costs one read of its
+// record and writes no line.
 func (s *Store) RefreshSearchItemsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
+	if pause == nil {
+		pause = func(context.Context) error { return nil }
+	}
 	return s.walkSearchItems(ctx, searchItemsRefresh, pause)
 }
 
-// walkSearchItems is FillSearchItems' loop over walk's record; a non-nil pause is called before
-// each batch, and the walk then rests after each batch as long as the batch took.
+// walkSearchItems is FillSearchItems' loop over walk's record; a paced walk calls pause before
+// each batch and rests after it as long as it took.
 func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause func(context.Context) error) (int64, error) {
 	var fromKind, fromID string
 	var done bool
@@ -705,12 +715,12 @@ func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause
 	var written, batches int64
 	said := started
 	for {
-		if pause != nil {
+		if walk.paced {
 			if err := pause(ctx); err != nil {
 				return written, err
 			}
 		}
-		batchStarted := time.Now()
+		batchStarted := s.clk().Now()
 		batch, err := s.walkSearchItemsBatch(ctx, walk, size)
 		if err != nil {
 			return written, err
@@ -726,8 +736,8 @@ func (s *Store) walkSearchItems(ctx context.Context, walk searchItemsWalk, pause
 			said = now
 			slog.Info(walk.writingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
 		}
-		if pause != nil {
-			if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
+		if walk.paced {
+			if err := s.clk().Sleep(ctx, s.clk().Now().Sub(batchStarted)); err != nil {
 				return written, err
 			}
 		}

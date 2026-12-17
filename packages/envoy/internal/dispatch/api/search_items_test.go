@@ -854,7 +854,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 // form and records itself done; and a refresh whose record reads done returns without trying for
 // the lease, arming no wait.
 // Negative control: the first run holds the lease from the other process, so a refresh that took
-// no lease would rewrite the row at once and fail the first check.
+// no lease would finish at once and arm no retry wait, failing the wait for that retry.
 func TestSearchItemsRefreshSharesTheFillLeaseAndRewritesOlderRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

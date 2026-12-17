@@ -31,6 +31,12 @@
 -- bounds the wait, and the runner tries again.
 set local lock_timeout = '500ms';
 
+-- The trigger below and the functions it calls run in the transaction of whatever writes the row,
+-- so each table and function in them is named with its schema, as 20261213074229's are: a
+-- data-only restore loads with search_path empty (pg_dump's set_config), and a trigger it fires
+-- resolves no unqualified one. coalesce and substring … from are SQL forms, not functions, and
+-- take no schema.
+
 -- The added words of body, in the order body writes their tokens, each token's on a line of its
 -- own: of each token Postgres's default parser reads as a file path and that holds a slash, its
 -- words split at each slash and joined by spaces, leaving out a word with no letter (the `1` and
@@ -39,27 +45,28 @@ set local lock_timeout = '500ms';
 -- the URL, its host and its path. The parser's tokens, not a split of the text, so a hyphenated
 -- word and a dotted name add nothing. It reads body through search_text's bound on underscore
 -- runs, as every caller hands it a text search_text has already made.
-create function search_token_words(body text) returns text
+create function public.search_token_words(body text) returns text
 language sql stable parallel safe strict as $$
   with tokens as (
-    select p.tokid, p.token, p.at from ts_parse('default', body) with ordinality as p(tokid, token, at)
+    select p.tokid, p.token, p.at
+      from pg_catalog.ts_parse('pg_catalog.default', body) with ordinality as p(tokid, token, at)
   ), kinds as (
-    select t.alias, t.tokid from ts_token_type('default') t where t.alias in ('file', 'url')
+    select t.alias, t.tokid from pg_catalog.ts_token_type('pg_catalog.default') t where t.alias in ('file', 'url')
   ), lines as (
-    select k.at, string_agg(s.word, ' ' order by s.at) as words
+    select k.at, pg_catalog.string_agg(s.word, ' ' order by s.at) as words
       from tokens k
-      cross join lateral string_to_table(k.token, '/') with ordinality as s(word, at)
+      cross join lateral pg_catalog.string_to_table(k.token, '/') with ordinality as s(word, at)
      where k.tokid = (select tokid from kinds where alias = 'file')
-       and strpos(k.token, '/') > 0
+       and pg_catalog.strpos(k.token, '/') > 0
        and s.word ~ '[[:alpha:]]'
      group by k.at
     union all
-    select k.at, rtrim(k.token, '.,;:!?)]}>''"')
+    select k.at, pg_catalog.rtrim(k.token, '.,;:!?)]}>''"')
       from tokens k
      where k.tokid = (select tokid from kinds where alias = 'url')
-       and k.token ~ '[.,;:!?)}>''"\]]$'
+       and pg_catalog.rtrim(k.token, '.,;:!?)]}>''"') <> k.token
   )
-  select coalesce(string_agg(l.words, E'\n' order by l.at), '') from lines l
+  select coalesce(pg_catalog.string_agg(l.words, E'\n' order by l.at), '') from lines l
 $$;
 
 -- vector with the english lexemes of words after it, eight empty positions before each line's, or
@@ -75,24 +82,74 @@ $$;
 -- 16,383, the last position a tsvector counts, past which every word shares that position. Its
 -- exception block is a subtransaction, which a parallel worker cannot start, so it is parallel
 -- unsafe, Postgres's default.
-create function search_vector_with_words(vector tsvector, words text) returns tsvector
+create function public.search_vector_with_words(vector tsvector, words text) returns tsvector
 language plpgsql stable strict as $$
 begin
-  return vector || to_tsvector('english', repeat('the ', 8) || replace(words, E'\n', E'\n' || repeat('the ', 8)));
+  return vector || pg_catalog.to_tsvector('pg_catalog.english',
+    pg_catalog.repeat('the ', 8) || pg_catalog.replace(words, E'\n', E'\n' || pg_catalog.repeat('the ', 8)));
 exception when program_limit_exceeded then
   return vector;
 end $$;
 
+-- A name the release before wrote, as this build writes it, and any other name as it is. It is
+-- the release before's alone: that release's store.SearchNameWords keeps `/` inside a word, which
+-- this build's reads as a space, so its names hold the one character this build's never do, and
+-- a later migration that drops this function with the trigger's call to it, once no process of
+-- that release can run, changes no name this build writes.
+--
+-- Read as a space, `/` gives this build's words, with one exception. The release before never
+-- reads the slug of a document named with `/` as the name's words, and writes them a second time:
+-- `Dispatch/Legion` with the slug `dispatch-legion` is `dispatch/legion dispatch legion` there and
+-- `dispatch legion` in store.SearchNameOfDocument. So such a name that, once `/` is a space, is
+-- two equal halves keeps one where its second half is the slug's words, with the name's extension
+-- left off their end as SearchNameOfDocument leaves it. Both come from the first line of the
+-- row's text, which a document's source writes as its name and then its slug (store's
+-- searchItemSources): the slug is that line's last word, which holds no space, and the extension
+-- is what follows the name's last `.`, 1 to 10 ASCII letters or digits with a letter in them
+-- (store's documentNameExtension). A name of two equal halves whose second is not that is this
+-- build's name as well, and keeps both.
+create function public.search_items_name_of_the_release_before(item_kind text, written_name text, item_text text)
+returns text language plpgsql immutable strict parallel safe as $$
+declare
+  words text[];
+  half integer;
+  first_line text;
+  slug_words text;
+  extension text;
+begin
+  if pg_catalog.strpos(written_name, '/') = 0 then
+    return written_name;
+  end if;
+  words := pg_catalog.string_to_array(pg_catalog.btrim(pg_catalog.regexp_replace(
+    pg_catalog.replace(written_name, '/', ' '), ' {2,}', ' ', 'g'), ' '), ' ');
+  half := pg_catalog.cardinality(words) / 2;
+  if item_kind = 'document' and half > 0 and pg_catalog.cardinality(words) = 2 * half
+     and words[1:half] = words[half + 1:] then
+    first_line := pg_catalog.split_part(item_text, E'\n', 1);
+    slug_words := pg_catalog.btrim(pg_catalog.regexp_replace(
+      pg_catalog.lower(substring(first_line from '\S+$')), '[-_.]+', ' ', 'g'));
+    extension := pg_catalog.lower(substring(pg_catalog.regexp_replace(first_line, '\s*\S+$', '')
+      from '\.([A-Za-z0-9]{1,10})$'));
+    if extension ~ '[a-z]' and pg_catalog.right(slug_words, pg_catalog.length(extension) + 1) = ' ' || extension then
+      slug_words := pg_catalog.left(slug_words, -pg_catalog.length(extension) - 1);
+    end if;
+    if pg_catalog.array_to_string(words[half + 1:], ' ') = slug_words then
+      return pg_catalog.array_to_string(words[1:half], ' ');
+    end if;
+  end if;
+  return pg_catalog.array_to_string(words, ' ');
+end $$;
+
 -- The row an insert into search_items writes, with its text's words added to its text and its
--- vector, and each `/` of its name read as a space, as store.SearchNameWords reads it. The table
--- adds them, not a writer's statement, so that every writer's row holds them: the release before
--- this one keeps writing during a roll and after a rollback, with an upsert that adds no words
--- and a name that keeps `/`, and a row it wrote after the refresh passed it would never take them.
--- An insert alone: every writer writes through one upsert, whose `excluded` row is the row this
--- made, so its update sets words already added and compares the row in the form it stores, and a
--- trigger on the update would add them a second time. Every token that adds words holds a `/`, a
--- file token by search_token_words' own test and a URL token in its path, so a text with none,
--- most comments and messages, is not parsed.
+-- vector, and its name as this build writes it (search_items_name_of_the_release_before). The
+-- table adds them, not a writer's statement, so that every writer's row holds them: the release
+-- before this one keeps writing during a roll and after a rollback, with an upsert that adds no
+-- words and a name that keeps `/`, and a row it wrote after the refresh passed it would never
+-- take them. An insert alone: every writer writes through one upsert, whose `excluded` row is the
+-- row this made, so its update sets words already added and compares the row in the form it
+-- stores, and a trigger on the update would add them a second time. Every token that adds words
+-- holds a `/`, a file token by search_token_words' own test and a URL token in its path, so a text
+-- with none, most comments and messages, is not parsed.
 --
 -- It leaves a row that already holds its words as it is, so a stored row inserted again, as a
 -- data-only restore into this schema inserts it, is stored as it was. The words of such a text are
@@ -100,44 +157,20 @@ end $$;
 -- neither adds words of its own, and a text that ends with its words on lines of their own takes
 -- none. A name with no `/`, every name this build makes and every name this trigger has stored, is
 -- left as it is.
---
--- The release before's words keep `/`, so it never reads the slug of a document named with one as
--- the name's words, and writes them a second time: `Dispatch/Legion` with the slug
--- `dispatch-legion` is `dispatch/legion dispatch legion` there and `dispatch legion` in this build
--- (store.SearchNameOfDocument). That is the one name the two builds write apart, so a document's
--- name that, once `/` is a space, is two equal halves, the second of them its slug's words, keeps
--- one half. The slug is the last word of the text's first line, which a document's source writes
--- as its name and its slug, and its words may spell the name's extension at their end, which
--- SearchNameOfDocument leaves out; a name of two equal halves whose second is not its slug's words
--- is this build's name too, and keeps both.
-create function search_items_add_words() returns trigger
+create function public.search_items_add_words() returns trigger
 language plpgsql as $$
 declare
-  words text := case when strpos(new.text, '/') > 0 then search_token_words(new.text) else '' end;
-  name_words text[];
-  half integer;
-  slug_words text;
+  words text := case when pg_catalog.strpos(new.text, '/') > 0 then public.search_token_words(new.text) else '' end;
 begin
-  if words <> '' and right(new.text, length(words) + 1) <> E'\n' || words then
+  new.name := public.search_items_name_of_the_release_before(new.kind, new.name, new.text);
+  if words <> '' and pg_catalog.right(new.text, pg_catalog.length(words) + 1) <> E'\n' || words then
     new.text := new.text || E'\n' || words;
-    new.search := search_vector_with_words(new.search, words);
-  end if;
-  if strpos(new.name, '/') > 0 then
-    new.name := btrim(regexp_replace(replace(new.name, '/', ' '), ' {2,}', ' ', 'g'), ' ');
-    name_words := string_to_array(new.name, ' ');
-    half := cardinality(name_words) / 2;
-    if new.kind = 'document' and half > 0 and cardinality(name_words) = 2 * half
-       and name_words[1:half] = name_words[half + 1:] then
-      slug_words := btrim(regexp_replace(lower(substring(split_part(new.text, E'\n', 1) from '\S+$')), '[-_.]+', ' ', 'g'));
-      if array_to_string(name_words[half + 1:], ' ') in (slug_words, regexp_replace(slug_words, '\s*\S+$', '')) then
-        new.name := array_to_string(name_words[1:half], ' ');
-      end if;
-    end if;
+    new.search := public.search_vector_with_words(new.search, words);
   end if;
   return new;
 end $$;
-create trigger search_items_words before insert on search_items
-  for each row execute function search_items_add_words();
+create trigger search_items_words before insert on public.search_items
+  for each row execute function public.search_items_add_words();
 
 create table search_items_refresh (
   singleton boolean primary key default true check (singleton),

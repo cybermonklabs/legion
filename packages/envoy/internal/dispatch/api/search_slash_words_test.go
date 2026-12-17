@@ -92,7 +92,7 @@ func searchResultIDs(body displaymodel.SearchResponse) []string {
 
 // A word joined to others by slashes is found as a word of its own: the issue titled
 // `Write "The Spec" for Dispatch/Legion/Envoy` leads `write the spec for legion` above eight issues
-// that say `write the spec` more often and hold no `legion`, since its name now holds every word
+// that say `write the spec` more often and hold no `legion`, since its name holds every word
 // of the query (the title list) and its text holds `legion` (the body list). `legion` alone finds
 // it, `envoy` finds the comment that writes the same three words, and `orrery` finds the spec
 // that names `packages/orrery/internal/sextant.go`. The file name's own `sextant.go` stays one
@@ -157,8 +157,7 @@ func TestASlashJoinedTokenAPathAndAURLStillMatchWhole(t *testing.T) {
 //
 // Negative control: search_vector_with_words as `vector || to_tsvector('english', words)`, with
 // the tokens' words joined by spaces, answers the issue for the two side-by-side phrases, and with
-// one stop word before each token's words for the two with a stop word between; seen failing so at
-// the first and the second form of this change.
+// one stop word before each token's words for the two with a stop word between.
 func TestAQuotedPhraseFindsOnlyAnItemThatWritesIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

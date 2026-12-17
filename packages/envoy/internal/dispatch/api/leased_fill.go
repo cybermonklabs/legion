@@ -137,12 +137,30 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 	return done
 }
 
+// runLeasedUnlessDone reads whether fill's pass is done and, unless it is, makes it through
+// runLeasedFill under lease, its wait between tries on c: a finished pass, the state of every boot
+// after the one that made it, takes no lease and writes no line. A read of done that fails is
+// logged and the pass is tried anyway; ctx ending or the progress row gone returns at once.
+// runBM25CountsFillOn and runSearchItemsRefreshOn start their passes through it.
+func (fill fillLoop) runLeasedUnlessDone(ctx context.Context, c clock.Clock, leases duty.Leases, lease string) {
+	done, err := fill.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil || fill.progressRowGone(err) {
+			return
+		}
+		slog.Error(fill.doneFailedLine, "error", err)
+	} else if done {
+		return
+	}
+	runLeasedFill(ctx, c, leases, lease, fill)
+}
+
 // progressRowGone answers whether err carries fill.gone, the store's sentinel for that fill, and
 // writes the line that says so (fill.goneLine, with the error and the fill's progress table as
 // progress_table) instead of the failure's own line. Both loops call it on a failed pass, and
 // waitThenDone calls it on a failed completion read; the loop stops when it answers true.
-// runBM25CountsFillOn calls it too, on a failure of the reopen and of the read of done it makes
-// before it tries for the lease, and returns when it answers true.
+// runLeasedUnlessDone calls it too, on a failure of the read of done it makes before it tries for
+// the lease, and runBM25CountsFillOn on a failure of its reopen; each returns when it answers true.
 // What each absence means is the store's to say, in one sentinel, rather than in a SQLSTATE this
 // package would have to match for itself. The store wraps an error in the sentinel only on the
 // statements it passes through its own progressRowGone, and there it wraps the progress row gone

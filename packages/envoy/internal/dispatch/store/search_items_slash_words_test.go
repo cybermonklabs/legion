@@ -12,6 +12,8 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The refresh's record, search_items_refresh, comes with the migration that adds the words of
@@ -72,9 +74,9 @@ func TestSearchSlashWordsAreTheWordsOfTheParsersFileTokens(t *testing.T) {
 // them. A token's own words stay side by side, so `"legion envoy"` still matches
 // `Dispatch/Legion/Envoy`, and the text's own phrases still match.
 //
-// Negative control: one stop word before each line, the gap of the change's second form, gives
-// `bravo` and `charlie` the positions 9 and 11, and fails the vector, `"bravo and charlie"` and
-// `"zulu of alpha"`; no gap at all fails the side-by-side phrases too.
+// Negative control: one stop word before each line gives `bravo` and `charlie` the positions 9 and
+// 11, and fails the vector, `"bravo and charlie"` and `"zulu of alpha"`; no gap at all fails the
+// side-by-side phrases too.
 func TestSearchVectorWithWordsLeavesAGapBeforeEachTokensWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -286,12 +288,13 @@ func TestSearchTableRefreshRewritesRowsOfAnOlderFormWithoutHoldingSearch(t *test
 }
 
 // The refresh asks pause before each batch and stops at its error, recorded not done, and rests
-// after each batch as long as the batch took: a first batch held behind the search items lock for
-// held is followed by a rest at least as long, so the refresh asks before its second batch at
-// least twice held after it asked before its first. A finished refresh never asks.
+// after each batch as long as the batch took, on the store's clock: a first batch that waits held
+// behind the search items lock is followed by a rest of held, so the refresh arms its rest for
+// twice held after the batch began and asks again only once that has passed. A finished refresh
+// never asks.
 //
-// Negative control: walkSearchItems without its rest asks again about held after it first asked,
-// and fails the interval.
+// Negative control: walkSearchItems without its rest arms nothing, and the wait for the rest
+// fails; one that rests on the real clock arms nothing on the store's clock either.
 func TestSearchTableRefreshPausesBeforeEachBatchAndRestsAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -300,41 +303,59 @@ func TestSearchTableRefreshPausesBeforeEachBatchAndRestsAfterIt(t *testing.T) {
 	drainSearchItems(t, store)
 	seedSearchItemsExec(t, store, "a refresh not begun",
 		`update search_items_refresh set kind = '', id = '', done = false, completed_at = null`)
+	fake := FakeClockForTest(store)
 	const held = 400 * time.Millisecond
+
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items lock: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, lockSearchItemsQuery); err != nil {
+		t.Fatalf("hold the search items lock: %v", err)
+	}
+	var holderPID int
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatalf("read the holder's backend: %v", err)
+	}
 	slow := errors.New("answers reads are slow")
-	var asked []time.Time
-	released := make(chan error, 1)
-	_, err := store.RefreshSearchItemsWhen(ctx, func(ctx context.Context) error {
-		asked = append(asked, time.Now())
-		if len(asked) == 2 {
-			return slow
+	asked := 0
+	refreshed := make(chan error, 1)
+	go func() {
+		_, err := store.RefreshSearchItemsWhen(ctx, func(context.Context) error {
+			asked++
+			if asked == 2 {
+				return slow
+			}
+			return nil
+		})
+		refreshed <- err
+	}()
+	testwait.Until(t, "the refresh's first batch to wait on the search items lock", func() (bool, bool) {
+		var waiting bool
+		if err := store.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_stat_activity
+			                where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`,
+			holderPID).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the refresh's batch waits on the search items lock: %v", err)
 		}
-		holder, err := store.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := holder.Exec(ctx, lockSearchItemsQuery); err != nil {
-			_ = holder.Rollback(ctx)
-			return err
-		}
-		go func() {
-			time.Sleep(held)
-			released <- holder.Rollback(context.Background())
-		}()
-		return nil
+		return waiting, waiting
 	})
-	if !errors.Is(err, slow) || len(asked) != 2 {
-		t.Fatalf("the refresh asked %d times and answered %v; want it to stop at the second answer, %v", len(asked), err, slow)
+	began := fake.Now()
+	fake.Advance(held)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the search items lock go: %v", err)
 	}
-	if err := <-released; err != nil {
-		t.Fatalf("release the search items lock: %v", err)
-	}
-	if between := asked[1].Sub(asked[0]); between < 2*held-50*time.Millisecond {
-		t.Errorf("the refresh asked again %s after it first asked, behind a batch held %s; want a rest as long as the batch after it", between, held)
+	fake.AwaitArmedAt(t, "the refresh's rest after its first batch", began.Add(2*held))
+	fake.Advance(held)
+	if err := testwait.Receive(t, "the refresh to stop at its second pause", refreshed); !errors.Is(err, slow) || asked != 2 {
+		t.Fatalf("the refresh asked %d times and answered %v; want it to stop at the second answer, %v", asked, err, slow)
 	}
 	if _, _, done, _ := searchItemsRefreshRecord(t, store); done {
 		t.Error("the refresh stopped by pause reads done; want it open for the next pass")
 	}
+
+	store.locking.Clock = nil
 	if _, err := store.RefreshSearchItemsWhen(ctx, nil); err != nil {
 		t.Fatalf("finish the refresh: %v", err)
 	}
@@ -491,9 +512,8 @@ func writeAsTheReleaseBefore(t *testing.T, store *Store, kind string, ids ...str
 // name, since the database adds them inside every insert into search_items, whichever build sends
 // it: the finished refresh, which never runs again, has nothing left to rewrite.
 //
-// Negative control: with the words and the name's split made in this build's upsert alone, the
-// release before's write leaves both rows without the words and with `/` in the name, as the
-// review of the first form of this change showed.
+// Negative control: with the words and the name's split made in this build's upsert alone, and no
+// trigger, the release before's write leaves both rows without the words and with `/` in the name.
 func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -531,12 +551,14 @@ func TestSearchTableRowTheReleaseBeforeWritesHoldsTheWords(t *testing.T) {
 // name's and writes them a second time: `Dispatch/Legion` with the slug `dispatch-legion` is
 // `dispatch/legion dispatch legion` there and `dispatch legion` here. The trigger stores the
 // release before's name as this build's: once `/` is a space, a name that is two equal halves,
-// the second of them the slug's words, keeps one, whether or not the slug spells the name's
-// extension. A name of two equal halves whose second is not the slug's words is this build's
-// name too, and keeps both.
+// the second of them the slug's words, keeps one, and so does one whose slug's words are its
+// second half and then the name's extension. A name of two equal halves whose second is not the
+// slug's words, or is the slug's words without a last word that is no extension of the name, is
+// this build's name too, and keeps both.
 //
 // Negative control: the trigger without the halving stores `dispatch legion dispatch legion` for
-// the first two documents; a halving that does not read the slug stores `a b` for the last.
+// the first two documents; a halving that does not read the slug stores `a b` for `A/B A`; one
+// that takes any last word of the slug for the extension stores `a a` for `A/`.
 func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -551,6 +573,7 @@ func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testin
 		{"Dispatch/Legion.md", "dispatch-legion-md", "dispatch legion"},
 		{"Dispatch/Legion", "release-notes", "dispatch legion release notes"},
 		{"A/B A", "b", "a b a b"},
+		{"A/", "a-a-a", "a a a a"},
 	} {
 		if got := SearchNameOfDocument(d.name, d.slug); got != d.want {
 			t.Fatalf("SearchNameOfDocument(%q, %q) = %q, want %q", d.name, d.slug, got, d.want)
@@ -580,7 +603,8 @@ func TestSearchTableDocumentNameTheReleaseBeforeWritesIsThisBuildsName(t *testin
 // at its end, so a second firing adds nothing to the text or the vector, and a name with no `/`
 // is left alone. Deleting every row and inserting the stored values again, as a data-only restore
 // does, gives back the same rows: an issue and a document whose names held `/`, a comment with a
-// path, a comment whose URL ends a markdown link and a sentence, and every other kind.
+// path, a comment whose URL ends a markdown link and a sentence, a comment whose path holds a
+// dotted word and an underscore, one whose URL follows a run of hyphens, and every other kind.
 //
 // Negative control: the trigger that appends the words whatever the text ends with doubles the
 // words of every row that has them, failing the text and the vector.
@@ -594,6 +618,10 @@ func TestSearchItemsWordsTriggerLeavesARowThatHoldsItsWordsAsItIs(t *testing.T) 
 		insert into comments (issue_key, author, body)
 		values ('SRCH-1', $1, 'See packages/envoy/internal/search.go and [the fix](https://github.com/example/orrery/pull/7).')
 		returning id::text`, searchItemsBob)
+	for _, body := range []string{"see my_pkg.v2/handler.go now", "foo--github.com/a/b)."} {
+		seedSearchItemsRow(t, store, "a comment "+body, `
+			insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsBob, body)
+	}
 	document := seedSearchItemsRow(t, store, "a document named with a slash", `
 		insert into artifacts (project_key, slug, name, kind, created_by)
 		values ('SRCH', 'dispatch-legion', 'Dispatch/Legion', 'doc', $1) returning id::text`, searchItemsAlice)
@@ -647,4 +675,51 @@ func TestSearchItemsWordsTriggerLeavesARowThatHoldsItsWordsAsItIs(t *testing.T) 
 		t.Fatalf("compare the rows: %v", err)
 	}
 	t.Logf("%d rows inserted again, %d changed", stored, changed)
+}
+
+// A data-only restore inserts with search_path empty, as pg_dump's set_config sets it, and the
+// trigger still adds the words and stores this build's name: it and the functions it calls name
+// every function and table with its schema.
+//
+// Negative control: the trigger calling search_token_words without its schema fails the insert
+// with `function search_token_words(text) does not exist`.
+func TestSearchItemsWordsTriggerRunsWithAnEmptySearchPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('search_path', '', true)`); err != nil {
+		t.Fatalf("empty the search path: %v", err)
+	}
+	const issueText = "SRCH-9 Write the spec for Dispatch/Legion/Envoy"
+	const documentText = "Dispatch/Legion dispatch-legion\nMoved to cybermonklabs/legion."
+	if _, err := tx.Exec(ctx, `
+		insert into public.search_items (kind, id, written_at, node_kind, node_id, name, text, search)
+		values ('issue', 'SRCH-9', pg_catalog.now(), 'issue', 'SRCH-9', 'srch 9 write the spec for dispatch/legion/envoy',
+		        $1, pg_catalog.to_tsvector('pg_catalog.english', $1)),
+		       ('document', '00000000-0000-0000-0000-000000000009', pg_catalog.now(), 'artifact', 'SRCH-D9',
+		        'dispatch/legion dispatch legion', $2, pg_catalog.to_tsvector('pg_catalog.english', $2))`,
+		issueText, documentText); err != nil {
+		t.Fatalf("insert with an empty search path: %v", err)
+	}
+	for kind, want := range map[string]struct{ name, words string }{
+		"issue":    {"srch 9 write the spec for dispatch legion envoy", "\nDispatch Legion Envoy"},
+		"document": {"dispatch legion", "\nDispatch Legion\ncybermonklabs legion"},
+	} {
+		var name, text string
+		var byWord bool
+		if err := tx.QueryRow(ctx, `
+			select name, text, search @@ pg_catalog.to_tsquery('pg_catalog.english', 'legion')
+			  from public.search_items where kind = $1`, kind).Scan(&name, &text, &byWord); err != nil {
+			t.Fatalf("read the %s's row: %v", kind, err)
+		}
+		if name != want.name || !strings.HasSuffix(text, want.words) || !byWord {
+			t.Errorf("the %s's row: name %q, text %q, matches legion %v; want name %q, the text ending %q, and legion matched",
+				kind, name, text, byWord, want.name, want.words)
+		}
+	}
 }

@@ -125,12 +125,29 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
 // before serving closes returns at once.
 func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+	if untilServing(ctx, serving) {
+		runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+	}
+}
+
+// untilServing waits for serving to close and answers true, or answers false once ctx ends first:
+// the wait of a pass whose pause reads the answers reads this process serves (RunBM25CountsFill).
+func untilServing(ctx context.Context, serving <-chan struct{}) bool {
 	select {
 	case <-ctx.Done():
-		return
+		return false
 	case <-serving:
+		return true
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+}
+
+// answersPause is the pause a paced pass asks before each batch: sessionanswers.Pause on latency,
+// on c and in lines' words, or one that never waits where latency is nil.
+func answersPause(c clock.Clock, latency *sessionanswers.Latency, lines sessionanswers.PauseLines) func(context.Context) error {
+	if latency == nil {
+		return func(context.Context) error { return nil }
+	}
+	return sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), lines)
 }
 
 // runBM25CountsFillOn is RunBM25CountsFill once the process serves, with its wait between tries
@@ -140,10 +157,7 @@ func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.L
 // lease and writes no line. A failed reopen is logged and the boot goes on; the next boot tries it
 // again.
 func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
-	var pause func(context.Context) error
-	if latency != nil {
-		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
-	}
+	pause := answersPause(c, latency, bm25CountsFillPauseLines)
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
@@ -160,16 +174,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		}
 		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
-	done, err := loop.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error(loop.doneFailedLine, "error", err)
-	} else if done {
-		return
-	}
-	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+	loop.runLeasedUnlessDone(ctx, c, leases, searchItemsFillLease)
 }
 
 // searchItemsRefreshPauseLines are the search items refresh's own words for the pause it shares
@@ -187,22 +192,17 @@ var searchItemsRefreshPauseLines = sessionanswers.PauseLines{
 // for serving first, as that fill does, since its pause reads the answers reads this process
 // serves. A search of the present never waits for it (searchItemsReady reads the fill alone).
 func RunSearchItemsRefresh(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-serving:
+	if untilServing(ctx, serving) {
+		runSearchItemsRefreshOn(ctx, clock.Real(), database, leases, latency)
 	}
-	runSearchItemsRefreshOn(ctx, clock.Real(), database, leases, latency)
 }
 
 // runSearchItemsRefreshOn is RunSearchItemsRefresh once the process serves, with its wait between
-// tries and its pause on c; a nil latency pauses never. A finished refresh, the state of every
-// boot after the pass, takes no lease and writes no line.
+// tries and its pause on c; a nil latency pauses never, and the refresh still rests after each
+// batch. A finished refresh, the state of every boot after the pass, takes no lease and writes no
+// line.
 func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
-	var pause func(context.Context) error
-	if latency != nil {
-		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), searchItemsRefreshPauseLines)
-	}
+	pause := answersPause(c, latency, searchItemsRefreshPauseLines)
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.RefreshSearchItemsWhen(ctx, pause) },
 		done:           database.SearchItemsRefreshDone,
@@ -213,14 +213,5 @@ func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store
 		doneFailedLine: "dispatch: reading whether the search items refresh is finished failed",
 		goneLine:       "dispatch: the search items refresh has no record to keep its place in, so this process will not try to refresh again",
 	}
-	done, err := loop.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error(loop.doneFailedLine, "error", err)
-	} else if done {
-		return
-	}
-	runLeasedFill(ctx, c, leases, searchItemsFillLease, loop)
+	loop.runLeasedUnlessDone(ctx, c, leases, searchItemsFillLease)
 }
