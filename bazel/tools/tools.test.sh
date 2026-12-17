@@ -18,7 +18,10 @@
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
-#   download, so no network source stands behind it; its caches are this test's own;
+#   download, so no network source stands behind it; its caches are this test's own (GOMODCACHE
+#   the sandbox's /tmp/legion-go-modcache), and its GOCACHE, seeded from the shared build cache,
+#   serves net/http and a package of another module with no compile, while the same build with
+#   other flags compiles;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
@@ -249,10 +252,11 @@ case $tool in
     prints "go$pinned" go version
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
-    for variable in GOMODCACHE GOCACHE GOPATH; do
+    for variable in GOCACHE GOPATH; do
       value=$(go env "$variable")
       case $value in "$TEST_TMPDIR"/*) ;; *) fail "go env $variable is $value, outside this test's TEST_TMPDIR" ;; esac
     done
+    [ "$(go env GOMODCACHE)" = /tmp/legion-go-modcache ] || fail "go env GOMODCACHE is $(go env GOMODCACHE), not /tmp/legion-go-modcache, the one the shared build cache was built with"
     [ "$(go env GOTOOLCHAIN)" = local ] || fail "go env GOTOOLCHAIN is $(go env GOTOOLCHAIN), not local"
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
@@ -274,6 +278,18 @@ case $tool in
       *"$LEGION_GO_PROXY"*) echo "tools.test.sh $tool: a module the tree lacks is refused: $out" ;;
       *) fail "a module the tree lacks failed without naming the tree: $out" ;;
     esac
+    case $LEGION_GO_CACHE in "$runfiles"/*) ;; *) fail "LEGION_GO_CACHE is $LEGION_GO_CACHE, which is no runfile" ;; esac
+    # The shared build cache serves the standard library and a package of another module the
+    # workspace imports: go -x prints each compile it runs, and runs none. The same build with
+    # other compiler flags, which the cache holds no entry for, compiles: the check sees a compile.
+    for package in net/http github.com/jackc/pgx/v5/pgxpool; do
+      out=$(go build -x "$package" 2>&1) || fail "go build $package failed: $out"
+      compiles=$(grep -c '/compile ' <<<"$out" || true)
+      [ "$compiles" -eq 0 ] || fail "go build $package compiled $compiles packages, which the shared build cache holds: $out"
+    done
+    out=$(go build -x -gcflags=-N net/http 2>&1) || fail "go build -gcflags=-N net/http failed: $out"
+    grep -q '/compile ' <<<"$out" || fail "go build -gcflags=-N net/http compiled nothing, so the check above cannot see a compile: $out"
+    echo "tools.test.sh $tool: the shared build cache serves net/http and pgxpool, and a build with other flags compiles"
     ;;
   gofmt)
     declared gofmt >/dev/null
