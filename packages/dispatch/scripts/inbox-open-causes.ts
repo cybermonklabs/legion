@@ -132,82 +132,93 @@ function cell(value: number | undefined): string {
   return value === undefined ? "-" : String(Math.round(value));
 }
 
-const directories = process.argv.slice(2);
-if (directories.length === 0) {
-  console.error(usage);
-  process.exit(2);
-}
-
-/** Rows by build, then sequence, then `layout kind`. */
-const tables = new Map<string, Map<string, Map<string, Row[]>>>();
-const runs = new Map<string, Set<string>>();
-for (const directory of directories) {
-  const run = readJson<{ placement?: { side?: string; builtCommit?: string; runId?: string } }>(
-    join(directory, "run.json")
-  );
-  const build = `${run.placement?.side ?? "unknown side"} at \`${(run.placement?.builtCommit ?? "unknown").slice(0, 12)}\``;
-  if (!runs.has(build)) runs.set(build, new Set());
-  runs.get(build)?.add(run.placement?.runId ?? directory);
-  const report = readJson<{ presses: readonly ReportPress[] }>(join(directory, "report.json"));
-  for (const press of report.presses) {
-    const figure = typeof press.ms === "number" && press.noFigure === null ? press.ms : undefined;
-    const ending = figure !== undefined ? "figure" : press.outcome === "bound" ? "bound" : "none";
-    const file = join(directory, press.layout, press.kind, `${press.sequence}-${press.index}.json`);
-    const record = readJson<PressRecord>(file);
-    const read = figure === undefined ? undefined : ownRead(record);
-    const row: Row = {
-      ending,
-      mark: figure,
-      source: record.mark?.context?.render_source ?? "-",
-      read:
-        read === undefined || figure === undefined
-          ? undefined
-          : {
-              before: read.startTime - record.inputAt,
-              bytes: read.decodedBodySize,
-              took: read.responseEnd - read.startTime,
-              toMark: record.inputAt + figure - read.responseEnd,
-            },
-    };
-    const bySequence = tables.get(build) ?? new Map<string, Map<string, Row[]>>();
-    tables.set(build, bySequence);
-    const byKind = bySequence.get(press.sequence) ?? new Map<string, Row[]>();
-    bySequence.set(press.sequence, byKind);
-    const key = `${press.layout} ${press.kind}`;
-    byKind.set(key, [...(byKind.get(key) ?? []), row]);
-  }
-}
-
-const lines: string[] = [];
-for (const [build, bySequence] of [...tables].sort(([left], [right]) =>
-  left.localeCompare(right)
-)) {
-  for (const sequence of ["first", "repeated"]) {
-    const byKind = bySequence.get(sequence);
-    if (byKind === undefined) continue;
-    lines.push(`### ${build}, ${sequence} presses`, "");
-    lines.push(
-      `Runs: ${[...(runs.get(build) ?? [])]
-        .sort()
-        .map((id) => `\`${id}\``)
-        .join(", ")}.`,
-      ""
+/** The tables, in Markdown, of the press directories `directories`. */
+export function causeTables(directories: readonly string[]): string {
+  /** Rows by build, then sequence, then `layout kind`. */
+  const tables = new Map<string, Map<string, Map<string, Row[]>>>();
+  const runs = new Map<string, Set<string>>();
+  for (const directory of directories) {
+    const run = readJson<{ placement?: { side?: string; builtCommit?: string; runId?: string } }>(
+      join(directory, "run.json")
     );
-    lines.push(
-      "| Layout | Kind | n | At bound | No figure | Before read | Read | Decoded bytes | Read to mark | Mark | Source |"
-    );
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    for (const [key, rows] of [...byKind].sort(([left], [right]) => left.localeCompare(right))) {
-      const [layout, kind] = key.split(" ");
-      const figures = rows.filter((row) => row.ending === "figure");
-      const count = (ending: Row["ending"]) => rows.filter((row) => row.ending === ending).length;
-      const reads = figures.flatMap((row) => (row.read === undefined ? [] : [row.read]));
-      const marks = figures.flatMap((row) => (row.mark === undefined ? [] : [row.mark]));
-      lines.push(
-        `| ${layout} | ${kind} | ${figures.length} | ${count("bound")} | ${count("none")} | ${cell(median(reads.map((read) => read.before)))} | ${cell(median(reads.map((read) => read.took)))} | ${cell(median(reads.map((read) => read.bytes)))} | ${cell(median(reads.map((read) => read.toMark)))} | ${cell(median(marks))} | ${mostCommon(figures.map((row) => row.source))} |`
+    const build = `${run.placement?.side ?? "unknown side"} at \`${(run.placement?.builtCommit ?? "unknown").slice(0, 12)}\``;
+    if (!runs.has(build)) runs.set(build, new Set());
+    runs.get(build)?.add(run.placement?.runId ?? directory);
+    const report = readJson<{ presses: readonly ReportPress[] }>(join(directory, "report.json"));
+    for (const press of report.presses) {
+      const figure = typeof press.ms === "number" && press.noFigure === null ? press.ms : undefined;
+      const ending = figure !== undefined ? "figure" : press.outcome === "bound" ? "bound" : "none";
+      const file = join(
+        directory,
+        press.layout,
+        press.kind,
+        `${press.sequence}-${press.index}.json`
       );
+      const record = readJson<PressRecord>(file);
+      const read = figure === undefined ? undefined : ownRead(record);
+      const row: Row = {
+        ending,
+        mark: figure,
+        source: record.mark?.context?.render_source ?? "-",
+        read:
+          read === undefined || figure === undefined
+            ? undefined
+            : {
+                before: read.startTime - record.inputAt,
+                bytes: read.decodedBodySize,
+                took: read.responseEnd - read.startTime,
+                toMark: record.inputAt + figure - read.responseEnd,
+              },
+      };
+      const bySequence = tables.get(build) ?? new Map<string, Map<string, Row[]>>();
+      tables.set(build, bySequence);
+      const byKind = bySequence.get(press.sequence) ?? new Map<string, Row[]>();
+      bySequence.set(press.sequence, byKind);
+      const key = `${press.layout} ${press.kind}`;
+      byKind.set(key, [...(byKind.get(key) ?? []), row]);
     }
-    lines.push("");
   }
+
+  const lines: string[] = [];
+  for (const [build, bySequence] of [...tables].sort(([left], [right]) =>
+    left.localeCompare(right)
+  )) {
+    for (const sequence of ["first", "repeated"]) {
+      const byKind = bySequence.get(sequence);
+      if (byKind === undefined) continue;
+      lines.push(`### ${build}, ${sequence} presses`, "");
+      lines.push(
+        `Runs: ${[...(runs.get(build) ?? [])]
+          .sort()
+          .map((id) => `\`${id}\``)
+          .join(", ")}.`,
+        ""
+      );
+      lines.push(
+        "| Layout | Kind | n | At bound | No figure | Before read | Read | Decoded bytes | Read to mark | Mark | Source |"
+      );
+      lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+      for (const [key, rows] of [...byKind].sort(([left], [right]) => left.localeCompare(right))) {
+        const [layout, kind] = key.split(" ");
+        const figures = rows.filter((row) => row.ending === "figure");
+        const count = (ending: Row["ending"]) => rows.filter((row) => row.ending === ending).length;
+        const reads = figures.flatMap((row) => (row.read === undefined ? [] : [row.read]));
+        const marks = figures.flatMap((row) => (row.mark === undefined ? [] : [row.mark]));
+        lines.push(
+          `| ${layout} | ${kind} | ${figures.length} | ${count("bound")} | ${count("none")} | ${cell(median(reads.map((read) => read.before)))} | ${cell(median(reads.map((read) => read.took)))} | ${cell(median(reads.map((read) => read.bytes)))} | ${cell(median(reads.map((read) => read.toMark)))} | ${cell(median(marks))} | ${mostCommon(figures.map((row) => row.source))} |`
+        );
+      }
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
 }
-console.log(lines.join("\n"));
+
+if (import.meta.main) {
+  const directories = process.argv.slice(2);
+  if (directories.length === 0) {
+    console.error(usage);
+    process.exit(2);
+  }
+  console.log(causeTables(directories));
+}
