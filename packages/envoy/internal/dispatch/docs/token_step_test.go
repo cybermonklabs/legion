@@ -675,18 +675,20 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 				t.Fatal("the room answered the writer's probe 0: its socket is read-only, so a 0 for its edit would not be the gate's refusal")
 			}
 			waitForLandedAppends(t, service, artifactID)
+			writerAnswers := watchAnswers(writer)
 			if !row.loads {
 				socket = mustDialPage(t, server.URL, artifactID, row.query())
 			}
 
 			// The issue closed longer ago than closeMargin before the writer's edit, and no room
 			// sync runs here, so nothing tells the room: the gate refuses the edit, the room's
-			// persistence drops it and marks the instance, and the close that starts waits.
+			// persistence drops it and marks the instance, and the close that starts waits. The
+			// store hold keeps the edit's SyncStatus back for good and the close drops it (R6), so
+			// the writer's Ping is answered with no SyncStatus 1 before it.
 			writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 			sendUpdate(t, writer, artifactID, typedParagraph(t, "Typed after the issue closed."))
-			if flag, err := readUntil(t, writer, 8).ReadVarUint(); err != nil || flag != 0 { // Hocuspocus SyncStatus.
-				t.Fatalf("the room answered the writer's edit after the close with SyncStatus %d (%v), want 0: refused", flag, err)
-			}
+			writerAnswers.pingAnsweredFirst(t, writer, artifactID, "the writer's Ping is answered after its refused edit",
+				"no SyncStatus 1: the room answered the writer's edit after the close 1")
 			testwait.Receive(t, "the close the refusal started to wait", refusing)
 			if instance := service.instanceOf(service.srv.GetDoc(artifactID)); instance == nil || !instance.cursor.droppedRefusal() {
 				t.Fatal("the resident room instance has dropped no refused update, so this row tests nothing")
@@ -719,6 +721,7 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			requireClosedBeforeAnySync(t, stale, documentAdmissionRevokedCloseCode)
 
 			release()
+			writerAnswers.requireClosedWithNoReceipt(t, "the writer's socket", documentAdmissionRevokedCloseCode)
 			// Every frame the socket reads until the close is read, and none may be a SyncStatus 1.
 			// The socket reads no answer for the seeded row at all here: its SyncStatus waits in ygo
 			// behind the held relay of the writer's refused keystroke, which never goes, and the

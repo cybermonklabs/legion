@@ -663,10 +663,10 @@ var receiptAnswerModes = []struct {
 	{name: "with ygo answering at once", serve: func(server *websocket.Server) { server.AnswerOnceStored = false }},
 }
 
-// parkedOnlyModes are the ways the rows whose frame only parks run. With ygo answering at once,
-// ygo offers the frame's SyncStatus as 1 once the room applied it, so the hold alone keeps that 1
-// back until doc_updates holds the parked bytes.
-var parkedOnlyModes = receiptAnswerModes[1:]
+// parkedOnlyModes are the ways the rows whose frame only parks run: both of receiptAnswerModes.
+// With ygo answering at once, ygo offers the frame's SyncStatus as 1 once the room applied it, so
+// the hold alone keeps that 1 back until doc_updates holds the parked bytes.
+var parkedOnlyModes = receiptAnswerModes
 
 // receiptPairingFixture is the file the pairing row writes for the page's test: the SyncStatus
 // messages, as hex, a read-only socket received for its Update and then its SyncStep2.
