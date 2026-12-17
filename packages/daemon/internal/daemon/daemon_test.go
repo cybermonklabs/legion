@@ -1043,7 +1043,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -1640,8 +1640,8 @@ func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// request sends one request under d.ctx, or under no context of its own where that is unset; a
-// nil body sends none. It returns the status and the body.
+// request sends one request under d.ctx, presenting the operator's bearer when requested.
+// A nil body sends none; it returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	ctx := d.ctx
@@ -1651,9 +1651,28 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 	return d.requestUnder(ctx, method, path, body, operator)
 }
 
-// requestUnder is request under ctx, for a caller whose request carries a bound of its own: the
-// reply, its body included, is waited for until ctx ends.
+// requestUnder sends a request under its caller's context.
 func (d *daemon) requestUnder(ctx context.Context, method, path string, body any, operator bool) (int, []byte) {
+	d.t.Helper()
+	bearer := ""
+	if operator {
+		bearer = testOperatorToken
+	}
+	return d.requestWithBearer(ctx, method, path, body, bearer)
+}
+
+// requestAs sends a request under d.ctx with the given bearer.
+func (d *daemon) requestAs(method, path string, body any, bearer string) (int, []byte) {
+	d.t.Helper()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return d.requestWithBearer(ctx, method, path, body, bearer)
+}
+
+// requestWithBearer sends a request with its given context and optional bearer.
+func (d *daemon) requestWithBearer(ctx context.Context, method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -1667,8 +1686,8 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
-	if operator {
-		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	response, err := d.client.Do(req)
 	if err != nil {
@@ -1680,6 +1699,26 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 		d.t.Fatalf("read the answer to %s %s: %v", method, path, err)
 	}
 	return response.StatusCode, answered
+}
+
+// operatorGet is a GET of url on client presenting the operator's bearer (testOperatorToken), which
+// every state read of a daemon of this package's tests needs (api's stateReader).
+func operatorGet(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return client.Do(request)
+}
+
+// operatorStateRequest is a GET of target for a handler, presenting the operator's bearer
+// (testOperatorToken), as every state and record read of this package's servers needs (api's
+// stateReader).
+func operatorStateRequest(target string) *http.Request {
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	return request
 }
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
@@ -1751,9 +1790,11 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+// state is GET /legion/v1/state as the operator reads it, with the operator's bearer: every state
+// read presents a credential of this daemon (api's stateReader).
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		d.t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -2532,7 +2573,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/legion/v1/state"); err == nil {
+		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
 			err = json.NewDecoder(response.Body).Decode(&state)
 			response.Body.Close()
 			if err == nil && response.StatusCode == http.StatusOK {
