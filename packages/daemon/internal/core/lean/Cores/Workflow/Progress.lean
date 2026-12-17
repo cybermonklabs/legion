@@ -466,7 +466,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `standingStep`). -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
-        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
+          (phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
+            s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
