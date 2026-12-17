@@ -443,8 +443,10 @@ func (s *Service) awaitDeliverable(ctx context.Context, instance *roomInstance, 
 		if classified {
 			break
 		}
+		// CONTROL (c-hold-delay, not for merge): wake on a 100 ms timer, not the notification.
+		_ = wake
 		select {
-		case <-wake:
+		case <-time.After(100 * time.Millisecond):
 		case <-ctx.Done():
 			return errStoreLate
 		}

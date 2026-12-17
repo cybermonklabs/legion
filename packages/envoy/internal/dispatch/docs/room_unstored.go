@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // The updates a room instance holds and the store does not (roomInstance.unstored): an update is
@@ -88,8 +89,10 @@ func awaitAppended(ctx context.Context, instance *roomInstance, classes []*queue
 		if !waiting {
 			return !failed && !slices.ContainsFunc(classes, func(class *queuedClass) bool { return !class.stored.Load() }), nil
 		}
+		// CONTROL (c-hold-delay, not for merge): wake on a 100 ms timer, not the notification.
+		_ = wake
 		select {
-		case <-wake:
+		case <-time.After(100 * time.Millisecond):
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
