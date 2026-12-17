@@ -243,7 +243,8 @@ case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
     ;;
 esac
 
-# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
+# Only the two-process dev-sign-in RUM fixture (DISPATCH_E2E_RUM_FIXTURE, which
+# e2e/harness-listeners.ts sets) sets these values. Use its existing loopback proxy
 # as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
 rum_env=()
 rum_application_id=''
