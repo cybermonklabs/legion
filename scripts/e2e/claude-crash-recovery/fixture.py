@@ -3855,6 +3855,7 @@ def passes_bound(c, earlier_at):
     except TimeoutError:
         raise AssertionError('the later Send was not handed over within 45 s of the earlier input bound, reads failing') from None
     gap = instant(handover['at']) - earlier_at
+    c.fact(later_handover_after_bound_s=round(gap, 3))
     require(gap <= 30.5, f'the later Send was handed over {gap:.1f} s after the earlier input bound, not within 30 s')
     answer = c.answer(wire, 60)
     require(taken(answer), 'the later Send was not answered taken: ' + repr(answer))
@@ -3931,7 +3932,8 @@ def stop_check_window(c):
     records its run and lasts CHECK_HOOK_SECONDS on the case's input, the same Sends and agent's
     messages stopped 0, 50 and 200 ms after that hook began, inside the check, and as it ends, and
     agent's messages 300 ms after their answer began. Then the comparison under
-    prompt-check-takes, where a prompt_check result takes the input it names."""
+    prompt-check-takes, where a prompt_check result takes the input it names. A person's Send
+    stopped in that hook is stop-check-send's."""
     c.prepare()
     receipts, turns = Receipts(c, 'fixture-check-window'), Turns(c)
     cases = [dict(check_case(c, turns, None, 'plain', 'dequeue', 0), reads='working')]
@@ -3953,16 +3955,6 @@ def stop_check_window(c):
             hooked.append(dict(check_case(c, turns, hooks, kind, at, ms, marked=False), reads='failing'))
     again += delivered_once(c, hooked)
     cases += hooked
-    # A person's Send stopped inside the check, with reads failing, is answered at its bound while
-    # its stop waits for a read that succeeds; a later Send goes by the ordinary rules, handed over
-    # within 30 s of that bound. It runs alone in a generation of its own, so a bridge that holds the
-    # later Send behind the settling stop fails this case and leaves the cases above standing.
-    c.crash()
-    c.start()
-    receipts, turns = Receipts(c, 'fixture-check-window-send'), Turns(c)
-    probe(c, 'the restart')
-    place_read_fault(c)
-    cases.append(dict(check_case(c, turns, hooks, 'plain', 'hook', 0, marked=True, pass_bound=True), reads='failing'))
     reached = {who: sorted({x['decision'] for x in cases if x['marked'] == (who == 'send')}) for who in ('send', 'agent message')}
     c.fact(check_cases=cases, stopped_decisions=reached,
            unrun={who: [d for d in ('taken', 'withdrawn', 'not_taken', 'undecided') if d not in got and not (who != 'send' and d == 'withdrawn')]
@@ -3983,6 +3975,24 @@ def stop_check_window(c):
     cases_hold(cases)
     require(not again, 'taken inputs delivered again: ' + ' | '.join(again))
 
+
+def stop_check_send(c):
+    """stop-check-send: a person's Send stopped as the person's hook (install_check_hook) begins on
+    it, inside the prompt check, with every read of the transcript failing: it is answered at its
+    bound while its stop waits for a read that succeeds, and a later Send goes by the ordinary rules,
+    handed over within 30 s of that bound while reads still fail, and answered taken; the next model
+    request is compared with the first Send's decision (check_case)."""
+    c.prepare()
+    hooks = install_check_hook(c)
+    c.crash()
+    c.start()
+    receipts, turns = Receipts(c, 'fixture-check-send'), Turns(c)
+    # A read fault placed before the restart's first read succeeds holds every Send unwritten.
+    probe(c, 'the restart')
+    place_read_fault(c)
+    case = dict(check_case(c, turns, hooks, 'plain', 'hook', 0, marked=True, pass_bound=True), reads='failing')
+    c.fact(check_case=case, receipts=len(receipts.lines))
+    cases_hold([case])
 
 def hooks_disabled(c):
     """hooks-disabled-input: managed settings set disableAllHooks, so no hook runs, Legion's
@@ -4313,6 +4323,7 @@ ROWS = {
     'running-turn': running_turn,
     'steady-traffic': traffic,
     'stop-check-window': stop_check_window,
+    'stop-check-send': stop_check_send,
     'hooks-disabled-input': hooks_disabled,
     'fold-running-tool': fold_running_tool,
     'fold-identical': fold_identical,
