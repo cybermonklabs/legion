@@ -55,30 +55,30 @@ func run(args []string, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if flags.NArg() != 0 || *output == "" {
-		fmt.Fprintln(stderr, "--output is required, with no positional arguments")
+	usage := func(text string) int {
+		_, _ = fmt.Fprintln(stderr, text)
 		return 2
+	}
+	if flags.NArg() != 0 || *output == "" {
+		return usage("--output is required, with no positional arguments")
 	}
 	var err error
 	switch *mode {
 	case "mutants":
 		if *root == "" {
-			fmt.Fprintln(stderr, "mutants requires --root")
-			return 2
+			return usage("mutants requires --root")
 		}
 		err = writeMutants(*root, *output)
 	case "scrub":
 		if *capture == "" || len(replace) == 0 {
-			fmt.Fprintln(stderr, "scrub requires --capture and at least one --replace")
-			return 2
+			return usage("scrub requires --capture and at least one --replace")
 		}
 		err = scrub(*capture, *output, replace)
 	default:
-		fmt.Fprintln(stderr, "--mode must be mutants or scrub")
-		return 2
+		return usage("--mode must be mutants or scrub")
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	return 0

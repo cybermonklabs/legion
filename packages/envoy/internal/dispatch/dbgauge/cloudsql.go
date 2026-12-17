@@ -303,7 +303,7 @@ func (g CloudSQL) token(ctx context.Context, client *http.Client) (string, error
 	if err != nil {
 		return "", fmt.Errorf("the metadata server at %s gave no access token: %w", tokenURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if err != nil {
 		return "", fmt.Errorf("the metadata server at %s gave no access token: %w", tokenURL, err)
@@ -332,7 +332,7 @@ func get(ctx context.Context, client *http.Client, token, endpoint, name, read s
 	if err != nil {
 		return nil, fmt.Errorf("%s failed: %w", read, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
 	if err != nil {
 		return nil, fmt.Errorf("%s failed: %w", read, err)
@@ -507,7 +507,7 @@ func number(double *float64, int64Value *string) (float64, bool) {
 // noPoint refuses a window Cloud Monitoring holds no point of a metric for: an instance nobody
 // measured is not an idle or an empty one.
 func noPoint(metric, databaseID string, start, end time.Time) error {
-	return fmt.Errorf("Cloud Monitoring holds no point of %s for %s from %s to %s: a window with no point is not 0",
+	return fmt.Errorf("no point of %s for %s from %s to %s is in Cloud Monitoring: a window with no point is not 0",
 		metric, databaseID, start.Format(time.RFC3339), end.Format(time.RFC3339))
 }
 
