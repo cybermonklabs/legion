@@ -1327,6 +1327,10 @@ func TestGitHubConditionalStoreCandidateRelease(t *testing.T) {
 				defer r.proxy.githubCache.mu.Unlock()
 				return r.proxy.githubCache.bytes, r.proxy.githubCache.bytes == 0 && r.proxy.githubCache.lru.Len() == 0
 			})
+			// The cut call writes its call line, marked aborted, as its handler aborts, which can be
+			// after the release above, and conditionalGet's count of lines would take it for the
+			// replacement's, whose store commits before its own line.
+			r.logs.callsAtLeast(t, 1)
 			body := strings.Repeat("x", githubBodyLimit)
 			r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"release"`}, "Content-Length": {strconv.Itoa(len(body))}}, body))
 			_, got := conditionalGet(t, r, client, "/release", nil)
