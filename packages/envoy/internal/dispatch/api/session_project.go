@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -60,21 +61,30 @@ const recordSessionProjectQuery = `
 	select (select project_key from token), (select project_key from written)`
 
 // recordSessionProject writes the session's own row for actor, a session a proven broker token
-// names (brokerTokenActor): the one project its token holds it to, and its token's list. A process
-// remembers, for each session, the state it last wrote that session's row with, so a request on
-// the same token writes nothing, and a token whose project or list differs from that state writes
-// again, whether its list is wider or narrower than the one before.
+// names (brokerTokenActor) on the request r: the one project its token holds it to, and its
+// token's list. A process remembers, for each session, the state it last wrote that session's row
+// with, so a request on the same token writes nothing, and a token whose project or list differs
+// from that state writes again, whether its list is wider or narrower than the one before.
+//
+// A read-only credential, a credential that names a cut, and a request that names as_of write
+// nothing: each reads at a past time, or may not write at all, and such a read writes no table but
+// the few the as-of rule admits (api/as_of_equality_test.go, asOfReadWrites). The session's next
+// request on a credential that may write records it.
 //
 // A write that fails writes no memory, so the next request tries again: a refusal is not always
 // permanent (a token can name a project before Dispatch holds its row, which the foreign key
 // refuses until that project exists). The request it rides on is answered without it, and waits
 // for it at most sessionProjectWriteTimeout. A token naming a project other than the one the row
 // keeps is logged, and the row keeps its first.
-func (s *server) recordSessionProject(ctx context.Context, actor model.Actor) {
+func (s *server) recordSessionProject(r *http.Request, actor model.Actor) {
 	credential := actor.Credential
 	if s.deps.Store == nil || credential == nil || credential.Session == "" {
 		return
 	}
+	if credential.ReadOnly || !credential.Cut.IsZero() || queryNamesAsOf(r.URL.RawQuery) {
+		return
+	}
+	ctx := r.Context()
 	project, person := "", ""
 	if actor.Project != nil {
 		project = *actor.Project
