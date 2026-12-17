@@ -34,6 +34,7 @@ const report: MergeBotShadowV2 = {
     {
       id: "0193f0aa-0000-7000-8000-000000000001",
       pass_at: "2026-12-07T00:30:00Z",
+      judgement: 1,
       base_sha: "b".repeat(40),
       members: [
         {

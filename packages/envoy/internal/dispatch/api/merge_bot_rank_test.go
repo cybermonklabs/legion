@@ -162,3 +162,43 @@ func TestMergeBotGroupsAnswersALeftOutRankAsAMembersRank(t *testing.T) {
 		})
 	}
 }
+
+// A group answers its judgement (mergebot.Group.Judgement), the database-issued number Dispatch
+// orders a day's groups by (DayGroups) and takes the latest group at or before a time by
+// (GroupAtOrBefore), whatever the pod clocks of pass_at say. Every caller sees it, as every caller
+// sees pass_at: it names nothing of an issue. The goal checker orders recorded groups by it, so an
+// answer without it, or with another number, fails for every caller.
+func TestMergeBotGroupsAnswersEachGroupsJudgement(t *testing.T) {
+	t.Parallel()
+	priority := 1
+	group := mergebot.Group{
+		ID: uuid.Must(uuid.NewV7()), PassAt: time.Date(2026, 12, 9, 7, 0, 1, 0, time.UTC), Judgement: 3,
+		LeftOut: []mergebot.LeftOut{{Number: 4, Head: "head-4", Reason: mergebot.LeftOutBeyondSize,
+			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-4", Project: "PRIV", Priority: &priority, BoardRank: "a0"}}},
+	}
+	for _, test := range []struct {
+		name   string
+		viewer model.Viewer
+	}{
+		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV"}, AnyPrivate: true}},
+		{"the server's own viewer", *model.ServerViewer},
+		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := json.Marshal(mergeBotGroupV2Of(group, test.viewer))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answer struct {
+				Judgement *int64 `json:"judgement"`
+			}
+			if err := json.Unmarshal(data, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.Judgement == nil || *answer.Judgement != 3 {
+				t.Fatalf("the group answered %s; want judgement 3", data)
+			}
+		})
+	}
+}

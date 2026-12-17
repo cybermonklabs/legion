@@ -99,3 +99,42 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
 	}
 }
+
+// GET /api/v2/merge-bot/groups answers each group's judgement, and the day's groups in judgement
+// order where the pod clocks reverse them (DayGroups): the later judgement, which leaves #4 out
+// beyond_size, has a pass_at four seconds before the earlier, empty one's. A route that answers no
+// judgement, or the groups in pass_at order, fails.
+func TestMergeBotGroupsAnswersEachGroupsJudgementInJudgementOrder(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice")
+	day := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	empty := mergebot.Group{Repo: "cybermonklabs/legion", ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(7*time.Hour + 5*time.Second), BaseSHA: "base-2", Size: 4, Mode: mergebot.ModePrint}
+	empty.Judgement = storetest.Judgement(t, database.Pool, empty.PassAt)
+	full := mergebot.Group{Repo: "cybermonklabs/legion", ID: uuid.Must(uuid.NewV7()), PassAt: day.Add(7*time.Hour + time.Second), BaseSHA: "base-3", Size: 4, Mode: mergebot.ModePrint,
+		LeftOut: []mergebot.LeftOut{{Number: 4, Head: "head-4", Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutBeyondSize}}}
+	full.Judgement = storetest.Judgement(t, database.Pool, full.PassAt)
+	bot := mergebotstore.New(database.Pool)
+	for _, g := range []mergebot.Group{empty, full} {
+		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
+			t.Fatalf("record a group: %t, %v", recorded, err)
+		}
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?repo=cybermonklabs/legion&day=2026-12-09", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET groups = %d %s; want 200", response.Code, response.Body.String())
+	}
+	var answer struct {
+		Groups []struct {
+			ID        string `json:"id"`
+			Judgement *int64 `json:"judgement"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Groups) != 2 || answer.Groups[0].ID != empty.ID.String() || answer.Groups[1].ID != full.ID.String() ||
+		answer.Groups[0].Judgement == nil || *answer.Groups[0].Judgement != empty.Judgement || answer.Groups[1].Judgement == nil || *answer.Groups[1].Judgement != full.Judgement {
+		t.Fatalf("groups %s; want %s (judgement %d) and then %s (judgement %d)", response.Body.String(), empty.ID, empty.Judgement, full.ID, full.Judgement)
+	}
+}

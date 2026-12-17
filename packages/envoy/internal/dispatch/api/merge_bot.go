@@ -56,14 +56,20 @@ type mergeBotShadowV2 struct {
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
+// Judgement is the database-issued number of the pass that judged it (mergebot.Group.Judgement):
+// Dispatch orders a day's groups by it, then by pass_at and id (DayGroups), and so does the latest
+// group at or before a time (GroupAtOrBefore), since pass_at is a pod's clock and two pods' clocks
+// can disagree. A recheck of the same judgement that changed the group has its judgement and a
+// later pass_at.
 type mergeBotGroupV2 struct {
-	ID      string              `json:"id"`
-	PassAt  time.Time           `json:"pass_at"`
-	BaseSHA string              `json:"base_sha"`
-	Members []mergeBotMemberV2  `json:"members" nullable:"false"`
-	Size    int                 `json:"size"`
-	LeftOut []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
-	Mode    string              `json:"mode"`
+	ID        string              `json:"id"`
+	PassAt    time.Time           `json:"pass_at"`
+	Judgement int64               `json:"judgement"`
+	BaseSHA   string              `json:"base_sha"`
+	Members   []mergeBotMemberV2  `json:"members" nullable:"false"`
+	Size      int                 `json:"size"`
+	LeftOut   []mergeBotLeftOutV2 `json:"left_out" nullable:"false"`
+	Mode      string              `json:"mode"`
 }
 
 // mergeBotMemberV2 is one mergebot.Member: a pull request of a group, at the head the group holds
@@ -179,8 +185,8 @@ func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV
 		leftOut = append(leftOut, answer)
 	}
 	return mergeBotGroupV2{
-		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
-		LeftOut: leftOut, Mode: group.Mode,
+		ID: group.ID.String(), PassAt: group.PassAt.UTC(), Judgement: group.Judgement, BaseSHA: group.BaseSHA, Members: members,
+		Size: group.Size, LeftOut: leftOut, Mode: group.Mode,
 	}
 }
 
