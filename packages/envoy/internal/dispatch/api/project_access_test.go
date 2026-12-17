@@ -437,15 +437,8 @@ func TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusa
 		body := map[string]any{"status": "todo", "include_children": true}
 		moved := rig.send(t, restricted, http.MethodPost, "/api/v1/issues/"+pickedUp.parent+"/status-change", body)
 		requireTaken(t, "the restricted member's status change", moved, http.StatusOK)
-		answer := decodeBody[struct {
-			Changed []struct {
-				Key string `json:"key"`
-			} `json:"changed"`
-		}](t, moved)
-		for _, entry := range answer.Changed {
-			if entry.Key == pickedUp.child {
-				t.Errorf("the restricted member's status change names %s in changed: %s", pickedUp.child, moved.Body.String())
-			}
+		if slices.Contains(cascadeChanged(t, moved.Body.String()), pickedUp.child) {
+			t.Errorf("the restricted member's status change names %s in changed: %s", pickedUp.child, moved.Body.String())
 		}
 		if strings.Contains(moved.Body.String(), pickedUp.title) {
 			t.Errorf("the restricted member's status change holds the child's title: %s", moved.Body.String())

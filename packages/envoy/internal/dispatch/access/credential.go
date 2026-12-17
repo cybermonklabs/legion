@@ -53,7 +53,7 @@ type Credential struct {
 // project that viewer does not see (planStatusChangeUnderLocks), the two conflicts' issues pass
 // through seenByViewer, and resolveCheck resolves no check of a project the viewer does not see
 // (viewerHidesRows). api's TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal
-// holds the first two.
+// holds the cascade and the 409 FOREIGN_CHILD_OPEN.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	if cred.Browser {
 		return true
