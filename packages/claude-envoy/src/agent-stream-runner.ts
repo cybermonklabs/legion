@@ -14,15 +14,14 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
+import {
+  claudeAgentStreamCommands,
+  createClaudeAgentStream,
+  isEngineAttachment,
+} from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
-import {
-  AGENT_STREAM_SEEN_ROWS_MAX,
-  ClaudePlacement,
-  type ProjectedRow,
-  withholdsModWords,
-} from "./claude-placement"
+import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
@@ -239,7 +238,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         streaming,
         dispatchId,
         transcript === undefined ? undefined : placement.anchor(message, source),
-        transcript !== undefined && source.kind === "append" && withholdsModWords(source),
+        transcript !== undefined && source.kind === "append" && isEngineAttachment(source),
       ]
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)

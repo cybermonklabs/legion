@@ -1,17 +1,16 @@
 kind: Fixed
 body: |-
-  The live view of a Claude Code session no longer shows the mod's own copy of an engine-delivered
-  attachment in place of the transcript's public projection of that row. When the mod reported the
-  attachment before Claude Code wrote its transcript line, which is the usual order, the mod's copy
-  went out when the line was read and the transcript's event was then dropped, so words the
-  transcript leaves out, such as raw attachment content, reached the viewer. The transcript's event
-  now goes out in the mod copy's place, also for a copy the mod reports after the follower read the
-  row. A copy released without its line (when more rows wait than the bound, when the session moves
-  or the transcript follower stops) goes out without the mod's words, and one whose later-reported
-  neighbour was written first now waits for its own line. A task notification, whatever wraps it
-  (a queued command delivered mid-turn, or words after its close tag) and whatever its origin,
-  now shows only its summary under the source the transcript's own record of one shows, so its
-  output file's local path no longer reaches the viewer.
+  The live view of a Claude Code session no longer shows words that the transcript's projection of
+  a row leaves out. The mod's copy of an attachment the engine delivered now goes out without its
+  words, under its sender, and the transcript's own event, with the public words, takes its place
+  once the transcript follower reads the row, in whatever order the mod's report and Claude Code's
+  write arrive. Before, the copy went out with all the mod's words when the follower read the row,
+  on each release of a held row, and where no follower ran. Such a copy now waits for its own line
+  when a row reported after it is read first. A task notification Claude Code delivers, from the
+  engine or under an origin that names no sender (such as a queued command delivered mid-turn),
+  and with any wrapper or words after its close tag, now shows only its summary under the source
+  "Claude Code task notification", read between its tags, so its output file's local path no
+  longer reaches the viewer. A named sender, such as a peer session, keeps its own row and words.
 time: 2026-12-17T11:27:04Z
 custom:
     Issue: LINUX-2501

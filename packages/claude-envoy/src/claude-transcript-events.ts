@@ -392,12 +392,21 @@ function endsLine(text: string, at: number): boolean {
   return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
 }
 
-/** The summary a task notification's text holds: the words after the first line that starts with
- *  `<summary>`, up to the first `</summary>` after them that a line's end or the text's end
- *  follows, across lines; `undefined` where no such close follows. Each search starts where the
- *  last one ended, so the time grows with the text's length. No later `<summary>` line is tried,
- *  since a close that would end its summary is after the first line too. */
-export function taskSummary(text: string): string | undefined {
+/** The summary a task notification's text holds, read between its open and close tags where it
+ *  has both, so words after the close tag, such as a shell's output, never become it: the words
+ *  after the first line that starts with `<summary>`, up to the first `</summary>` after them that
+ *  a line's end or the end follows, across lines; `undefined` where no such close follows. Each
+ *  search starts where the last one ended, so the time grows with the text's length. No later
+ *  `<summary>` line is tried, since a close that would end its summary is after the first line
+ *  too. */
+export function taskSummary(notification: string): string | undefined {
+  const wrapperOpen = notification.indexOf(TASK_NOTIFICATION_OPEN)
+  const wrapperClose =
+    wrapperOpen === -1 ? -1 : notification.indexOf(TASK_NOTIFICATION_CLOSE, wrapperOpen)
+  const text =
+    wrapperClose === -1
+      ? notification
+      : notification.slice(wrapperOpen + TASK_NOTIFICATION_OPEN.length, wrapperClose)
   let open = text.indexOf(SUMMARY_OPEN)
   while (open > 0 && !endsLine(text, open - 1)) {
     open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)

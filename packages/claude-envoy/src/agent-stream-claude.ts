@@ -340,6 +340,38 @@ function isPersonOrigin(origin: ModAppendOrigin): boolean {
   )
 }
 
+/**
+ * Whether the mod's row `event` goes out as a task notification's summary alone (`projectAppend`):
+ * a row by the delivery or notice door whose text holds a whole task notification Claude Code
+ * wrote, however it is wrapped, from the engine or from an origin that names no sender
+ * (`contextOrigin`), such as a queued command's unclassified one. A person's words stay theirs, and
+ * a named sender, such as a peer session or a channel, keeps its row and its words: a source is
+ * never inferred from the words in a message.
+ */
+export function deliversTaskNotification(event: Extract<ModEvent, { kind: "append" }>): boolean {
+  return (
+    (event.door === "delivery" || event.door === "notice") &&
+    !isPersonOrigin(event.origin) &&
+    (event.origin.kind === "engine" || contextOrigin(event.origin) === undefined) &&
+    carriesTaskNotification(claudeRowText(event.message.content))
+  )
+}
+
+/**
+ * Whether the mod's row `event` is an attachment the engine delivered, which goes out without its
+ * words (`projectAppend`): the transcript may project the row as an event of its own
+ * (`readClaudeTranscriptEvent`), keeping only the words it makes public, while the mod's copy can
+ * hold the rest. Such a row waits for its own line rather than going out early, so that event can
+ * take its place. A task notification's summary branch takes its own rows.
+ */
+export function isEngineAttachment(event: Extract<ModEvent, { kind: "append" }>): boolean {
+  return (
+    event.origin.kind === "engine" &&
+    event.message.type === "attachment" &&
+    !deliversTaskNotification(event)
+  )
+}
+
 /** How Claude Code frames the row of a prompt a plugin submitted without `asUser`, in front of
  *  the text that plugin sent (measured on 2.1.310). */
 const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
@@ -804,15 +836,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // A task notification Claude Code delivers is task bookkeeping around a summary, whatever wraps
     // it: a queued command delivered mid-turn, or words after its close tag. Its row goes out as
     // the transcript's own record of one shows it: the summary alone, under that record's source.
-    // A person can type the same words at the prompt, and they stay the person's.
-    const rowText = claudeRowText(message.content)
-    if (
-      (door === "delivery" || door === "notice") &&
-      !personOrigin &&
-      dispatchId === undefined &&
-      carriesTaskNotification(rowText)
-    ) {
-      const summary = taskSummary(rowText)
+    if (dispatchId === undefined && deliversTaskNotification(event)) {
+      const summary = taskSummary(claudeRowText(message.content))
       yield {
         id: uuid,
         origin: "Claude Code task notification",
@@ -823,6 +848,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
             mode === "metadata" ? "" : capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars),
         }),
       }
+      return
+    }
+    // The transcript's own event of an engine attachment holds its public words; the mod's copy
+    // goes out without any, and with its sender, also where no follower reads the transcript.
+    if (isEngineAttachment(event)) {
+      yield { id: uuid, origin: contextOrigin(origin) ?? "Claude Code", role: "event", timestamp }
       return
     }
     if (door === "command") {
