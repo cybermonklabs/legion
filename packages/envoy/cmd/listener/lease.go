@@ -21,12 +21,13 @@ import (
 // every leaseRenewEvery and counts itself the holder until the start of its last successful
 // renewal + leaseTTL - leaseMargin, on its monotonic clock. A standby reads the record every
 // leaseStandbyPoll and takes it once the same revision has stayed unchanged for a full leaseTTL
-// on its own monotonic clock, measured from when it first saw that revision. No wall clocks are
-// compared: the holder's validity ends at its renewal's start + 4 s, and a standby takes no
-// earlier than that write + 5 s, which is safe while the two pods' clock rates differ by less
-// than 20 %. Renewing is not the whole of holding: a holder whose receive connection has been
-// down for leaseReceiveLost releases the record however well its own renewals land, and a
-// standby takes none while its receive connection is down (lease.receiveDown).
+// on its own monotonic clock, measured from when it first saw that revision, and an absent record
+// that may have gone with the bucket's stream once it has stayed absent as long (lease.absentLost).
+// No wall clocks are compared: the holder's validity ends at its renewal's start + 4 s, and a
+// standby takes no earlier than that write + 5 s, which is safe while the two pods' clock rates
+// differ by less than 20 %. Renewing is not the whole of holding: a holder whose receive
+// connection has been down for leaseReceiveLost releases the record however well its own renewals
+// land, and a standby takes none while its receive connection is down (lease.receiveDown).
 const (
 	leaseRenewEvery  = time.Second
 	leaseTTL         = 5 * time.Second
@@ -78,8 +79,11 @@ func productionLeaseConfig() leaseConfig {
 // counts as the dead holder's, and holds what it receives until every message the durable has
 // outstanding is in its hands, then delivers it in stream order, so the messages the old holder
 // had in hand go before newer ones. So must a term taken from an absent or released record that
-// carries stale_binding or unsettled. A term taken from an absent or released record with neither
-// flag subscribes and delivers at once, and counts a push-bound durable as a pre-lease build's.
+// carries stale_binding or unsettled, and one taken from an absent record by a pod that has read or
+// written a record of the key, or seen the bucket's stream answer no call, since then: that record
+// went with the bucket's stream, deleted and made again empty, and its holder steps down dropping
+// what it had in hand (lease.absentLost). A term taken from an absent or released record otherwise
+// subscribes and delivers at once, and counts a push-bound durable as a pre-lease build's.
 type leaseAcquisition int
 
 const (
@@ -119,8 +123,8 @@ type leaseStatus struct {
 	// carried one.
 	ServiceSince time.Time
 	// Settle is whether Term must settle before it delivers (leaseAcquisition): it was taken over
-	// an expired record, resumed after a lapse, or taken from a record carrying stale_binding or
-	// unsettled.
+	// an expired record, resumed after a lapse, taken from a record carrying stale_binding or
+	// unsettled, or taken from an absent record after the bucket lost the one this pod knew.
 	Settle bool
 	// HandBack is whether Term is a candidate for a clean hand-back: it was taken from a released
 	// record carrying unsettled and neither ack_wait_owed nor stale_binding, so the pod that
@@ -146,7 +150,6 @@ type leaseStatus struct {
 // listener state bucket. Start runs it; Holding and Status read it at any time; Changes signals
 // each acquisition and each loss; Release gives it up on a graceful stop.
 type lease struct {
-	kv  bus.KeyValue
 	key string
 	// handBackKeys begins this machine's clean-hand-back marks (bus.ListenerHandBackPrefix): one
 	// key per lease revision a graceful stop of this machine vouched for. standbyKeys begins its
@@ -167,8 +170,10 @@ type lease struct {
 	// The loop's own state, read and written only by step (and by Release once the loop ended):
 	// the revision a standby is timing and when it first saw it, whether the holder's lapse has
 	// been signalled, whether a streak of failed bucket calls has been logged, the revision
-	// of the record this process last released on giving the lease up and when (GiveUp), and
-	// when this pod's receive connection went down, zero while it is up (receiveDown).
+	// of the record this process last released on giving the lease up and when (GiveUp), when
+	// this pod's receive connection went down, zero while it is up (receiveDown), whether an
+	// absent record is one the bucket lost (absentLost), and when a standby first found such a
+	// record absent (absentSince).
 	seenRev          uint64
 	seenAt           time.Time
 	lapseSignalled   bool
@@ -182,8 +187,31 @@ type lease struct {
 	// process's own write. Contend compares it from round to round; seenRev cannot serve, since
 	// poll resets it while the receive connection is down and a take that lost resets it too.
 	otherRev uint64
+	// absentLost is set once this pod has read or written a record of the key (poll, acquire), or a
+	// bucket call of its was answered as the bucket's stream being gone (bucketLost). A record absent
+	// after that went with the stream, deleted and made again empty by the first reopen to find it
+	// gone, while its holder's term ran on: that holder's next renewal finds the record gone and it
+	// steps down, dropping what it had in hand, which the durable sends again only at its ack wait.
+	// So such an absent record is taken as one carrying unsettled, and its term settles. It is
+	// taken only once it has stayed absent for the ttl (absentSince), as an unreleased record is
+	// once it has stayed unchanged that long: the holder whose record went with the stream holds
+	// until the start of its last renewal before the loss + ttl - margin, however its renewals
+	// fail after it, and a term that settles subscribes to the durable at once, beside that
+	// holder's binding, so a take any sooner has two pods receiving and relaying. A pod that has
+	// done neither, a machine's first, takes an absent record at once.
+	absentLost bool
+	// absentSince is when this pod first found the record absent, with absentLost set, in a run of
+	// polls that each found it absent; zero otherwise. A poll that reads a record or fails, one
+	// made while the receive connection is down, and the take end the run. Unlike a revision, which
+	// shows the record did not change across the reads that failed between two that found it, an
+	// absence shows nothing of the time between two reads: a record written and lost again in a
+	// gap a read failed to see could name a holder still inside its validity.
+	absentSince time.Time
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// kv is the listener state bucket's handle every call of the lease goes through (bucket),
+	// replaced once a reopen of the bucket opens another (reopenBucket).
+	kv         bus.KeyValue
 	held       bool
 	rev        uint64
 	validUntil time.Time
@@ -242,6 +270,12 @@ type lease struct {
 	giveUpTerm uint64
 	// receiveUp is the receiver's signal, nil until it is wired (SetReceiveSignal).
 	receiveUp func() bool
+	// reopen opens the bucket again once its handle can answer no call (SetReopen, bucketLost);
+	// nil keeps the first handle. reopening is set while a reopen runs, so one runs at a time, and
+	// runCtx is the running loop's context, which ends a reopen too (Start).
+	reopen    func(context.Context) (bus.KeyValue, error)
+	reopening bool
+	runCtx    context.Context
 	stop      context.CancelFunc
 	done      chan struct{}
 }
@@ -278,13 +312,32 @@ func (l *lease) SetReceiveSignal(up func() bool) {
 	l.mu.Unlock()
 }
 
+// SetReopen gives the lease the way it opens its bucket again once the handle it holds can answer
+// no call (bucketLost): reopen opens the listener state bucket, on the lease's connection, or on one
+// it dials again once that has closed for good (openDeliveryLease), and returns the new handle. It
+// runs on a goroutine of the lease's own, one at a time, under the running loop's context
+// (reopenBucket), which Release ends, so reopen must end with it, a dial still trying included
+// (dialLease). It is set once, before Start; a lease with none, a test's, keeps its first handle.
+func (l *lease) SetReopen(reopen func(context.Context) (bus.KeyValue, error)) {
+	l.mu.Lock()
+	l.reopen = reopen
+	l.mu.Unlock()
+}
+
+// bucket is the handle every call on the listener state bucket goes through now.
+func (l *lease) bucket() bus.KeyValue {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.kv
+}
+
 // Start runs the lease until ctx ends or Release stops it: a standby polls and takes the record,
 // a holder renews it. Start is called once.
 func (l *lease) Start(ctx context.Context) {
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	l.mu.Lock()
-	l.stop, l.done = stop, done
+	l.stop, l.done, l.runCtx = stop, done, ctx
 	l.mu.Unlock()
 	go func() {
 		defer close(done)
@@ -307,9 +360,11 @@ func (l *lease) Start(ctx context.Context) {
 // its first read of such a record found, or ctx ends, and returns the lease then: the try of a
 // pod that joins its machine's lease late, once its NATS grant lets it open the listener state
 // bucket (joinDeliveryLease), which takes the lease before it gives up anything it delivers
-// without one. A record that is absent or released is taken at once (poll). One another process
-// holds is taken as any standby takes it, once its revision has stood unchanged for a full ttl,
-// so the join takes a dead holder's record whatever its age and keeps what it delivers on
+// without one. A released record is taken at once, and so is an absent one, unless the pod has read
+// a record of the key or seen the bucket's stream gone, when it waits for the absence to last a ttl
+// (poll, absentLost). One another process holds is taken as any standby takes it, once its
+// revision has stood unchanged for a full ttl, so the join takes a dead holder's record whatever
+// its age and keeps what it delivers on
 // (durableReceiver.joinTerm). A revision that moved shows a live holder, which renewed the
 // record, or another standby, which took it, and Contend returns with that holder named
 // (leaseStatus.ActiveInstance). It compares the revisions its rounds read (otherRev) and no
@@ -597,41 +652,49 @@ func (l *lease) Release(ctx context.Context) error {
 			return err
 		}
 	}
-	_, err := l.letGo()
+	_, err := l.letGo(false)
 	return err
 }
 
 // letGo ends this process's hold and, when it held the record, marks the record released at its
-// revision, no longer receiving, keeping service_since, stale_binding and former_boots as they
-// stand and writing unsettled and ack_wait_owed as the term stands, or both of them set when the
-// term had lapsed (Release). It records the revision it wrote and the stale_binding it wrote
-// there, which a clean-hand-back mark of this stop would vouch for (MarkHandBack). It returns the
-// released record's revision, or zero when it wrote none: it did not hold the record, another pod
-// had already taken it (no error), or the write failed (its error).
-func (l *lease) letGo() (uint64, error) {
+// revision, as releasedRecordLocked writes it: no longer receiving, keeping service_since and
+// former_boots as they stand, unsettled and ack_wait_owed set when the term had lapsed (Release),
+// unsettled, ack_wait_owed and stale_binding set when receiveLost says this pod's receive
+// connection is down (releaseReceiveLost), and every flag as the term stands otherwise. It ends
+// the hold as endHoldLocked does, and the change is signalled once the hold has ended and before
+// the write goes out, so the receive loop ends the term while a slow write is in flight. It
+// records the revision it wrote and the stale_binding it wrote there, which a clean-hand-back mark
+// of this stop would vouch for (MarkHandBack). It returns the released record's revision, or zero
+// when it wrote none: it did not hold the record, another pod had already taken it (no error), or
+// the write failed (its error).
+func (l *lease) letGo(receiveLost bool) (uint64, error) {
 	l.mu.Lock()
 	held, rev := l.held, l.rev
-	record := l.releasedRecordLocked(l.held && !l.holdingLocked())
+	record := l.releasedRecordLocked(receiveLost)
 	l.endHoldLocked()
 	l.mu.Unlock()
 	if !held {
 		return 0, nil
 	}
-	defer l.signal()
+	l.signal()
 	return l.writeRelease(record, rev)
 }
 
 // releasedRecordLocked is the record a release of this term writes: the record as this process
-// last wrote or read it, marked released and no longer receiving, keeping service_since,
-// stale_binding and former_boots as they stand and writing unsettled and ack_wait_owed as the
-// term stands, or both of them set when owesAckWait says this release owes its successor a full
-// ack wait whatever the term's own flags said. A term whose validity had run out owes one
-// (letGo): what it had in hand comes back only at the ack wait. So does a release for a receive
-// connection that is down (releaseReceiveLost), on a term that has not lapsed at all.
-// Callers must hold l.mu.
-func (l *lease) releasedRecordLocked(owesAckWait bool) leaseRecord {
+// last wrote or read it, marked released and no longer receiving, keeping service_since and
+// former_boots as they stand and writing stale_binding, unsettled and ack_wait_owed as the term
+// stands, but for the two releases that owe the next holder a full ack wait whatever the term's
+// own flags said. A term whose validity had run out writes unsettled and ack_wait_owed: what it
+// had in hand comes back only at the ack wait. A release for a receive connection that is down
+// (receiveLost) writes those two and stale_binding, on a term that has not lapsed at all: what the
+// durable pushed to the lost connection comes back only at its ack wait, and that connection's
+// subscription can still be bound at the server. Callers must hold l.mu.
+func (l *lease) releasedRecordLocked(receiveLost bool) leaseRecord {
+	owesAckWait := l.held && !l.holdingLocked() || receiveLost
 	record := l.record
-	record.StaleBinding, record.Unsettled, record.AckWaitOwed, record.Receiving = l.staleBinding, l.unsettled || owesAckWait, l.ackWaitOwed || owesAckWait, false
+	record.StaleBinding = l.staleBinding || receiveLost
+	record.Unsettled, record.AckWaitOwed = l.unsettled || owesAckWait, l.ackWaitOwed || owesAckWait
+	record.Receiving = false
 	record.Released = true
 	return record
 }
@@ -646,7 +709,7 @@ func (l *lease) writeRelease(record leaseRecord, rev uint64) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("encode the released lease record: %w", err)
 	}
-	next, err := l.kv.Update(l.key, value, rev)
+	next, err := l.bucket().Update(l.key, value, rev)
 	switch {
 	case err == nil:
 		l.mu.Lock()
@@ -730,9 +793,10 @@ func (l *lease) step() time.Duration {
 // released revision back for two standby polls (GiveUp). A record the release could not mark is
 // taken, by this process too, once it expires.
 func (l *lease) giveUp() time.Duration {
-	rev, err := l.letGo()
+	rev, err := l.letGo(false)
 	if err != nil {
 		l.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
+		l.bucketLost(err)
 	}
 	return l.standDown(rev)
 }
@@ -751,37 +815,27 @@ func (l *lease) standDown(rev uint64) time.Duration {
 // has been down for cfg.receiveLost (receiveDown), down: this pod receives nothing of the
 // durable, so the machine's lease must go to a pod that can. The record goes unsettled and owing
 // its successor an ack wait whatever this term's own flags stood at, as a lapse's release does,
-// and carries stale_binding, which this release sets: what the durable pushed to the lost
-// connection comes back only at its ack wait, and that connection's subscription can still be
-// bound at the server. So the pod that takes it settles for the full ack wait, subscribing at
-// once beside that binding, and no clean-hand-back mark is written for a release no hand-over
-// went through (MarkHandBack). The loop does not take the record back for two standby polls, as
-// a give-up does, and takes none at all while the connection stays down (poll). The term is this
-// pod's own hold, read by step in this goroutine a moment ago, so there is no un-held case to
-// answer here.
+// and carries stale_binding, which this release sets (releasedRecordLocked): what the durable
+// pushed to the lost connection comes back only at its ack wait, and that connection's
+// subscription can still be bound at the server. So the pod that takes it settles for the full
+// ack wait, subscribing at once beside that binding, and no clean-hand-back mark is written for a
+// release no hand-over went through (MarkHandBack). The loop does not take the record back for two
+// standby polls, as a give-up does, and takes none at all while the connection stays down (poll).
 //
-// The hold ends before the release is written, as letGo ends it: under l.mu it takes the
-// revision, builds the released record and clears the hold (endHoldLocked), so Holding reads false
+// The hold ends before the release is written (letGo, endHoldLocked), so Holding reads false
 // before the write goes out, and the relays' settle and hand-back from then on are held to the
 // successor's settle wait (UntilHandedOver). A release that lands while its reply is slow or lost
 // hands the record to a standby that can subscribe at once, and this pod already counts itself no
 // holder by then, so when its receive connection comes back in place the two do not both deliver a
 // message. A record another pod has already taken writes nothing and is no error: the revision
-// logged is then zero.
-// A release the bucket does not take is noted (noteFailure) and this pod stands down all the
-// same, with no renewal: a standby takes the record it leaves unreleased as an expired one once
-// that has lain unchanged for the ttl, and settles. In every case the change is signalled, as
-// letGo signals it, and the receive loop ends the term as it ends any lost lease, dropping the
-// subscription on the dead connection with no hand-back possible on it (durableReceiver.endLost).
+// logged is then zero. A release the bucket does not take is noted (noteFailure) and this pod
+// stands down all the same, with no renewal: a standby takes the record it leaves unreleased as an
+// expired one once that has lain unchanged for the ttl, and settles. In every case the change is
+// signalled before the write goes out, and the receive loop ends the term as it ends any lost
+// lease, dropping the subscription on the dead connection with no hand-back possible on it
+// (durableReceiver.endLost).
 func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
-	l.mu.Lock()
-	rev := l.rev
-	record := l.releasedRecordLocked(true)
-	record.StaleBinding = true
-	l.endHoldLocked()
-	l.mu.Unlock()
-	defer l.signal()
-	next, err := l.writeRelease(record, rev)
+	next, err := l.letGo(true)
 	if err != nil {
 		l.noteFailure("release after the receive connection went down", err)
 		return l.standDown(0)
@@ -799,7 +853,8 @@ func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
 // resume is this process's own record (Resumed), which the receive loop tells from a take-over
 // over another pod's expired record. A wrong revision means another pod took the record, and this
 // process steps down; any other failure is retried every renewEvery, sooner when the validity ends
-// first, so its end is signalled.
+// first, so its end is signalled, and at once when the validity ran out during the failed call and
+// its end is not signalled yet: the next round signals it.
 func (l *lease) renew() time.Duration {
 	start := l.now()
 	l.mu.Lock()
@@ -819,7 +874,7 @@ func (l *lease) renew() time.Duration {
 		l.noteFailure("encode", err)
 		return l.cfg.renewEvery
 	}
-	next, err := l.kv.Update(l.key, value, rev)
+	next, err := l.bucket().Update(l.key, value, rev)
 	if bus.IsCASConflict(err) {
 		own, mine, err := l.ownRevision()
 		if err != nil {
@@ -841,9 +896,9 @@ func (l *lease) renew() time.Duration {
 	if err != nil {
 		l.noteFailure("renew", err)
 		l.mu.Lock()
-		wait := min(l.cfg.renewEvery, l.validUntil.Sub(l.now()))
+		wait := max(min(l.cfg.renewEvery, l.validUntil.Sub(l.now())), 0)
 		l.mu.Unlock()
-		if wait <= 0 {
+		if wait == 0 && l.lapseSignalled {
 			wait = l.cfg.renewEvery
 		}
 		return wait
@@ -905,7 +960,7 @@ func (l *lease) stepDown() {
 // is this process's own unreleased write (its boot), which only a renewal whose reply was lost
 // leaves behind.
 func (l *lease) ownRevision() (uint64, bool, error) {
-	entry, err := l.kv.Get(l.key)
+	entry, err := l.bucket().Get(l.key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return 0, false, nil
 	}
@@ -923,14 +978,18 @@ func (l *lease) ownRevision() (uint64, bool, error) {
 // at its revision, at once) or unchanged for a full ttl since this process first saw its
 // revision (Update at that revision). The released revision this process wrote on giving the
 // lease up it takes only two standby polls after that (GiveUp), so another standby takes it first.
-// Each read records the revision of a record another process holds, for Contend (otherRev).
+// An absent record after this pod has known one, or seen the bucket's stream gone, is taken only
+// once it has stayed absent for a full ttl since this process first found it absent, and as one
+// carrying unsettled, so its term settles (absentLost, absentSince); any other absent record is
+// taken at once. Each read records the revision of a record another process holds, for Contend
+// (otherRev).
 //
 // down is whether this pod's receive connection is down (receiveDown): it then reads the record,
 // so its /healthz still names the holder, and takes none, since a pod that receives nothing would
-// hold the machine's lease and deliver nothing from it. It forgets the revision it was timing
-// with it, so once the connection is back it stands by again from that poll on.
+// hold the machine's lease and deliver nothing from it. It forgets the revision or the absence it
+// was timing with it, so once the connection is back it stands by again from that poll on.
 func (l *lease) poll(down bool) time.Duration {
-	entry, err := l.kv.Get(l.key)
+	entry, err := l.bucket().Get(l.key)
 	seen := l.now()
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		l.recovered()
@@ -938,16 +997,30 @@ func (l *lease) poll(down bool) time.Duration {
 		l.record = leaseRecord{}
 		l.mu.Unlock()
 		l.seenRev, l.otherRev = 0, 0
-		if down {
+		switch {
+		case down:
+			l.absentSince = time.Time{}
+			return l.cfg.standbyPoll
+		case !l.absentLost:
+			return l.acquire(nil, leaseRecord{}, leaseTakenAbsent)
+		case l.absentSince.IsZero():
+			l.absentSince = seen
+			return l.cfg.standbyPoll
+		case seen.Sub(l.absentSince) < l.cfg.ttl:
 			return l.cfg.standbyPoll
 		}
-		return l.acquire(nil, leaseRecord{}, leaseTakenAbsent)
+		l.absentSince = time.Time{}
+		var lost leaseRecord
+		lost.Unsettled = true
+		return l.acquire(nil, lost, leaseTakenAbsent)
 	}
+	l.absentSince = time.Time{}
 	if err != nil {
 		l.noteFailure("read", err)
 		return l.cfg.standbyPoll
 	}
 	l.recovered()
+	l.absentLost = true
 	record, err := decodeLeaseRecord(entry.Value())
 	if err != nil {
 		// An unreadable record is taken as one that is not released, once it stays unchanged for
@@ -999,11 +1072,16 @@ func (l *lease) poll(down bool) time.Duration {
 // stamped with that. The record is renewed at
 // once to store service_since, acquired_at and that stamp. The write is read back by key, a direct
 // get on the key's own subject, which the listener's grant allows; a get by revision is a direct
-// get on the stream's bare subject, which it does not. A read back that finds another revision, or
-// no record, means another write landed first: the lease is not held and the record is polled
-// again at once. A write whose timestamp cannot be read back is not counted as held: the record
-// then expires as any unreleased one does, and a standby, this one included, takes it after the
-// ttl.
+// get on the stream's bare subject, which it does not. A direct get may be answered by any copy of
+// the bucket, and a copy stands up to a write behind its leader, so a read back of the write from
+// one that has not caught up is read again (readBack). A read back that finds a revision above the
+// write's means another write landed after it: the lease is not held and the record is polled
+// again at once. A write whose timestamp cannot be read back, a copy still behind at readBack's
+// last read included, is not counted as held: the record then expires as any unreleased one does,
+// and a standby, this one included, takes it after the ttl. A copy still behind is read again a
+// standby poll later, not at once: a read at once would come from that same copy, find the record
+// from before the take, write over it and lose the compare-and-set to the take itself, round after
+// round with no wait for as long as the copy lags.
 func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how leaseAcquisition) time.Duration {
 	start := l.now()
 	l.mu.Lock()
@@ -1022,10 +1100,11 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		return l.cfg.standbyPoll
 	}
 	var rev uint64
+	kv := l.bucket()
 	if previous == nil {
-		rev, err = l.kv.Create(l.key, value)
+		rev, err = kv.Create(l.key, value)
 	} else {
-		rev, err = l.kv.Update(l.key, value, previous.Revision())
+		rev, err = kv.Update(l.key, value, previous.Revision())
 	}
 	if bus.IsCASConflict(err) {
 		l.seenRev = 0
@@ -1035,11 +1114,17 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		l.noteFailure("take", err)
 		return l.cfg.standbyPoll
 	}
-	written, err := l.kv.Get(l.key)
+	written, err := l.readBack(kv, rev, previous == nil)
 	if err != nil || written.Revision() != rev {
 		l.seenRev, l.seenAt = rev, l.now()
-		if err == nil || errors.Is(err, nats.ErrKeyNotFound) {
+		switch {
+		case err == nil && written.Revision() > rev, previous != nil && errors.Is(err, nats.ErrKeyNotFound):
+			// Another write landed after the take, or a delete after its update: read the record
+			// again at once.
 			return 0
+		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
+			// The copy that answers is still behind the take at readBack's last read.
+			return l.cfg.standbyPoll
 		}
 		l.noteFailure("read back", err)
 		return l.cfg.standbyPoll
@@ -1063,6 +1148,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	if handBack {
 		replaced = previous.Revision()
 	}
+	l.absentLost = true
 	l.mu.Lock()
 	l.held, l.rev, l.record = true, rev, record
 	l.validUntil = start.Add(l.cfg.ttl - l.cfg.margin)
@@ -1079,8 +1165,37 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	return l.renew()
 }
 
-// noteFailure logs the first failed bucket call of a streak; recovered logs its end.
+// leaseReadBackTries bounds the reads of a take's write back from a copy that has not caught up
+// with it (lease.readBack), leaseReadBackSpacing apart: a copy that answers a direct get stands up
+// to one write behind the stream's leader and catches up within milliseconds, so 200 ms of reads
+// cost the holder's validity little and outlast that lag many times over.
+const (
+	leaseReadBackTries   = 5
+	leaseReadBackSpacing = 50 * time.Millisecond
+)
+
+// readBack reads the record a take wrote at revision rev back by key on kv, created saying the take
+// was a create of a key that held no record. Once a compare-and-set has landed at rev, every later
+// write of the key lands above it, so a read of a lower revision, or of no record just after this
+// pod's own create, came from a copy behind the stream's leader, and is made again, up to
+// leaseReadBackTries reads leaseReadBackSpacing apart. It returns the last read's entry and error:
+// rev is the write's own, a revision above it a write that landed after it, and anything else a
+// read back that never caught up or failed, which acquire counts as no hold.
+func (l *lease) readBack(kv bus.KeyValue, rev uint64, created bool) (nats.KeyValueEntry, error) {
+	for read := 1; ; read++ {
+		written, err := kv.Get(l.key)
+		behind := err == nil && written.Revision() < rev || created && errors.Is(err, nats.ErrKeyNotFound)
+		if !behind || read == leaseReadBackTries {
+			return written, err
+		}
+		time.Sleep(leaseReadBackSpacing)
+	}
+}
+
+// noteFailure logs the first failed bucket call of a streak, and has the bucket opened again when
+// the failure says its handle can answer no call (bucketLost); recovered logs the streak's end.
 func (l *lease) noteFailure(action string, err error) {
+	l.bucketLost(err)
 	if l.failing {
 		return
 	}
@@ -1104,7 +1219,8 @@ func (l *lease) writeMark(ctx context.Context, what, key string, mark any) error
 	if err != nil {
 		return fmt.Errorf("encode the %s: %w", what, err)
 	}
-	if _, _, err := bus.BoundedOn(ctx, l.kv, func() (uint64, error) { return l.kv.PutWithin(ctx, key, value) }); err != nil {
+	kv := l.bucket()
+	if _, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.PutWithin(ctx, key, value) }); err != nil {
 		return fmt.Errorf("write the %s %s: %w", what, key, err)
 	}
 	return nil
@@ -1114,7 +1230,8 @@ func (l *lease) writeMark(ctx context.Context, what, key string, mark any) error
 // it decoded: nil, with no error, for a key the bucket has not got. what names the mark in the
 // error.
 func (l *lease) readMark(ctx context.Context, what, key string, mark any) (nats.KeyValueEntry, error) {
-	entry, _, err := bus.BoundedOn(ctx, l.kv, func() (nats.KeyValueEntry, error) { return l.kv.Get(key) })
+	kv := l.bucket()
+	entry, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, nil
 	}
@@ -1125,4 +1242,93 @@ func (l *lease) readMark(ctx context.Context, what, key string, mark any) (nats.
 		return nil, fmt.Errorf("decode the %s %s: %w", what, key, err)
 	}
 	return entry, nil
+}
+
+// The lines the lease logs as it opens its bucket again (reopenBucket).
+const (
+	// leaseBucketReopenFailedLine is a try that failed, at WARN, or at ERROR when the NATS grant
+	// refused the bucket, with the error and the wait before the next try.
+	leaseBucketReopenFailedLine = "listener lease bucket reopen failed; retrying"
+	// leaseBucketReopenedLine is the open that succeeded, at INFO.
+	leaseBucketReopenedLine = "listener lease bucket reopened"
+)
+
+// bucketLost starts a reopen of the bucket's handle when err, a failed bucket call's, says that
+// handle may answer no call again: its connection has closed for good (nats.ErrConnectionClosed),
+// as nats.go closes one whose nkey the server refused twice in a row, or the bucket's stream may be
+// gone, which a read answers with no responders and a write with no stream (nats.ErrNoResponders,
+// nats.ErrNoStreamResponse). A stream electing a leader answers a read the same, so for those two
+// the reopen first reads whether the stream is gone (reopenBucket). Either of them also has an
+// absent record found later taken as one that must settle (absentLost): the stream may have gone
+// with the record. A reopen already running, a lease given no way to reopen (SetReopen) and one
+// whose loop has not started start none. The calls go on through the old handle meanwhile and fail
+// as before, so a holder's validity runs out and its loss is signalled as any lapse's. Only the
+// loop calls it.
+func (l *lease) bucketLost(err error) {
+	closed := errors.Is(err, nats.ErrConnectionClosed)
+	if !closed && !errors.Is(err, nats.ErrNoResponders) && !errors.Is(err, nats.ErrNoStreamResponse) {
+		return
+	}
+	if !closed {
+		l.absentLost = true
+	}
+	l.mu.Lock()
+	ctx, kv := l.runCtx, l.kv
+	start := l.reopen != nil && ctx != nil && !l.reopening
+	if start {
+		l.reopening = true
+	}
+	l.mu.Unlock()
+	if start {
+		go l.reopenBucket(ctx, kv, closed)
+	}
+}
+
+// reopenBucket opens the bucket again (SetReopen's reopen) until an open succeeds or ctx, the
+// running loop's, ends, and makes the handle it opened the one every later call goes through
+// (bucket). kv is the handle whose call failed, and closed whether that call found its connection
+// closed for good. A call that did not is reopened for only once a read of kv's stream says it is
+// gone (bus.KeyValue.StreamGone): a stream that stands, electing a leader or with a leader again,
+// takes kv's calls once it serves, and is opened no more. A failed try is logged with
+// leaseBucketReopenFailedLine, at WARN, or at ERROR when the NATS grant refuses the bucket
+// (errListenerStateRefused), and tried again after durableBindPoll, the wait doubling up to
+// durableRefusedRetryCap (nextRefusedWait), as a start step's refused tries wait. A try that ctx
+// ended, which Release ends, is tried no more and logs nothing: nothing tries it again.
+func (l *lease) reopenBucket(ctx context.Context, kv bus.KeyValue, closed bool) {
+	defer func() {
+		l.mu.Lock()
+		l.reopening = false
+		l.mu.Unlock()
+	}()
+	if !closed && !kv.StreamGone(ctx) {
+		return
+	}
+	wait := durableBindPoll
+	for ctx.Err() == nil {
+		opened, err := l.reopen(ctx)
+		if err == nil {
+			l.mu.Lock()
+			l.kv = opened
+			l.mu.Unlock()
+			l.logger.Info(leaseBucketReopenedLine, slog.String("lease", l.key), slog.String("bucket", bus.ListenerStateBucket))
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		level := slog.LevelWarn
+		if errors.Is(err, errListenerStateRefused) {
+			level = slog.LevelError
+		}
+		l.logger.LogEvent(level, leaseBucketReopenFailedLine, slog.String("lease", l.key),
+			slog.String("bucket", bus.ListenerStateBucket), slog.String("error", err.Error()),
+			slog.String("retry_in", wait.String()))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		wait = nextRefusedWait(wait)
+	}
 }

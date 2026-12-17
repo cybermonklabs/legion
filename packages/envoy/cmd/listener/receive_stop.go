@@ -80,8 +80,6 @@ func (r *durableReceiver) endLost(ctx context.Context, t *receiveTerm) {
 		// runs out.
 		return
 	}
-	// A shutdown: the message in hand gets its grace and its handling is cancelled, and what the
-	// term holds is NAKed back to the durable at once.
 	r.settleInHand(t)
 	queued := t.takeQueued()
 	for _, m := range queued {

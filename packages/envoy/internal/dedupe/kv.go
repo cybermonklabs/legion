@@ -77,7 +77,8 @@ type KVConfig struct {
 // `delivery.<durable>.<first 32 hex of sha256(dedupe key)>.<session token>` (bus.ListenerLedgerPrefix,
 // SessionToken).
 type KV struct {
-	kv     bus.KeyValue
+	// bucket answers the bucket's handle each call goes through now (NewKV).
+	bucket func() bus.KeyValue
 	prefix string
 	cfg    KVConfig
 
@@ -108,13 +109,16 @@ type heldAttempt struct {
 	kept bool
 }
 
-// NewKV makes the ledger cfg describes over kv, the listener state bucket.
-func NewKV(kv bus.KeyValue, cfg KVConfig) *KV {
+// NewKV makes the ledger cfg describes over the listener state bucket, whose handle bucket answers
+// at each call: a ledger over a delivery lease follows the handle a reopen of the bucket replaces
+// (cmd/listener's lease.bucket), so it writes on the connection the lease dialled again once
+// nats.go closed the old one for good.
+func NewKV(bucket func() bus.KeyValue, cfg KVConfig) *KV {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
 	return &KV{
-		kv:      kv,
+		bucket:  bucket,
 		prefix:  bus.ListenerLedgerPrefix(cfg.Durable),
 		cfg:     cfg,
 		writing: make(map[Key]chan struct{}),
@@ -174,14 +178,14 @@ func (l *KV) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 
 func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 	for range kvAttemptRaces {
-		revision, err := l.kv.Create(key, l.value(stateAttempted))
+		revision, err := l.bucket().Create(key, l.value(stateAttempted))
 		if err == nil {
 			return Attempt{Verdict: Proceed, pair: pair, key: key, revision: revision}, nil
 		}
 		if !bus.IsCASConflict(err) {
 			return Attempt{}, fmt.Errorf("create delivery record %s: %w", key, err)
 		}
-		entry, err := l.kv.Get(key)
+		entry, err := l.bucket().Get(key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue // cleared between the create and the read
 		}
@@ -191,7 +195,7 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 		if verdict, retryIn, holds := l.judge(pair, entry); holds {
 			return Attempt{Verdict: verdict, RetryIn: retryIn, pair: pair, key: key}, nil
 		}
-		revision, err = l.kv.Update(key, l.value(stateAttempted), entry.Revision())
+		revision, err = l.bucket().Update(key, l.value(stateAttempted), entry.Revision())
 		if err == nil {
 			return Attempt{Verdict: Proceed, pair: pair, key: key, revision: revision}, nil
 		}
@@ -297,7 +301,7 @@ func (l *KV) Record(attempt Attempt) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
-	if _, err := l.kv.Put(attempt.key, l.value(stateDelivered)); err != nil {
+	if _, err := l.bucket().Put(attempt.key, l.value(stateDelivered)); err != nil {
 		l.Keep(attempt)
 		return fmt.Errorf("record delivery %s: %w", attempt.key, err)
 	}
@@ -314,7 +318,7 @@ func (l *KV) Clear(attempt Attempt) error {
 		return nil
 	}
 	l.forget(attempt)
-	err := l.kv.Delete(attempt.key, nats.LastRevision(attempt.revision))
+	err := l.bucket().Delete(attempt.key, nats.LastRevision(attempt.revision))
 	if err == nil || bus.IsCASConflict(err) {
 		return nil
 	}

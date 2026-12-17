@@ -352,11 +352,9 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // the listener's binary set it with -ldflags "-X main.storeRequestWaitBuild=2h0m0s"
 // (agent_subject_wake_test.go's aloneListenerBinary, which new_durable_replay_test.go's rig builds
 // too, and send_state_test.go's secondListenerBinary). No shared test give-up reaches a child
-// process, so those rigs set a value past every guard that runs their rows: envoy-go-race's
-// 30-minute -timeout for cmd/listener, the job that runs its untagged tests
-// (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
-// (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (the native assignments in .github/go-legs.yaml exclude it); a guard raised past it moves it.
+// process, so those rigs set a value past every guard that runs their rows: the 30-minute deadline
+// of cmd/listener's race targets, listener_test and listener_group1_test, which run its untagged
+// tests (deadline = 1800 in its BUILD.bazel); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
@@ -1389,18 +1387,26 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 // (storeRequestWaitOr), and one whose route budget is above production (heldWindowsListenerBinary,
 // the alone rigs) scales the write's bound up with it (sendRequestBound), whichever is longer, so
 // the HTTP server ends no request a row needs answered before that build's longer route budget and
-// bounds end; IdleTimeout stays 60 s. The GitHub webhook route alone moves its own connection's
-// deadlines (webhook.GitHubHandler), since a large delivery's body can take longer than that to
-// arrive; every other route keeps these.
+// bounds end; IdleTimeout is listenerIdleTimeout. The GitHub webhook route alone moves its own
+// connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take longer than
+// that to arrive; every other route keeps these.
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      max(storeRequestWaitOr(10*time.Second), sendRequestBound(10*time.Second)),
-		IdleTimeout:       60 * time.Second,
+		IdleTimeout:       listenerIdleTimeout,
 	}
 }
+
+// listenerIdleTimeout is how long the listener keeps an idle client connection open. An internal
+// Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google
+// fixes, and asks for a backend idle timeout above it ("Backend HTTP keepalive timeout",
+// https://docs.cloud.google.com/load-balancing/docs/l7-internal): a listener that closes first can
+// close a connection the balancer has just sent a request on, and that request fails with a 502.
+// So it is 650 seconds, as Dispatch's idleTimeout is for the same balancer.
+const listenerIdleTimeout = 650 * time.Second
 
 // openWebhooks builds the webhook routes over the publisher they publish through and the CI store
 // (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
@@ -1591,17 +1597,19 @@ func grantName(edge *edgeGrant) string {
 // that a later attempt can get past: no server answered the dial or closed it during the
 // handshake, the server ended the handshake for a CONNECT it did not take within its auth_timeout
 // (errAuthenticationTimeout), a request ran out of time, found no responder or was lost with its
-// connection (bus.ErrRequestLostWithConnection), the connection closed or is reconnecting, or
-// JetStream answered that it is not available yet. Any other error, a credential or configuration
-// the connect refuses before it dials among them, is not one. Each start step asks
-// bus.ClusterStateAnswer first, so JetStream's "temporarily unavailable" there is waited out as
-// the cluster's state it is (cmd/listener/README.md, "Start").
+// connection (bus.ErrRequestLostWithConnection), the connection closed or is reconnecting, nats.go's
+// errors for those or the bus's name for a request sent while nats.go reconnects
+// (bus.ErrReconnecting), whose own error can be nats.go's words that say nothing true, such as a KV
+// lookup's that the server is too old for KV, or JetStream answered that it is not available yet.
+// Any other error, a credential or configuration the connect refuses before it dials among them, is
+// not one. Each start step asks bus.ClusterStateAnswer first, so JetStream's "temporarily
+// unavailable" there is waited out as the cluster's state it is (cmd/listener/README.md, "Start").
 func natsConnectionError(err error) bool {
 	for _, transient := range []error{
 		io.EOF, io.ErrUnexpectedEOF, syscall.ECONNREFUSED, syscall.ECONNRESET, context.DeadlineExceeded,
 		nats.ErrNoServers, nats.ErrTimeout, nats.ErrNoResponders, nats.ErrNoStreamResponse,
 		nats.ErrConnectionClosed, nats.ErrDisconnected, nats.ErrConnectionReconnecting, nats.ErrStaleConnection,
-		bus.ErrRequestLostWithConnection, errAuthenticationTimeout,
+		bus.ErrReconnecting, bus.ErrRequestLostWithConnection, errAuthenticationTimeout,
 	} {
 		if errors.Is(err, transient) {
 			return true
@@ -1731,30 +1739,17 @@ func connectListener(cfg config.Service, edge *edgeGrant, instance string, logge
 // the start (connectListener): the connect's last try refused (bus.FinalTryRefused), or an edge
 // listener's read of the stream at that try ending on a connection whose last error is the
 // refusal, which the read's error wraps beside the read's own (edgeStreamPresent,
-// edgeStreamReadFailed). Both read err as bus.FinalTryRefused reads it, following only the first
-// error of an error that wraps several, so a refusal an earlier try met, which a start that waited
-// it out names after its last try's error (bus.WithCredentialWait), is not one, and that last
-// error picks connectListener's case; a credential wait that ended on a refusal of the dial or of
-// the read is one.
+// edgeStreamReadFailed). Both read err along the connect's last try's chain (bus.FinalTryChain),
+// so a refusal an earlier try met, which a start that waited it out names after its last try's
+// error (bus.WithCredentialWait), is not one, and that last error picks connectListener's case; a
+// credential wait that ended on a refusal of the dial or of the read is one.
 func startCredentialRefused(err error) bool {
 	if bus.FinalTryRefused(err) {
 		return true
 	}
-	for err != nil {
+	for err := range bus.FinalTryChain(err) {
 		if read, ok := err.(edgeStreamReadFailed); ok {
 			return bus.AuthorizationRefused(read.err)
-		}
-		switch wrapper := err.(type) {
-		case interface{ Unwrap() error }:
-			err = wrapper.Unwrap()
-		case interface{ Unwrap() []error }:
-			wrapped := wrapper.Unwrap()
-			if len(wrapped) == 0 {
-				return false
-			}
-			err = wrapped[0]
-		default:
-			return false
 		}
 	}
 	return false
@@ -1909,7 +1904,8 @@ const spentProofBucketRefusedLine = "spent-proof bucket refused by the NATS gran
 // /livez 204 and /v1 stays unopened, and every broker-token presentation is answered 503 by the
 // closed /v1 gate before its credential is read (v1API: "service starting", or "refilling" to the
 // two list reads), so no token is accepted without the check that refuses a proof another replica
-// already spent.
+// already spent. givesBack is whether the listener gives a proof back on a 503 to a trusted proxy
+// (withProofsGivenBack): true when ENVOY_TRUSTED_PROXY_RANGES names any range.
 //
 // An open the server cannot take in its cluster's present state is tried again after
 // waitOutClusterState, and one that fails for want of NATS (natsConnectionError) every startRetry
@@ -1924,11 +1920,11 @@ const spentProofBucketRefusedLine = "spent-proof bucket refused by the NATS gran
 // ERROR with the code and the server's text. Any other failure is one no try gets past, an origin
 // ciphertoken.New refuses or a JetStream answer to the request itself among them, and ends the
 // process after one ERROR naming it.
-func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *logging.Logger, grant string, tokens *brokerTokens, replicas int) {
+func openSpentProofBucket(ctx context.Context, client *bus.Client, logger *logging.Logger, grant string, tokens *brokerTokens, replicas int, givesBack bool) {
 	refusedWait, clusterWait, stateWait := durableBindPoll, clusterStateWait{next: durableBindPoll}, durableBindPoll
 	for {
 		conn := client.Conn
-		err := tokens.open(ctx, conn, replicas, withSpentProofRequestWait(storeRequestWait()))
+		err := tokens.open(ctx, conn, replicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(givesBack))
 		if err == nil {
 			return
 		}
@@ -1967,7 +1963,7 @@ func bucketRefusal(buckets []string, err, before, after error) (string, error) {
 		if refusesBucket(err, bucket) {
 			return bucket, err
 		}
-		if !sameLastError(before, after) && refusesBucket(after, bucket) {
+		if !bus.SameError(before, after) && refusesBucket(after, bucket) {
 			return bucket, after
 		}
 	}
@@ -1993,98 +1989,222 @@ func bucketSubject(subject, bucket string) bool {
 }
 
 // openDeliveryLease opens the listener state bucket and makes machineID's delivery lease over it
-// for this process, instance, and returns it with the connection the bucket is on. The bucket is
-// opened on a NATS connection of the lease's own (bus.Dial, as the user and through the proxy the
-// environment names), which nats.go reconnects in place for the life of the process: the bus client
-// replaces its connection after a close, and a handle on the replaced one would never renew the
-// lease again. By the start rule (cmd/listener/README.md, "Start"), an open the server cannot
-// take in its cluster's present state is tried again after waitOutClusterState, and an open that
-// fails for want of a connection, or for any other cause, every startRetry, so a NATS that answers
-// late does not end the start. An open the NATS user's grant refuses (errListenerStateRefused)
-// returns no lease, and the connection, after one ERROR naming the bucket and the missing grant:
-// the listener then delivers without a lease, as the machine's one deliverer receiving only while
-// no other subscriber holds the durable, says so in /healthz, and tries the bucket again on that
-// connection, the first time durableBindPoll after its lease join starts
-// (durableReceiver.startJoin), until a grant lets it open it (joinDeliveryLease). ctx is the
-// start's (openListenerState).
-func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger) (*lease, *nats.Conn) {
+// for this process, instance, and returns it with the way to open that bucket again on the
+// lease's connection (leaseBucketOpener). The bucket is opened on a NATS connection of the lease's
+// own (dialLease), which nats.go reconnects in place, a link gone silent included, since the
+// connection detects one as every other connection of the listener does. A bus client would
+// replace its connection after a close, and a handle on the replaced one would never renew the
+// lease again; this connection is the lease's to dial again instead: once nats.go has closed it
+// for good, or the bucket's stream is gone, the lease opens the bucket again, on a connection
+// dialled again when the old one has closed (lease.SetReopen, lease.bucketLost). The start dials it
+// again too: a connection nats.go closes for good while a try fails, as it closes one whose nkey
+// the server refused twice in a row, answers no open again, so the next try dials anew and meets
+// the refusal as a dial, which the wait below waits out. It follows the start rule
+// (cmd/listener/README.md, "Start"), and each try that fails is judged by its own error:
+//   - an open the NATS user's grant refuses (errListenerStateRefused) returns no lease, and the
+//     way to open the bucket on the connection, after one ERROR naming the bucket and the missing
+//     grant: the listener then delivers without a lease, as the machine's one deliverer receiving
+//     only while no other subscriber holds the durable, says so in /healthz, and tries the bucket
+//     again that way, the first time durableBindPoll after its lease join starts
+//     (durableReceiver.startJoin), until a grant lets it open it (joinDeliveryLease);
+//   - an open the server cannot take in its cluster's present state is tried again after
+//     waitOutClusterState;
+//   - a dial whose credential the server refuses (bus.AuthorizationRefused) is tried again while the
+//     start's wait out of a refused credential lasts (natsStart.waitLeft), as the start's other
+//     connects wait it out, each try logging listenerStateCredentialRefusedLine at WARN and the
+//     start's /healthz naming the refusal (natsStart.refused); a refusal that outlasts that wait
+//     ends the start, its ERROR naming the credential (natsStart.stepFailed), exit 1.
+//     bus.DialContext takes no credential wait of its own, so the wait is read here between its
+//     tries;
+//   - a dial a connection limit refuses, the server's own or the account's (connectionLimitRefusal),
+//     is tried again after the wait a grant's refusal makes, logging listenerStateOpenFailedLine at
+//     ERROR;
+//   - an open or a dial that fails for want of NATS (natsConnectionError) is tried again every
+//     startRetry, logging listenerStateOpenFailedLine at WARN;
+//   - an open the account's JetStream limits or the server's own failure refuses
+//     (bus.AccountStateAnswer, where the bucket's byte limit is the listener's code and no setting)
+//     is tried again after waitOutAccountState, logging listenerStateAccountStateLine at ERROR;
+//   - any other failure is the listener's own configuration, which no try gets past, a NATS URL
+//     the connect refuses before it dials among them, and ends the start after one ERROR naming
+//     it, exit 1.
+//
+// ctx is the start's (openListenerState, dialLease).
+func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) (*lease, leaseBucketOpen) {
 	var conn *nats.Conn
 	clusterWait := clusterStateWait{next: durableBindPoll}
+	credentialWait, limitWait, stateWait := durableBindPoll, durableBindPoll, durableBindPoll
 	for {
 		var err error
+		if conn != nil && conn.IsClosed() {
+			conn = nil
+		}
 		if conn == nil {
-			conn, err = bus.Dial("envoy-listener-lease "+instance, urls, os.LookupEnv)
+			if conn, err = dialLease(ctx, urls, instance); err == nil {
+				start.admitted()
+			}
 		}
 		if err == nil {
 			var kv bus.KeyValue
 			if kv, err = openListenerState(ctx, conn, replicas, listenerStateRequestWait); err == nil {
-				return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger), conn
+				l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger)
+				open := leaseBucketOpener(conn, urls, replicas, instance)
+				l.SetReopen(open)
+				return l, open
 			}
 		}
-		if errors.Is(err, errListenerStateRefused) {
+		code, accountState := bus.AccountStateAnswer(err, true)
+		clusterCode, clusterState := bus.ClusterStateAnswer(err)
+		switch {
+		case errors.Is(err, errListenerStateRefused):
 			logger.Error("listener lease unavailable: the NATS user lacks the grant for KV bucket "+bus.ListenerStateBucket+"; delivering without a lease",
 				slog.String("bucket", bus.ListenerStateBucket),
 				slog.String("grant", listenerGrant),
 				slog.String("error", err.Error()),
 			)
-			return nil, conn
+			return nil, leaseBucketOpener(conn, urls, replicas, instance)
+		case clusterState:
+			waitOutClusterState(logger, &clusterWait, slog.String("bucket", bus.ListenerStateBucket), replicas, clusterCode, err)
+		case bus.AuthorizationRefused(err):
+			start.refused(err)
+			left := start.waitLeft()
+			if left <= 0 {
+				start.stepFailed(logger, listenerStateEndedLine, err, os.LookupEnv)
+				os.Exit(1)
+			}
+			wait := min(credentialWait, left)
+			logger.Warn(listenerStateCredentialRefusedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", wait.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(wait)
+			credentialWait = nextRefusedWait(credentialWait)
+		case connectionLimitRefusal(err):
+			logger.Error(listenerStateOpenFailedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", limitWait.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(limitWait)
+			limitWait = nextRefusedWait(limitWait)
+		case natsConnectionError(err):
+			logger.Warn(listenerStateOpenFailedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", startRetry.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(startRetry)
+		case accountState:
+			waitOutAccountState(logger, &stateWait, listenerStateAccountStateLine, code, err, slog.String("bucket", bus.ListenerStateBucket))
+		default:
+			logger.Error("listener state bucket open failed", slog.String("bucket", bus.ListenerStateBucket), slog.String("error", err.Error()))
+			if conn != nil {
+				conn.Close()
+			}
+			os.Exit(1)
 		}
-		if code, ok := bus.ClusterStateAnswer(err); ok {
-			waitOutClusterState(logger, &clusterWait, slog.String("bucket", bus.ListenerStateBucket), replicas, code, err)
-			continue
-		}
-		logger.Warn(listenerStateOpenFailedLine,
-			slog.String("bucket", bus.ListenerStateBucket),
-			slog.String("retry_in", startRetry.String()),
-			slog.String("error", err.Error()),
-		)
-		time.Sleep(startRetry)
 	}
 }
 
-// listenerStateRefusedLine is the ERROR a listener delivering without a lease logs at each try of
-// the listener state bucket its NATS grant refuses again (joinDeliveryLease), with the bucket, the
-// grant it lacks, the refused subject, the server's text and the wait before the next try, as the
-// start's refused steps log theirs (logGrantRefusal).
-const listenerStateRefusedLine = "listener state bucket refused by the NATS grant; delivering without a lease and retrying"
+// leaseBucketOpen opens the listener state bucket on the delivery lease's own connection
+// (leaseBucketOpener) under ctx, and returns the bucket's handle.
+type leaseBucketOpen func(ctx context.Context) (bus.KeyValue, error)
 
-// listenerStateOpenFailedLine is the WARN a listener logs at each try of the listener state bucket
-// that failed neither by the NATS grant's refusal nor by an answer from the cluster's state, an
-// open no answer came to included, with the bucket, the wait before the next try (startRetry) and
-// the error: at the start (openDeliveryLease) and in the lease join (joinDeliveryLease).
-const listenerStateOpenFailedLine = "listener state bucket open failed; retrying"
+// leaseBucketOpener is the leaseBucketOpen over conn, the delivery lease's own connection to urls
+// for instance, which the start dialled (openDeliveryLease): each open dials the connection again
+// first when nats.go has closed it for good (dialLease), as it closes one whose nkey the server
+// refused twice in a row, and opens the bucket at replicas on the connection it holds then
+// (openListenerState). A lease join's tries take it (joinDeliveryLease), and so do the reopens of
+// the bucket of a lease the start or the join opened (lease.SetReopen). One open runs at a time -
+// the join's tries one after another, and a lease's reopens each after the last has returned
+// (lease.reopenBucket), the join having returned before its lease starts - so conn needs no lock
+// of its own.
+func leaseBucketOpener(conn *nats.Conn, urls []string, replicas int, instance string) leaseBucketOpen {
+	return func(ctx context.Context) (bus.KeyValue, error) {
+		if conn.IsClosed() {
+			redialled, err := dialLease(ctx, urls, instance)
+			if err != nil {
+				return bus.KeyValue{}, err
+			}
+			conn = redialled
+		}
+		return openListenerState(ctx, conn, replicas, listenerStateRequestWait)
+	}
+}
 
-// joinDeliveryLease opens the listener state bucket on conn, the lease connection of a listener
-// whose start the NATS grant refused that bucket (openDeliveryLease), and returns machineID's
-// delivery lease over it once it opens: a grant applied after the pod started is picked up without
-// a restart, as the start rule has it for every dependency that answers late (cmd/listener/README.md,
-// "Start"). It tries again after durableBindPoll (its own first wait), and each refusal after
-// the wait logGrantRefusal returns, which logs listenerStateRefusedLine with the wait before the
-// next try, twice durableBindPoll after the first refusal, doubling up to durableRefusedRetryCap;
-// an open the cluster's state answers after the wait logClusterState returns, and any other
-// failure after startRetry, as the start's open does. The pod delivers without a lease meanwhile.
+// dialLease dials the delivery lease's own NATS connection for instance (openDeliveryLease), as
+// the user and through the proxy the environment names, with the rules of every other NATS
+// connection of the listener: silent-cut detection (bus.WithSilentCutDetection), without which a
+// link whose packets stop reads connected for four to six minutes while every renewal of the lease
+// times out (listenerStreamOptions), and the test build's switches (listenerBuildDialOptions). The
+// dial runs under ctx (bus.DialContext): one still trying when ctx ends returns ctx's error, and a
+// connection it makes after that is closed, so a reopen's dial, under the lease's run, ends with
+// the lease's Release rather than run its ten tries out past it.
+func dialLease(ctx context.Context, urls []string, instance string) (*nats.Conn, error) {
+	options := append([]bus.DialOption{bus.WithSilentCutDetection()}, listenerBuildDialOptions()...)
+	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
+}
+
+// The lines a listener logs as it opens the listener state bucket, each with the bucket and the
+// error, and the tries' with the wait before the next try: at the start (openDeliveryLease) and in
+// the lease join (joinDeliveryLease).
+const (
+	// listenerStateOpenFailedLine is a try that failed for want of NATS, at WARN, or that a
+	// connection limit refused at the start, at ERROR.
+	listenerStateOpenFailedLine = "listener state bucket open failed; retrying"
+	// listenerStateAccountStateLine is a try the account's JetStream limits or the server's own
+	// failure refused at the start, at ERROR, with the answer's code, as the start's other steps
+	// log one (waitOutAccountState).
+	listenerStateAccountStateLine = "listener state bucket refused by the NATS account's limits or the server's state; retrying"
+	// listenerStateCredentialRefusedLine is a dial at the start whose credential the server
+	// refused while the start's wait out of a refused credential lasts, at WARN.
+	listenerStateCredentialRefusedLine = "listener state bucket connection's credential refused at start; trying again"
+	// listenerStateEndedLine is the ERROR that ends the start once a refusal of the credential has
+	// outlasted that wait, naming the credential (natsStart.stepFailed).
+	listenerStateEndedLine = "listener state bucket connection failed"
+	// listenerStateRefusedLine is a try of a listener delivering without a lease that its NATS
+	// grant refuses again (joinDeliveryLease), at ERROR, with the grant it lacks, the refused
+	// subject, the server's text and the wait before the next try, as the start's refused steps
+	// log theirs (logGrantRefusal).
+	listenerStateRefusedLine = "listener state bucket refused by the NATS grant; delivering without a lease and retrying"
+)
+
+// joinDeliveryLease opens the listener state bucket through open, the way to open it on the lease
+// connection of a listener whose start the NATS grant refused that bucket (openDeliveryLease),
+// which dials that connection again first once nats.go has closed it for good (leaseBucketOpener),
+// and returns machineID's delivery lease over it once it opens, a lease that reopens its bucket
+// the same way (lease.SetReopen): a grant applied after the pod started is picked up without a
+// restart, as the start rule has it for every dependency that answers late
+// (cmd/listener/README.md, "Start"). It tries again after durableBindPoll (its own first wait),
+// and each refusal after the wait logGrantRefusal returns, which logs listenerStateRefusedLine
+// with the wait before the next try, twice durableBindPoll after the first refusal, doubling up to
+// durableRefusedRetryCap; an open the cluster's state answers after the wait logClusterState
+// returns, and any other failure after startRetry, as the start's open does. The pod delivers
+// without a lease meanwhile.
 //
 // Every wait between two tries is the loop's waitUnlessDone, which ends when ctx ends, and the
-// open itself runs under ctx (openListenerState), so the join returns nil as soon as ctx has
-// ended, wherever it is. The shutdown ends ctx and waits for the try the join runs in, within
-// stopHTTPGrace (durableReceiver.startJoin, durableReceiver.Stop): a join that slept its retry_in
-// out, up to durableRefusedRetryCap, would spend that budget, and a lease it made after waking
-// would take the record and renew it until the process exits. A try the stop cut ends with nothing
-// logged by the join and no lease: the join reads ctx as soon as the open returns, before it reads
-// the open's result, so an open that ctx's end failed logs none of listenerStateRefusedLine,
-// clusterStateLine (logClusterState) and listenerStateOpenFailedLine, and an open that succeeded
-// once ctx had ended makes no lease.
-func joinDeliveryLease(ctx context.Context, conn *nats.Conn, replicas int, machineID, instance string, logger *logging.Logger) *lease {
+// open itself runs under ctx (openListenerState, dialLease), so the join returns nil as soon as
+// ctx has ended, wherever it is. The shutdown ends ctx and waits for the try the join runs in,
+// within stopHTTPGrace (durableReceiver.startJoin, durableReceiver.Stop): a join that slept its
+// retry_in out, up to durableRefusedRetryCap, would spend that budget, and a lease it made after
+// waking would take the record and renew it until the process exits. A try the stop cut ends with
+// nothing logged by the join and no lease: the join reads ctx as soon as the open returns, before
+// it reads the open's result, so an open that ctx's end failed logs none of
+// listenerStateRefusedLine, clusterStateLine (logClusterState) and listenerStateOpenFailedLine,
+// and an open that succeeded once ctx had ended makes no lease.
+func joinDeliveryLease(ctx context.Context, open leaseBucketOpen, replicas int, machineID, instance string, logger *logging.Logger) *lease {
 	wait, refusedWait := durableBindPoll, nextRefusedWait(durableBindPoll)
 	clusterWait := clusterStateWait{next: durableBindPoll}
 	for waitUnlessDone(ctx, wait) == nil {
-		kv, err := openListenerState(ctx, conn, replicas, listenerStateRequestWait)
+		kv, err := open(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err == nil {
 			logger.Info("listener state bucket opened: joining the machine's delivery lease", slog.String("bucket", bus.ListenerStateBucket))
-			return newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger)
+			joined := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger)
+			joined.SetReopen(open)
+			return joined
 		}
 		if code, ok := bus.ClusterStateAnswer(err); ok {
 			wait = logClusterState(logger, &clusterWait, slog.String("bucket", bus.ListenerStateBucket), replicas, code, err)
@@ -2189,25 +2309,34 @@ const ledgerTakeoverMargin = 5 * time.Second
 // to come back, to ask the ledger once more, before it NAKs the message for durableRetryDelay.
 const ledgerReconnectWait = 5 * time.Second
 
-// ledgerConnected is the delivery handler's ledgerReconnected over conn, the lease's connection,
-// the one the listener state bucket is on: it waits, polling, until conn is connected, for at most
-// ledgerReconnectWait and while ctx lasts. A listener that started without the bucket keeps that
-// connection to open the bucket on later (openDeliveryLease), and its ledger in process asks
-// nothing of it until then. An edge listener dials no lease connection (conn nil), and its ledger
-// stays in process, so it has none to wait for (nil).
-func ledgerConnected(conn *nats.Conn) func(ctx context.Context) bool {
-	if conn == nil {
+// ledgerConnected is the delivery handler's ledgerReconnected over the connection of the lease
+// current answers, the lease the pod holds or stands by under now (podLease in main): the
+// connection the listener state bucket, and so the shared ledger on it (leaseLedger), is on. It
+// waits, polling, until that connection is connected, for at most ledgerReconnectWait and while
+// ctx lasts. Each poll reads the lease and its bucket's handle afresh (lease.bucket), so it waits
+// for the connection the lease dialled again once nats.go closed the old one for good
+// (lease.SetReopen), and for the lease a pod joined after it started without one
+// (joinDeliveryLease). A pod with no lease yet keeps its ledger in process (dedupe.Joining), which
+// asks nothing of a connection, so it waits for none and answers false at the bound. An edge
+// listener dials no lease connection and its ledger stays in process, so it has none to wait for
+// (current nil, and nil).
+func ledgerConnected(current func() *lease) func(ctx context.Context) bool {
+	if current == nil {
 		return nil
+	}
+	connected := func() bool {
+		l := current()
+		return l != nil && l.bucket().Conn().IsConnected()
 	}
 	return func(ctx context.Context) bool {
 		ctx, cancel := context.WithTimeout(ctx, ledgerReconnectWait)
 		defer cancel()
 		poll := time.NewTicker(50 * time.Millisecond)
 		defer poll.Stop()
-		for !conn.IsConnected() {
+		for !connected() {
 			select {
 			case <-ctx.Done():
-				return conn.IsConnected()
+				return connected()
 			case <-poll.C:
 			}
 		}
@@ -2246,7 +2375,7 @@ func newDeliveryLedger(deliveryLease *lease, machineID string, requestLimit time
 // held a term, is taken over at once. Another pod's young attempt is otherwise deferred until it
 // is requestLimit and ledgerTakeoverMargin old.
 func leaseLedger(l *lease, machineID string, requestLimit time.Duration) *dedupe.KV {
-	return dedupe.NewKV(l.kv, dedupe.KVConfig{
+	return dedupe.NewKV(l.bucket, dedupe.KVConfig{
 		Durable:       bus.ListenerDurable(machineID),
 		Boot:          l.boot,
 		TakeoverAfter: requestLimit + ledgerTakeoverMargin,
@@ -2285,8 +2414,8 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 // -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries), as
 // relaySocketCheckBuild is set. They are empty in every other build, whose clients keep the bus's
 // own waits. promptReconnectBuild=1 gives every client the listener dials bus.WithPromptReconnect
-// (listenerDialOptions), so a test that restarts its NATS server finds the listener back within
-// milliseconds rather than on nats.go's next 1 s ReconnectWait.
+// (listenerBuildDialOptions), so a test that restarts its NATS server finds the listener back
+// within milliseconds rather than on nats.go's next 1 s ReconnectWait.
 // silentCutPingIntervalBuild sets the interval between pings for every client that detects
 // silent cuts (bus.WithSilentCutPingInterval).
 var (
@@ -2294,15 +2423,14 @@ var (
 	silentCutPingIntervalBuild string
 )
 
-// listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
-// 1. A build that set it to anything else is a broken build, and stops.
-// It also returns bus.WithSilentCutPingInterval where the build sets that interval, and
-// bus.WithRequestWait where the build's route budget is above production
-// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
-// main client, the role lane and the session-consumer connection through its start
-// (natsStart.extra), and an edge listener's relay-socket client.
-func listenerDialOptions() []bus.ConnectOption {
-	var options []bus.ConnectOption
+// listenerBuildDialOptions returns the test build's switches every NATS connection of the listener
+// takes: bus.WithPromptReconnect where promptReconnectBuild is 1, and bus.WithSilentCutPingInterval
+// where the build sets that interval. A build that set promptReconnectBuild to anything else is a
+// broken build, and stops. Every other build gets none. The delivery lease's own connection, which
+// bus.Dial makes, takes these alone (dialLease); every bus client takes them through
+// listenerDialOptions.
+func listenerBuildDialOptions() []bus.DialOption {
+	var options []bus.DialOption
 	switch promptReconnectBuild {
 	case "":
 	case "1":
@@ -2312,6 +2440,19 @@ func listenerDialOptions() []bus.ConnectOption {
 	}
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
+	}
+	return options
+}
+
+// listenerDialOptions returns the test build's switches (listenerBuildDialOptions) and
+// bus.WithRequestWait where the build's route budget is above production
+// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
+// main client, the role lane and the session-consumer connection through its start
+// (natsStart.extra), and an edge listener's relay-socket client.
+func listenerDialOptions() []bus.ConnectOption {
+	var options []bus.ConnectOption
+	for _, option := range listenerBuildDialOptions() {
+		options = append(options, option)
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }
@@ -2557,21 +2698,27 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
+	if err != nil {
+		log.Fatal(err)
+	}
 	apiAuthConfig := listenerAPIAuth{
-		token:        apiToken,
-		verifier:     apiVerifier,
-		accounts:     oidcAccounts,
-		google:       googleCallers,
-		brokers:      brokerTokenAuth,
-		edgeProjects: cfg.EdgeProjects,
-		allowedHosts: cfg.AllowedHosts,
-		logger:       logger,
+		token:          apiToken,
+		verifier:       apiVerifier,
+		accounts:       oidcAccounts,
+		google:         googleCallers,
+		brokers:        brokerTokenAuth,
+		edgeProjects:   cfg.EdgeProjects,
+		trustedProxies: trustedProxies,
+		allowedHosts:   cfg.AllowedHosts,
+		logger:         logger,
 	}
 	if err := validateListenerAPIAuth(cfg, apiAuthConfig, os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")); err != nil {
 		log.Fatal(err)
 	}
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
+	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
 	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
 	// The operator's limit on the messages each agent session sends, read beside the API auth
 	// settings so a value it refuses stops the start before the listener connects to NATS, and
@@ -2727,6 +2874,7 @@ func main() {
 	}
 	// Serve /v1/* on the listener port for local plugin registration.
 	apiAuthConfig.requests = newListenerRequests(met)
+	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
 	v1Handler := v1API(apiAuthConfig, v1Gate)
@@ -2797,7 +2945,7 @@ func main() {
 	// 503 by the closed /v1 gate before its credential is read (v1API: "service starting", or
 	// "refilling" to the two list reads), so no token is accepted without the check of its proof,
 	// and no spent proof is recorded anywhere this listener's other replicas cannot see it.
-	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas)
+	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas, len(trustedProxies) > 0)
 	consumer := bus.ListenerDurable(cfg.MachineID)
 	// The durable is checked here, before the cache warm-ups below (up to 30 s each), so a refused
 	// one ends the start within the NATS connect: no pod could receive from it, and nothing serves
@@ -2817,9 +2965,10 @@ func main() {
 	// has the grant for it, so its keeper raises that bucket to the deployment's copies every
 	// period too (bus.Client.KeepBucket): naming it at the connect would have a pod whose grant
 	// lacks it, which delivers without a lease, refused on it every period instead. Such a pod
-	// keeps the lease's connection and joins the lease once a grant lets it open the bucket
-	// (joinDeliveryLease, below); podLease is the lease from whichever of the two, and what reads
-	// the lease outside the receive loop reads it there, so it follows the join.
+	// keeps the way to open the bucket on the lease's connection and joins the lease once a grant
+	// lets it open the bucket (joinDeliveryLease, below); podLease is the lease from whichever of
+	// the two, and what reads the lease outside the receive loop reads it there, so it follows the
+	// join.
 	//
 	// An edge listener opens no lease and dials no lease connection: its grant holds no call of the
 	// listener state bucket (natsgrant.Edge), so every request of that connection would be refused,
@@ -2827,9 +2976,9 @@ func main() {
 	// machine's one deliverer, receiving from the durable only while no other subscriber holds it,
 	// with its ledger and last-seen times in process: one edge pod runs per machine id.
 	var deliveryLease *lease
-	var leaseConn *nats.Conn
+	var leaseOpen leaseBucketOpen
 	if edge == nil {
-		deliveryLease, leaseConn = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger)
+		deliveryLease, leaseOpen = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))
@@ -3199,6 +3348,14 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	// The durable lane's wait for the ledger's connection reads the lease the pod holds or stands
+	// by under now (podLease), so it follows the join and each connection the lease dials again
+	// (ledgerConnected). An edge listener opens no lease, and its ledger stays in process, so it
+	// waits for none.
+	var leaseNow func() *lease
+	if edge == nil {
+		leaseNow = podLease.Load
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
@@ -3208,7 +3365,7 @@ func main() {
 		known:                 known,
 		machineID:             cfg.MachineID,
 		ledger:                ledger,
-		ledgerReconnected:     ledgerConnected(leaseConn),
+		ledgerReconnected:     ledgerConnected(leaseNow),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
@@ -3512,9 +3669,9 @@ func main() {
 			// runs no pass of its own; whichever pod a claim, a keep or a registration reaches
 			// still starts that role's handover itself. Each pass walks the kept copies from
 			// where its last completed pass left off, about the last hour for default keeps, and
-			// reads the head of each lane it finds there; the first pass of the process walks
-			// every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go). Its
-			// cadence is the interval the repeated wake report is named by (roleWakeInterval). It
+			// reads the head of each lane it finds there; the first pass of each receive term's
+			// loop walks every kept copy the stream holds (startKeptRoleSweep, role_keep_sweep.go).
+			// Its cadence is the interval the repeated wake report is named by (roleWakeInterval). It
 			// also runs the passes of every takeover record that is not finished
 			// (handOverSweptRole, runTakeoverPasses), on a listener whose NATS user holds the
 			// session consumers' calls (passRecords), each copy and record write of them held to
@@ -3676,9 +3833,9 @@ func main() {
 	// is handed over or released by that stop rather than left renewing until the exit; the
 	// joined lease's own loop runs under a context nothing cancels, as a lease opened at the start
 	// does.
-	if deliveryLease == nil && leaseConn != nil {
+	if deliveryLease == nil && leaseOpen != nil {
 		receiver.startJoin(func(ctx context.Context) *lease {
-			joined := joinDeliveryLease(ctx, leaseConn, cfg.NATSReplicas, cfg.MachineID, instance, logger)
+			joined := joinDeliveryLease(ctx, leaseOpen, cfg.NATSReplicas, cfg.MachineID, instance, logger)
 			if joined == nil {
 				return nil
 			}

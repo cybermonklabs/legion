@@ -144,11 +144,7 @@ func (kv KeyValue) noStreamDeadlineFrom(caller context.Context, started time.Tim
 
 // sentAgainOn is sentAgainWhileNoStream within span for a write whose first send answered value
 // and err, "no response from stream": that answer is the loop's first, each later one is send's,
-// and kv's bucket stream is read after each such answer (streamGone). On a stream-not-found
-// answer, which a lagging member holding the assignment can also give before building its local
-// copy, it reads $JS.API.STREAM.NAMES filtered by $KV.<bucket>.> from the meta leader within the
-// same run's read limit, reading the server's refusal as it arrives (refusedOn): listed keeps
-// sending again, and absent, refused, unanswered or any error falls back to stop.
+// and kv's bucket stream is read after each such answer (StreamGone).
 func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, send func() (T, error)) (T, error) {
 	first := true
 	replay := func() (T, error) {
@@ -158,35 +154,46 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 		}
 		return send()
 	}
-	gone := func(ctx context.Context) bool {
-		if kv.streams == nil {
-			return false
-		}
-		stream := "KV_" + kv.Bucket()
-		subject := "$KV." + kv.Bucket() + ".>"
-		return streamGone(ctx, kv.owner,
-			func() error {
-				_, err := kv.streams.Stream(ctx, stream)
-				return err
-			},
-			func(readCtx context.Context) (bool, error) {
-				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
-					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
-					found := false
-					for name := range lister.Name() {
-						if name == stream {
-							found = true
-						}
-					}
-					if err := lister.Err(); err != nil {
-						return false, err
-					}
-					return found, nil
-				})
-			},
-		)
+	return sentAgainWhileNoStream(span, replay, kv.StreamGone)
+}
+
+// StreamGone reports whether kv's bucket stream is gone, read within ctx (streamGone): its info
+// read is answered "stream not found", which a lagging member holding the assignment can also give
+// before building its local copy, so it then reads $JS.API.STREAM.NAMES filtered by $KV.<bucket>.>
+// from the meta leader within the same run's read limit, reading the server's refusal as it arrives
+// (refusedOn): listed is a stream that stands, and absent, refused, unanswered or any error is
+// gone. An info read that finds the stream, or draws no answer, or fails otherwise - a stream that
+// is electing a leader, or a connection that is closed - is not gone, and neither is anything a
+// handle with no jetstream context reads. A bucket write that no stream took reads it before it is
+// sent again (sentAgainOn), and cmd/listener's lease before it opens its bucket again on a read
+// answered no responders (lease.reopenBucket).
+func (kv KeyValue) StreamGone(ctx context.Context) bool {
+	if kv.streams == nil {
+		return false
 	}
-	return sentAgainWhileNoStream(span, replay, gone)
+	stream := "KV_" + kv.Bucket()
+	subject := "$KV." + kv.Bucket() + ".>"
+	return streamGone(ctx, kv.owner,
+		func() error {
+			_, err := kv.streams.Stream(ctx, stream)
+			return err
+		},
+		func(readCtx context.Context) (bool, error) {
+			return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
+				found := false
+				for name := range lister.Name() {
+					if name == stream {
+						found = true
+					}
+				}
+				if err := lister.Err(); err != nil {
+					return false, err
+				}
+				return found, nil
+			})
+		},
+	)
 }
 
 // keySubjects is the subject a write of key publishes to: "$KV.<bucket>.<key>" (nats.go@v1.55.0

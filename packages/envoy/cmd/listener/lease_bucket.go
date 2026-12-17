@@ -32,7 +32,7 @@ const (
 )
 
 // listenerStateOpenSends is how many of its requests' waits one open of the bucket may take
-// (openListenerState). The bucket is opened on the lease's own connection (bus.Dial), which no bus
+// (openListenerState). The bucket is opened on the lease's own connection (dialLease), which no bus
 // client owns, so the server's refusal of a request reaches the open only as the connection's last
 // error, read once the open has ended (listenerStateRefusal); bounded by the start's hang guard
 // alone, a refused request would be sent again for 36 s before that read. Three waits is what an
@@ -43,7 +43,10 @@ const (
 const listenerStateOpenSends = 3
 
 // errListenerStateRefused marks a listener whose NATS user may not use the listener state
-// bucket: no retry opens it until the grant changes. It wraps the server's own violation.
+// bucket: every open fails until the grant changes, and the two that try again log each refusal
+// at ERROR, the lease join of a pod that started without a lease (joinDeliveryLease) and the
+// reopen of the bucket of a pod that holds a lease (lease.reopenBucket). It wraps the server's own
+// violation.
 var errListenerStateRefused = errors.New("NATS refused KV bucket " + bus.ListenerStateBucket +
 	": the listener's NATS user lacks the grant for KV bucket " + bus.ListenerStateBucket +
 	" (" + listenerGrant + ")")
@@ -118,16 +121,4 @@ var grantViolation = regexp.MustCompile(`(?:Publish|Subscription) to "([^"]*)"`)
 func listenerStateRefusal(err, before, after error) error {
 	_, violation := bucketRefusal([]string{bus.ListenerStateBucket}, err, before, after)
 	return violation
-}
-
-// sameLastError reports whether a and b are the same error value. nats.go records each
-// violation as a new error, so a new refusal never equals the one it replaced. A value that
-// cannot be compared counts as different rather than panicking.
-func sameLastError(a, b error) (same bool) {
-	defer func() {
-		if recover() != nil {
-			same = false
-		}
-	}()
-	return a == b
 }

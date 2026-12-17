@@ -208,7 +208,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0); err != nil {
 								t.Errorf("the holder's renewal that wins the race: %v", err)
 							}
 						})
@@ -229,7 +229,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 								t.Errorf("the first heartbeat that adopts the claim: %v", err)
 							}
 						})

@@ -1089,12 +1089,15 @@ const (
 
 // Health is the body of every GET /healthz answer, the readiness answer of each listener pod of a
 // machine id. Every answer carries Google and OIDC, which report and never decide its status. A
-// 503 starting answer carries Status beside them alone; an answer about one failed dependency
-// carries Status and Error beside them, and only the fields that name that dependency further
-// (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a 503 waiting
-// answer carries Status, Error and MissingBuckets; a 503 not_ready answer carries Status, Error,
-// Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover; every other answer carries
-// the pod's Role and the fields below that apply to it. The fields are declared in the
+// 503 starting answer carries Status beside them alone; a 503 unhealthy answer whose checks did not
+// finish within the handler's deadline, and the one the start gives while it waits out a refused
+// NATS credential, carry Status and Error alone, naming no dependency's field; an answer about one
+// failed dependency carries Status and Error beside them, and only the fields that name that
+// dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a
+// 503 waiting answer carries Status, Error and MissingBuckets; a 503 not_ready answer carries
+// Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover; every other
+// answer, a pod's 503 for a durable it cannot use among them, carries the pod's Role and the fields
+// below that apply to it. The fields are declared in the
 // alphabetical order of their JSON names; a new field keeps that order. A group of fields some
 // answers carry at their zero values is an embedded pointer, set on every answer that carries the
 // group.

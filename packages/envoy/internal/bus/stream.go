@@ -532,8 +532,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
 // publishes under it and reads it, no session may register a topic under it
 // (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// stream carries the prefix (streamCarriedSubjects) where no filter built from the stream's
+// subjects does (StreamSubjects), and the listener's durable, whose filter takes every subject the
+// stream stores, acknowledges a record under it undelivered (cmd/listener's durableNeedsDelivery).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -558,9 +559,9 @@ func KeptRoleCursorSubject(role string) string {
 }
 
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
-// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
-// filter takes. An earlier listener walks only the default role lanes and ends none of these
-// copies.
+// carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no filter built
+// from the stream's subjects takes and whose records the listener's durable acknowledges
+// undelivered. An earlier listener walks only the default role lanes and ends none of these copies.
 const KeptRoleForPrefix = KeptTopicPrefix + "for."
 
 // KeptRoleForSubject names the lane for role and its whole-minute keep time. Every copy on that
@@ -660,12 +661,16 @@ var streamSubjects = []string{
 // (KeptTopicPrefix), the resume lane, holding where each deleted session consumer stopped
 // (SessionResumeSubjectPrefix), and the takeover lane, holding each role a session took from
 // another and how far the copy of the other's role messages has gone (TakeoverSubjectPrefix).
-// Each is the stream's alone and no consumer filter takes one (consumerFilterSubjects): a kept
-// copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
-// a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
-// record and a takeover record are no envelope at all. The listener reads the lanes itself instead
-// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
-// is carried by the stream and kept out of every consumer's filter by that one list.
+// Each is the stream's alone, and no filter built from the stream's subjects takes one
+// (consumerFilterSubjects): a kept copy still carries its role topic in the envelope, so a
+// consumer that delivered one would deliver it as a role message and re-trigger role delivery on
+// every listener, and a drain cursor, a resume record and a takeover record are no envelope at
+// all. The listener's durable is the one consumer whose filter takes them, since it takes every
+// subject the stream stores, and it acknowledges a record on any of them undelivered, judging each
+// subject by ListenerOwnLaneOf (cmd/listener's durableNeedsDelivery). The listener reads the lanes
+// itself instead (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A
+// lane added here is carried by the stream, kept out of every filter built from the stream's
+// subjects by that one list, and acknowledged by the durable.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -927,8 +932,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -1139,8 +1144,10 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 }
 
 // consumerFilterSubjects is subjects without the listener's own lanes
-// (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// (listenerOwnStreamLanes), the list a filter built from the stream's subjects may carry: the
+// stream's own list holds the lanes (streamCarriedSubjects) and no such filter ever does. The
+// listener's durable, whose filter is every subject, acknowledges their records undelivered
+// instead (cmd/listener's durableNeedsDelivery).
 func consumerFilterSubjects(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {

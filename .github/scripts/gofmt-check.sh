@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# gofmt-check.sh <path>...: the lint job's step "Check the Go daemon's formatting", as a script
-# its Bazel targets run: `gofmt -l` over the paths, each a directory gofmt walks or a Go file,
-# failing when it lists a file. gofmt -l exits 0 whatever it lists, so the listing decides.
+# gofmt-check.sh <path>...: the check of the Go code's formatting, as a script its Bazel targets
+# run: `gofmt -l` over the paths, each a directory gofmt walks or a Go file, failing when it lists
+# a file. gofmt -l exits 0 whatever it lists, so the listing decides.
 #
-# One target a Go module or a group of standalone Go files the step formats, each in the sandbox
+# One target a Go module or a group of standalone Go files the check formats, each in the sandbox
 # over its own files, from its runfiles: //packages/daemon:gofmt (packages/daemon), //tools:gofmt
 # (tools), //packages/pi-legion:gofmt_skill_scenarios (the skill-scenario rig's standalone Go
 # files), //scripts/e2e/lib:gofmt (the e2e libraries' standalone Go file) and

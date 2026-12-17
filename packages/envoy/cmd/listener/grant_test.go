@@ -443,7 +443,8 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	}
 
 	durable := bus.ListenerDurable(leaseTestMachine)
-	ledger := dedupe.NewKV(kv, dedupe.KVConfig{Durable: durable, Boot: "0123456789abcdef", TakeoverAfter: time.Hour})
+	bucket := func() bus.KeyValue { return kv }
+	ledger := dedupe.NewKV(bucket, dedupe.KVConfig{Durable: durable, Boot: "0123456789abcdef", TakeoverAfter: time.Hour})
 	first, err := ledger.Attempt("granted-1", "ses_granted")
 	if err != nil || first.Verdict != dedupe.Proceed {
 		t.Fatalf("the first attempt = %+v (%v), want to proceed", first, err)
@@ -458,7 +459,7 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 		t.Fatalf("attempt a second pair: %v", err)
 	}
 	// Another boot's ledger takes over the unsettled attempt at once.
-	takeover := dedupe.NewKV(kv, dedupe.KVConfig{Durable: durable, Boot: "fedcba9876543210", TakeoverAfter: time.Nanosecond})
+	takeover := dedupe.NewKV(bucket, dedupe.KVConfig{Durable: durable, Boot: "fedcba9876543210", TakeoverAfter: time.Nanosecond})
 	over, err := takeover.Attempt("granted-2", "ses_granted")
 	if err != nil || over.Verdict != dedupe.Proceed {
 		t.Fatalf("the take-over of the unsettled attempt = %+v (%v), want to proceed", over, err)

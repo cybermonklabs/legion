@@ -10,17 +10,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
   A pull request runs the tests its change reaches, less those tagged `slow` or `merge-group-placement`.
-  A test carries `slow` only when `.github/ci/test-times.json` measures its uncached time above 600 s, and the `targets` job refuses the tag on any other test.
+  A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it; the tag alone places the test, and no step holds the tag to the table.
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
-  No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.
   Labels do not change what runs.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
   For a measurement, dispatch only the job being measured using the `job` input; rerun failed jobs only after an infrastructure failure.
 
-- Push to a draft pull request while you iterate, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
+- Open a pull request as a draft, since `ci.yaml` runs no suite on a draft: each push to a ready pull request cancels its running CI and starts a new run.
   Mark it ready once, when the task says; a Legion implementer marks it ready before handoff, so the tester and reviewer have the ready run's CI.
   A draft's `ci-ok` fails by design; the run that marking it ready starts decides.
 

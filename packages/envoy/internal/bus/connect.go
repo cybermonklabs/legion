@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -284,32 +285,45 @@ func AuthorizationRefused(err error) bool { return authorizationRefusal(err) }
 
 // FinalTryRefused reports whether err, the error a connect ended with, is the server refusing the
 // connection's credential at the connect's last try: whether err or an error it wraps is one of
-// authorizationRefusals, read along err's chain as errors.Is reads it but following only the first
-// error of an error that wraps several (Unwrap() []error). In the form a start's last error takes
-// when it names an earlier refusal beside the error its last try failed with (withLastRefusal),
-// that first error is the last try's, so the earlier refusal does not count; a start that ended at
-// its bound on a refusal (credentialWaitEnded) wraps that refusal alone, so it counts.
+// authorizationRefusals, read along the connect's last try's chain (FinalTryChain). A start that
+// ended at its bound on a refusal (credentialWaitEnded) wraps that refusal alone, so it counts.
 // cmd/listener's later connects end the start on it and try every other error again by the start
 // rule (openStartConnection).
 func FinalTryRefused(err error) bool {
-	for err != nil {
+	for err := range FinalTryChain(err) {
 		if refusalItself(err) {
 			return true
 		}
-		switch wrapper := err.(type) {
-		case interface{ Unwrap() error }:
-			err = wrapper.Unwrap()
-		case interface{ Unwrap() []error }:
-			wrapped := wrapper.Unwrap()
-			if len(wrapped) == 0 {
-				return false
-			}
-			err = wrapped[0]
-		default:
-			return false
-		}
 	}
 	return false
+}
+
+// FinalTryChain is err and the errors it wraps, read as errors.Is reads a chain but following only
+// the first error of an error that wraps several (Unwrap() []error). In the form a start's last
+// error takes when it names an earlier refusal beside the error its last try failed with
+// (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
+// chain. FinalTryRefused reads it for a refusal of the credential, and cmd/listener's
+// startCredentialRefused for an edge listener's read of the stream that failed at the last try.
+func FinalTryChain(err error) iter.Seq[error] {
+	return func(yield func(error) bool) {
+		for err != nil {
+			if !yield(err) {
+				return
+			}
+			switch wrapper := err.(type) {
+			case interface{ Unwrap() error }:
+				err = wrapper.Unwrap()
+			case interface{ Unwrap() []error }:
+				wrapped := wrapper.Unwrap()
+				if len(wrapped) == 0 {
+					return
+				}
+				err = wrapped[0]
+			default:
+				return
+			}
+		}
+	}
 }
 
 // refusalItself reports whether err itself, not an error it wraps, is one of
@@ -650,9 +664,10 @@ const (
 // connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
 // the credential included, and returns the first connection that connects (connectTrying). Dial's
-// connect is one, with no deadline, and a replacement dial (ensureConnWithContext) is another,
-// within its caller's ctx. lines is the writer of the connection's lines, which the caller builds
-// for this connect alone (newCallbackLines) and every attempt of it shares (connectTrying).
+// connect is one, with no deadline, DialContext's another, within its caller's ctx, and a
+// replacement dial (ensureConnWithContext) another, within its caller's ctx. lines is the writer of
+// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
+// every attempt of it shares (connectTrying).
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers

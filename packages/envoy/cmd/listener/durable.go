@@ -317,15 +317,19 @@ const (
 // durableNeedsDelivery reports what the durable's handler does with the stored message on
 // subject, stored at stream sequence storedSeq and, where heldForConsumer, held by this listener
 // for a session's consumer, read from the subject alone, and how many sessions of this machine
-// take an acknowledged message another way. The listener's own kept lane (bus.KeptTopicPrefix) is
-// acknowledged and counts nothing: a kept copy carries the role topic its sender published it on,
-// so a listener that delivered it from the durable would arbitrate that role message again on
-// every pod of every machine, where the copy is the role's next holder's alone and the kept lane's
-// drain hands it over (role_keep.go). The durable takes every subject the stream stores
-// (consumerFilterAll), so this is what keeps the lane out of delivery, rather than a filter no
-// build-independent durable can carry. A role lane's subject is always delivered. A session's
-// agent subject is decided by agentSubjectNeedsDelivery: held for the session's consumer,
-// acknowledged as another listener's, or delivered. Any other subject is delivered when it matches
+// take an acknowledged message another way. A record on a lane of the listener's own
+// (bus.ListenerOwnLaneOf: the kept lane, the resume lane, the takeover lane) is acknowledged and
+// counts nothing. A kept copy carries the role topic its sender published it on, so a listener
+// that delivered it from the durable would arbitrate that role message again on every pod of
+// every machine, where the copy is the role's next holder's alone and the kept lane's drain hands
+// it over (role_keep.go); a drain cursor, a resume record and a takeover record are no envelope at
+// all, which the decode path would log at ERROR. The durable takes every subject the stream
+// stores (consumerFilterAll), so this is what keeps those lanes out of delivery, rather than a
+// filter no build-independent durable can carry, and any interest row that matches one of them,
+// an earlier build's wildcard among them, changes nothing. A role lane's subject is always
+// delivered. A session's agent subject is decided by agentSubjectNeedsDelivery: held for the
+// session's consumer, acknowledged as another listener's, or delivered. Any other subject is
+// delivered when it matches
 // a topic of an interest of this machine (the registry's subject index) whose session's consumer
 // does not hold it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's
 // start is in no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none,
@@ -348,7 +352,7 @@ const (
 // which the fan-out reports for a stopped or gone follower (reportFollowedWakes), and which this
 // release leaves as it was.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if strings.HasPrefix(subject, bus.KeptTopicPrefix) {
+	if bus.ListenerOwnLaneOf(subject) != "" {
 		return durableAcknowledge, 0
 	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

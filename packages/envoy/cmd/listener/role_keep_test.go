@@ -1298,9 +1298,11 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 		holder = "ses_kept_retained_holder"
 	)
 	client := setupPublishTestClient(t)
-	// The claim is written before the listener's own registry opens, which is what a restart
-	// leaves behind: that registry restores the claim and gives it one session TTL of grace
-	// (store.ExpiredRoleClaimRetained) even while its holder's session registration is gone.
+	// The claim is written before the listener's own registry opens, and the harness gives that
+	// registry no lease's service start (store.WithServiceSince), so it counts from its own start,
+	// as a listener without the lease does: a claim from before that start keeps one session TTL of
+	// grace (store.ExpiredRoleClaimRetained) even while its holder's session registration is gone.
+	// With the lease, a claim from before a gap in which no pod of the machine served keeps it.
 	writer, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)

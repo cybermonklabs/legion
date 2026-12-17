@@ -220,16 +220,18 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // as above, and so is one that names one, which the walk sends a dead letter when its keep
 // window ends. A send that asks for a keep time is owed an expiry notice to Dispatch instead.
 //
-// Every message that is kept raises the role's wake report first: a role released with its pod is
-// brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
-// means, acting on it only for a released claim of their own. The wake costs the sender one
-// (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
+// Every message that is kept raises the role's wake report once its keep is decided, marked kept
+// when the copy is stored (keepRoleSend, reportRoleWake): a role released with its pod is brought
+// back only by the wake, a role with no claim is started only by a kept one, and the daemons decide
+// what a wake of a role whose holder is live means, acting on it only for a released claim of
+// their own or an unclaimed role of their own issue's task. The wake costs the sender one
+// (senderCharge). Before the keep the route asks whether the bus would refuse the keep before it
 // sent anything, because the deployed stream does not capture the role's kept lane, as a read of
 // its subjects made for the request confirms (keptLaneRefusal, with the request's ctx), and answers
 // such a refusal the not-sent 503 recorded subject_not_deployed, with no wake reported and nothing
-// kept or charged. A send refused for naming no source session raises the wake too, as the publish
-// route's refusal does: the wake brings back a released pod, and Dispatch's next send of the
-// attempt reaches it once it has claimed the role again.
+// kept or charged. A send refused for naming no source session raises the wake too, not marked
+// kept, as the publish route's refusal does: the wake brings back a released pod, and Dispatch's
+// next send of the attempt reaches it once it has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
@@ -245,7 +247,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
-			reportRoleWake(d, d.delivery.logger, item.Role)
+			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
 			return
@@ -255,7 +257,6 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}
-	reportRoleWake(d, d.delivery.logger, item.Role)
 	charge.woke()
 	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
 }
@@ -287,6 +288,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))

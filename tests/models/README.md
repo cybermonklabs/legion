@@ -46,7 +46,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. At `ci`, CI runs each leg as a Bazel test target of its own (`tests/models/matrix-leg.sh run`), side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
@@ -319,7 +319,7 @@ Otherwise it exits `0`.
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
 GitHub Actions can use it as a matrix with `fromJSON(...)`.
 Each entry has `id`, `model`, `leg`, `kind` and five Boolean flags.
-A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
+A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; at `ci`, the leg's Bazel test target runs it with `--leg` (`tests/models/matrix-leg.sh run`). Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
 
 - `java`: the leg runs Quint exhaustive checks, including any selected family.
 - `lean`: the model uses Lean.
@@ -425,7 +425,7 @@ go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ### Build Jobs
 
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
-For models with input families at `deep`, dispatch `ci.yaml` with `formal-models-deep` to run the CI deep leg with `MODELS_JAVA=1`.
+For models with input families at `deep`, the `formal-models` job of `.github/workflows/ci-results.yaml` runs the families with `MODELS_JAVA=1` at the depth `deep`: its daily schedule on main runs each model a check of `.dispatch/spec` names.
 The `job` command refuses those models at `deep`.
 For other exhaustive runs, `job` prints a Job manifest without contacting Kubernetes.
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
@@ -460,7 +460,7 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
 
 The tools module's tests validate the manifest.
-The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
+A test leg of `.github/workflows/ci.yaml` runs these tests when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.

@@ -304,12 +304,13 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 // guard refuses a grant the service must never answer with, whatever produced it; admit
 // (callout.go) runs it on every answer before any user is encoded.
 //
-// A grant naming a system subject (natsgrant.NamesSystemSubject): the server merges a deny of the
-// publish of $SYS.REQ.USER.AUTH into every client of the callout account (nats-server
-// server/auth.go, mergeDenyPermissions), and that deny is publish only, so such a grant would give
-// a connection a subscribe to the authorization requests that nothing takes away. And a grant that
-// opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in that
-// direction, not none, whatever deny list stands beside it.
+// A grant naming a system subject (natsgrant.NamesSystemSubject): the server takes from every
+// client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
+// $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
+// 2.15.1 took only the publish of the first), so such a grant would give a connection every other
+// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
+// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
+// that direction, not none, whatever deny list stands beside it.
 func guard(grant natsgrant.Permissions) *Refusal {
 	if entry, named := natsgrant.NamesSystemSubject(grant); named {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)

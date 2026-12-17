@@ -49,7 +49,12 @@ func openTestBucketOn(t *testing.T, url string, replicas int) bus.KeyValue {
 
 // newTestKV makes boot's ledger over kv, aged against clock.
 func newTestKV(kv bus.KeyValue, boot string, clock *testClock) *KV {
-	return NewKV(kv, KVConfig{Durable: testDurable, Boot: boot, TakeoverAfter: testTakeoverAfter, Now: clock.Now})
+	return NewKV(fixedBucket(kv), KVConfig{Durable: testDurable, Boot: boot, TakeoverAfter: testTakeoverAfter, Now: clock.Now})
+}
+
+// fixedBucket is NewKV's bucket for a ledger whose handle is never replaced: kv at every call.
+func fixedBucket(kv bus.KeyValue) func() bus.KeyValue {
+	return func() bus.KeyValue { return kv }
 }
 
 func readRecord(t *testing.T, kv bus.KeyValue, key string) kvRecord {
@@ -215,7 +220,7 @@ func TestKV_AClearThatLosesToAReplicatingWriteLeavesTheRecordForTheNextAttempt(t
 
 	attempt := mustAttempt(t, ledger, "publish.abc", "ses_target", Proceed)
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
-	ledger.kv = bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams())
+	ledger.bucket = fixedBucket(bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams()))
 
 	if err := ledger.Clear(attempt); err != nil {
 		t.Fatalf("Clear that lost to a replicating write: %v, want no error", err)
@@ -275,7 +280,7 @@ func TestKV_AnAttemptOverAClearedRecordThatLosesToAReplicatingWriteProceeds(t *t
 	}
 	cluster.AwaitReplicated(t, "KV_"+bus.ListenerStateBucket)
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
-	ledger.kv = bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams())
+	ledger.bucket = fixedBucket(bus.NewKeyValue(race, kv.WatchHandle(), kv.Streams()))
 
 	retry, err := ledger.Attempt("publish.abc", "ses_target")
 	if err != nil || retry.Verdict != Proceed {
@@ -391,7 +396,7 @@ func TestKV_AGoneBootsYoungAttemptIsTakenOverAtOnce(t *testing.T) {
 	clock := newTestClock()
 	a := newTestKV(kv, "boot-a", clock)
 	gone := map[string]bool{}
-	b := NewKV(kv, KVConfig{Durable: testDurable, Boot: "boot-b", TakeoverAfter: testTakeoverAfter, Now: clock.Now,
+	b := NewKV(fixedBucket(kv), KVConfig{Durable: testDurable, Boot: "boot-b", TakeoverAfter: testTakeoverAfter, Now: clock.Now,
 		GoneBoot: func(boot string) (bool, time.Duration) { return gone[boot], 0 }})
 
 	mustAttempt(t, a, "publish.abc", "ses_target", Proceed)
@@ -429,7 +434,7 @@ func TestKV_AGoneBootStillSettlingHoldsItsAttempt(t *testing.T) {
 	clock := newTestClock()
 	a := newTestKV(kv, "boot-a", clock)
 	settling := 2 * time.Second
-	b := NewKV(kv, KVConfig{Durable: testDurable, Boot: "boot-b", TakeoverAfter: testTakeoverAfter, Now: clock.Now,
+	b := NewKV(fixedBucket(kv), KVConfig{Durable: testDurable, Boot: "boot-b", TakeoverAfter: testTakeoverAfter, Now: clock.Now,
 		GoneBoot: func(boot string) (bool, time.Duration) { return boot == "boot-a", settling }})
 
 	attempt := mustAttempt(t, a, "publish.abc", "ses_target", Proceed)

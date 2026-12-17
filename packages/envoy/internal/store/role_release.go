@@ -319,23 +319,6 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 	return nil
 }
 
-// ReleaseExpiredRoleClaim reads role's claim and drops it only when sessionID remains its holder
-// and the claim has no grace left (releaseReadExpiredRoleClaim). The read waits no longer than
-// ctx (bus.BoundedOn), as the delete behind it does.
-func (r *Registry) ReleaseExpiredRoleClaim(ctx context.Context, role, sessionID string, sessionTTL time.Duration) (ExpiredRoleClaimRelease, error) {
-	claim, err := r.RoleClaim(ctx, role)
-	if err != nil {
-		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, sessionID, err)
-	}
-	if claim.Revision == 0 {
-		return ExpiredRoleClaimMissing, nil
-	}
-	if claim.HolderSessionID != sessionID {
-		return ExpiredRoleClaimSuperseded, nil
-	}
-	return r.releaseReadExpiredRoleClaim(ctx, role, claim, sessionTTL)
-}
-
 // releaseReadExpiredRoleClaim drops role, over a claim the caller has read already and found
 // expired, once the claim has no grace left. A claim the bucket held from before the machine's
 // service start (serviceStart) keeps its grace for one sessionTTL after that start, so a
@@ -350,13 +333,12 @@ func (r *Registry) ReleaseExpiredRoleClaim(ctx context.Context, role, sessionID 
 // this process's clock: a skew of seconds between the two, against a session TTL of minutes,
 // moves the window's end by that skew.
 //
-// The claim's own renewal is weighed by the caller and not here. ReapRoleClaims, the caller in
-// production, skips a claim its holder still answers for before it reaches this call, over this
-// very claim value, so a claim it hands on is one no renewal keeps and no later instant can make
-// renewed again. ReleaseExpiredRoleClaim, whose callers are tests, weighs no renewal: it reads the
-// claim and hands it on while sessionID still holds it. sessionTTL is the other grant, and it is
-// this call's own: the grace a claim stored before the machine's service start keeps. A
-// sessionTTL of zero grants no such grace, and neither does a claim carrying the hand-back mark:
+// The claim's own renewal is weighed by the caller and not here. ReapRoleClaims, the caller,
+// skips a claim its holder still answers for before it reaches this call, over this very claim
+// value, so a claim it hands on is one no renewal keeps and no later instant can make renewed
+// again. sessionTTL is the other grant, and it is this call's own: the grace a claim stored before
+// the machine's service start keeps. A sessionTTL of zero grants no such grace, and neither does a
+// claim carrying the hand-back mark:
 // the grace exists for a holder to register again after a listener restart, and no registration
 // renews a marked claim (Registry.renewRoleClaim), so over such a claim the grace can do nothing
 // but hold the role past the bound the reaper's own rule states - one live window after the
@@ -364,8 +346,8 @@ func (r *Registry) ReleaseExpiredRoleClaim(ctx context.Context, role, sessionID 
 // it is the window a holder an older client's hand-back marked wrongly claims the role again
 // inside (ReapRoleClaims).
 //
-// The holder it releases from is the one the claim names. In production the caller that decided
-// the claim may be taken from that holder is ReapRoleClaims: either the holder's session is gone, or
+// The holder it releases from is the one the claim names. The caller that decided the claim may
+// be taken from that holder is ReapRoleClaims: either the holder's session is gone, or
 // the claim carries the hand-back mark its own holder's release wrote, which is freed though
 // that session answers. A holder named beside the claim could only be that same session.
 //

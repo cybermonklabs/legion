@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,14 +156,14 @@ type sliceError struct{ cause any }
 
 func (sliceError) Error() string { return "slice error" }
 
-// sameError never panics on a value that cannot be compared, and counts it as a change.
+// SameError never panics on a value that cannot be compared, and counts it as a change.
 func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 	t.Parallel()
-	if sameError(sliceError{[]int{1}}, sliceError{[]int{1}}) {
+	if SameError(sliceError{[]int{1}}, sliceError{[]int{1}}) {
 		t.Fatal("two incomparable error values read as the same error")
 	}
 	shared := errors.New("shared")
-	if !sameError(shared, shared) {
+	if !SameError(shared, shared) {
 		t.Fatal("one error value read as a change")
 	}
 }
@@ -256,7 +257,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
 		}
-		return conn.Flush()
+		return conn.FlushWithContext(testnats.Context(t))
 	}
 
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,

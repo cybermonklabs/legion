@@ -39,7 +39,14 @@ body: |-
     and 10023, what a routine JetStream leader change answers, which are logged at WARN until they
     have lasted 30 s and at ERROR at each try after. A NATS that does not answer is tried again
     every 2 s with a WARN, the role lane's and the session consumers' connections included, where
-    ten failed dials of either used to end the start.
+    ten failed dials of either used to end the start. The open of `envoy_listener` follows the same
+    rule: an account limit that refuses the bucket is logged at ERROR at each try (`listener state
+    bucket refused by the NATS account's limits or the server's state; retrying`) with the same
+    wait, a connection limit that refuses its connection likewise (`listener state bucket open
+    failed; retrying`), a credential the server refuses at its connection is waited out for up to
+    180 s and then ends the start (`listener state bucket connection failed`), and a setting that
+    refuses its connection before it dials ends the start at once (`listener state bucket open
+    failed`).
 time: 2026-11-18T22:01:04.000000000Z
 custom:
     Issue: pr2404

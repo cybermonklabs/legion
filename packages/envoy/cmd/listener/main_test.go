@@ -238,7 +238,10 @@ func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 // dials would fail every attempt the same way. A server that ended the handshake because the
 // CONNECT came after its auth_timeout, a slow link's doing, is one a later dial gets past, and so
 // is the version read an owning client's ensure makes finding its connection closed
-// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there).
+// (natsversion.ConnectedVersion, which wraps nats.ErrConnectionClosed there), and a request the bus
+// names as sent while nats.go reconnects its connection (bus.ErrReconnecting), whatever nats.go's
+// own words for it: a KV lookup's is that the server is too old for KV, since a connection that is
+// reconnecting reports no server version.
 func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 	t.Parallel()
 	closed := testnats.Connect(t, testnats.URL(t))
@@ -257,6 +260,7 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
 		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
 		{name: "the version read found the connection closed", err: closedVersion, retry: true},
+		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, errors.New("nats: key-value requires at least server version 2.6.2")), retry: true},
 		{name: "a refused credential", err: natsgo.ErrAuthorization},
 		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
 		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
@@ -1245,7 +1249,7 @@ func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *te
 	t.Parallel()
 	const sessionID = "ses_relaunched_under_the_stop"
 	registrations := clocktest.New(time.Now())
-	_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
+	_, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
 	putSessionForInstance(t, sessions, sessionID, "")
 	dead, err := sessions.Get(sessionID)
 	if err != nil {
@@ -1475,7 +1479,7 @@ func TestRoleSetHandler_Validation(t *testing.T) {
 func TestRoleSetHandler_SetsRole(t *testing.T) {
 	t.Parallel()
 	registrations := clocktest.New(time.Now())
-	registry, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
+	registry, sessions := setupSessionsTestAt(t, testnats.URL(t), registrations, nil, nil)
 	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	handler := roleSetHandler(state, "test-machine", logging.New("test"))
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
@@ -1855,36 +1859,43 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 }
 
 // setupSessionsTest opens, over a client of the test's own, the interest registry and the session
-// registry, with options on the session registry, waits for both caches, and seeds each of
-// interests as a stored interest row and each of live as a live session entry. The session
-// registry runs on a fake clock standing at the moment it opened (clocktest.New), so no session it
-// holds lapses while the row runs, however slow the machine is; options come after that clock, so
-// a row that moves the registry's clock (to order two registrations of one session without waiting
-// out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
-// Both registries take the time left to the shared give-up (untilGiveUp), so no call a row needs
-// answered ends at 10 s, and so do the JetStream requests of the bus client they are opened on,
-// whose own bounds are held too (heldClient); a session.WithSessionRequestWait in options still
-// wins.
-func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+// registry, waits for both caches, and seeds each of interests as a stored interest row and each
+// of live as a live session entry. Both registries run on one fake clock standing at the moment
+// they opened (clocktest.New), as a listener runs both on the wall clock: no session the session
+// registry holds lapses while the row runs, however slow the machine is, and a role claim the
+// routes stamp with a registration time from the session registry is judged by the interest
+// registry on that same clock (store.Registry.ClaimRenewedWithin), so a claim the routes write
+// never ages with the row's wall time. A row that moves the clock (to order two registrations of
+// one session without waiting out the millisecond the registry stamps them at, say) opens the rig
+// on a clock of its own (setupSessionsTestAt); the rig takes no option that could give either
+// registry another. Both registries take the time left to the shared give-up (untilGiveUp), so no
+// call a row needs answered ends at 10 s, and so do the JetStream requests of the bus client they
+// are opened on, whose own bounds are held too (heldClient).
+func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
-	return setupSessionsTestOn(t, testnats.URL(t), interests, live, options...)
+	return setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live)
 }
 
 // setupSessionsTestOn is setupSessionsTest on the server uri names, for a row with a server of its
 // own, rather than on the package's shared one (testnats.URL).
-func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+func setupSessionsTestOn(t *testing.T, uri string, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	return setupSessionsTestAt(t, uri, clocktest.New(time.Now()), interests, live)
+}
+
+// setupSessionsTestAt is setupSessionsTestOn with both registries on clock, which the row moves.
+func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClientOn(t, uri)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)),
-		session.WithSessionClock(clocktest.New(time.Now()).Now),
-	}, options...)...)
+		session.WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -2574,11 +2585,12 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 // setting, sends itself SIGTERM and shuts down in order, within 3 s of what began that term. The
 // term begins with the lease's loss: the operator also deletes the lease record, so the holder's
 // next renewal, at most a second away (leaseRenewEvery), finds it gone, and the pod steps down and
-// takes the absent record again at once; the refusal and the shutdown after it took 0.06 s
-// measured. A main.go whose refused callback sends no signal fails the row: the listener logs the
-// line and runs on, receiving nothing.
+// takes the absent record again once every poll has found it absent for the ttl, at the first poll
+// past it (lease.absentLost); the refusal and the shutdown after it took 0.06 s measured. A
+// main.go whose refused callback sends no signal fails the row: the listener logs the line and runs
+// on, receiving nothing.
 func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
-	// Not parallel: it must stop within 3 s of a deletion found up to 1 s later.
+	// Not parallel: it must stop within 3 s of a term that begins up to 6.5 s after the deletion.
 	const machineID = "refused-durable-mid-term"
 	uri := testnats.URL(t)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID)
@@ -2607,7 +2619,7 @@ func TestADurableRefusedInTheMiddleOfATermStopsTheListener(t *testing.T) {
 		t.Fatalf("delete the lease record: %v", err)
 	}
 
-	const bound = 3 * time.Second
+	const bound = leaseRenewEvery + leaseTTL + leaseStandbyPoll + 3*time.Second
 	select {
 	case <-listener.Exited:
 	case <-time.After(bound):
@@ -3929,7 +3941,7 @@ func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string)
 	if err != nil {
 		t.Fatalf("open the listener state bucket: %v", err)
 	}
-	return dedupe.NewKV(kv, dedupe.KVConfig{
+	return dedupe.NewKV(func() bus.KeyValue { return kv }, dedupe.KVConfig{
 		Durable:       bus.ListenerDurable(machineID),
 		Boot:          boot,
 		TakeoverAfter: 5*time.Second + ledgerTakeoverMargin,

@@ -13,7 +13,7 @@
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_latest_blobs_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -301,9 +301,9 @@ check "for every leg" \
 check "and the output holds each leg's blob, count and manifest, and no more" \
   "$(is "$(find "$root/out" -type f | wc -l)" 6)"
 
-echo "case: the pull-request caller's artifacts read under its own id"
-# ci.yaml calls dispatch-browser.yaml from two jobs of a pull request's run, one at a time, and
-# every artifact name starts with the caller's id: the pull-request lane's merge job reads
+echo "case: another caller's artifacts read under its own id"
+# Every artifact name starts with the caller's id, so a caller other than the nightly's
+# dispatch-browser reads its own: a caller with the id dispatch-browser-pr has its merge job read
 # dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)

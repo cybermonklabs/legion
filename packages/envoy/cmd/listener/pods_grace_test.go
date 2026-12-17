@@ -104,10 +104,10 @@ func (pod stateTestPod) claim(t *testing.T, role, holder string) {
 // A role whose holder is gone is answered alike by every pod of the machine, whenever each pod
 // started, and no lookup releases its claim whatever its holder's state. The release is the role
 // claim reaper's alone, and the grace it holds a claim for counts from the service start in the
-// delivery lease record, which each pod's lease reads: asked to release the same claim, every pod
-// answers the same. It catches a pod that counts that grace from its own start: one that has run
-// for long would release a claim from before the machine's pods began serving again, and one that
-// started a moment ago would keep a claim made long after the machine's service began.
+// delivery lease record, which each pod's lease reads: every pod's reaper pass answers a claim the
+// same. It catches a pod that counts that grace from its own start: one that has run for long would
+// release a claim from before the machine's pods began serving again, and one that started a moment
+// ago would keep a claim made long after the machine's service began.
 func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 	t.Parallel()
 	t.Run("the machine has served since long before the claim", func(t *testing.T) {
@@ -127,8 +127,8 @@ func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 			t.Fatalf("claim released on a lookup: pod a = %v, pod b = %v; want neither, whatever the holder's state",
 				*onA.ClaimReleased, *onB.ClaimReleased)
 		}
-		requireRelease(t, a, "role-a", "ses_gone_a", store.ExpiredRoleClaimReleased)
-		requireRelease(t, b, "role-b", "ses_gone_b", store.ExpiredRoleClaimReleased)
+		requireReaped(t, a, "role-a", "ses_gone_a", true)
+		requireReaped(t, b, "role-b", "ses_gone_b", true)
 	})
 
 	t.Run("the machine began serving again after the claim", func(t *testing.T) {
@@ -152,19 +152,35 @@ func TestEveryPodAnswersARoleWhoseHolderLapsedAlike(t *testing.T) {
 			t.Fatalf("pod a answers %s, pod b answers %s", bodyA, bodyB)
 		}
 		// The claim the machine's service start is younger than keeps its grace on every pod.
-		requireRelease(t, a, "role", "ses_gone", store.ExpiredRoleClaimRetained)
-		requireRelease(t, b, "role", "ses_gone", store.ExpiredRoleClaimRetained)
+		requireReaped(t, a, "role", "ses_gone", false)
+		requireReaped(t, b, "role", "ses_gone", false)
 	})
 }
 
-// requireRelease fails the test unless pod's registry answers want when asked to release role's
-// claim, held by holder, with the live window the listener gives its role claim reaper.
-func requireRelease(t *testing.T, pod stateTestPod, role, holder string, want store.ExpiredRoleClaimRelease) {
+// requireReaped fails the test unless a pass of pod's role claim reaper
+// (store.Registry.ReapRoleClaims), with the live window the listener gives it as its restart grace
+// and holder's session gone, releases role's claim held by holder when released says so and keeps
+// it otherwise. Every other holder answers alive, so the pass weighs that one claim alone, and a
+// live window of a nanosecond counts the claim's own renewal lapsed, as it is for a holder that is
+// gone.
+func requireReaped(t *testing.T, pod stateTestPod, role, holder string, released bool) {
 	t.Helper()
 	live, _ := pod.deps.sessions.Windows()
-	release, err := pod.deps.registry.ReleaseExpiredRoleClaim(context.Background(), role, holder, live)
-	if err != nil || release != want {
-		t.Fatalf("release %s's claim held by %s = %v, %v; want %v", role, holder, release, err, want)
+	sweep, err := pod.deps.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool { return sessionID != holder }, live, time.Nanosecond)
+	if err != nil {
+		t.Fatalf("a pass of the role claim reaper: %v", err)
+	}
+	claim, err := pod.deps.registry.RoleClaim(context.Background(), role)
+	if err != nil {
+		t.Fatalf("read %s's claim after the pass: %v", role, err)
+	}
+	reaped := 0
+	if released {
+		reaped = 1
+	}
+	if gone := claim.Revision == 0; gone != released || sweep.Reaped != reaped || sweep.Skipped != 0 {
+		t.Fatalf("after the pass %s's claim held by %s is gone %v, with %d reaped and %d skipped; want gone %v, %d reaped, none skipped",
+			role, holder, gone, sweep.Reaped, sweep.Skipped, released, reaped)
 	}
 }
 
@@ -278,7 +294,7 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 		t.Fatalf("the pass did not reach the release of %s's claim within 30 s", role)
 	}
 
-	if !stepLeaseDown(t, a.lease.kv, a.lease) {
+	if !stepLeaseDown(t, a.lease.bucket(), a.lease) {
 		t.Fatal("pod-a's lease did not step down while the pass's release was held")
 	}
 	a.claim(t, role, nextHolder)

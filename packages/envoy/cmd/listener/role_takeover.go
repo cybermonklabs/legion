@@ -1249,7 +1249,8 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and
-// reports whether it took the frame, which the relay then does not send. It reads the frame's role
+// reports whether it took the frame, which the relay then does not send, and whether it ended the
+// frame: copied it and acknowledged it, so the consumer holds it no more. It reads the frame's role
 // first (readRoleFrame), from its topic and its role mark alone, each by its exact key, keeping its
 // event id beside them and no other field, so that read makes no allocation for each key a frame
 // holds: a frame that is no role message is not taken, at the cost of that read, and nor is a
@@ -1270,7 +1271,8 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // reader judges it. The field-by-field read takes every role message, so no role message the relay
 // tells is ended here. A claim read or a copy that failed has the frame given back to the server
 // with the delay its deliveries earn (relayNakDelayFor), neither sent nor acknowledged, so it is
-// copied or sent once they answer.
+// copied or sent once they answer: taken, and not ended. So is a copied frame whose
+// acknowledgement failed, which the consumer delivers again.
 //
 // The hand-over is at least once, not exactly once. The copy and the acknowledgement are two
 // steps, so a listener that stops between them, or an acknowledgement that fails, leaves the frame
@@ -1284,36 +1286,38 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // pod that takes the lease next may restart that consumer at its ack floor about a second after
 // this term's loss deadline (relayFormerSettle). So a frame reached once the term is over, or once
 // its loss deadline has passed, is taken and nothing of it starts: it is neither sent, copied,
-// acknowledged nor given back. That context ends at the term's clear or end, or at its loss
-// deadline (termContext's rule), so a claim read or a copy still running then is cut off there, and
-// a frame whose term no longer allows an act on the consumer by the time its read or its copy is
-// over is left the same way rather than given back or acknowledged; a copy that stored before the
-// cut is stored once, under its message id (takenFrameMsgID), however many relays make it. A frame
-// left so stays delivered and unanswered at the consumer, and the session's next relay, on this pod
-// or on the one that holds the lease next, is handed it again when it restarts the consumer at its
-// ack floor.
+// acknowledged nor given back, so it is taken and not ended. That context ends at the term's clear
+// or end, or at its loss deadline (termContext's rule), so a claim read or a copy still running
+// then is cut off there, and a frame whose term no longer allows an act on the consumer by the time
+// its read or its copy is over is left the same way rather than given back or acknowledged; a copy
+// that stored before the cut is stored once, under its message id (takenFrameMsgID), however many
+// relays make it. A frame left so stays delivered and unanswered at the consumer, and the
+// session's next relay, on this pod or on the one that holds the lease next, is handed it again
+// when it restarts the consumer at its ack floor.
 //
 // An edge listener takes no frame (cfg.edge): its grant publishes no kept role lane
 // (natsgrant.Edge), so a copy would never store and the frame would be given back at every
 // delivery. The frame goes to the session as every frame does.
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) (taken, ended bool) {
 	if m.cfg.edge != nil {
-		return false
+		return false, false
 	}
 	frame, err := readRoleFrame(msg.Data)
 	if err != nil || frame.role == "" {
-		return false
+		return false, false
 	}
 	role := frame.role
 	// The id the relay's lines name; one that is not a string reads as none.
 	eventID, _ := fieldText("event_id", frame.eventID)
-	leave := func() bool {
+	// leave takes the frame and ends nothing of it: it is neither sent, copied, acknowledged nor
+	// given back, so the consumer still holds it.
+	leave := func() (bool, bool) {
 		m.logger.Info("listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease",
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq))
-		return true
+		return true, false
 	}
 	termCtx, stopTerm, current := m.termContext(ctx)
 	if !current {
@@ -1327,7 +1331,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		_, left := m.currentTerm()
 		return left <= 0
 	}
-	giveBack := func(why string, err error) bool {
+	giveBack := func(why string, err error) (bool, bool) {
 		if termOver() {
 			return leave()
 		}
@@ -1338,14 +1342,14 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.String("event_id", eventID),
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
-		return true
+		return true, false
 	}
 	holder, err := relayClaimHolder(termCtx, m.cfg, role)
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)
 	}
 	if holder == sessionID {
-		return false
+		return false, false
 	}
 	item := frame.envelope()
 	if err := relayCopyFrame(termCtx, m.cfg, role, item, msg.StreamSeq, bus.KeepOf(msg.Header)); err != nil {
@@ -1354,7 +1358,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	if termOver() {
 		return leave()
 	}
+	ended = true
 	if err := msg.Ack(); err != nil {
+		ended = false
 		m.logger.Warn("listener session relay could not acknowledge a role message it copied to the role's kept lane",
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
@@ -1368,7 +1374,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		slog.String("event_id", eventID),
 		slog.Uint64("stream_seq", msg.StreamSeq))
 	startHandover(m.cfg, role, runKeptRoleDrain)
-	return true
+	return true, ended
 }
 
 // relayClaimHolder is the session role's claim names for the session relay

@@ -50,10 +50,11 @@ CHART=$here/nats-$CHART_VERSION.tgz
 # installs, carries the same version, and .github/scripts/check-ci-tools.sh refuses the two apart,
 # so a raise moves this line and that row (its version, digest and URLs) in one commit.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
-# Each image: the chart value that names it, and the tag render-nats.sh pins (the chart's own
-# defaults, on mirror.gcr.io).
+# Each image: the chart value that names it, and the tag render-nats.sh pins, on mirror.gcr.io: the
+# chart's own defaults, except nats-server, which is the release the clustered hub runs (2.15.4) in
+# place of the chart's default 2.15.1-alpine.
 IMAGES=(
-  "container.image mirror.gcr.io/library/nats:2.15.1-alpine"
+  "container.image mirror.gcr.io/library/nats:2.15.4-alpine"
   "reloader.image mirror.gcr.io/natsio/nats-server-config-reloader:0.24.0"
   "natsBox.container.image mirror.gcr.io/natsio/nats-box:0.20.0"
 )

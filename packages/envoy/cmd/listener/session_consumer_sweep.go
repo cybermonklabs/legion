@@ -90,7 +90,7 @@ type sessionRecordEnds interface {
 // deleted: without this sweep its consumer holds a slot of the stream's consumer cap until the
 // server's inactivity threshold reaches it. This is also what retires the consumers already on a
 // hub, left there by every session that ended before this sweep existed: the first pass after
-// the gain of the binding judges every consumer the stream holds.
+// the start of a receive term judges every consumer the stream holds.
 //
 // The sweep holds its causes, and in the fixed naming mode a pass lists the stream's consumers
 // only while one stands (pendingLocked): the sweep has not settled since it was made, a record
@@ -110,7 +110,7 @@ type sessionConsumerSweep struct {
 	deps *listenerDeps
 	// relays holds this pod's receive term (sessionRelays.owned), which the pass requires:
 	// a pod that relays nothing sweeps nothing either. Each term hands the sweep the relays'
-	// startup list (bindingListed); the term's context stops passes when its ownership ends. Each
+	// startup list (termListed); the term's context stops passes when its ownership ends. Each
 	// delete, the retry by name's and the retired names' among them, is held to that term and to
 	// the lease's loss deadline as well (sessionDelivery.tryDelete, cleanRetired,
 	// sessionRelays.termContext): the lease ends a term a moment before the context those loops
@@ -119,29 +119,28 @@ type sessionConsumerSweep struct {
 	logger *logging.Logger
 
 	// mu guards the causes below, which the session cache's lapse hook (lapsed), the relays'
-	// gain and loss of the binding (bindingGained, bindingListed, bindingLost) and the passes
-	// write.
+	// start and end of a receive term (termGained, termListed, termLost) and the passes write.
 	mu sync.Mutex
 	// arms counts the causes armed (armLocked). settled is set, and settledAt holds arms, once a
 	// pass completely listed the consumers and deleted the consumer of every gone session it
-	// found, or once the relays handed a complete list of a gain of the binding, which covers
-	// every cause armed before it; a cause stands while settled is unset, as in a sweep just
-	// made, or while arms has moved past settledAt (pendingLocked).
+	// found, or once the relays handed a complete list of a term's start, which covers every
+	// cause armed before it; a cause stands while settled is unset, as in a sweep just made, or
+	// while arms has moved past settledAt (pendingLocked).
 	arms      uint64
 	settled   bool
 	settledAt uint64
-	// owed is set from a gain of the binding until the relays hand the list they make for it, so
-	// no pass lists while that list is on its way.
+	// owed is set from a term's start until the relays hand the list they make for it, so no pass
+	// lists while that list is on its way.
 	owed bool
-	// bound is the complete list of the last gain of the binding (sessionRelays.listConsumers),
-	// until a pass reads it; nil otherwise. Nothing writes the map once the relays made it.
+	// bound is the complete list of the last term's start (sessionRelays.listConsumers), until a
+	// pass reads it; nil otherwise. Nothing writes the map once the relays made it.
 	bound map[string]*jetstream.ConsumerInfo
 }
 
 // newSessionConsumerSweep is the sweep of a listener that runs its passes, every listener but an
-// edge one (edge nil), handed to relays so that its first pass after each gain of the durable
-// binding reads the list the relays made then (sessionRelays.sweep). It is made before the
-// binding is first gained. An edge listener runs no pass and gets nil: the shared listeners'
+// edge one (edge nil), handed to relays so that its first pass after the start of each receive
+// term reads the list the relays made then (sessionRelays.sweep). It is made before the first
+// term starts. An edge listener runs no pass and gets nil: the shared listeners'
 // passes judge the sessions of every machine, an edge's among them, and the edge's own failed
 // deletes are tried again by name (retryFailedDeletes).
 func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, sessions sweptSessions, deps *listenerDeps, relays *sessionRelays, logger *logging.Logger) *sessionConsumerSweep {
@@ -195,10 +194,10 @@ func (s *sessionConsumerSweep) settleLocked(at uint64) {
 	s.settledAt = max(s.settledAt, at)
 }
 
-// bindingGained is the relays' word that this task gained its machine's durable binding
-// (sessionRelays.setOwned): the list they make for it is on its way, and no pass lists until it
-// comes. It does nothing on a listener with no sweep.
-func (s *sessionConsumerSweep) bindingGained() {
+// termGained is the relays' word that this task's receive term started (sessionRelays.setOwned):
+// the list they make for it is on its way, and no pass lists until it comes. It does nothing on a
+// listener with no sweep.
+func (s *sessionConsumerSweep) termGained() {
 	if s == nil {
 		return
 	}
@@ -207,9 +206,9 @@ func (s *sessionConsumerSweep) bindingGained() {
 	s.owed, s.bound = true, nil
 }
 
-// bindingLost is the relays' word that this task lost the binding: no list is owed, and one held
-// is of a binding gone. It does nothing on a listener with no sweep.
-func (s *sessionConsumerSweep) bindingLost() {
+// termLost is the relays' word that this task's receive term ended: no list is owed, and one held
+// is of a term gone. It does nothing on a listener with no sweep.
+func (s *sessionConsumerSweep) termLost() {
 	if s == nil {
 		return
 	}
@@ -218,11 +217,11 @@ func (s *sessionConsumerSweep) bindingLost() {
 	s.owed, s.bound = false, nil
 }
 
-// bindingListed hands the sweep the list the relays made when this task gained the binding
+// termListed hands the sweep the list the relays made when this task's receive term started
 // (sessionRelays.listConsumers), nil where that list failed. A complete list covers every cause
 // armed before it, and the next pass reads it in place of a list of its own; an incomplete or
 // failed list arms the next pass's own. It does nothing on a listener with no sweep.
-func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.ConsumerInfo, complete bool) {
+func (s *sessionConsumerSweep) termListed(listed map[string]*jetstream.ConsumerInfo, complete bool) {
 	if s == nil {
 		return
 	}
@@ -239,17 +238,17 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 
 // pass deletes the consumer of every session the registry judges gone, trying at most
 // sessionConsumerSweepCap of them, over the stream's session consumers: the list the relays made
-// when this task gained the binding, where no cause armed since then stands, or else, while a
+// when this task's receive term started, where no cause armed since then stands, or else, while a
 // cause stands, one list of its own (bus.SessionConsumers.SessionConsumerSets, with each
 // session's newest consumer taken from it, bus.NewestOfEach), which reads them all in a few calls
 // and costs a cache read per consumer, with no round trip of its own for any of them. A trusted
-// pass with no cause and no list of the binding lists nothing and does nothing, and so does one
-// while the binding's list is still on its way.
+// pass with no cause and no list of the term lists nothing and does nothing, and so does one
+// while the term's list is still on its way.
 //
 // That holds in the fixed naming mode, the mode a listener runs with ENVOY_CONSUMER_NAMES unset or
 // fixed. In the fresh mode every trusted pass makes a list of its own, with a cause or none, and
-// never reads the binding's list, whose sets of consumers no relay keeps; only a pass while the
-// binding's list is on its way does nothing, as in the fixed mode. Its list is also what ends the
+// never reads the term's list, whose sets of consumers no relay keeps; only a pass while the
+// term's list is on its way does nothing, as in the fixed mode. Its list is also what ends the
 // selection bucket's replay mode once no orphan its sentinel names is listed (endReplay), and what
 // each session's retired consumer names are deleted from (cleanRetired), and listing for those
 // only on a cause would need causes of their own (a standing replay mode, a retirement) that the
@@ -262,10 +261,10 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // the next pass when it left the consumer of a gone session standing: past its cap, on a read of
 // the bucket's leader that did not answer, on a record the bucket still holds, or on a delete the
 // server refused for want of a grant. A pass whose copy of the sessions is not to be trusted
-// arms the next pass even when no cause or binding list stood. It drops any binding list it
-// held, which only grows older, so the next trusted pass lists afresh. A failed or incomplete list
-// keeps its cause. A refusal episode alone keeps causes as they stood and arms one only when it
-// drops a binding list, so a still-refused grant does not make a settled sweep list again.
+// arms the next pass even when no cause or term list stood. It drops any term list it held, which
+// only grows older, so the next trusted pass lists afresh. A failed or incomplete list keeps its
+// cause. A refusal episode alone keeps causes as they stood and arms one only when it drops a term
+// list, so a still-refused grant does not make a settled sweep list again.
 //
 // A session the registry answers live or unresponsive is left alone: an unresponsive session is
 // not a dead one, its messages are stored for it, and its consumer is what delivers them when it
@@ -321,7 +320,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		return
 	}
 	// In the fresh naming mode every trusted pass lists (the doc above), so it never reads the
-	// binding's list, whose sets of consumers no relay keeps.
+	// term's list, whose sets of consumers no relay keeps.
 	list, armedAt, listed := s.pendingLocked() || s.delivery.consumers.Fresh(), s.arms, s.bound
 	s.bound = nil
 	s.mu.Unlock()
@@ -329,12 +328,12 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		return
 	}
 	started := time.Now()
-	// The list of the binding is as old as the gain, up to an interval or more, so the delete reads
+	// The term's list is as old as the term's start, up to an interval or more, so the delete reads
 	// each consumer it takes from that list itself (bus.SessionConsumers.Delete with no info):
 	// the consumer's floor may have moved since, and the floor the delete records is the one a
 	// session that comes back starts from. A list this pass made hands the delete the info it
 	// answered: a session the delete confirms gone has nobody left to move that floor.
-	fromBinding := !list
+	fromTerm := !list
 	var sets map[string][]*jetstream.ConsumerInfo
 	complete := true
 	if list {
@@ -374,7 +373,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 			continue
 		}
 		tried++
-		if fromBinding {
+		if fromTerm {
 			info = nil
 		}
 		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.relays) {
@@ -404,7 +403,9 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	// fresh mode the line also counts the retired names the pass deleted (cleanRetired).
 	attrs := []slog.Attr{
 		slog.Int("listed", len(listed)),
-		slog.Bool("binding_list", fromBinding),
+		// The key is the one earlier builds logged the start's list under, kept for the queries
+		// that read it.
+		slog.Bool("binding_list", fromTerm),
 		slog.Int("gone", gone),
 		slog.Int("deleted", deleted),
 		slog.Int("retried_by_name", retried),

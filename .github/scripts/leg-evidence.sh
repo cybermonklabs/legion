@@ -5,8 +5,9 @@
 # $RUNNER_TEMP/leg/<run>/bep.json with --nobuild_event_json_file_path_conversion, so each file the
 # BEP names is a file:// path even when the remote cache served the result, and with
 # --nozip_undeclared_test_outputs, so each target's test.outputs is a directory. The evidence step
-# after the ordinary run calls this with `ordinary`; on a scheduled main run the daily step calls it
-# with `fresh` for its own run. Into $RUNNER_TEMP/leg/<run>/ it writes:
+# after the ordinary run calls this with `ordinary`; on a run that owes the daily pair the daily step
+# calls it with `fresh` for its run from nothing. Into $RUNNER_TEMP/leg/<run>/ it writes:
+#   cache-hits.txt      for the fresh run alone: each way a cache served it, a line each;
 #   test-results.jsonl  one line per testResult event: its BEP id, its native status and where the
 #                       result came from (`executed`, `reused-local` for cachedLocally,
 #                       `reused-remote` for executionInfo.cachedRemotely);
@@ -37,7 +38,7 @@
 #                       go-targets.txt, the labels of leg/go-tests the BEP configured (executed or
 #                       reused); with no leg/go-tests it says so and writes no go-targets.txt.
 # leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>: the run's Go ledger before Bazel
-# starts, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads from the run's
+# starts, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: bazel/invocations.jsonl names the one invocation, `{"name": "<job>-<leg>"}`, and
 # bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
 # and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
@@ -120,6 +121,31 @@ finish() {
   exit "$status"
 }
 trap finish EXIT
+
+# A BEP with no build metrics gets a line too, so an unreadable run never reads as one from nothing.
+cache_hits() {
+  local metrics
+  if [ ! -s "$bep" ]; then
+    echo "the run from nothing left no BEP at $bep"
+    return 0
+  fi
+  metrics=$(jq -R -c 'fromjson? | select(.id.buildMetrics != null) | .buildMetrics' "$bep")
+  if [ -z "$metrics" ]; then
+    echo "the run from nothing left no build metrics in $bep"
+    return 0
+  fi
+  jq -r 'if (.actionSummary | type) != "object" then "the run from nothing left no action summary in its build metrics"
+    else .actionSummary
+      | ((.runnerCount // [])[] | select((.name // "") | test("cache hit")) | select(((.count // 0) | tonumber) > 0)
+          | "\(.count) action(s) from a \(.name)"),
+        (((.actionCacheStatistics.hits // 0) | tonumber) as $hits | select($hits > 0)
+          | "\($hits) hit(s) in the action cache of its output base")
+    end' <<< "$metrics"
+}
+if [ "$run" = fresh ]; then
+  mkdir -p "$out"
+  cache_hits > "$out/cache-hits.txt"
+fi
 
 if [ ! -f "$bep" ]; then
   echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep"

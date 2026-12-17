@@ -176,13 +176,16 @@ func startRefusedJoinRig(t *testing.T, machineID string) (*receiverRig, *natsgo.
 }
 
 // joinAsMain hands the rig's receiver main's join of machineID's lease over conn
-// (durableReceiver.startJoin): joinDeliveryLease, then the first rounds and the loop of the lease
-// it returns (lease.Contend, lease.Start). The channel it returns gets what joinDeliveryLease
+// (durableReceiver.startJoin): joinDeliveryLease, through the opener main hands it over the lease's
+// connection (leaseBucketOpener), then the first rounds and the loop of the lease it returns
+// (lease.Contend, lease.Start). The opener names no URL: the rows close conn only at their end, so
+// it never dials the connection again. The channel it returns gets what joinDeliveryLease
 // returned, before the try returns.
 func joinAsMain(rig *receiverRig, conn *natsgo.Conn, machineID string) <-chan *lease {
 	tried := make(chan *lease, 1)
+	open := leaseBucketOpener(conn, nil, 1, "pod-a")
 	rig.receiver.startJoin(func(ctx context.Context) *lease {
-		joined := joinDeliveryLease(ctx, conn, 1, machineID, "pod-a", rig.receiver.logger)
+		joined := joinDeliveryLease(ctx, open, 1, machineID, "pod-a", rig.receiver.logger)
 		tried <- joined
 		if joined == nil {
 			return nil
