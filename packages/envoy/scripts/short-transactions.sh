@@ -2621,6 +2621,19 @@ SQL
         "post_window_end_us:n=$post_window_end_us"
       )
     fi
+    if [[ -n "$control_boot_exited_us" ]]; then
+      manifest+=(
+        "base_boot.log:s=logs/boot-cut.log"
+        "base_boot.cut:b=$control_boot_cut"
+        "base_boot.started_us:n=$window_start"
+        "base_boot.exited_us:n=$control_boot_exited_us"
+        "base_boot.cold_from_us:n=$control_boot_cold_from_us"
+      )
+      [[ "$control_boot_cut" != true ]] || manifest+=(
+        "base_boot.measured_boot_us:n=$control_boot_measured_us"
+        "base_boot.listened_us:n=$control_boot_listened_us"
+      )
+    fi
   fi
   # Every boot of the run had DISPATCH_TRANSACTION_EVIDENCE_AFTER (st_server_inputs); a boot took it
   # where its log holds the server's threshold line, and the analysis's v25 exclusion fails closed
@@ -2795,8 +2808,7 @@ st_drive_window() {
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
-  st_timer_mark cold start
-  st_reboot measured
+  st_measured_boot
   st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
@@ -3291,12 +3303,7 @@ st_cold_window() {
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
-  if [[ "$expect" == control ]]; then
-    st_control_boot
-  else
-    st_timer_mark cold start
-    st_reboot measured
-  fi
+  st_measured_boot
   st_evidence_boot
   st_log "the cold phase: the load runs for ${cold_s} s once the server listens"
   ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
@@ -3547,18 +3554,33 @@ st_role_timer() {
     st_die "role-timer --action $1 failed for the Dispatch role: $(tail -n 1 "$st_out/logs/role-timer.log")"
 }
 
-# st_control_boot: a cold control's measured boot, inside st_cold_window, whose locals it reads and
-# sets. Its first boot runs under the role's 5 s limit, as st_timer_setup made it (logs/boot-cut.log,
-# the window "boot"). Main 31c43bc4's boot runs the decisions step's backfill in one transaction past
-# 5 s on the fixture, which the limit cuts (25P04) before the server listens: that cut is the base's
-# evidence, and the run goes on. The role's defaults are reset, the measured boot ends its backfill
-# uncut, and once it listens the defaults are made again and every backend of the role is ended, so
-# each one serving the cold window logs in after that making (role-timer.json, run.json's
+# st_measured_boot: the window's measured boot, inside st_drive_window or st_cold_window, whose
+# locals it reads and sets. A base (expect baseline) and a cold control (expect control) boot
+# through st_control_boot, since their servers' boot runs the decisions step's backfill in one
+# transaction past the role's 5 s; the head boots under the defaults st_timer_setup made.
+st_measured_boot() {
+  if [[ "$expect" == baseline || "$expect" == control ]]; then
+    st_control_boot
+  else
+    st_timer_mark cold start
+    st_reboot measured
+  fi
+}
+
+# st_control_boot: a base's or a cold control's measured boot, inside st_measured_boot, whose
+# locals it reads and sets. Its first boot runs under the role's 5 s limit, as st_timer_setup made
+# it (logs/boot-cut.log, the window "boot"). The base's server 31c9b42d and the control's, main
+# 31c43bc4, each run the decisions step's backfill in one transaction past 5 s on the fixture, which
+# the limit cuts (25P04) before the server listens: that cut is the base's evidence, and the run goes
+# on. The role's defaults are reset, the measured boot ends its backfill uncut, and once it listens
+# the defaults are made again and every backend of the role is ended, so each one serving the cold
+# window logs in after that making (role-timer.json, run.json's base_boot or
 # cold_case.control_boot). A boot that listens under the limit is stopped, and the measured boot
 # runs under the same defaults. The first boot runs in a subshell, since lib-baseline.sh exits on
 # a server that exits before it listens.
 st_control_boot() {
-  local status=0 attempt="$st_work/boot-cut.pid" waited=0 health=""
+  local status=0 attempt="$st_work/boot-cut.pid" waited=0 health="" who=control
+  [[ "$expect" != baseline ]] || who=base
   st_timer_mark boot start
   (st_reboot boot-cut && printf '%s\n' "$baseline_pid" >"$attempt") || status=$?
   control_boot_cut=false
@@ -3567,12 +3589,12 @@ st_control_boot() {
   elif grep -q 'SQLSTATE 25P04' "$baseline_work/logs/boot-cut.log"; then
     control_boot_cut=true
   else
-    st_die "the control's boot exited before it listened, and no limit of the role's cut it (logs/boot-cut.log): $(tail -n 5 "$baseline_work/logs/boot-cut.log")"
+    st_die "the $who's boot exited before it listened, and no limit of the role's cut it (logs/boot-cut.log): $(tail -n 5 "$baseline_work/logs/boot-cut.log")"
   fi
   control_boot_exited_us="$(st_now_us)"
   st_timer_mark boot end
   if [[ "$control_boot_cut" == true ]]; then
-    st_log "the role's limit cut the control's boot (logs/boot-cut.log): the defaults are reset, and the measured boot ends its backfill uncut"
+    st_log "the role's limit cut the $who's boot (logs/boot-cut.log): the defaults are reset, and the measured boot ends its backfill uncut"
     st_role_timer reset boot
     control_boot_measured_us="$(st_now_us)"
     st_reboot measured
@@ -3580,8 +3602,8 @@ st_control_boot() {
     st_role_timer set cold
     st_role_timer replace cold
     until health="$(curl -fsS --max-time 5 "$baseline_url/healthz" 2>/dev/null)" && [[ "$health" == *'"db":true'* ]]; do
-      kill -0 "$baseline_pid" 2>/dev/null || st_die "the control's server exited once the role's backends were ended"
-      ((waited++ < 300)) || st_die "the control's server did not reach its database within 60 s of the role's backends' end"
+      kill -0 "$baseline_pid" 2>/dev/null || st_die "the $who's server exited once the role's backends were ended"
+      ((waited++ < 300)) || st_die "the $who's server did not reach its database within 60 s of the role's backends' end"
       sleep 0.2
     done
     control_boot_cold_from_us="$(st_now_us)"

@@ -24288,6 +24288,8 @@ interface Run {
   inputs: Inputs;
   /** A cold case's run (short-transactions.sh cold-case), absent from a drive's. */
   cold_case?: ColdCaseRecord;
+  /** A base drive's boot under the role's limit (short-transactions.sh st_control_boot). */
+  base_boot?: ControlBoot;
 }
 
 /**
@@ -24364,12 +24366,13 @@ interface ColdCaseRecord {
 }
 
 /**
- * ControlBoot is what a cold control's first boot of the window records in run.json: it ran under
- * the role's 5 s limit (the window "boot", from the window's start to its exit), and where the limit
- * cut it before it listened (cut), the role's defaults were reset, the measured boot ran with none
- * and listened, the defaults were made again and the role's backends replaced (role-timer.json's
- * resets, made and replacements), and the cold window starts after that (cold_from_us). A boot
- * that listened was stopped, and the measured boot ran under the same defaults from cold_from_us.
+ * ControlBoot is what a base's or a cold control's first boot of the window records in run.json: it
+ * ran under the role's 5 s limit (the window "boot", from the window's start to its exit), and where
+ * the limit cut it before it listened (cut), the role's defaults were reset, the measured boot ran
+ * with none and listened, the defaults were made again and the role's backends replaced
+ * (role-timer.json's resets, made and replacements), and the cold window starts after that
+ * (cold_from_us). A boot that listened was stopped, and the measured boot ran under the same
+ * defaults from cold_from_us.
  */
 interface ControlBoot {
   log: string;
@@ -39485,10 +39488,10 @@ async function runSpansWait(flags: Flags): Promise<number> {
  * timerWindowsOf is a run's windows, each under the role's 5 s: a drive's cold phase
  * (c-cold-index's set) and its measured window (c-short-transactions'), or a cold case's cold
  * phase and its window from the new postmaster's start, which c-cold-index decides on and which a
- * role setting other than the run's makes no evidence. A cold control's first boot under the
- * limit is a window of its own ("boot", ControlBoot), and its cold phase starts at cold_from_us;
- * what lies between, the reset, the measured boot with no defaults and their second making, is
- * in no window.
+ * role setting other than the run's makes no evidence. A base's or a cold control's first boot
+ * under the limit is a window of its own ("boot", ControlBoot), and its cold phase starts at
+ * cold_from_us; what lies between, the reset, the measured boot with no defaults and their second
+ * making, is in no window.
  */
 export function timerWindowsOf(
   run: Pick<
@@ -39499,33 +39502,15 @@ export function timerWindowsOf(
     | "lock_waits_end_us"
     | "tail_s"
     | "cold_case"
+    | "base_boot"
   >
 ): TimerWindow[] {
   const end = windowEndUs(run);
   const limit = ROLE_TIMER.transaction_timeout_ms;
   const cold = run.cold_case;
-  if (cold === undefined)
-    return [
-      {
-        name: "cold",
-        from_us: run.window_start_us,
-        to_us: run.load_start_us,
-        limit_ms: limit,
-        set: "every",
-        setting: "fails",
-      },
-      {
-        name: "measured",
-        from_us: run.load_start_us,
-        to_us: end,
-        limit_ms: limit,
-        set: "r1-moved",
-        setting: "fails",
-      },
-    ];
-  const boot = cold.control_boot;
-  return [
-    ...(boot === undefined
+  const boot = cold === undefined ? run.base_boot : cold.control_boot;
+  const windows: TimerWindow[] =
+    boot === undefined
       ? []
       : [
           {
@@ -39533,27 +39518,37 @@ export function timerWindowsOf(
             from_us: boot.started_us,
             to_us: boot.exited_us,
             limit_ms: limit,
-            set: "every" as const,
-            setting: "fails" as const,
+            set: "every",
+            setting: "fails",
           },
-        ]),
-    {
-      name: "cold",
-      from_us: boot?.cold_from_us ?? run.window_start_us,
-      to_us: cold.postmaster_start_us,
+        ];
+  windows.push({
+    name: "cold",
+    from_us: boot?.cold_from_us ?? run.window_start_us,
+    to_us: cold === undefined ? run.load_start_us : cold.postmaster_start_us,
+    limit_ms: limit,
+    set: "every",
+    setting: "fails",
+  });
+  if (cold === undefined)
+    windows.push({
+      name: "measured",
+      from_us: run.load_start_us,
+      to_us: end,
       limit_ms: limit,
-      set: "every",
+      set: "r1-moved",
       setting: "fails",
-    },
-    {
+    });
+  else
+    windows.push({
       name: cold.case,
       from_us: cold.postmaster_start_us,
       to_us: end,
       limit_ms: limit,
       set: "every",
       setting: "no-evidence",
-    },
-  ];
+    });
+  return windows;
 }
 
 /** readTimerInput reads what a run directory holds for timerJudgement. */
@@ -39587,6 +39582,67 @@ function baseCutsOf(wait: WaitReport, timer: TimerJudgement): CutReport[] {
           cut.at_ms * 1000 >= waiter.first_us
       )
     );
+}
+
+/**
+ * bootReport reads a base's or a cold control's first boot under the role's limit (ControlBoot):
+ * where the limit cut it, its 25P04 in PostgreSQL's log (the boot window's base evidence) and the
+ * server's own line of it, whose message names the path, are the base's evidence; the reset, the
+ * measured boot with no defaults, their second making and the replacement of the role's backends
+ * are its record, and every backend serving each later window must have logged in after that
+ * making. It adds to problems each part of a cut boot's record that is missing.
+ */
+function bootReport(
+  boot: ControlBoot,
+  who: "base" | "control",
+  dir: string,
+  timer: TimerJudgement,
+  role: TimerInput["role"],
+  problems: string[]
+): Record<string, unknown> {
+  const bootWindow = timer.windows.find((window) => window.window === "boot");
+  const cutLines = (readIfPresent(`${dir}/${boot.log}`) ?? "")
+    .split("\n")
+    .filter((line) => line.includes("SQLSTATE 25P04"));
+  const between = (one: { at_us: number }) =>
+    one.at_us >= boot.started_us && one.at_us <= boot.cold_from_us;
+  const resets = (role?.resets ?? []).filter(between);
+  const madeAgain = (role?.made ?? []).filter(between);
+  const replaced = (role?.replacements ?? []).filter(between);
+  if (boot.cut) {
+    if (cutLines.length === 0)
+      problems.push(
+        `no evidence of the ${who}'s boot cut: ${boot.log} has no line naming SQLSTATE 25P04`
+      );
+    if ((bootWindow?.base_evidence ?? []).length === 0)
+      problems.push(
+        `no evidence of the ${who}'s boot cut: PostgreSQL's log shows no 25P04 on a backend of the Dispatch role inside the boot window`
+      );
+    if (resets.length === 0 || madeAgain.length === 0 || replaced.length === 0)
+      problems.push(
+        `role-timer.json records no reset, second making or replacement of the role's backends between the ${who}'s cut boot and its cold window`
+      );
+  }
+  return {
+    log: boot.log,
+    cut: boot.cut,
+    boot: { from: isoOf(boot.started_us), exited: isoOf(boot.exited_us) },
+    server_lines: cutLines.map((line) => ({ path: slogField(line, "msg"), line })),
+    base_evidence: bootWindow?.base_evidence ?? [],
+    resets,
+    measured_boot:
+      boot.measured_boot_us === undefined || boot.listened_us === undefined
+        ? null
+        : { started: isoOf(boot.measured_boot_us), listened: isoOf(boot.listened_us) },
+    made_again: madeAgain,
+    replaced,
+    cold_from: isoOf(boot.cold_from_us),
+    serving: Object.fromEntries(
+      timer.windows
+        .filter((window) => window.window !== "boot")
+        .map((window) => [window.window, window.serving])
+    ),
+  };
 }
 
 async function runAnalyze(flags: Flags): Promise<number> {
@@ -42166,61 +42222,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
         problems: admissionProblems,
       };
     }
-    // A control's first boot under the role's limit (ControlBoot): where the limit cut it, its
-    // 25P04 in PostgreSQL's log (the boot window's base evidence) and the server's own line of it,
-    // whose message names the path, are the base's evidence; the reset, the measured boot with no
-    // defaults, their second making and the replacement of the role's backends are its record, and
-    // every backend serving each later window must have logged in after that making.
     const controlBoot = coldCase.control_boot;
-    let controlBootReport: Record<string, unknown> | null = null;
-    if (controlBoot !== undefined) {
-      const bootWindow = timer.windows.find((window) => window.window === "boot");
-      const cutLines = (readIfPresent(`${dir}/${controlBoot.log}`) ?? "")
-        .split("\n")
-        .filter((line) => line.includes("SQLSTATE 25P04"));
-      const between = (one: { at_us: number }) =>
-        one.at_us >= controlBoot.started_us && one.at_us <= controlBoot.cold_from_us;
-      const resets = (timerInput.role?.resets ?? []).filter(between);
-      const madeAgain = (timerInput.role?.made ?? []).filter(between);
-      const replaced = (timerInput.role?.replacements ?? []).filter(between);
-      if (controlBoot.cut) {
-        if (cutLines.length === 0)
-          caseIncomplete.push(
-            `no evidence of the control's boot cut: ${controlBoot.log} has no line naming SQLSTATE 25P04`
-          );
-        if ((bootWindow?.base_evidence ?? []).length === 0)
-          caseIncomplete.push(
-            "no evidence of the control's boot cut: PostgreSQL's log shows no 25P04 on a backend of the Dispatch role inside the boot window"
-          );
-        if (resets.length === 0 || madeAgain.length === 0 || replaced.length === 0)
-          caseIncomplete.push(
-            "role-timer.json records no reset, second making or replacement of the role's backends between the control's cut boot and its cold window"
-          );
-      }
-      controlBootReport = {
-        log: controlBoot.log,
-        cut: controlBoot.cut,
-        boot: { from: isoOf(controlBoot.started_us), exited: isoOf(controlBoot.exited_us) },
-        server_lines: cutLines.map((line) => ({ path: slogField(line, "msg"), line })),
-        base_evidence: bootWindow?.base_evidence ?? [],
-        resets,
-        measured_boot:
-          controlBoot.measured_boot_us === undefined || controlBoot.listened_us === undefined
-            ? null
-            : {
-                started: isoOf(controlBoot.measured_boot_us),
-                listened: isoOf(controlBoot.listened_us),
-              },
-        made_again: madeAgain,
-        replaced,
-        cold_from: isoOf(controlBoot.cold_from_us),
-        serving: Object.fromEntries(
-          timer.windows
-            .filter((window) => window.window !== "boot")
-            .map((window) => [window.window, window.serving])
-        ),
-      };
-    }
+    const controlBootReport =
+      controlBoot === undefined
+        ? null
+        : bootReport(controlBoot, "control", dir, timer, timerInput.role, caseIncomplete);
     caseReport = {
       case: coldCase.case,
       interpretation:
@@ -42357,6 +42363,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       failures.push(line);
     }
   };
+  let baseBootReport: Record<string, unknown> | null = null;
   if (expect === "baseline") {
     // The base, with the head's R3 log applied, reproduces each R1 group and each moved wait: a
     // transaction of it that the samples see open past 5 s and that R3 confirms long, in either
@@ -42367,6 +42374,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // cannot be read fails the base, while its coverage records are listed apart
     // (base_r3_coverage) and fail nothing.
     failures.push(...r3Cold.problemsBeyondCoverage, ...r3.problemsBeyondCoverage);
+    // The base's server boots through the control's route (ControlBoot), and a cut boot without its
+    // whole record fails the base, whose evidence of that cut would be missing.
+    if (run.base_boot !== undefined)
+      baseBootReport = bootReport(run.base_boot, "base", dir, timer, timerInput.role, failures);
     // c-cause-named's step 2 counts a base run only under production's cache pressure: at least
     // 0.521 of embeddings_cosine's block accesses over the load span are reads from outside the
     // buffer cache, as production's were.
@@ -43064,6 +43075,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     verdict,
     protected_path_verdict: protectedPathVerdict,
     cold_case: caseReport,
+    base_boot: baseBootReport,
     meaning_search: meaningSearch,
     failures,
     notes,
@@ -43263,6 +43275,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
         ]
       : []),
   ];
+  if (baseBootReport !== null)
+    pressureLines.push(
+      `- the base's first boot under the role's limit (its cut, the reset, the measured boot, the second making, the replaced backends, and the backends serving each later window against that making): ${JSON.stringify(baseBootReport)}`
+    );
   if (caseReport !== null) {
     pressureLines.push(
       `- cold case ${coldCase?.case} (${coldCase?.stop_mode} stop): ${verdict}${caseIncomplete.length > 0 ? `, incomplete: ${caseIncomplete.join("; ")}` : ""}`,
