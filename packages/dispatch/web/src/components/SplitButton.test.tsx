@@ -273,3 +273,66 @@ test("the menu is placed under the whole split button rather than beside its che
     view.unmount();
   }
 });
+
+const tokens = (element: Element | null) => (element?.getAttribute("class") ?? "").split(/\s+/u);
+
+function CardSplit({ action }: { action?: string }): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <form id="answer-form" onSubmit={(event) => event.preventDefault()} />
+      <SharedSplitButton
+        action={action}
+        form="answer-form"
+        groups={[[item("rewrite", "Rewrite", "r")]]}
+        look="card"
+        menuOpen={open}
+        onMenuOpenChange={setOpen}
+      />
+    </>
+  );
+}
+
+// The ask card's look stands on the design language's one control height, and its send names
+// the answer form it stands outside of; without the look, `main`'s split button draws.
+test("the card look draws both halves at the control height and its send names its form", async () => {
+  const user = userEvent.setup();
+  const view = render(<CardSplit action="Answer" />);
+  try {
+    const send = screen.getByRole("button", { name: "Answer" });
+    const chevron = screen.getByRole("button", { name: "More actions" });
+    for (const half of [send, chevron]) {
+      expect(tokens(half)).toEqual(expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"]));
+    }
+    expect(send).toHaveAttribute("form", "answer-form");
+    await user.click(chevron);
+    expect(tokens(screen.getByRole("menuitem", { name: "Rewrite" }))).toEqual(
+      expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a card menu with no send draws the card's outlined control alone", () => {
+  const view = render(<CardSplit />);
+  try {
+    expect(screen.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    expect(tokens(screen.getByRole("button", { name: "More actions" }))).toEqual(
+      expect.arrayContaining(["ds-control", "border"])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("without the card look the split button keeps main's halves", () => {
+  const view = render(<SplitButton groups={[[item("rewrite", "Rewrite", "r")]]} />);
+  try {
+    const send = screen.getByRole("button", { name: "Answer" });
+    expect(tokens(send)).not.toContain("ds-control");
+    expect(tokens(send)).toEqual(expect.arrayContaining(["rounded-l-[7px]"]));
+  } finally {
+    view.unmount();
+  }
+});

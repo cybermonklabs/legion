@@ -349,3 +349,79 @@ test("inside NoTooltips a copy whose clipboard refuses after the reader clicked 
     });
   });
 });
+
+const tokens = (element: Element | null) => (element?.getAttribute("class") ?? "").split(/\s+/u);
+
+// A menu's row names the act ("Copy ID"), so it draws in the menu's own ink at 14 px and
+// underlines under the pointer, where `main`'s look draws a value: 12 px monospace in the link's
+// colour. Each still copies.
+test("look row draws a menu row's words and still copies; no look draws main's value look", async () => {
+  const writeText = jest.fn((_text: string) => Promise.resolve());
+  await withClipboard({ writeText }, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <CopyButton look="row" value="LEGION-2" what="ID">
+          Copy ID
+        </CopyButton>
+        <CopyButton value="legion:2.1" what="tmux target">
+          legion:2.1
+        </CopyButton>
+      </>
+    );
+    try {
+      const row = view.getByRole("button", { name: "Copy ID LEGION-2" });
+      const value = view.getByRole("button", { name: "Copy tmux target legion:2.1" });
+      expect(tokens(row)).toEqual(expect.arrayContaining(["text-sm", "hover:underline"]));
+      expect(tokens(row)).not.toEqual(expect.arrayContaining(["font-mono"]));
+      expect(tokens(row)).not.toContain("text-link");
+      expect(tokens(value)).toEqual(
+        expect.arrayContaining(["font-mono", "text-xs", "px-1", "text-link"])
+      );
+      await user.click(row);
+      expect(writeText).toHaveBeenCalledWith("LEGION-2");
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+test("look design draws the icon-only button in the design language's control box", () => {
+  const view = render(
+    <>
+      <CopyButton look="design" value="LEGION-2" what="reference" />
+      <CopyButton value="LEGION-3" what="reference" />
+    </>
+  );
+  try {
+    const design = view.getByRole("button", { name: "Copy reference LEGION-2" });
+    const plain = view.getByRole("button", { name: "Copy reference LEGION-3" });
+    expect(tokens(design)).toEqual(
+      expect.arrayContaining(["ds-control", "size-7", "max-md:size-9"])
+    );
+    expect(tokens(plain)).toEqual(expect.arrayContaining(["min-h-11", "md:min-h-8"]));
+    expect(tokens(plain)).not.toContain("ds-control");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A host whose button is out of sight (an ask card's closed menu) draws the copy's status in its
+// own element (`statusIn`), through a portal.
+test("statusIn draws the copy's status in the host's element", async () => {
+  const writeText = jest.fn((_text: string) => Promise.resolve());
+  await withClipboard({ writeText }, async () => {
+    const user = userEvent.setup();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const view = render(<CopyButton statusIn={host} value="LEGION-2" what="reference" />);
+    try {
+      await user.click(view.getByRole("button", { name: "Copy reference LEGION-2" }));
+      await waitFor(() => expect(host.textContent).toBe("Copied"));
+      expect(view.container.textContent).not.toContain("Copied");
+    } finally {
+      view.unmount();
+      host.remove();
+    }
+  });
+});

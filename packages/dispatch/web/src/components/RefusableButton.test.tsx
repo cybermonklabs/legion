@@ -4,7 +4,67 @@ import userEvent from "@testing-library/user-event";
 import { type MouseEvent, type ReactNode, useState } from "react";
 
 import { pressHeld } from "../__tests__/held-press";
-import { RefusableButton } from "./RefusableButton";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
+import { PAGE_FILLED, RefusableButton, refusableLook } from "./RefusableButton";
+
+const LOOK_NAMES = ["card", "card-secondary", "page-send", "primary", "secondary", "secondary-compact"] as const;
+
+// Each look has its own classes in each palette: outside `NoTooltips` the app's, inside it the
+// issue page's. The card's pair stands on the design language's one control height.
+test("refusableLook gives each look its own classes with tooltips on and off", () => {
+  const outside = LOOK_NAMES.map((look) => refusableLook(look, true));
+  const inside = LOOK_NAMES.map((look) => refusableLook(look, false));
+  // No two looks of a palette draw alike, but the page's own send, which is the page's in both.
+  expect(new Set(outside).size).toBe(LOOK_NAMES.length);
+  expect(new Set(inside).size).toBe(LOOK_NAMES.length);
+  expect(refusableLook("page-send", true)).toBe(refusableLook("page-send", false));
+  for (const look of ["card", "card-secondary"] as const) {
+    for (const tooltips of [true, false]) {
+      expect(refusableLook(look, tooltips).split(" ")).toEqual(
+        expect.arrayContaining(["ds-control", "h-7", "max-md:h-9"])
+      );
+    }
+  }
+  expect(refusableLook("card", false)).toContain(PAGE_FILLED);
+  expect(refusableLook("primary", false)).toContain(PAGE_FILLED);
+});
+
+test("a refused button of the page's filled look carries its refused classes and says why", () => {
+  render(
+    <NoTooltips>
+      <RefusableButton look="card" refusal="Write an answer first.">
+        Answer
+      </RefusableButton>
+    </NoTooltips>
+  );
+  try {
+    const button = screen.getByRole("button", { name: "Answer" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.className.split(" ")).toEqual(
+      expect.arrayContaining(["refused:cursor-not-allowed", "bg-page-ink"])
+    );
+    expect(button).toHaveAccessibleDescription("Write an answer first.");
+  } finally {
+    cleanup();
+  }
+});
+
+// A send that stands outside its form's element names the form it submits (`<button form>`).
+test("form names the form a submit sends from outside its element", () => {
+  render(
+    <>
+      <form id="answer-form" />
+      <RefusableButton form="answer-form" refusal={null} type="submit">
+        Answer
+      </RefusableButton>
+    </>
+  );
+  try {
+    expect(screen.getByRole("button", { name: "Answer" })).toHaveAttribute("form", "answer-form");
+  } finally {
+    cleanup();
+  }
+});
 
 /** A form whose submit starts a write that stays out, and whose Save reads `Saving…` while it
  *  is: the form's own submit refuses nothing, so a second press that submits is a second write. */
