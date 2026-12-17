@@ -47,7 +47,9 @@
  *   Text moved inside the box is two changes, a drag's deletion and the drop's insertion, which
  *   the drop's own undo group (`InputOptions.composition`) joins however far apart they lie, in
  *   whichever order the engine sends them, and also where it sends both `input`s after both
- *   changes. Text dropped from another box is a step of this box alone: that box keeps the step
+ *   changes. An edit of the app's own that finishes the drop, as list typing's rewrite of the
+ *   dropped words (`replaceNatively`'s `ofDrop`), joins the same step, before or after the drag's
+ *   deletion. Text dropped from another box is a step of this box alone: that box keeps the step
  *   of its own deletion. The drop's step ends at the next key, pointer press, composition or
  *   input that is none of its own, never at a change of focus between its two changes or from a
  *   task or a microtask, and ends at the selection the drop settled at, which its redo puts
@@ -429,15 +431,16 @@ class BoxHistory {
    *  pointer press, a composition, a `beforeinput` or another drop ends the drop before it moves
    *  the selection. An `input` that came with no `beforeinput` ends it once it has changed the
    *  box, whose selection is then the input's: the box holds a text the history has not taken,
-   *  and the drop's step keeps the selection its last input left. An edit of the app's own has
-   *  selected the stretch it writes before WebKit sends its `beforeinput`: the drop settled at the
-   *  selection the edit found (`nativeEditOf`). */
+   *  and the drop's step keeps the selection its last input left. An edit of the app's own found
+   *  the box holding the drop's text, before it selected the stretch it writes, whether or not the
+   *  engine sends its `beforeinput`: the drop settled at the selection the edit found
+   *  (`nativeEditOf`). */
   private endDrop(): void {
     if (this.drop?.recorded === true) {
       const { history } = this.model;
-      if (this.holds(this.node.value)) {
-        const settled = nativeEditOf(this.node)?.found ?? selectionOf(this.node);
-        history.select(within(settled, history.text.length));
+      const found = nativeEditOf(this.node)?.found;
+      if (found !== undefined || this.holds(this.node.value)) {
+        history.select(within(found ?? selectionOf(this.node), history.text.length));
       }
       history.close();
     }
@@ -532,7 +535,7 @@ class BoxHistory {
     if (this.writing) return;
     this.endCaretKey();
     const type = event instanceof InputEvent ? event.inputType : "";
-    const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
+    const drop = this.dropOf(type);
     if (drop === undefined) this.endDrop();
     this.look(drop);
     const action = type === "historyUndo" ? "undo" : type === "historyRedo" ? "redo" : null;
@@ -558,13 +561,22 @@ class BoxHistory {
     }
   };
 
+  /** The drop under way where an input of `type` is a change of its: one of a drop's own two
+   *  changes, or an edit of the app's own that finishes the drop (`nativeEditOf`'s `ofDrop`), as
+   *  list typing's rewrite of dropped words, which joins the drop's one step in whichever order it
+   *  comes among the drop's changes. */
+  private dropOf(type: string): Drop | undefined {
+    const ofDrop = DROP_INPUTS[type] === true || nativeEditOf(this.node)?.ofDrop === true;
+    return ofDrop ? this.drop : undefined;
+  }
+
   private readonly input = (event: Event) => {
     if (this.writing) return;
     this.endCaretKey();
     const key = this.pressed;
     this.pressed = undefined;
     const type = event instanceof InputEvent ? event.inputType : "";
-    const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
+    const drop = this.dropOf(type);
     const announced = this.before;
     this.before = undefined;
     const value = this.node.value;

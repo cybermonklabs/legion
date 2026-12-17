@@ -48,25 +48,24 @@ export function listEditRuns(): boolean {
 /** Makes a list edit of the box's text, `edit.text` for `edit.start`..`edit.end`, as one native
  *  edit (`replaceNatively`), which the box's undo history records as one step of its own: its undo
  *  puts back the selection the box held before the edit, and its redo `selection`, which the edit
- *  leaves. The box moves back to where it scrolled from where `keepScroll`. An edit that changes
- *  nothing makes no edit, so it adds no undo step, and leaves the selection where it was.
- *  "tooLong" is an edit that would pass the box's `maxLength` (`exceedsMaxLength`), and "refused"
- *  one the browser could not make, where the selection goes back where it was; neither changes
- *  the text. */
+ *  leaves. An edit `ofDrop` finishes the drop the box is taking, and joins the drop's step. The
+ *  box moves back to where it scrolled from where `keepScroll`. An edit that changes nothing makes
+ *  no edit, so it adds no undo step, and leaves the selection where it was. "tooLong" is an edit
+ *  that would pass the box's `maxLength` (`exceedsMaxLength`), and "refused" one the browser could
+ *  not make, where the selection goes back where it was; neither changes the text. */
 function makeListEdit(
   field: HTMLTextAreaElement,
   edit: SourceEdit,
   selection: TextRange,
-  keepScroll = false
+  { keepScroll = false, ofDrop = false }: { keepScroll?: boolean; ofDrop?: boolean } = {}
 ): "made" | "tooLong" | "refused" {
   if (exceedsMaxLength(field, edit)) return "tooLong";
   if (edit.start === edit.end && edit.text === "") return "made";
   const { scrollTop } = field;
   listCommandRuns = true;
   try {
-    if (replaceNatively(field, edit.start, edit.end, edit.text, selection) !== "made") {
-      return "refused";
-    }
+    const made = replaceNatively(field, edit.start, edit.end, edit.text, selection, ofDrop);
+    if (made !== "made") return "refused";
   } finally {
     listCommandRuns = false;
   }
@@ -107,7 +106,7 @@ export function textareaListKey(
     field,
     { end: edit.end, start: edit.start, text: edit.replacement },
     { ...at, end: edit.map(at.end), start: edit.map(at.start) },
-    true
+    { keepScroll: true }
   );
   if (made === "refused") return false;
   event.preventDefault();
@@ -234,8 +233,9 @@ function droppedAt(field: HTMLTextAreaElement, before: string, data: string): nu
  *  (`writtenPart`), and `listTypingEdit` has an edit for `data` there, the box changes what
  *  differs between its text and that edit's text (`makeListEdit`), and the caret goes where the
  *  edit puts it: after the words, or back at `at` for blanks alone, which the change takes out
- *  again. The box's history has already taken the words as an input of their own, so this is a
- *  second step, after it. Where that change would pass the box's `maxLength`, the words come back
+ *  again. The box's history has already taken a composition's words as an input of their own, so
+ *  its change is a second step, after it; a drop's change finishes the drop (`ofDrop`) and joins
+ *  the drop's one step. Where that change would pass the box's `maxLength`, the words come back
  *  out, with the caret at `at`, as typed words past it are cancelled (`typeWords`). Anything else
  *  stays as the browser wrote it: words with no edit, empty ones among them, a box that takes no
  *  typing now, and a text in another shape. */
@@ -243,7 +243,8 @@ function listWrittenWords(
   field: HTMLTextAreaElement,
   before: string,
   at: number,
-  data: string
+  data: string,
+  ofDrop: boolean
 ): void {
   if (refusesTyping(field)) return;
   const edit = listTypingEdit(before, at, data);
@@ -252,8 +253,9 @@ function listWrittenWords(
   if (field.value !== written) return;
   const listed = before.slice(0, edit.start) + edit.text + before.slice(edit.end);
   const change = { ...differingRange(written, listed), caret: edit.caret };
-  if (makeListEdit(field, change, { end: change.caret, start: change.caret }) === "tooLong") {
-    makeListEdit(field, differingRange(written, before), { end: at, start: at });
+  const caret = { end: change.caret, start: change.caret };
+  if (makeListEdit(field, change, caret, { ofDrop }) === "tooLong") {
+    makeListEdit(field, differingRange(written, before), { end: at, start: at }, { ofDrop });
   }
 }
 
@@ -291,7 +293,7 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
       if (!(event instanceof InputEvent)) return;
       if (drop === undefined || event.inputType !== "insertFromDrop") return;
       const at = droppedAt(field, drop.value, writtenPart(field, drop.value, drop.data));
-      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data);
+      if (at !== undefined) listWrittenWords(field, drop.value, at, drop.data, true);
     },
     { signal }
   );
@@ -308,7 +310,9 @@ export function listenListTyping(field: HTMLTextAreaElement): () => void {
     (event) => {
       const before = composing;
       composing = undefined;
-      if (before !== undefined) listWrittenWords(field, before.value, before.caret, event.data);
+      if (before !== undefined) {
+        listWrittenWords(field, before.value, before.caret, event.data, false);
+      }
     },
     { signal }
   );

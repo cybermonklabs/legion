@@ -31,11 +31,13 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
 }
 
 /** One of the app's own native edits of a box (`insertTextCommand`): the selection the box held
- *  before the edit's helper moved the focus or the selection (`found`), and the selection the
- *  helper sets once the edit is made (`settled`), where it sets one. */
+ *  before the edit's helper moved the focus or the selection (`found`), the selection the helper
+ *  sets once the edit is made (`settled`), where it sets one, and whether the edit finishes the
+ *  drop the box is taking (`ofDrop`), as list typing's rewrite of dropped words does. */
 interface NativeEdit {
   readonly found: TextRange;
   readonly settled?: TextRange;
+  readonly ofDrop?: boolean;
 }
 
 /** The app's own native edit running now (`insertTextCommand`), with the box it edits. */
@@ -44,7 +46,8 @@ let nativeEdit: (NativeEdit & { readonly field: HTMLTextAreaElement }) | undefin
 /** The app's own native edit running now in `field`, or undefined where none runs in it: the
  *  box's undo history takes the `input` such an edit fires as a step of its own, whose undo puts
  *  back the selection the edit found and whose redo puts back the one it settles at, or the one
- *  the `input` left where the edit names none (`textarea-history.ts`). */
+ *  the `input` left where the edit names none, or as a change of the drop it finishes
+ *  (`textarea-history.ts`). */
 export function nativeEditOf(field: HTMLTextAreaElement): NativeEdit | undefined {
   return nativeEdit?.field === field ? nativeEdit : undefined;
 }
@@ -59,10 +62,11 @@ function insertTextCommand(
   field: HTMLTextAreaElement,
   found: TextRange,
   text: string,
-  settled?: TextRange
+  settled?: TextRange,
+  ofDrop?: boolean
 ): boolean {
   const outer = nativeEdit;
-  nativeEdit = { field, found, settled };
+  nativeEdit = { field, found, ofDrop, settled };
   try {
     return field.ownerDocument.execCommand("insertText", false, text);
   } finally {
@@ -179,7 +183,8 @@ export function replaceInTextarea(
  * records it as one step, apart from the typing before it and after it (`textarea-history.ts`).
  * The caret lands after `text`, or the edit settles at `settled`, in its direction, where the
  * caller names that selection: the history records it as the one the edit's redo puts back
- * (`nativeEditOf`). WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
+ * (`nativeEditOf`). An edit `ofDrop` finishes the drop the box is taking, and the history keeps it
+ * in the drop's one step. WebKit also fires `beforeinput`; Chromium and Firefox do not fire it for
  * this command.
  *
  * `insertText` holds what it writes to the box's `maxLength` and cuts the rest, where the host's
@@ -192,7 +197,8 @@ export function replaceNatively(
   start: number,
   end: number,
   text: string,
-  settled?: TextRange
+  settled?: TextRange,
+  ofDrop?: boolean
 ): TextareaEdit {
   if (refusesTyping(field)) return "refused";
   const owner = field.ownerDocument;
@@ -210,7 +216,7 @@ export function replaceNatively(
   let made = false;
   try {
     field.setSelectionRange(start, end);
-    made = insertTextCommand(field, found, text, settled);
+    made = insertTextCommand(field, found, text, settled, ofDrop);
   } finally {
     if (bound !== null) field.setAttribute("maxlength", bound);
   }

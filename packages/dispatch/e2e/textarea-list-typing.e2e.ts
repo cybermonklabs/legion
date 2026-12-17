@@ -342,10 +342,9 @@ test("comment: Shift+Tab on the inner item of an indented line of two markers ke
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
 // mouse to the start of a line of two markers and to the place before its inner marker. Dropped
 // words are words put in at the caret too, so they go on the outer item's line as typed words do.
-// The box reads them once the browser has dropped them, so the browser's drop is one undo step
-// and the box's change a second: the first undo gives the browser's own dropped text, and the
-// next the text before the drop. The word is dragged out of text no one can edit, so the drop
-// copies it and leaves the comment as it was.
+// The box reads them once the browser has dropped them, and its change finishes the drop: the
+// drop and the change are one undo step, whose undo gives the text before the drop. The word is
+// dragged out of text no one can edit, so the drop copies it and leaves the comment as it was.
 test("comment: words dropped at the start of a line of two markers or before its inner marker go on the outer item's line", async ({
   page,
 }) => {
@@ -363,8 +362,6 @@ test("comment: words dropped at the start of a line of two markers or before its
     await dragOnto(field, word, at);
     await expect(field).toHaveValue(typed);
     await expect(word).toHaveText("Zed");
-    await field.press("ControlOrMeta+z");
-    await expect(field).toHaveValue(`${before.slice(0, at)}Zed${before.slice(at)}`);
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
   }
