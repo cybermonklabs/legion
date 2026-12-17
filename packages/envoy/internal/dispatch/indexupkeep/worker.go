@@ -111,6 +111,9 @@ func (u *Upkeep) pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if u.afterRecordRead != nil {
+		u.afterRecordRead()
+	}
 	recorded := make([]string, 0, len(tables))
 	for name := range tables {
 		recorded = append(recorded, name)

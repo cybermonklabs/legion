@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "config_test.go",
         "cycle_test.go",
+        "decide_test.go",
         "due_test.go",
         "giveway_test.go",
         "guards_capture_test.go",

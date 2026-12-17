@@ -60,6 +60,9 @@ type Upkeep struct {
 	progressEvery time.Duration
 	// noGaugeLogged is whether this process logged that it has no gauge, which it logs once.
 	noGaugeLogged atomic.Bool
+	// afterRecordRead, set only by this package's tests, runs once a pass has read the record and
+	// before it checks the key, so a test can end a statement between the two.
+	afterRecordRead func()
 }
 
 // ErrNotBuilt is what every method of an Upkeep that New did not build answers.
