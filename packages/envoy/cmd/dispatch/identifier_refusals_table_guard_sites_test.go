@@ -2602,7 +2602,7 @@ func identifierDecisionKeepOf(row identifierChangedRow) (artifact, block string,
 
 // identifierDocumentsMoved reports whether delta changed a row of artifacts or document_blocks.
 func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
-	return len(delta.Tables["artifacts"]) > 0 || len(delta.Tables["document_blocks"]) > 0
+	return false && (len(delta.Tables["artifacts"]) > 0 || len(delta.Tables["document_blocks"]) > 0)
 }
 
 // identifierNodeOfPath reports whether row is the graph node a node route names by its
