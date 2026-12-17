@@ -87,7 +87,7 @@ func (r *outbox) recipientRole(ctx context.Context, token claim.Token) (claim.Ro
 	if err != nil {
 		return "", err
 	}
-	if role := held.Claim.Role; role != "" {
+	if role := held.Role; role != "" {
 		return role, nil
 	}
 	slot, _ := token.Slot() // DecodeOutboxPayload validates the token.

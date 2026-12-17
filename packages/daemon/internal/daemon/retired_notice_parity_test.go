@@ -269,3 +269,50 @@ func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 		t.Fatalf("retired conflict notice = %+v, want no publish, no credited launch and the retired log", evicted)
 	}
 }
+
+// retiredNumberedConflictRole is the role the conflict notice's row executor names for a retired
+// claim of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
+// memory where keep holds and evicted otherwise. The row's notice is one the workflow no longer
+// owes (no record holds its issue), so the executor ends it at once, naming the recipient's role.
+func retiredNumberedConflictRole(t *testing.T, keep bool) string {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st := openClaimsStore(t, pool)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, st, keep)
+	token := agentClaimToken(t, "LEGION-208", "reviewer-2")
+	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, State: supervise.StateRetired, Session: "ses_reviewer_2", Generation: 2}); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
+	logs := &syncBuffer{}
+	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: record.NewStore(), supervisor: sup,
+		project: "legion", now: time.Now}
+	payload := record.RoleMessage{Role: string(token), Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Reviewing,
+		Repo: "acme/widgets", Number: 86, Head: "sha-1"}}
+	if err := runner.conflictRoleMessage(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"}, payload); err != nil {
+		t.Fatalf("keep=%t: the conflict notice: %v", keep, err)
+	}
+	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")
+	if len(lines) != 1 {
+		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
+	}
+	role, _ := lines[0]["role"].(string)
+	return role
+}
+
+// A conflict notice's recipient is judged by its claim's role (recipientRole), whether the daemon
+// holds the claim's machine or evicted it and reads the stored claim. A numbered agent's slot
+// (reviewer-2) names no role, so a reader that fell back to the slot's name once the machine left
+// memory would name the role reviewer-2.
+func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
+	t.Parallel()
+	held := retiredNumberedConflictRole(t, true)
+	evicted := retiredNumberedConflictRole(t, false)
+	if held != string(claim.RoleReviewer) || evicted != string(claim.RoleReviewer) {
+		t.Fatalf("the numbered reviewer's conflict notice names role %q held and %q evicted, want %q both", held, evicted, claim.RoleReviewer)
+	}
+}
