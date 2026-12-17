@@ -128,11 +128,11 @@ export function mentionOptions(
  * The options keep the server's order, which the collaborators contract states - the registry's
  * agents by role in workflow order, then newest first - each token where the answer first names
  * it (`recordedRoles`), a token every session of which was replaced among them. Each option's
- * detail says, after its role, that nobody running holds it and what a write of the box does with
- * it, in the words the picker draws (`RefPickerWords.stoppedRole`): not told, by a message's rule,
- * except where the host says otherwise (a comment box of the issue, `REF_PICKER_COMMENT_WORDS`,
- * whose mention waits for the role's next session, and the ask card's answer box,
- * `REF_PICKER_ASK_ANSWER_WORDS`, whose answer and Ask back wait for it).
+ * detail says, after its role, that nobody running holds it and what the box's write does with
+ * it, in the words the picker draws (`RefPickerWords.stoppedRole`): not told, for a message, an
+ * ask or an edit; waits for the role's next session, for a comment of the issue (a composer's
+ * `pickerWordsFor`); and the ask card's answer box says its answer and Ask back wait for it
+ * (`REF_PICKER_ASK_ANSWER_WORDS`).
  */
 export function stoppedRoleOptions(
   live: readonly OptionRow[],

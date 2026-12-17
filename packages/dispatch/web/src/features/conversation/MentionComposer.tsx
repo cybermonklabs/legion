@@ -78,7 +78,7 @@ import {
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
-import { REF_PICKER_COMMENT_WORDS, type RefPickerWords } from "../refs/ref-picker";
+import { pickerWordsFor, REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import {
@@ -2152,7 +2152,7 @@ function OutlineControls({
           }
           onPaste={homes.paste}
           onPickerOpenChange={setPickerOpen}
-          pickerWords={outline.picker}
+          pickerWords={pickerWordsFor(outline.picker ?? REF_PICKER_DEFAULT_WORDS, writes)}
           placeholder={outline.placeholder}
           project={pickerProject}
           readOnly={changed !== undefined || offered !== undefined}
@@ -2464,10 +2464,11 @@ function ComposerControls({
         }
         onPaste={homes.paste}
         onPickerOpenChange={setPickerOpen}
-        // A composer of an issue writes the issue's comment, whose mention of a role the issue's
-        // collaborators record and nobody holds waits for the role's next session; no other
-        // composer offers such a role (`stoppedRoleOptions` reads the issue's collaborators).
-        pickerWords={pickerIssue === undefined ? undefined : REF_PICKER_COMMENT_WORDS}
+        // A stopped role's row says what this write does with its mention: kept for the role's
+        // next session by a comment of the issue, told nobody by a reply to a message, an ask or an
+        // edit (`pickerWordsFor`). Only a composer of an issue offers such a role
+        // (`stoppedRoleOptions` reads the issue's collaborators).
+        pickerWords={pickerWordsFor(REF_PICKER_DEFAULT_WORDS, writes)}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
         writing={dispatchWritingBox(box, writes)}

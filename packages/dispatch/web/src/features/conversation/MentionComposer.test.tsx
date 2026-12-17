@@ -2289,30 +2289,95 @@ test("stopped role options leave out held roles and name each role once", () => 
   ]);
 });
 
-// A comment of the issue keeps its mention of the issue's own role nobody holds for the role's
-// next session within the listener's hour (`keptForIssueRole` in the Go API), so the issue's
-// comment composer says that of the role's row, in the words the issue page's box says too, and
-// not the `not told` a message box says (`REF_PICKER_COMMENT_WORDS`).
-test("an issue's comment composer says a mention of a role nobody runs waits for its next session", async () => {
+/** The detail the picker draws on the stopped reviewer's row in a composer of CORE-1 drawn with
+ *  `options`, opened at the end of its field named `label`: the issue's collaborators record the
+ *  reviewer, and no live agent holds its role. An edit's field takes its words once the editor has
+ *  read the comment's body, so the picker is opened after that read. */
+async function stoppedReviewerDetail(options: ComposerOptions, label: string): Promise<string> {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
   collaboratorsRead.mockResolvedValue(
     issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
   );
-  const { view } = renderComposer();
+  const { view } = renderComposer(options);
 
   try {
-    await user.click(screen.getByLabelText("Comment"));
-    await user.paste("@");
+    const field = screen.getByLabelText<HTMLTextAreaElement>(label);
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    await user.click(field);
+    await user.keyboard("{End}");
+    await user.paste(" @");
     const reviewer = await screen.findByRole("option", { name: /legion-p-core-1-reviewer/ });
     expect(collaboratorsRead).toHaveBeenCalledWith("CORE-1");
-    expect(reviewer.textContent).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
-    expect(reviewer.textContent).not.toContain("not told");
+    return reviewer.textContent ?? "";
   } finally {
     view.unmount();
     listAgents.mockRestore();
+    getCommentBody.mockRestore();
   }
-});
+}
+
+/** A message of CORE-1 the planner wrote, which a reply answers: in a thread aimed at a session
+ *  (`thread`), or in one aimed at nobody. */
+function plannersMessage(thread?: ReplyTarget["thread"]): ComposerOptions["replyTo"] {
+  return {
+    actor: plannerAuthor,
+    excerpt: "Status?",
+    id: "message-9",
+    parentKind: "message",
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+// Each write of an issue's composer says of a role nobody holds what that write does with its
+// mention. A comment of the issue keeps its mention of the issue's own role for the role's next
+// session within the listener's hour (`keptForIssueRole` in the Go API), and so does a reply to a
+// comment, which is a comment of the issue. A reply to a message is a message, which reaches its
+// one target alone (`messages.go`); an ask keeps its mentions as references and delivers to nobody
+// (`asks.go`); and an edit of a comment changes its words and delivers nothing (`editCommentAs`).
+// So those three say `not told`, the words a message box says (`pickerWordsFor`).
+for (const [write, options, label, words] of [
+  ["a comment of the issue", {}, "Comment", "kept"],
+  [
+    "a reply to a comment of the issue",
+    {
+      replyTo: { actor: plannerAuthor, excerpt: "Status?", id: "comment-9", parentKind: "comment" },
+    },
+    "Comment",
+    "kept",
+  ],
+  [
+    "a reply to a message in a thread aimed at a session",
+    { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
+    "Comment",
+    "not told",
+  ],
+  [
+    "a reply to a message in a thread aimed at nobody",
+    { replyTo: plannersMessage() },
+    "Comment",
+    "not told",
+  ],
+  ["an ask's Question", { kind: "ask" }, "Question", "not told"],
+  [
+    "an edit of a comment",
+    { edit: { body: "Original", id: "comment-1" } },
+    "Edit comment",
+    "not told",
+  ],
+] as const satisfies readonly (readonly [string, ComposerOptions, string, "kept" | "not told"])[]) {
+  test(`${write} says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await stoppedReviewerDetail(options, label);
+    if (words === "kept") {
+      expect(detail).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain("reviewer · not running, not told");
+      expect(detail).not.toContain(REF_PICKER_COMMENT_STOPPED_ROLE);
+    }
+  });
+}
 
 // A token the answer records only by replaced sessions - its newest one gone from the registry's
 // record - is offered where the answer names it, between the tokens around it, not after all of
