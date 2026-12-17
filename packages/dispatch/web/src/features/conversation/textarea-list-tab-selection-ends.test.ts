@@ -9,7 +9,7 @@
 import { expect, test } from "bun:test";
 
 import { gfmItems, type MarkdownItems, markdownItems } from "../../__tests__/markdown-list-items";
-import { applyEdit, expectMarked, markedBox } from "./textarea-list-fixture";
+import { applyEdit, editorTab, expectMarked, markedBox } from "./textarea-list-fixture";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 
 // The editor has no place inside a picture, so an end of a selection inside one stands at its
@@ -779,5 +779,81 @@ for (const prefix of ["", "> "]) {
       ["Tail", "Parent"],
     ]);
     expect(afterMarker.to).toBe(afterMarker.after.indexOf(`\n${prefix}  - Tail`));
+  });
+}
+
+// An end in a marker, or at the end of a marker line that holds none of its item's words, stands
+// where a caret there does, at the start of those words, also where other prefixes open the line
+// before the item's marker: another item's marker, a quote's `>` or a definition's label, and
+// those nested. A selection from there to the start of those words is a caret there: the key
+// changes nothing where the item cannot move, at its holder's first level or first in its list,
+// and moves it where it can, as the editor does. A top-level definition and a plain list read as
+// before. The editor's selection stands at the start of the words `a`.
+for (const [before, from, to, outdent, after] of [
+  ["- [^9]: 99. [ ]\n          a", 9, 26, false, "- [^9]: 99. [ ]\n          a"],
+  ["- [^9]: 99. [ ]\n          a", 9, 26, true, "- [^9]: 99. [ ]\n          a"],
+  ["- [^9]: 99. [ ]\n          a", 15, 26, false, "- [^9]: 99. [ ]\n          a"],
+  ["- [^9]: 99. [ ]\n          a", 15, 26, true, "- [^9]: 99. [ ]\n          a"],
+  ["- [^9]: 1. a", 9, 11, false, "- [^9]: 1. a"],
+  ["- > 1. a", 5, 7, true, "- > 1. a"],
+  ["> - [^9]: 1. a", 11, 13, true, "> - [^9]: 1. a"],
+  ["- > > 1. a", 7, 9, true, "- > > 1. a"],
+  ["- > - - a", 7, 8, true, "- > -\n  > - a"],
+  ["- [^9]: - - a", 11, 12, true, "- [^9]: -\n      - a"],
+  ["- - [^9]: - - a", 13, 14, true, "- - [^9]: -\n        - a"],
+  ["[^9]: 1. a", 7, 9, false, "[^9]: 1. a"],
+  ["1. a", 1, 3, false, "1. a"],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} over a selection from an item's marker to its words acts as a caret there: ${JSON.stringify(before)} from ${from} to ${to}`, async () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    const editor = await editorTab(before, outdent, ["a", 0]);
+    if (moved === before) expect(editor).toBe("kept");
+    else expect(gfmItems(moved)).toEqual(gfmItems(editor ?? ""));
+  });
+}
+
+// On the first line of an item's words below a marker line that holds none of them, the item's
+// words start where GFM reads them: past a box only where GFM reads it as the item's task's box
+// there, and at a box it reads as words, after a blank after the marker or past the content
+// column. An end in that line's indent, or in a task's box, stands at those words, as the editor
+// has no place before them. So a selection over that line touches the item, and the key moves it
+// as the editor does, in every holder; from the marker line's end and over a task's box, as before.
+// `typed` is the editor's text once `Z` is typed over the selection its own key leaves.
+for (const [before, from, to, outdent, after, typed] of [
+  ["- a\n- \n  [x] q", 9, 13, false, "- a\n  - \\[x] q", "* a\n  * Zq"],
+  ["- a\n- \n  [x] q", 7, 9, false, "- a\n  - \\[x] q", "* a\n  * Z\\[x] q"],
+  ["- a\n- \n  [X] q", 9, 13, false, "- a\n  - \\[X] q", "* a\n  * Zq"],
+  ["- a\n- \n  [\t] q", 9, 13, false, "- a\n  - [\t] q", "* a\n  * Zq"],
+  ["1. a\n2. \n   [x] q", 11, 15, false, "1. a\n   1. \\[x] q", "1. a\n   1. Z q"],
+  ["> - a\n> - \n>   [x] q", 15, 19, false, "> - a\n>   - \\[x] q", "> * a\n>   * Zq"],
+  [
+    "[^1]: - a\n    - \n      [x] q",
+    23,
+    27,
+    false,
+    "[^1]: - a\n      - \\[x] q",
+    "[^1]: * a\n      * Zq",
+  ],
+  ["- a\n  - b\n  - \n    [x] q", 19, 23, true, "- a\n  - b\n- \n  [x] q", "* a\n  * b\n* Zq"],
+  ["- a\n- \n  [x] q\n- c", 9, 13, false, "- a\n  - \\[x] q\n- c", "* a\n  * Zq\n* c"],
+  ["- a\n- b\n- \n  [x] q", 4, 17, false, "- a\n  - b\n  - \n    [x] q", "* a\n  * Zq"],
+  ["- a\n- \n  q", 7, 8, false, "- a\n  - q", "* a\n  * Zq"],
+  ["- a\n-\n  q", 6, 8, false, "- a\n  - q", "* a\n  * Zq"],
+  ["- a\n  - b\n  -\n    q", 14, 16, true, "- a\n  - b\n- \n  q", "* a\n  * b\n* Zq"],
+  ["- a\n-\n   [ ] q", 6, 10, false, "- a\n  - \\[ ] q", "* a\n  * Z ] q"],
+  ["- a\n- \n  q", 6, 9, false, "- a\n  - q", "* a\n  * Zq"],
+  ["- a\n-\n  [x] q", 6, 13, false, "- a\n  - [x] q", "* a\n  * [x] Z"],
+  ["- a\n- [x] q", 4, 9, false, "- a\n  - [x] q", "* a\n  * [x] Zq"],
+] as const) {
+  test(`${outdent ? "Shift+Tab" : "Tab"} over the first line of words below a marker line moves their item: ${JSON.stringify(before)} from ${from} to ${to}`, () => {
+    const edit = listSelectionTabEdit(before, from, to, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const moved = applyEdit(before, edit);
+    expect(moved).toBe(after);
+    const over = `${moved.slice(0, edit.map(from))}Z${moved.slice(edit.map(to))}`;
+    expect(gfmItems(over)).toEqual(gfmItems(typed));
   });
 }

@@ -857,7 +857,8 @@ function itemSinkPlan(
 
 /** Whether GFM reads the bytes at `at`, where the first paragraph of the item whose marker starts
  *  at `itemAt` opens, as a task's box at its column (`taskBoxAt`) and in its place
- *  (`opensItemContent`), words after it or not, as the Proof editor reads a box alone there too. */
+ *  (`opensItemContent`), words after it or not: a box with no words after it is words, but a word
+ *  typed after it makes it the item's task's box. */
 function boxOpensItem(text: string, itemAt: number, at: number): boolean {
   return taskBoxAt(text, at, "gfm") && opensItemContent(text, itemAt, at);
 }

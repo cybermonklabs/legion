@@ -35,9 +35,10 @@ import {
   boxOpensBelow,
   caretLineItem,
   continuedLine,
-  itemWordsPlace,
   laterParagraph,
   needsSpaceAt,
+  openingWords,
+  opensTaskWords,
   ownLineItem,
   placeMarker,
   wordsPlace,
@@ -133,6 +134,17 @@ function pastBoxBelow(text: string, item: Item): number | undefined {
   return words === undefined ? undefined : afterOpeners(text, first.children, words);
 }
 
+/** Where the words of `item` start where its marker line holds none of them, as the Proof editor
+ *  reads them: past the task's box GFM reads on the next line (`pastBoxBelow`), or at the start of
+ *  the first paragraph there, with a box GFM reads as words (`openingWords`). Undefined for any
+ *  other item. */
+function wordsBelowMarker(text: string, item: Item): number | undefined {
+  const at = item.position?.start.offset;
+  const head = at === undefined ? undefined : markerAt(text, at);
+  if (head === undefined) return undefined;
+  return pastBoxBelow(text, item) ?? openingWords(text, item, head);
+}
+
 /** `edit`, a list key's edit of `text`, with a space put at `at`, right after the bare marker, or
  *  the task's box, of an empty item that ends its line there (`needsSpaceAt`), and `map` taking
  *  `at`, that item's one place, past the space: the newline key writes such a marker and box so,
@@ -210,11 +222,13 @@ function itemLineHead(
 }
 
 /** Maps a selection end before an item's words on its marker line to their start, on the next line
- *  where the marker line holds none of them (`itemWordsPlace`, of the item in `tree`), an end in
- *  the quotes and indent before the first line of an item's later paragraph (`laterParagraph`) to
- *  that paragraph's start, and an end on the line of a task's box that opens an item's words below
- *  a marker that nothing follows, before those words, past the box, where a caret there goes
- *  (`pastBoxBelow`), as the Proof editor, which has no place in them, reads it. An end on any other
+ *  where the marker line holds none of them (`wordsPlace`), in the item a caret there stands in
+ *  (`caretLineItem`), also where other prefixes open the line before the item's marker, an item's
+ *  marker, a quote's `>` or a definition's label, as in `- [^1]: 1. [ ]`; an end in the quotes and
+ *  indent before the first line of an item's later paragraph (`laterParagraph`) to that
+ *  paragraph's start; and an end on the first line of an item's words below a marker line that
+ *  holds none of them, before those words, to their start (`wordsBelowMarker`), past a task's box
+ *  GFM reads there, as the Proof editor, which has no place in them, reads it. An end on any other
  *  line stays where it is. */
 function toItemWords(
   text: string,
@@ -222,20 +236,23 @@ function toItemWords(
   items: ReadonlyMap<number, boolean>,
   tree: readonly Block[]
 ): number {
-  const head = itemLineHead(text, offset, items);
-  if (head !== undefined) return itemWordsPlace(text, head, offset, tree);
   const start = lineStart(text, offset);
+  const onItemLine = itemLineHead(text, offset, items) !== undefined;
+  const own = onItemLine ? caretLineItem(text, start, offset, tree) : undefined;
+  if (own !== undefined) return wordsPlace(text, own.head, offset, own.found.item);
   const later = laterParagraph(text, start, tree)?.words.position?.start.offset;
   const continued = later === undefined ? continuedLine(text, start, tree, true) : undefined;
-  const words = continued === undefined ? later : pastBoxBelow(text, continued.item);
+  const words = continued === undefined ? later : wordsBelowMarker(text, continued.item);
   return words !== undefined && offset < words ? words : offset;
 }
 
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
  *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
- *  reads it. A task's words start after its box. An item that opens with no words has one place,
- *  after its marker and box, or, for an empty non-task item whose marker blanks follow, one
- *  character past its marker, while a bare marker keeps its end (`wordsPlace`): the selection
+ *  reads it. A task's words start after the box GFM reads as its task's (`opensTaskWords`); a box
+ *  it reads as words, after a blank after the marker or past the content column, is words. An item
+ *  that opens with no words has one place, after its marker and box, or, for an empty non-task
+ *  item whose marker blanks follow, one character past its marker, while a bare marker keeps its
+ *  end (`wordsPlace`): the selection
  *  touches it when it reaches that place, including when its original end stood at the item's
  *  line start. A line that is no list item line holds no words of the item (`lines`,
  *  `blockLines`): a selection that holds only such lines does not touch it.
@@ -284,7 +301,8 @@ function touchesItem(
     const childStart = child.position?.start.offset;
     const childEnd = child.position?.end.offset;
     if (childStart === undefined || childEnd === undefined || from >= childEnd) return false;
-    const words = index === 0 ? afterTaskBox(text, childStart, childEnd) : childStart;
+    const box = index === 0 && opensTaskWords(text, head.at, childStart, childEnd);
+    const words = box ? afterTaskBox(text, childStart, childEnd) : childStart;
     if (words >= to) return false;
     if (lines.size === 0) return true;
     // The selected part of the paragraph holds a list item line.
