@@ -32,13 +32,15 @@ export function deliverSubject(sessionID: string): string {
  * frame decoded, before any host work. `progress`: still held unwritten (the listener extends the
  * ack wait). `done`: written, or skipped, suppressed, rejected or a duplicate (the listener acks
  * it); it also counts as `received`. `nak`: the session cannot take it (the listener redelivers).
- * Beside them a frame's reply subject carries two bodies that answer nothing, a refusal's class
- * (`RefusedReply`) and a refusal episode's summary (`RefusalSummary`): an owning relay that
- * predates them ignores them, as it ignores any other body, and an edge's relay socket that
- * predates them answers `publish_not_granted`, which the socket client logs once and which leaves
- * the socket open.
+ * `undeliverable`: the session will never be given it (refused past the bound, or below a frame
+ * the host placed); the listener tells its sender and acks it, and `done` follows it at once, so
+ * a listener that predates the word acks the frame on that `done`. Beside them a frame's reply
+ * subject carries two bodies that answer nothing, a refusal's class (`RefusedReply`) and a refusal
+ * episode's summary (`RefusalSummary`): an owning relay that predates them ignores them, as it
+ * ignores any other body, and an edge's relay socket that predates them answers
+ * `publish_not_granted`, which the socket client logs once and which leaves the socket open.
  */
-export type RelayReply = "received" | "progress" | "done" | "nak";
+export type RelayReply = "received" | "progress" | "done" | "nak" | "undeliverable";
 
 /**
  * Why the host could not take a frame, in the order a refusal summary lists them. `busy`: its
@@ -62,27 +64,39 @@ export type RefusalClass = (typeof REFUSAL_CLASSES)[number];
 export type CloseRefusal = Extract<RefusalClass, "switch" | "shutdown">;
 
 /**
- * Why the session refuses a frame, sent on each of the frame's reply subjects just before the
- * `nak` it explains, so the listener knows the class of each refusal of a stored message even
- * where no summary reaches it: a host's own `nak`, each `nak` of `close`, and a host throw that
- * comes again. The client's give-up and a frame that arrives after `close` send none.
+ * Why the session refuses a frame, sent on each of the frame's reply subjects at each refusal, so
+ * the listener knows the class of each refusal of a stored message even where no summary reaches
+ * it: a refusal the client holds the frame for and answers no `nak`, each `nak` of `close`, and a
+ * host's `nak` after it placed the frame. A frame that arrives after `close` sends none.
  */
 export type RefusedReply = `refused:${RefusalClass}`;
 
 /**
  * One refusal episode, told to the listener on a reply subject so that it reaches the listener's
  * log: `refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`. `end` is `taken` (the
- * host placed a frame: its `deliver` returned without a throw, or it answered a frame `done`) or
- * `closed` (the relay closed); `refused_ms` runs from the episode's first refusal to its end and
+ * host placed a frame: its `deliver` returned without a throw, it released the frame, or it
+ * answered it `done`), `undeliverable` (the frame the host refused passed the bound) or `closed`
+ * (the relay closed); `refused_ms` runs from the episode's first refusal to its end and
  * `last_refusal_ms` to its last refusal, both whole milliseconds on the host's monotonic clock;
  * `classes` are the episode's distinct classes joined by `+`, in the order `RefusalClass` lists
  * them. No reply word begins `refusal:`.
  */
 export type RefusalSummary =
-  `refusal:${"taken" | "closed"}:${number}:${number}:${number}:${string}`;
+  `refusal:${"taken" | "undeliverable" | "closed"}:${number}:${number}:${number}:${string}`;
 
 /** How often a held frame's `progress` goes out; the listener's ack wait is 60 s. */
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
+
+/**
+ * How long the client goes on giving the host a frame it refuses, counted from the first refusal:
+ * the relay's retry window. A placeholder until production's measured refusal times set it, which
+ * they must before the hold ships.
+ */
+export const RELAY_REFUSAL_BOUND_MS = 30_000;
+
+/** How long the notice of an undeliverable frame, and the host's answer to it, may each run
+ *  before the client logs it as not ended. Neither holds the stream. */
+export const UNDELIVERABLE_STEP_LIMIT_MS = 30_000;
 
 /**
  * How much earlier than a topic's follow time a frame stored on it may be and still be shown. The
@@ -92,22 +106,26 @@ export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
  */
 export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
 
+/** The first wait before a refused frame goes to the host again, and the ceiling its doubling
+ *  stops at: the listener's own retry ladder (`relayNakDelayFor`, `relayRetryFirst`,
+ *  `relayRetryMax`), so a frame comes back on the steps it came back on when the listener resent
+ *  it. */
+export const RELAY_RETRY_FIRST_MS = 1_000;
+export const RELAY_RETRY_MAX_MS = 30_000;
+
+/** The wait before the next try after `retries` earlier tries: 1, 2, 4, 8 and 16 s, then 30 s. */
+export function relayRetryDelay(retries: number): number {
+  return Math.min(RELAY_RETRY_FIRST_MS * 2 ** retries, RELAY_RETRY_MAX_MS);
+}
+
 /**
- * How many times the host may fail one frame (its `deliver` threw) before the session is told of
- * the frame it was never shown (`DeliveryLedger.liveFailed`) instead of the frame coming again: a
- * frame the host can never show must not come back every second forever. The frame is then
- * answered `done` only when that telling reached somebody, and `nak` when it did not, so a
- * give-up nobody heard of leaves the message on the stream (`failed`).
- *
- * The count is of this host's own failures of that frame, kept here per frame across its
- * deliveries (`troubled`), and deliberately not the frame's `delivered`, which is JetStream's
- * cumulative count and rises for reasons that are no failure at all: a claim the session
- * released, a frame that arrived while the host was switching or shutting down, every restart of
- * the relay at the ack floor, and each nak this give-up itself answers. Counting those would give
- * a returning session one attempt rather than three, and would make each give-up raise the number
- * that decides the next one.
+ * How many frames the host placed and answered `done` are remembered, so that a copy of one that
+ * comes back below a later placed frame is answered `undeliverable` without telling the session
+ * it was never shown, which it was. A copy comes back only while its `done` has not reached the
+ * server, and the server holds at most the session consumer's limit of unacked frames
+ * (`bus.SessionConsumerMaxAckPending`, 1,024).
  */
-const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
+const PLACED_KEYS_KEPT = 1_024;
 
 /** A random string per plugin NATS connection: the registration's `delivery.epoch`. */
 function newEpoch(): string {
@@ -141,9 +159,11 @@ const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
 /**
  * A frame handed to the host. The host answers it once: `done` when the frame is written to the
  * session's record (or skipped, suppressed, rejected), `nak` when the session cannot take it.
- * Until then `progress` goes out every 20 s. `release` says the frame no longer blocks the next
- * one (a side question whose model call runs off the queue); `done` and `nak` release it too, and
- * so does `deliver` returning. Each is idempotent; nothing is answered after `done` or `nak`.
+ * Until then `progress` goes out every 20 s. `release` says the host placed the frame and only
+ * work after it is left (a side question whose model call runs off the queue, a command whose
+ * answer is still out), so the next frame may go; `done` releases it too, and so does `deliver`
+ * returning. A host releases a frame only once it placed it. Each is idempotent; nothing is
+ * answered after `done` or `nak`.
  */
 export interface ConsumerFrame extends RelayFrame {
   /** The first arrival of this held frame on the host's monotonic clock, before the queue. */
@@ -154,8 +174,12 @@ export interface ConsumerFrame extends RelayFrame {
    */
   readonly late: boolean;
   done(): void;
-  /** `refusal` is why the session cannot take the frame (`other` unless named): it goes just
-   *  before the `nak` (`RefusedReply`), and into the frame's refusal episode. */
+  /**
+   * The session cannot take the frame; `refusal` says why (`other` unless named). Before the
+   * host placed the frame it is a refusal: the client holds the frame, and every frame after it,
+   * and gives it to the host again (`ConsumerDeliveryHost.deliver`). After the placement the
+   * frame goes back to the stream: `refused:<refusal>`, then `nak`.
+   */
   nak(refusal?: RefusalClass): void;
   release(): void;
 }
@@ -163,13 +187,21 @@ export interface ConsumerFrame extends RelayFrame {
 export interface ConsumerDeliveryHost {
   /**
    * Hands a frame to the session. Frames come in stream order, one at a time: the next waits until
-   * this returns or the frame is released or settled. A throw on an unsettled frame answers `nak`,
-   * or, from its third delivery on, shows the frame's failure notice (`ledger.liveFailed`) and
-   * answers `done` when that notice reached somebody and `nak` when it did not. A return without
-   * a throw (its promise resolving, for an async host) while the frame is unsettled says the host
-   * placed the frame, which ends a refusal episode; `release` says nothing of the kind.
+   * the host places this one (this returns without a throw, its promise resolving for an async
+   * host, or the host releases or answers the frame `done`) or the frame is settled. A throw
+   * before the placement, or the host's `nak`, is a refusal: the client sends `refused:<class>`,
+   * holds the frame and every later one, and hands the frame here again after 1, 2, 4, 8 and 16
+   * s. A refusal whose next wait would end past `RELAY_REFUSAL_BOUND_MS`, counted from the frame's
+   * first refusal, makes the frame undeliverable (`undeliverable`). A throw after the placement
+   * sends the frame back to the stream.
    */
   deliver(frame: ConsumerFrame): void | Promise<void>;
+  /**
+   * Called once, off the queue and within `UNDELIVERABLE_STEP_LIMIT_MS`, for a frame the session
+   * will never be given: the host answers its sender where it has a way to (a Dispatch delivery's
+   * attempt gets an error reply). A throw or a rejection is logged and stops nothing.
+   */
+  undeliverable?(frame: RelayFrame): void | Promise<void>;
   /** Tells the session once that messages may be missing. */
   gap(notice: ConsumerGapNotice): void;
   log(message: string, error?: unknown): void;
@@ -180,13 +212,12 @@ export interface ConsumerDeliveryOptions {
   readonly host: ConsumerDeliveryHost;
   /**
    * Publishes a body on a frame's reply subject (core NATS, no reply expected): a reply word, the
-   * class of a refusal just before its `nak`, or the summary of a refusal episode that ends on
-   * that frame.
+   * class of a refusal, or the summary of a refusal episode that ends on that frame.
    */
   readonly publish: (reply: string, body: RelayReply | RefusedReply | RefusalSummary) => void;
   /**
    * The persisted ledger of frames written (`DeliveryLedger.delivered`), which also shows the
-   * failure notice of a frame given up on (`DeliveryLedger.liveFailed`).
+   * session the notice of a frame it will never be given (`DeliveryLedger.liveFailed`).
    */
   readonly ledger: Pick<DeliveryLedger, "delivered" | "liveFailed">;
   /**
@@ -202,23 +233,30 @@ export interface ConsumerDeliveryOptions {
   readonly monotonic?: () => number;
   /** Runs `callback` every `ms` until the returned stop runs; `setInterval` by default. */
   readonly every?: (ms: number, callback: () => void) => () => void;
+  /** Runs `callback` once after `ms` unless the returned stop runs first; `setTimeout` by
+   *  default. */
+  readonly after?: (ms: number, callback: () => void) => () => void;
   /**
-   * How a give-up reads the frame it is about to report (`renderInbound` by default). No host
-   * sets it: `renderInbound` answers unreadable bytes with no envelope rather than a throw, so a
-   * test gives a render that throws to drive what a defect inside the renderer is answered.
+   * How the notice of an undeliverable frame reads the frame (`renderInbound` by default). No
+   * host sets it: `renderInbound` answers unreadable bytes with no envelope rather than a throw,
+   * so a test gives a render that throws to drive what a defect inside the renderer is answered.
    */
   readonly render?: typeof renderInbound;
 }
 
 /**
- * What a host persists and restores: the resume point, and when each followed topic was first
- * followed, so frames stored before a follow are dropped across a restart too.
+ * What a host persists and restores: the resume point; when each followed topic was first
+ * followed, so frames stored before a follow are dropped across a restart too; and the stream key
+ * (`<stream id>:<sequence>`) of each frame made undeliverable, so a process that restores it never
+ * hands such a frame to the host. The list is left out while it is empty, so an earlier build
+ * reads what this one stores, and this one reads what an earlier build stored.
  */
 export const ConsumerDeliverySnapshotSchema = z.object({
   resume: z
     .object({ stream_id: z.string().min(1), seq: z.number().int().nonnegative() })
     .optional(),
   follows: z.record(z.string(), z.number()).default({}),
+  undeliverable: z.array(z.string()).optional(),
 });
 
 export type ConsumerDeliverySnapshot = z.infer<typeof ConsumerDeliverySnapshotSchema>;
@@ -280,9 +318,11 @@ export interface ConsumerDelivery {
   /** Restores what a host persisted; call it before `setFollowed`. */
   restore(snapshot: ConsumerDeliverySnapshot): void;
   /**
-   * The session is replaced: every unsettled frame is answered `nak`, and so is any later one.
-   * `refusal` is why (`switch` unless named): the class of each frame it naks, sent just before
-   * each of those `nak`s; a frame that arrives later is answered `nak` alone.
+   * The session is replaced: every unsettled frame (the one the host holds, one it refused and
+   * waits to be given again, and each frame behind them) is answered `nak`, and so is any later
+   * one, and no hand-off the host has not started begins. `refusal` is why (`switch` unless
+   * named): the class of each frame it naks, sent just before each of those `nak`s; a frame that
+   * arrives later is answered `nak` alone.
    */
   close(refusal?: CloseRefusal): void;
 }
@@ -298,6 +338,18 @@ function parseIdentity(data: string) {
   if (!identity.success) return undefined;
   const { event_id, dedupe_key } = identity.data;
   return event_id === undefined && dedupe_key === undefined ? undefined : identity.data;
+}
+
+/** The `source` a frame's envelope names, read only for a frame below one the host placed. */
+function sourceOf(data: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return typeof parsed === "object" && parsed !== null && "source" in parsed
+      ? parsed.source
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -323,6 +375,11 @@ function every(ms: number, callback: () => void): () => void {
   return () => clearInterval(timer);
 }
 
+function after(ms: number, callback: () => void): () => void {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
+
 interface Entry {
   readonly frame: RelayFrame;
   readonly receivedAtMonotonicMs: number;
@@ -333,13 +390,26 @@ interface Entry {
   readonly key: string;
   stopProgress: () => void;
   settled: boolean;
-  /** The host placed the frame (`placed`): its later `done` ends no refusal episode. */
+  /** The host placed the frame (`markPlaced`): its later `done` ends no refusal episode, and a
+   *  later `nak` or throw sends it back to the stream rather than holding the frames after it. */
   placed: boolean;
+  /** How many times the frame went to the host: an answer of an earlier hand-off is stale. */
+  handOffs: number;
+  /** The host refused the frame, which waits for its next hand-off and holds every later one. */
+  waiting: boolean;
+  /** When the host first refused the frame, on the monotonic clock: the bound counts from it. */
+  firstRefusedAt: number | undefined;
+  /** How many times the host refused the frame, which sets the next wait (`relayRetryDelay`). */
+  refusals: number;
+  /** What the host's last throw for the frame carried: the reason its notice gives. */
+  refusedWith: unknown;
+  stopRetry: () => void;
 }
 
 /**
  * A run of the host's refusals: from its first refusal while none is open, to the next frame the
- * host places, or to the relay's close. Its times are on the host's monotonic clock (`monotonic`).
+ * host places, to the frame it refused past the bound, or to the relay's close. Its times are on
+ * the host's monotonic clock (`monotonic`).
  */
 interface RefusalEpisode {
   readonly startedAt: number;
@@ -368,6 +438,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const now = options.now ?? Date.now;
   const monotonic = options.monotonic ?? (() => performance.now());
   const repeat = options.every ?? every;
+  const later = options.after ?? after;
   // The session's own inbox, in the old form and under any project: every form of such a subject
   // holds the old form (`topicForms`), which no other session's does, so a frame on any of them
   // is its own, whenever the stream stored it. Named because the follow filter and the persisted
@@ -387,6 +458,15 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let streamID: string | undefined;
   let held = new Set<number>();
   let written: number | undefined;
+  // The stream keys of the frames made undeliverable, which the snapshot carries, so a copy of
+  // one is never the host's, in this process or in one that restores the snapshot.
+  let undeliverable = new Set<string>();
+  // The highest sequence of the stream the host placed: a frame below it that the client does
+  // not hold would reach the host after a later message (`isLate`).
+  let placedSeq: number | undefined;
+  // The keys of the latest frames of the stream the host placed and answered `done`, oldest
+  // first (`PLACED_KEYS_KEPT`).
+  let placedKeys = new Set<string>();
   // The resume the last `registration()` sent: what the answer's stream is compared with
   // (`answered`).
   let registeredResume: ResumePoint | undefined;
@@ -396,23 +476,21 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // The snapshot the host last wrote (`persist`): an unchanged one is not offered again. A new
   // delivery holds nothing, which is what a host with no snapshot of its own stored.
   let persisted = JSON.stringify({ follows: {} } satisfies ConsumerDeliverySnapshot);
-  // Frames received and unsettled, by stream and sequence: a redelivery joins its first copy.
+  // Frames received and unsettled, by stream and sequence: a redelivery joins its first copy, so
+  // a frame the host refuses keeps its clock and its place whatever copies of it arrive.
   const entries = new Map<string, Entry>();
-  // What this host has made of one frame, kept by the frame's key across its deliveries, since
-  // an entry lives only as long as one delivery: how many times this host failed it
-  // (`RELAY_ATTEMPTS_BEFORE_FAILED`), and whether its give-up has already been reported, after
-  // which every further delivery of it goes back in silence rather than rendering it again,
-  // attempting a second notice and raising a second warning to the person. A frame settled
-  // `done` and a stream replaced drop what is kept for it.
-  const troubled = new Map<string, { failures: number; givenUp: boolean }>();
+  // The frames waiting for the host, in stream order (`enqueue`).
   const queue: Entry[] = [];
+  // The frame the host holds now, or refused and is to be given again: no later frame goes to
+  // the host until it is placed or settled.
   let blocking: Entry | undefined;
   let pumping = false;
-  // The refusal episode open now. A throw from `deliver`, the host's own `nak` and each `nak` of
-  // `close` add to it; the host placing a frame (`placed`) ends it `taken`, and `close` ends it
-  // `closed`. The answers the relay gives on its own account (a give-up's `done`, a frame already
-  // written or not followed, a frame that arrives after `close`) neither add to it nor end it:
-  // they say nothing of whether the host can take a frame.
+  // The refusal episode open now. Each refusal adds to it, and so does each `nak` of `close` and
+  // a host's `nak` after it placed a frame; the host placing a frame (`markPlaced`) ends it
+  // `taken`, a frame refused past the bound ends it `undeliverable`, and `close` ends it
+  // `closed`. The answers the relay gives on its own account (a frame already written or not
+  // followed, a frame below one the host placed, a frame that arrives after `close`) neither add
+  // to it nor end it: they say nothing of whether the host can take a frame.
   let episode: RefusalEpisode | undefined;
 
   const safely = (what: string, call: () => void) => {
@@ -452,7 +530,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // `replies`, the reply subjects of a frame the relay still awaits. The summary must reach the
   // listener before that frame's answer, since the listener forgets a frame's reply subject once
   // the frame is answered `done` or `nak`.
-  const endEpisode = (end: "taken" | "closed", replies: readonly string[], at = monotonic()) => {
+  const endEpisode = (
+    end: "taken" | "undeliverable" | "closed",
+    replies: readonly string[],
+    at = monotonic()
+  ) => {
     const ended = episode;
     if (ended === undefined) return;
     episode = undefined;
@@ -472,8 +554,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     streamID = id;
     held = new Set();
     written = undefined;
-    // The frames those keys named are gone with the stream.
-    troubled.clear();
+    // The frames these name are gone with the stream.
+    undeliverable = new Set();
+    placedSeq = undefined;
+    placedKeys = new Set();
   };
 
   // Tells `stream_recreated` once when the stream the last registration asked to resume on is not
@@ -499,31 +583,42 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
 
   // A `refusal` names why a `nak` goes: each reply subject is told it (`RefusedReply`) just before
-  // its `nak`. The client's own `nak`s (a give-up that reached nobody, its laps) name none.
-  const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
+  // its `nak`. `undeliverable` is followed at once by `done`, which a relay that predates the word
+  // acks the frame on.
+  const settle = (entry: Entry, body: "done" | "nak" | "undeliverable", refusal?: RefusalClass) => {
     if (entry.settled) return;
     entry.settled = true;
     entry.stopProgress();
+    entry.stopRetry();
     entries.delete(entry.key);
     for (const reply of entry.replies) {
       if (refusal !== undefined) send(reply, `refused:${refusal}`);
       send(reply, body);
+      if (body === "undeliverable") send(reply, "done");
     }
-    if (body === "done") troubled.delete(entry.key);
-    if (body === "done" && entry.frame.streamID === streamID) {
+    if (body !== "nak" && entry.frame.streamID === streamID) {
       held.delete(entry.frame.streamSeq);
       written = Math.max(written ?? 0, entry.frame.streamSeq);
+    }
+    if (body === "done" && entry.placed && entry.frame.streamID === streamID) {
+      placedKeys.add(entry.key);
+      const oldest = placedKeys.values().next();
+      if (placedKeys.size > PLACED_KEYS_KEPT && oldest.done !== true) placedKeys.delete(oldest.value);
     }
     release(entry);
   };
 
-  // The host placed `entry`: it answered it `done`, or its `deliver` returned without a throw.
-  // That ends the open episode `taken`, on the reply subjects of a frame the relay still awaits,
-  // so a `done` that comes later carries no summary. It counts once a frame: a `done` after the
-  // placement must not end an episode that a later frame's refusal opened meanwhile.
-  const placed = (entry: Entry) => {
+  // The host placed `entry`: its hand-off ended with no refusal (its `deliver` returned, or it
+  // released or answered the frame). That ends the open episode `taken`, on the reply subjects of
+  // a frame the relay still awaits, so a `done` that comes later carries no summary. It counts
+  // once a frame: a `done` after the placement must not end an episode that a later frame's
+  // refusal opened meanwhile.
+  const markPlaced = (entry: Entry) => {
     if (entry.settled || entry.placed) return;
     entry.placed = true;
+    if (entry.frame.streamID === streamID) {
+      placedSeq = Math.max(placedSeq ?? 0, entry.frame.streamSeq);
+    }
     endEpisode("taken", entry.replies);
   };
 
@@ -534,131 +629,212 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     pump();
   };
 
+  // Puts `entry` in the queue in stream order: a frame that arrives below one that waits goes
+  // before it.
+  const enqueue = (entry: Entry) => {
+    const at = queue.findIndex(
+      (waiting) =>
+        waiting.frame.streamID === entry.frame.streamID &&
+        waiting.frame.streamSeq > entry.frame.streamSeq
+    );
+    if (at === -1) queue.push(entry);
+    else queue.splice(at, 0, entry);
+  };
+
   const alreadyWritten = (identity: DedupeIdentity | undefined): boolean =>
     identity !== undefined && ledger.delivered(identity);
 
-  // The host failed this frame. Below the attempt limit it comes again; at it, the session is
-  // told what it was never shown, and the frame is settled on whether that telling reached
-  // anybody. `done` takes the frame off the consumer, so it is answered only once the notice is
-  // written or the host has taken it on: with the notice shown, the session holds a record of the
-  // message and can read it again. When nobody was told - the host moved to another session while
-  // this one's frame was failing, or it refused the notice - the frame goes back instead, and the
-  // stream holds it for whoever takes this session next. Acking it there would lose the message
-  // with nothing anywhere that names it, which is the one thing a session's own consumer exists
-  // to prevent.
-  //
-  // A frame whose give-up was reported to nobody comes back, and the whole of that work is done
-  // once: the laps after it go back in silence, since rendering the frame again, attempting a
-  // second notice and raising a second warning to the person tells nobody anything the first did
-  // not. What bounds those laps is the listener's nak ladder (`relayNakDelayFor`), not this
-  // client: the session consumer has no delivery limit.
-  const failed = (entry: Entry, error: unknown) => {
-    if (entry.settled) return;
-    addRefusal(entry, "busy");
-    const trouble = troubled.get(entry.key) ?? { failures: 0, givenUp: false };
-    troubled.set(entry.key, trouble);
-    if (trouble.givenUp) {
-      settle(entry, "nak");
+  // Whether the host would get `frame` after a later frame of its stream that it placed. Only a
+  // fault of the relay or of a hand-over sends such a frame, except the ones an edge listener
+  // holds back on purpose, a GitHub event and a gap-marked frame, which go to the host whenever
+  // they come: GitHub keeps no order of its own.
+  const isLate = (frame: RelayFrame): boolean =>
+    placedSeq !== undefined &&
+    frame.streamID === streamID &&
+    frame.streamSeq < placedSeq &&
+    !frame.gap &&
+    sourceOf(frame.data) !== "github";
+
+  // Runs one step of telling of an undeliverable frame, off the queue: its throw or rejection is
+  // logged, and so is a step still running at `UNDELIVERABLE_STEP_LIMIT_MS`.
+  const offQueue = (what: string, run: () => unknown) => {
+    let running: Promise<unknown>;
+    try {
+      running = Promise.resolve(run());
+    } catch (error) {
+      log(`${what} failed`, error);
       return;
     }
-    trouble.failures += 1;
-    if (trouble.failures < RELAY_ATTEMPTS_BEFORE_FAILED) {
-      log(`frame ${entry.frame.streamSeq} failed; it comes again`, error);
-      settle(entry, "nak", "busy");
-      return;
-    }
-    log(
-      `frame ${entry.frame.streamSeq} failed and does not come again; its session gets the notice`,
-      error
+    const stop = later(UNDELIVERABLE_STEP_LIMIT_MS, () =>
+      log(`${what} did not end within ${UNDELIVERABLE_STEP_LIMIT_MS} ms`)
     );
-    // The frame goes back whenever nobody could be told of it, and `givenUp` is what makes that
-    // one episode rather than one per delivery.
-    const goesBack = (why: string, thrown?: unknown) => {
-      trouble.givenUp = true;
-      log(`frame ${entry.frame.streamSeq} ${why}; it goes back to the stream`, thrown);
-      settle(entry, "nak");
-    };
-    // The render is read in its own try: a throw here is no deliberate drop. `renderInbound`
-    // catches bytes it cannot read and answers no envelope (the branch below), so only a defect
-    // inside the renderer throws here; no host sets `render`, which a test replaces to drive this
-    // branch. Such a throw would come again on every delivery, and acking it would lose the
-    // message with nothing that names it, so the frame goes back to the stream instead.
+    running.then(stop, (error: unknown) => {
+      stop();
+      log(`${what} failed`, error);
+    });
+  };
+
+  // Tells the session of a frame it will never be given (`DeliveryLedger.liveFailed`), and lets
+  // the host answer the frame's sender (`ConsumerDeliveryHost.undeliverable`), each on its own:
+  // neither waits for the other, and the frames after it wait for neither. `reason` is what the
+  // notice says the frame failed with.
+  const tellUndeliverable = (frame: RelayFrame, reason: unknown) => {
+    const seq = frame.streamSeq;
+    // The render is read in its own try: `renderInbound` answers bytes it cannot read with no
+    // envelope, so only a defect inside the renderer throws here; no host sets `render`, which a
+    // test replaces to drive this branch.
     let envelope: InboundEnvelope | undefined;
     try {
-      envelope = render(entry.frame.data, sessionID, entry.frame.subject).envelope;
-    } catch (thrown) {
-      goesBack("could not be read to report it", thrown);
-      return;
-    }
-    // The render answered no envelope, which is bytes that are no JSON object: no notice can
-    // name such a frame, and a copy of it would fail the same way for ever, so this one give-up
-    // is acked deliberately.
-    if (envelope === undefined) {
-      log(`frame ${entry.frame.streamSeq} carries no envelope to report; it is dropped`);
-      settle(entry, "done");
-      return;
-    }
-    let telling: Promise<boolean>;
-    try {
-      telling = ledger.liveFailed(sessionID, envelope, error);
-    } catch (thrown) {
-      goesBack("could not be reported", thrown);
-      return;
-    }
-    // The reply waits on the notice, which the progress heartbeat holds the frame open for.
-    void telling.then(
-      (told) => {
-        if (told) {
-          settle(entry, "done");
-          return;
-        }
-        goesBack("was reported to nobody");
-      },
-      (thrown: unknown) => {
-        // A ledger of this repository never rejects; a host that passes its own keeps the frame.
-        goesBack("could not be reported", thrown);
+      envelope = render(frame.data, sessionID, frame.subject).envelope;
+      if (envelope === undefined) {
+        log(`undeliverable frame ${seq} carries no envelope; the session is not told of it`);
       }
+    } catch (error) {
+      log(`undeliverable frame ${seq} could not be read to tell the session of it`, error);
+    }
+    if (envelope !== undefined) {
+      const named = envelope;
+      const notice = `the notice of undeliverable frame ${seq}`;
+      offQueue(notice, () =>
+        ledger.liveFailed(sessionID, named, reason).then((told) => {
+          if (!told) log(`${notice} reached nobody`);
+        })
+      );
+    }
+    if (host.undeliverable !== undefined) {
+      offQueue(`the host's answer to undeliverable frame ${seq}`, () => host.undeliverable?.(frame));
+    }
+  };
+
+  // `entry` will never be the host's: its key goes into the snapshot the host stores before any
+  // answer, it is answered `undeliverable` then `done` on each of its reply subjects, the next
+  // frame goes to the host, and only then the session and the host are told.
+  const undeliver = (entry: Entry, reason: unknown, end?: "undeliverable") => {
+    undeliverable.add(entry.key);
+    persist();
+    if (end !== undefined) endEpisode(end, entry.replies);
+    settle(entry, "undeliverable");
+    tellUndeliverable(entry.frame, reason);
+  };
+
+  // A frame below one the host placed: given now, it would reach the session after a later
+  // message, which no agent can detect.
+  const undeliverLate = (entry: Entry) => {
+    log(
+      `frame ${entry.frame.streamSeq} is below frame ${placedSeq}, which the host placed; it is undeliverable`
+    );
+    undeliver(
+      entry,
+      new Error("it arrived after a later message of this session was given to the session")
     );
   };
 
+  // The host refused `entry` before placing it: its `deliver` threw, or it answered `nak`. The
+  // frame, and every frame after it, waits for the next hand-off of it on the listener's retry
+  // ladder; no `nak` goes, so the server sends nothing again after the frames behind it. Once the
+  // age of this refusal, counted from the frame's first, and the next wait reach the bound, the
+  // frame is undeliverable instead.
+  const refuse = (entry: Entry, refusal: RefusalClass, error?: unknown) => {
+    const at = monotonic();
+    addRefusal(entry, refusal, at);
+    for (const reply of entry.replies) send(reply, `refused:${refusal}`);
+    if (error !== undefined) entry.refusedWith = error;
+    entry.firstRefusedAt ??= at;
+    const wait = relayRetryDelay(entry.refusals);
+    entry.refusals += 1;
+    const refusedMs = summaryNumber(at - entry.firstRefusedAt);
+    if (refusedMs + wait >= RELAY_REFUSAL_BOUND_MS) {
+      log(
+        `frame ${entry.frame.streamSeq} was refused for ${refusedMs} ms (${entry.refusals} refusals); it is undeliverable, and the frames after it go on`,
+        entry.refusedWith
+      );
+      undeliver(
+        entry,
+        entry.refusedWith ?? new Error(`the session refused it for ${refusedMs} ms`),
+        "undeliverable"
+      );
+      return;
+    }
+    log(
+      `frame ${entry.frame.streamSeq} was refused (${refusal}); it goes to the host again in ${wait} ms`,
+      error
+    );
+    entry.waiting = true;
+    entry.stopRetry = later(wait, () => {
+      entry.stopRetry = () => undefined;
+      if (entry.settled || closed) return;
+      entry.waiting = false;
+      if (blocking === entry) blocking = undefined;
+      enqueue(entry);
+      pump();
+    });
+  };
+
+  // The host's `deliver` for hand-off `handOff` of `entry` returned, or threw `failure`. A return
+  // places the frame; a throw before the placement refuses it, and one after it sends the frame
+  // back to the stream, since the frames after it went to the host already. A hand-off already
+  // refused, or one that a later hand-off replaced, answers nothing.
+  const returned = (entry: Entry, handOff: number, failure?: { readonly error: unknown }) => {
+    if (entry.settled || entry.handOffs !== handOff || entry.waiting) return;
+    if (failure === undefined) {
+      markPlaced(entry);
+      release(entry);
+      return;
+    }
+    if (!entry.placed) {
+      refuse(entry, "busy", failure.error);
+      return;
+    }
+    log(
+      `frame ${entry.frame.streamSeq} failed after the host placed it; it goes back to the stream`,
+      failure.error
+    );
+    addRefusal(entry, "busy");
+    settle(entry, "nak", "busy");
+  };
+
   const handOff = (entry: Entry) => {
+    entry.handOffs += 1;
+    const handOffs = entry.handOffs;
+    const current = () => entry.handOffs === handOffs && !entry.waiting;
     const handle: ConsumerFrame = {
       ...entry.frame,
       receivedAtMonotonicMs: entry.receivedAtMonotonicMs,
       late: entry.late,
       done: () => {
-        placed(entry);
+        markPlaced(entry);
         settle(entry, "done");
       },
       nak: (refusal = "other") => {
-        if (!entry.settled) addRefusal(entry, refusal);
+        if (entry.settled) return;
+        if (!entry.placed) {
+          if (current()) refuse(entry, refusal);
+          return;
+        }
+        addRefusal(entry, refusal);
         settle(entry, "nak", refusal);
       },
-      release: () => release(entry),
+      release: () => {
+        if (!current()) return;
+        markPlaced(entry);
+        release(entry);
+      },
     };
     blocking = entry;
     let result: void | Promise<void>;
     try {
       result = host.deliver(handle);
     } catch (error) {
-      failed(entry, error);
-      release(entry);
+      returned(entry, handOffs, { error });
       return;
     }
     if (!(result instanceof Promise)) {
-      placed(entry);
-      release(entry);
+      returned(entry, handOffs);
       return;
     }
     result.then(
-      () => {
-        placed(entry);
-        release(entry);
-      },
-      (error: unknown) => {
-        failed(entry, error);
-        release(entry);
-      }
+      () => returned(entry, handOffs),
+      (error: unknown) => returned(entry, handOffs, { error })
     );
   };
 
@@ -673,6 +849,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         // Written while it waited (another copy of the event on another subject).
         if (alreadyWritten(entry.identity)) {
           settle(entry, "done");
+          continue;
+        }
+        // A later frame was placed while this one waited, having arrived while the host held it.
+        if (isLate(entry.frame)) {
+          undeliverLate(entry);
           continue;
         }
         handOff(entry);
@@ -722,9 +903,19 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
     if (first !== undefined) {
-      // A redelivery of a frame still held (the relay restarted at its ack floor): its answers go
-      // to every inbox it came with.
+      // A redelivery of a frame still held (the relay restarted at its ack floor, or a new pod
+      // took the session over): its answers go to every inbox it came with.
       first.replies.push(frame.reply);
+      return;
+    }
+
+    // A copy of a frame made undeliverable, here or in the process whose snapshot this one
+    // restored: answered so again, and told to nobody again.
+    if (undeliverable.has(key)) {
+      log(`frame ${frame.streamSeq} came again after it was made undeliverable; it is answered so`);
+      send(frame.reply, "undeliverable");
+      send(frame.reply, "done");
+      written = Math.max(written ?? 0, frame.streamSeq);
       return;
     }
 
@@ -739,7 +930,18 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       return;
     }
 
-    held.add(frame.streamSeq);
+    // A copy of a frame the host placed and answered, back below a later placed frame (its `done`
+    // did not reach the server): never the host's again, and the session, which has it, is told
+    // nothing.
+    if (placedKeys.has(key) && isLate(frame)) {
+      log(
+        `frame ${frame.streamSeq} came again below frame ${placedSeq}, which the host placed; it is undeliverable`
+      );
+      send(frame.reply, "undeliverable");
+      send(frame.reply, "done");
+      return;
+    }
+
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
@@ -750,13 +952,24 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       stopProgress: () => undefined,
       settled: false,
       placed: false,
+      handOffs: 0,
+      waiting: false,
+      firstRefusedAt: undefined,
+      refusals: 0,
+      refusedWith: undefined,
+      stopRetry: () => undefined,
     };
+    if (isLate(frame)) {
+      undeliverLate(entry);
+      return;
+    }
+    held.add(frame.streamSeq);
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;
       for (const reply of entry.replies) send(reply, "progress");
     });
     entries.set(key, entry);
-    queue.push(entry);
+    enqueue(entry);
     pump();
   };
 
@@ -778,6 +991,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     return {
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
+      ...(undeliverable.size === 0 ? {} : { undeliverable: [...undeliverable] }),
     };
   };
 
@@ -862,6 +1076,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       streamID = restored.resume?.stream_id;
       held = new Set();
       written = restored.resume?.seq;
+      undeliverable = new Set(restored.undeliverable);
+      placedSeq = undefined;
+      placedKeys = new Set();
       // What a host restored is already stored: only a change after it is written.
       persisted = JSON.stringify(snapshot());
     },
