@@ -527,6 +527,167 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 	}
 }
 
+// journalStandInEnv carries the plan of the journal store's stand-in (TestSessionJournalStandInHelper),
+// as JSON. Its marker is registered so TestMain runs no fixtureenv.Guard in such a child, which
+// would take the marker out, and leaves it the session store's two variables (helperChildVariables,
+// main_test.go).
+const journalStandInEnv = "LEGION_LAUNCHER_JOURNAL_STAND_IN"
+
+func init() {
+	helperChildVariables = append(helperChildVariables, journalStandInEnv)
+}
+
+// journalStandInPlan is what the stand-in reads: the environment it opens the store from, the
+// journal's path, which keys its row, and the batch it appends.
+type journalStandInPlan struct {
+	Env     []string
+	Journal string
+	Batch   string
+}
+
+// TestSessionJournalStandInHelper stands for the journal store of `legion claude-bridge`, a process
+// of the generation apart from the launcher: it opens the store from its environment as the bridge
+// does (ompsessions.OpenJournalStore) and appends one batch to the journal's row.
+func TestSessionJournalStandInHelper(t *testing.T) {
+	// Not parallel: a helper child, run in a process of its own; here it returns at once.
+	body := os.Getenv(journalStandInEnv)
+	if body == "" {
+		return
+	}
+	var plan journalStandInPlan
+	if err := json.Unmarshal([]byte(body), &plan); err != nil {
+		t.Fatal(err)
+	}
+	store, err := ompsessions.OpenJournalStore(plan.Env, plan.Journal)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
+	defer cancel()
+	if err := store.Append(ctx, []byte(plan.Batch)); err != nil {
+		t.Fatalf("the journal's append through the generation's socket: %v", err)
+	}
+	exitHelper(t)
+}
+
+// Under a session database each pod signs in to over IAM, a Claude Code generation's two writers
+// of the session table reach it through the generation's proxy, whose dialer stands for the Cloud
+// SQL connector: the launcher's keeper saves the transcript, and the bridge's journal store, a
+// process of the generation of its own, appends the journal's row. A second generation's keeper,
+// in a workspace that holds none of the first one's files, restores both from their rows, byte for
+// byte. Each step dials through the fake. It holds with the session writer token as without it.
+func TestAClaudeGenerationsKeeperAndJournalReachTheirRowsThroughTheSessionProxy(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt), and
+	// the writer case writes the package variable ptraceScopeFile (useTraceScope).
+	const transcript = `{"type":"user","uuid":"a1"}` + "\n" + `{"type":"assistant","uuid":"a2","parentUuid":"a1"}` + "\n"
+	const journal = `{"seq":1,"kind":"capture_start","capture_id":"c1"}` + "\n" + `{"seq":2,"kind":"handover","uuid":"a1"}` + "\n"
+	for _, tc := range []struct {
+		name   string
+		writer bool
+	}{
+		{"without the session writer token", false},
+		{"with the session writer token", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_keeper_journal_test"))
+			if tc.writer {
+				database.ImpersonateServiceAccount, database.WriterAudience = testServiceAccount, testWriterAudience
+				useTraceScope(t, "1\n")
+			}
+			r := newWriterRig(t, database, dialer)
+			ctx := context.Background()
+			session := claudelaunch.NewSessionID()
+			config := t.TempDir()
+			env := []string{
+				claudelaunch.SessionVariable + "=" + session,
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, "CLAUDE_CONFIG_DIR=" + config,
+			}
+			dialed := func(what string, act func()) {
+				t.Helper()
+				before := dialer.dials()
+				act()
+				if after := dialer.dials(); after <= before {
+					t.Fatalf("the fake dialer saw %d dials before %s and %d after it; want more; the launcher's log: %s", before, what, after, r.log.String())
+				}
+			}
+
+			_, clientURL, err := r.session(t, shimwire.LauncherStart{Generation: 5}, env)
+			if err != nil {
+				t.Fatalf("startSession: %v; the launcher's log: %s", err, r.log.String())
+			}
+			keeper, err := newClaudeKeeper(env, "", clientURL, r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed("the keeper's connection", func() {
+				if err := keeper.open(ctx, nil); err != nil {
+					t.Fatalf("the keeper's connection: %v; the launcher's log: %s", err, r.log.String())
+				}
+			})
+			path := filepath.Join(config, "projects", "-work", session+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keeper.save(ctx)
+			keeper.close()
+			if log := r.log.String(); strings.Contains(log, "could not save") {
+				t.Fatalf("the keeper did not save the transcript: %s", log)
+			}
+
+			// The launcher's URL file names the socket as the role sees it inside its namespaces; the
+			// stand-in runs in the test's own, so its file names the same socket as the launcher sees it.
+			dsnFile := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+			agent := ompsessions.Endpoint{SocketDir: r.generationDir(5), Database: database.Name, User: database.User}.AgentURL()
+			if err := os.WriteFile(dsnFile, []byte(agent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := json.Marshal(journalStandInPlan{
+				Env:     []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile},
+				Journal: claudelaunch.JournalPath(config, session), Batch: journal,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed("the journal's append", func() {
+				child := exec.Command(testExecutable(t), reentry(t, "TestSessionJournalStandInHelper")...)
+				child.Env = append(os.Environ(), journalStandInEnv+"="+string(plan))
+				if out, err := child.CombinedOutput(); err != nil {
+					t.Fatalf("the journal store's stand-in: %v: %s; the launcher's log: %s", err, out, r.log.String())
+				}
+			})
+
+			if err := os.RemoveAll(config); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(config, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, clientURL, err = r.session(t, shimwire.LauncherStart{Generation: 6}, env)
+			if err != nil {
+				t.Fatalf("startSession: %v; the launcher's log: %s", err, r.log.String())
+			}
+			restorer, err := newClaudeKeeper(env, path, clientURL, r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed("the restore", func() {
+				if err := restorer.open(ctx, nil); err != nil {
+					t.Fatalf("the restore: %v; the launcher's log: %s", err, r.log.String())
+				}
+			})
+			restorer.close()
+			for file, want := range map[string]string{path: transcript, claudelaunch.JournalPath(config, session): journal} {
+				if got, err := os.ReadFile(file); err != nil || string(got) != want {
+					t.Errorf("the restore left %s holding %q (%v), want %q", file, got, err, want)
+				}
+			}
+		})
+	}
+}
+
 // D5: a writer generation starts only where Yama's ptrace_scope reads 1 or more, since only then
 // can no process of the role trace the agent and take its connection. A scope of 0, an absent
 // file and text that is not an integer each refuse the start before anything is written or

@@ -4509,9 +4509,9 @@ def owned(c, fixture, variant=None, control=None, claim=None, act=None):
 
 
 def owned_unrecorded(c, fixture):
-    """A turn with no hand-over whose write Claude Code lost (decision 12(a)): the head records none
-    of its rows, so the restart brings none back. The row fails, awaiting the root under 12(a), with
-    what the session lost."""
+    """A turn with no hand-over whose write Claude Code lost: the head records none of its rows, so
+    the restart brings none back. Decision 12(a) leaves such a turn outside the merge set; the row
+    fails, naming what the session lost."""
     c.answer_words = True
     c.prepare(trace=True)
     turn = UNRECORDED_FIXTURES[fixture](c)
@@ -4532,9 +4532,9 @@ def owned_unrecorded(c, fixture):
                                          words=[b[2][:200] for b in conversation(dict(messages=[w['message']])) if b[1] == 'text'])
                                     for w in missing],
                            missing_from_next_request=[x[:200] for x in lost_words if not any(x == b[2] for b in blocks)],
-                           gated='awaiting the root under 12(a)'))
-    require(not missing, 'awaiting the root under 12(a): the restart brought back none of the lost turn with no hand-over; the session '
-            'lost ' + '; '.join(f"{w['type']} {w.get('uuid')}" for w in missing))
+                           gated='outside the merge set under decision 12(a)'))
+    require(not missing, 'outside the merge set under decision 12(a): the restart brought back none of the lost turn with no hand-over; '
+            'the session lost ' + '; '.join(f"{w['type']} {w.get('uuid')}" for w in missing))
 
 
 # The words of decision 1(a)'s report of a take a restart found with its turn incomplete, as
