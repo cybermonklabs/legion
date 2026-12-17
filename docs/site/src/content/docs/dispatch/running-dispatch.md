@@ -1052,28 +1052,29 @@ The actual-server proofs and their controls are documented in the [every-relatio
 ## Index upkeep
 
 Dispatch keeps up the HNSW indexes of each table that `DISPATCH_INDEX_UPKEEP_TABLES` names (`packages/envoy/internal/dispatch/indexupkeep`).
-On each such table it runs cycles: it rebuilds the table's HNSW indexes one after another with `REINDEX INDEX CONCURRENTLY`, then at once runs one `VACUUM (INDEX_CLEANUP ON, PARALLEL 0)` of the table.
+On each such table it runs cycles: it rebuilds the table's HNSW indexes one after another with `REINDEX INDEX CONCURRENTLY`, then, as its next statement, runs one `VACUUM (INDEX_CLEANUP ON, PARALLEL 0)` of the table.
 A vacuum's index pass repairs an HNSW graph around each dead element, which costs far more than building the graph again; the rebuilt graph holds no entry for a row version that died before the rebuild started, and the cleanup vacuum then removes the heap's dead line pointers and the dead entries of every other index of the table.
 The server is the only owner of maintenance on a named table, and of the table's `vacuum_index_cleanup` option.
 
-The loop runs in every serving process, every minute from a tick at start, under the duty lease `index-upkeep`, so one process makes each pass.
+The loop runs in every serving process, at its start and every minute after, under the session advisory lease `index-upkeep` that the server's leased loops take ([Running more than one copy](#running-more-than-one-copy)), so one process makes each pass.
 A pass starts at most one maintenance statement, on a goroutine of its own, and returns; the statement runs as long as it needs, past the pass and past its server's stop.
 Each rebuild, cleanup vacuum and leftover drop holds the session advisory key `UPKP` (two-int namespace `0x55504B50`, 1431325520 in `pg_locks.classid`, key zero) on the connection that runs it, from before its statement until its backend ends.
-While a backend holds that key, no pass starts another statement, in any process or build, so at most one maintenance statement runs at a time on the database.
-Each process opens one direct connection for these statements, which the [connection ceiling](#running-more-than-one-copy) counts.
+While a backend holds that key, no pass starts another statement, in any server process of any release, so at most one maintenance statement runs at a time on the database.
+Each statement runs on a connection of its own that closes when the statement ends; a process holds at most one at a time, which the [connection ceiling](#running-more-than-one-copy) counts.
+The server keeps what it decides in the record, four tables that [Pausing, listing and cancelling](#pausing-listing-and-cancelling) lists; a statement it started is undecided until a pass records how it ended.
 With no table named, a pass reads its record and starts nothing.
 
 ### Naming a table
 
-`DISPATCH_INDEX_UPKEEP_TABLES` takes a comma-separated list of `<schema>.<table>` or `<schema>.<prefix>*` entries, spelled as the catalog spells them, with `*` only at the end: `public.meaning_vectors_p_*,public.embeddings` names every project partition of `meaning_vectors` and `embeddings`.
+`DISPATCH_INDEX_UPKEEP_TABLES` takes a comma-separated list of `<schema>.<table>` or `<schema>.<prefix>*` entries, spelled as the catalog spells them, with `*` only at the end and a prefix of at least one character: `public.meaning_vectors_p_*,public.embeddings` names every project partition of `meaning_vectors` and `embeddings`.
 An entry of another shape refuses startup, naming the setting.
 A server reads the setting at boot, so a change takes effect as each server restarts.
 [Configuration](/legion/dispatch/reference/configuration/) lists it with the other settings this section names.
-A deployment where the meaning arm, the part of search that answers by meaning from the `meaning_vectors` graphs, hides rows of a partition names the partitions, because a table the setting does not name gets no clean horizon ([Wants and the clean horizon](#wants-and-the-clean-horizon)).
+A deployment where the meaning arm, the part of search that answers by meaning from the `meaning_vectors` graphs, hides rows of a partition (deletes them, or gives them new vectors, which leaves dead entries in the graph) must name the partitions, because a table the setting does not name gets no clean horizon ([Wants and the clean horizon](#wants-and-the-clean-horizon)).
 
 The first pass that finds a named table with an HNSW index records the table and each of its HNSW indexes, with each index's size and population, the planner's estimate of the rows its predicate matches.
 A named table with no HNSW index yet is recorded at the first pass after its first graph is built.
-An index that is not valid, or that the server's retired-index list names (`store.RetiredIndexes`, the indexes a release retires), is never rebuilt and holds back no cycle.
+An index that is not valid, or that the server's retired-index list names (the indexes a release stops using and drops), is never rebuilt and holds back no cycle.
 
 The server alone sets `vacuum_index_cleanup` on a named table, and never sets it on another table.
 Once a cycle has rebuilt each of the table's HNSW indexes, the server owns the table's option: it sets the option off where it is not off, and keeps it off while the table stays named, setting it off again at the next pass when anything else resets it.
@@ -1091,18 +1092,18 @@ An index is due, and its table's cycle with it, by the first of these rules that
 
 - Its table's option was already off when the server first recorded it: nothing has repaired the graph, so it is due at once.
 
-- Its size has passed twice its recorded size multiplied by its population now over its population then; a population of zero now counts as one.
+- Its size has passed 2 × its recorded size × (its population now / its population then); a population of zero now counts as one.
   A recorded population of zero is no baseline: the first later positive estimate replaces it, with that moment's size, and makes nothing due.
 
-- On a partition of `meaning_vectors`, the partition's updates and deletes since the recorded counts reach 10% of its population, or cannot be counted because the partition's counters were reset.
+- On a partition of `meaning_vectors`, the partition's updates and deletes since the counts recorded at the index's baseline (`n_tup_upd` and `n_tup_del` of `pg_stat_user_tables`) reach 10% of the index's population, or cannot be counted because the partition's counters were reset.
 
 A new index is not due for being new.
 The record keeps the time a table's cycle became due, across restarts.
-The cycle rebuilds each HNSW index of the table that it has not rebuilt yet, smallest first, then at once runs the cleanup vacuum.
+The cycle rebuilds each HNSW index of the table that it has not rebuilt yet, smallest first, then starts the cleanup vacuum as its next statement.
 The indexes are read from the catalog at each pass, so an index created during a cycle is rebuilt before the cleanup.
 A btree index is never rebuilt: the cleanup vacuum removes its dead entries.
 A completed rebuild in a cycle records the index's size, population and counts as its new baseline, and a completed cleanup completes the cycle.
-The cleanup vacuum has no statement limit, and it is never skipped.
+The cleanup vacuum has no statement limit, and no cycle leaves it out for its cost.
 When more than one cycle is due, the cycle due longest goes first; [Wants and the clean horizon](#wants-and-the-clean-horizon) gives the whole order of starts.
 
 A cycle whose cleanup has not started within `DISPATCH_INDEX_UPKEEP_RESTART_WINDOW` (3 hours by default) starts again from its first rebuild, because the dead elements the cleanup must repair grow with that delay, and logs `dispatch: index upkeep cycle restarted` with `table`, `last_rebuild_at` and `restart_window`.
@@ -1112,8 +1113,8 @@ The server cancels nothing and stops no cycle for the deadline: the cycle runs o
 
 ### Rebuilds and the build memory
 
-Every rebuild of a cycle runs with one build memory, `DISPATCH_INDEX_UPKEEP_BUILD_MEMORY` (`maintenance_work_mem`, `44GB` by default), and one worker count, `DISPATCH_INDEX_UPKEEP_BUILD_WORKERS` (`max_parallel_maintenance_workers`, `4` by default, and `0` or `2` to `4`), set on the rebuild's own session.
-On a production-shaped copy of `embeddings`, at 44 GiB with 4 workers, the main graph of 6.4 million rows was built in memory and the whole cycle took 97 minutes; with 2 workers it took 118 minutes.
+Every rebuild, of a cycle or for a want, runs with one build memory, `DISPATCH_INDEX_UPKEEP_BUILD_MEMORY` (`maintenance_work_mem`, `44GB` by default), and one worker count, `DISPATCH_INDEX_UPKEEP_BUILD_WORKERS` (`max_parallel_maintenance_workers`, `4` by default, and `0`, `2`, `3` or `4`), set on the rebuild's own session.
+On a production-shaped copy of `embeddings`, at 44 GiB with 4 workers, its largest graph, `embeddings_cosine`, of 6.4 million rows, was built in memory and the whole cycle took 97 minutes; with 2 workers it took 118 minutes.
 
 While the worker count is above 0, a build memory above 44 GiB refuses startup.
 A parallel build asks for one shared-memory segment the size of the build memory, whatever the index's size.
@@ -1132,7 +1133,7 @@ Its process samples `pg_stat_progress_vacuum` every 5 seconds, and its index sca
 ### Guards
 
 Each start reads its guards fresh.
-A rebuild starts only when each of these holds, checked in this order; the first that does not is the refusal's `guard`, logged with the reading it judged:
+A rebuild, of a cycle or for a want, starts only when each of these holds, checked in this order; the first that does not is the refusal's `guard`, logged with every reading taken up to it:
 
 | `guard` | Holds when | The refusal's fields |
 | --- | --- | --- |
@@ -1148,7 +1149,7 @@ The free disk is the smaller of the instance's configured disk size and Cloud Mo
 The disk Cloud SQL keeps free is its automatic storage increase's threshold, `MIN(5 + provisioned GB / 25, 25)` GB, and the room that automatic storage increase could add later (`growable_bytes`) is reported and never counted.
 The cycle's cleanup vacuum checks the pause alone and reads no gauge, since a vacuum writes no new relation and runs on one core.
 
-A refusal logs `dispatch: index upkeep refused` with `table`, `statement` (`rebuild` or `cleanup`), `index` for a rebuild, `guard` and the guard's fields, and records the guard and its reading as what held the cycle.
+A refusal logs `dispatch: index upkeep refused` with `table`, `statement` (`rebuild` or `cleanup`), `index` for a rebuild, `wanted_xid` for a rebuild a [want](#wants-and-the-clean-horizon) asked for, `guard` and the guard's fields, and records the guard and its reading as what held the cycle.
 With no gauge configured, a rebuild's refusal is recorded but not logged: the no-gauge line of [The gauge](#the-gauge), logged once, says why.
 
 ### The gauge
@@ -1168,6 +1169,8 @@ On Kubernetes, run it in the server's container:
 ```bash
 kubectl -n <namespace> exec deployment/<hostname> -c envoy-dispatch -- envoy-dispatch database-gauge
 ```
+
+`envoy-infra`'s `gcp:Dispatch` names the Deployment after its hostname.
 
 ### Pausing, listing and cancelling
 
@@ -1218,10 +1221,10 @@ To read why a table's cycle waits:
 select table_name, cycle_due_at, held, rebuilt, last_rebuild_at, cleanup_started_at from public.index_upkeep_tables;
 ```
 
-`held` is the record, as JSON, of what last held the cycle: its `reason` (`guard`, `failure`, `cancelled`, `give_way`, `freezing` or `want`), when, and what it read.
+`held` is a JSON value that says what last held the cycle: its `reason` (`guard`, `failure`, `cancelled`, `give_way`, `freezing` or `want`), when, and what it read.
 The record is four tables of `public`.
-`index_upkeep` holds a row for each HNSW index of a named table, with its baseline and the start of a rebuild whose end is not yet decided.
-`index_upkeep_tables` holds a row for each named table, with whether the server owns its option, its cycle, and the start of a cleanup whose end is not yet decided.
+`index_upkeep` holds a row for each HNSW index of a named table, with its baseline, the horizon and file node of its last rebuild (`rebuild_horizon`, `rebuild_filenode`), the duration of its last completed rebuild (`rebuild_seconds`), and the start of a rebuild whose end is not yet decided.
+`index_upkeep_tables` holds a row for each named table, with whether the server owns its option, its cycle, the start of a cleanup whose end is not yet decided, the duration of its last completed cleanup (`cleanup_seconds`), and when the end of its last statement was decided (`statement_ended_at`).
 `index_upkeep_wants` holds the [wants](#wants-and-the-clean-horizon), and `index_upkeep_state` one row: the gauge's configuration and health, and the pause.
 
 ### How a statement ends
@@ -1233,12 +1236,12 @@ Each rebuild and cleanup line carries one `outcome`:
 | --- | --- | --- |
 | `completed` | It succeeded. | It succeeded, and the cycle is complete. |
 | `completed_found` | Its process saw no response, and the index's name now names another OID: the rebuild swapped its new index in. | Its process saw no response, no backend holds `UPKP`, and the table's `vacuum_count` rose since the cleanup started. |
-| `cancelled` | SQLSTATE 57014: a give-way, the near-limit cancel or an operator's cancel. | The same. |
+| `cancelled` | SQLSTATE 57014: a give-way, the freezing cancel of [Giving way](#giving-way) or an operator's cancel. | The same. |
 | `terminated` | SQLSTATE class 57P, or a lost connection, on the same instance. | The same. |
 | `restart` | The instance restarted since the start. | The same. |
 | `failure` | Any other error, SQLSTATE 53100 included; logged at WARN. | The same. |
-| `unfinished` | No response, and nothing else shows its end. | none |
-| `unknown` | none | No response, and nothing else shows its end. |
+| `unfinished` | No response, and the pass finds no sign of its end; the index stays due. | none |
+| `unknown` | none | No response, and the pass finds no sign of its end; the cleanup stays owed. |
 
 Each end but `completed` and `completed_found` leaves the index due, or the cleanup owed, and it runs again at the next pass that admits it.
 Only `failure` counts as a failure, and it records its SQLSTATE and error as what held the cycle; `cancelled`, `terminated` and `restart` record `cancelled`, unless a give-way recorded since says more.
@@ -1252,7 +1255,7 @@ In two windows the count can rise for another reason, and a cleanup that died is
 - an operator's manual `VACUUM` of a named table;
 
 - a freeze of the table, once the table is past the freeze threshold, between a dead cleanup's end and the next pass, by this release or, during a roll, by the release before it.
-  While a server runs the loop, this lasts at most one pass interval, about a minute; while none runs it, as in an outage or the roll into the first release that has it, it lasts until the next pass.
+  While a server runs the loop, this lasts at most one pass interval, about a minute; while none runs it, as in an outage or the roll into the first release that runs this loop, it lasts until the next pass.
 
 ### Leftovers
 
@@ -1264,7 +1267,7 @@ Each drop logs `dispatch: index upkeep leftover dropped` with `table`, `index`, 
 ### Giving way
 
 Neither a release's migration nor one of the server's own index builds waits for a rebuild or a cleanup vacuum.
-The lock watch of each migration, of the search indexes the server builds after boot and of each partition's first graph reads what blocks its statement at each interval, a 25th of its lock timeout: 12 seconds for the server's own index builds.
+Each migration, each search index the server builds after boot and each partition's first graph runs under a lock watch, which reads what blocks its statement every 25th of its lock timeout: 12 seconds for the server's own index builds.
 At the first reading that names a backend of Dispatch's login in this database that holds `UPKP` and whose `application_name` begins with `dispatch-maintenance:`, it cancels that backend with `pg_cancel_backend`, also when the server that started it has stopped.
 The server logs `dispatch: index upkeep gave way` with `pid`, `backend_start`, `application`, `statement`, `table`, `to` (the statement that waited) and `lock` (the lock it waited for), and records the give-way as what held the table's cycle.
 The cancelled statement runs again at a later pass.
@@ -1280,27 +1283,36 @@ The meaning arm does so for a `meaning_vectors` partition after a write that hid
 
 `store.WantIndexUpkeep(ctx, tx, table)` records, in the caller's transaction, one row of `index_upkeep_wants` with that transaction's ID (`pg_current_xact_id()`) and time; a second want in the same transaction records nothing more.
 It locks no row the upkeep writes, so a caller's open transaction holds back no pass.
-A want of a table the upkeep does not hold, with no record of the table or no valid HNSW index that the retired-index list does not name, records nothing and answers false.
+A want of a table the upkeep does not hold records nothing and answers false: the record has no row of the table, or each valid HNSW index of the table is on the retired-index list.
 
 A rebuild's horizon is `pg_snapshot_xmin(pg_current_snapshot())`, read on the rebuild's own connection after its start and before it sends its `REINDEX INDEX CONCURRENTLY`: the rebuilt index holds no entry for a row version whose delete committed before that read.
-The record keeps a rebuild's horizon, with the OID and the file node (`pg_class.relfilenode`) of the index it produced, when the server sees the rebuild complete, or when a later pass finds it completed and the index's name names the OID and file node that a pass saw the rebuild build.
-Each rebuild line names its horizon, or that it is unknown.
+The record keeps a rebuild's horizon, with the OID and the file node (`pg_class.relfilenode`) of the index it produced, when the server sees the rebuild complete, or when a later pass finds it completed and the index of that name now has the OID and file node that a pass saw the rebuild build.
+The `started` and `rebuild` lines carry it as `horizon`, which reads `unknown` where none was recorded.
 `store.IndexUpkeepCleanHorizon(ctx, q, table)` answers the table's clean horizon: the least horizon of its valid HNSW indexes that the retired-index list does not name, each matched by its OID and file node.
 A table has no clean horizon while it has no such index, or while one of them has no horizon, as after a plain `REINDEX`, a `VACUUM FULL` or a `CLUSTER`, which give the index another file node.
 A caller keeps its want's transaction ID as its mark, reads the clean horizon until it is above that mark, and wants once for each mark.
 
-At each pass that may start a statement, after the leftover check, the server deletes each want whose transaction ID is below its table's clean horizon, and each want of a table with no such index, and logs `dispatch: index upkeep want served` with the table, the oldest deleted want's transaction ID and time, the count deleted and the clean horizon.
+At each pass that may start a statement, after the leftover check, the server deletes each want whose transaction ID is below its table's clean horizon, and each want of a table with no such index, and logs `dispatch: index upkeep want served` with `table`, the oldest deleted want's `wanted_xid` and `wanted_at`, `wants`, the count deleted, and `horizon`, the clean horizon.
 A remaining want gives its table priority only while the pass's own snapshot xmin is above the want's transaction ID: while a transaction at least as old stays open, a rebuild would read a horizon at or below the want's ID and serve nothing.
 The next start is the first of these that its guards admit:
 
 1. the cleanup each due cycle owes, the cycle due longest first;
 
-2. then two candidates, taking turns: the wanted rebuild, of the smallest HNSW index whose horizon is not above the want's ID, of the table wanted first by transaction ID; and the next rebuild of the cycle due longest.
+2. then two candidates, taking turns: the wanted rebuild, of the smallest HNSW index whose horizon is not above the want's ID, of the table wanted first by transaction ID; and the next rebuild of the cycle due longest that has one.
    The wanted rebuild goes first unless the last start was a wanted rebuild.
 
-The cycle takes every turn, and a wanted rebuild starts only when a guard refused the cycle's rebuild in the same pass, from the first of two moments: when the cycle has been due for half the cycle deadline, 10 hours of the default 20, and when the want's rebuild would leave the cycle no room before its deadline.
-The room is the time left to the deadline, less the cycle's remainder, the last duration the server saw for each of its HNSW indexes not yet rebuilt and for its cleanup, and less the wanted rebuild's last duration; a rebuild or cleanup whose process saw it complete records its duration, and while a statement of the cycle has no recorded duration, a want has no room.
-When the cycle's statement starts instead, the server logs `dispatch: index upkeep want held` once for each want it passed over, with the wanted table, the want's transaction ID, the cycle's table, its due time, the cut (`half_deadline` or `deadline_room`), the half deadline, the room, the remainder and the want's duration.
+At a pass where a cut holds, the cycle goes ahead of a want whatever the turn: a wanted rebuild starts only when a guard refused the cycle's rebuild in the same pass.
+The server judges the cuts again at each pass, and only for the cycle due longest that has a rebuild; every other due cycle waits behind that one.
+
+- `half_deadline`: the cycle has been due for half the cycle deadline, 10 hours of the default 20.
+
+- `unrecorded`: one of the cycle's remaining statements, each of its HNSW indexes not yet rebuilt and its cleanup, or the wanted rebuild has no recorded duration.
+
+- `deadline_room`: the time left to the cycle's deadline is less than the cycle's remainder, the recorded durations of those remaining statements, plus the wanted rebuild's recorded duration.
+
+A statement's recorded duration is that of its last completed run: the run its process saw, or the time from its start to the pass that found it complete.
+A want of that cycle's own table, for an index the cycle has not rebuilt yet, meets no cut, because its rebuild is a step of the cycle.
+When a cut passes a want over, the server logs `dispatch: index upkeep want held` once for that want, with `table` and `wanted_xid` of the want, `cycle` and `cycle_due_at` of the cycle, `cut`, `half_deadline`, and `room`, the time left to the cycle's deadline, then either `unrecorded`, the first statement with no recorded duration, or `remaining` and `want_took`, the remainder and the wanted rebuild's duration.
 A refusal records the guard and goes on to the next candidate; the pause ends the pass.
 A wanted rebuild takes every guard of a rebuild, starts no cleanup vacuum and interrupts no running statement, so a want whose transaction ends after a running rebuild read its horizon is served by a later rebuild.
 A wanted rebuild of a table whose cycle is not due keeps the index's baseline and joins no cycle; while the table's cycle is due, it counts in that cycle.
@@ -1322,8 +1334,8 @@ The other lines are INFO, except a failed statement's end, at WARN, and `dispatc
 
 | Message | When | Fields |
 | --- | --- | --- |
-| `dispatch: index upkeep started` | A statement starts. | `table`, `statement`, for a rebuild `index`, `workers` and `memory`, the readings that admitted it, and `backend`, its pid |
-| `dispatch: index upkeep rebuild` | A rebuild ended, as its process saw or a later pass found. | `table`, `index`, `oid_before`, `oid_after` (empty where nothing was swapped in), `outcome`, `size_before`, `size_after`, `population`, `workers`, `memory`, `readings`, `duration`, and for an error `sqlstate` and `error` |
+| `dispatch: index upkeep started` | A statement starts. | `table`, `statement`, for a rebuild `index`, `workers`, `memory` and `horizon`, for a wanted rebuild `wanted_xid`, the fields of the reading that admitted it, and `backend`, its pid |
+| `dispatch: index upkeep rebuild` | A rebuild ended, as its process saw or a later pass found. | `table`, `index`, `oid_before`, `oid_after` (empty where nothing was swapped in), `outcome`, `size_before`, `size_after`, `population`, `horizon`, `workers`, `memory`, `readings` (the reading that admitted it, as JSON), `duration`, and for an error `sqlstate` and `error` |
 | `dispatch: index upkeep cleanup` | A cycle's cleanup ended. | `table`, `outcome`, `index_scans` (`unknown` unless a sample followed the index phase), `phase` and `sampled_at` of the last sample, `duration`, `readings`, and for an error `sqlstate` and `error` |
 | `dispatch: index upkeep refused` | A guard refused a start. | [Guards](#guards) |
 | `dispatch: index upkeep option` | The option changed, or a change failed. | [Naming a table](#naming-a-table) |
@@ -1332,6 +1344,7 @@ The other lines are INFO, except a failed statement's end, at WARN, and `dispatc
 | `dispatch: index upkeep gave way` | A maintenance backend was cancelled for a waiter or the freeze. | [Giving way](#giving-way) |
 | `dispatch: index upkeep want served` | Wants were deleted. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
 | `dispatch: index upkeep want held` | A cycle took a turn a want would have had. | [Wants and the clean horizon](#wants-and-the-clean-horizon) |
+| `dispatch: index upkeep pass` | At ERROR, a pass could not read or write what it needed. | `error` |
 | `dispatch: index upkeep has no gauge; it starts no rebuild` | Once per process with no gauge. | none |
 
 `DISPATCH_TEST_DATABASE_GAUGE_FILE` (a fixed gauge read from a file), `DISPATCH_TEST_INDEX_UPKEEP_INTERVAL`, `DISPATCH_TEST_INDEX_UPKEEP_REBUILD_WAIT`, `DISPATCH_TEST_INDEX_UPKEEP_NEAR_LIMIT`, `DISPATCH_TEST_INDEX_UPKEEP_OPTION_WAIT` and `DISPATCH_TEST_INDEX_UPKEEP_RETIRED` are refused unless `DISPATCH_TEST_HOOKS=1`, and none belongs in a deployment.
