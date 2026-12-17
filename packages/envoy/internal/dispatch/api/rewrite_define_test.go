@@ -610,18 +610,16 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	}
 }
 
-// The side question's answer is read only within its wait: an answer that comes
-// before sideQuestionWait ends is in the rewrite's model call, and one that comes after it is not,
-// and the rewrite goes on without it. The test shortens the wait and lets every run it started end
-// before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in
-// parallel with another test of the package.
+// The side question's answer is read only within its wait: an answer that comes before
+// sideQuestionWait ends is in the rewrite's model call, and one that comes after it is not, and the
+// rewrite goes on without it. The server runs on a fake clock the test moves: the run waits for the
+// answer on the server's clock (awaitSideAnswer), so the first answer comes while the run's first
+// wait between reads is armed, and the second wait ends when the test moves the clock to the end
+// of the run's sideQuestionWait.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
-	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
-	kept := sideQuestionWait
-	// Registered before the server, so it runs after the server's cleanup has waited out every run.
-	testcleanup.Add(t, func() { sideQuestionWait = kept })
-	sideQuestionWait = 5 * time.Second
-	rig := newRewriteRig(t, []string{"btw", "steer"})
+	t.Parallel()
+	fake := clocktest.New(fakeClockEpoch)
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{clock: fake})
 	const (
 		inTime = "The node is the test runner, answered in time."
 		late   = "The node is the test runner, answered too late."
@@ -629,7 +627,11 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 
 	early := rig.ask(rewriteQuestion)
 	rig.rewrite(early)
-	rig.answerSideQuestion(rig.sideQuestionOf(early), inTime)
+	earlyQuestion := rig.sideQuestionOf(early)
+	firstRead := fake.Now().Add(sideQuestionPoll)
+	fake.AwaitArmedAt(t, "the first rewrite's wait before its next read of the answer", firstRead)
+	rig.answerSideQuestion(earlyQuestion, inTime)
+	fake.Set(firstRead)
 	rig.waitRewrite(early, model.RewriteRewritten)
 	if requests := rig.rewriteRequests(); len(requests) != 1 || !strings.Contains(requests[0].Text, "<writer_answer>\n"+inTime) {
 		t.Fatalf("the rewrite's model call did not read the answer that came within the wait (%d calls)", len(requests))
@@ -639,8 +641,11 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	}
 
 	after := rig.ask(rewriteQuestion)
+	asked := fake.Now()
 	rig.rewrite(after)
 	question := rig.sideQuestionOf(after)
+	fake.AwaitArmedAt(t, "the second rewrite's wait before its next read of the answer", asked.Add(sideQuestionPoll))
+	fake.Set(asked.Add(sideQuestionWait))
 	// The run calls the model once the wait has ended with no answer; the answer comes after.
 	pollUntil(t, 20*time.Second, "the second rewrite's model call, once the wait ended", func() bool {
 		return len(rig.rewriteRequests()) == 2
