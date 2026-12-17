@@ -41,7 +41,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -100,9 +99,8 @@ type Intake struct {
 	// no settlement (recordWatch): each take-over that binds the durable starts it.
 	records heldRecordWatch
 	// mergedHeadRecords is the reader of the listener's CI record a merged head's runs are kept
-	// from (keepMergedHeadCI), opened as the check states settler's is
-	// (cistore.WithSettlerLookup), on the intake's own client; nil where newIntake was given no
-	// client, which keeps none.
+	// from (keepMergedHeadCI, newMergedHeadRecords); nil where newIntake was given no client,
+	// which keeps none.
 	mergedHeadRecords CIRecords
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -124,9 +122,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
-	if natsClient != nil {
-		in.mergedHeadRecords = cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
-	}
+	in.mergedHeadRecords = newMergedHeadRecords(natsClient)
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	return in

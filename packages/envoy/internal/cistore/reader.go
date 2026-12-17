@@ -92,7 +92,6 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
-// bind is the reader of the client's current connection.
 func (r *ClientReader) bind() (*Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")

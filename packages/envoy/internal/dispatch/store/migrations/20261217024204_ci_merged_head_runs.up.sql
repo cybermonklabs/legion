@@ -19,7 +19,7 @@
 --   observed_at   the record's observed_at as written: completed_at for a completed run.
 --   pull_request  the number of the pull request whose write left the row.
 --   source        what wrote the row: merge, settlement or backfill.
---   written_at    when that write committed.
+--   written_at    the start of the transaction that wrote the row (now()).
 --
 -- A new table and its index: nothing existing is read, locked or rewritten, and the release before
 -- this one neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md,

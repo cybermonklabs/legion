@@ -4,7 +4,8 @@ body: |-
   (migration `20261217024204`), past the week the listener's CI record holds them. The intake
   writes them when the merge arrives and folds the record in again at each later settlement of the
   merged head; a merge or settlement whose runs it could not keep is handed back to NATS. No route
-  reads the table yet.
+  reads the table yet. The fold of a head's CI records (`cistore.MergeStates`) keeps, of two copies
+  of one run that differ in the App id alone, the one that names the App.
 time: 2026-12-17T02:52:36Z
 custom:
   Issue: INFRA-3663

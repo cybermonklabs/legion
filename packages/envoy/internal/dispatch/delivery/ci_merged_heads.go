@@ -16,12 +16,11 @@ import (
 )
 
 // The kept CI runs of a merged pull request's final head (ci_merged_head_runs): the listener's CI
-// record of a head leaves its bucket 7 days after its last write, and a merged head is written no
-// more, so Dispatch keeps the runs it held. The intake writes them when the merge arrives
-// (handlePullRequestEnvelope) and folds the record in again at each later settlement of the merged
-// head (handleChecksEnvelope), which carries a run that ended, or was rerun, after the merge.
+// record of a head leaves its bucket 7 days after its last write, so Dispatch keeps the runs it
+// held. The intake writes them when the merge arrives (handlePullRequestEnvelope) and folds the
+// record in again at each later settlement of the merged head (handleChecksEnvelope), which
+// carries a run that ended, or was rerun, after the merge.
 
-// The writers of ci_merged_head_runs, its source column.
 const (
 	mergedHeadSourceMerge      = "merge"
 	mergedHeadSourceSettlement = "settlement"
@@ -47,15 +46,24 @@ type mergedHeadQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// newMergedHeadRecords is the reader a merged head's runs are kept from, on natsClient, the
+// intake's own, and none where there is no client. It reads every key of the head under any case of
+// the repository's name, folded (cistore.WithSettlerLookup), as the check states settler does,
+// since the listener keys a record by the name as each webhook spells it.
+func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
+	if natsClient == nil {
+		return nil
+	}
+	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
+}
+
 // keepMergedHeadCI keeps the runs the listener's record holds of pull request number of repo at
 // sha (RecordMergedHeadCI) where Dispatch holds the pull request merged there, and does nothing
 // otherwise: the head row is read first, so a head that is not a merged final head costs no read of
-// NATS. The record is read as the check states settler reads it, every key of the head under any
-// case of the repository's name, folded (cistore.WithSettlerLookup). An intake with no CI record
-// reader (a process with no NATS), a head with no record and a bucket NATS does not hold keep
-// nothing: none is a read a redelivery mends, as only `envoy-infra buckets` makes the bucket. An
-// overflowed record keeps nothing either, since it holds no whole run list, and is logged at WARN.
-// Any other failure is errMergedHeadCINotKept's.
+// NATS. An intake with no CI record reader (a process with no NATS), a head with no record and a
+// bucket NATS does not hold keep nothing: none is a read a redelivery mends, as only `envoy-infra
+// buckets` makes the bucket. An overflowed record keeps nothing either, since it holds no whole run
+// list, and is logged at WARN. Any other failure is errMergedHeadCINotKept's.
 func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
 	if in.mergedHeadRecords == nil {
 		return nil
@@ -189,8 +197,6 @@ func MergedHeadCI(ctx context.Context, q mergedHeadQuerier, repo, sha string) (c
 	return kept, len(kept.Checks) > 0, nil
 }
 
-// mergedHeadHeld reports whether pull_request_heads holds pull request number of repo, under any
-// spelling of repo, merged at sha.
 func mergedHeadHeld(ctx context.Context, q mergedHeadQuerier, repo string, number int, sha string) (bool, error) {
 	var merged bool
 	err := q.QueryRow(ctx, `

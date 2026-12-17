@@ -173,7 +173,7 @@ func headState(t *testing.T, ctx context.Context, pool *store.Pool, number int) 
 // intake keep, in ci_merged_head_runs, each run the listener's record holds of its final head under
 // any case spelling of the repository, folded as the settler folds them. The same delivery again
 // changes no row, and the close of a pull request that was not merged keeps nothing, though its head
-// has a record. It fails at main, which has no table and keeps nothing.
+// has a record.
 func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -214,7 +214,7 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 // TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing: the merge of a pull request whose final head
 // the bucket holds no record of keeps nothing and is acknowledged; so is one where NATS has no CI
 // bucket at all, which is no read that a redelivery mends. One whose record overflowed keeps
-// nothing, and the intake logs a WARN naming the head. It fails at main, which has no table.
+// nothing, and the intake logs a WARN naming the head.
 func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("no CI bucket", func(t *testing.T) {
@@ -273,7 +273,6 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 	})
 }
 
-// failingFirstRecords answers its first read through first and every later one through then.
 type failingFirstRecords struct {
 	first, then CIRecords
 	reads       atomic.Int64
@@ -334,7 +333,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 // merge replaces the run kept at the merge; a write of the record that brings no settlement changes
 // no row. A run older than the one kept never replaces it: a record written again after it expired,
 // holding the first attempt alone, leaves the rerun kept. A settlement of an open pull request keeps
-// nothing. It fails at main, which has no table.
+// nothing.
 func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -441,6 +440,31 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	for _, miss := range []struct{ repo, sha string }{{"acme/widgets", other}, {"acme/gadgets", head}} {
 		if read, held, err := MergedHeadCI(ctx, pool, miss.repo, miss.sha); err != nil || held || len(read.Checks) != 0 {
 			t.Fatalf("the kept runs of %s at %.7s read %v (held %t, %v), want none", miss.repo, miss.sha, read.Checks, held, err)
+		}
+	}
+}
+
+// TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder: a copy of a kept run that differs from the
+// kept row in the App id alone moves the row to the copy that names the App, and a copy that names
+// none leaves a row that names it as it is.
+func TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	unnamed := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
+		Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
+	named := unnamed
+	named.AppID = keptAppID
+	for index, order := range [][]cistore.Check{{unnamed, named}, {named, unnamed}} {
+		number, head := 7+index, sha(strconv.Itoa(index+1))
+		storeMarksHead(t, ctx, pool, "acme/widgets", number, head, "merged", "")
+		for _, check := range order {
+			if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", number, head,
+				cistore.State{Checks: map[string]cistore.Check{"unit": check}}, "backfill"); err != nil {
+				t.Fatalf("keep the runs of #%d: %v", number, err)
+			}
+		}
+		if run := keptRuns(t, ctx, pool, head)["unit"]; run.appID != keptAppID {
+			t.Fatalf("#%d keeps unit naming App %q after the copies %q then %q, want %q", number, run.appID, order[0].AppID, order[1].AppID, keptAppID)
 		}
 	}
 }
