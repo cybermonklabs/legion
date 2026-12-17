@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // keySeed is how the key tests write one row of a table of keyFills, as that table's writers on
@@ -30,8 +32,8 @@ type keySeed struct {
 	// insert writes the row; where selects it; update changes a column that is no key of it, as the
 	// table's writers on main change one.
 	insert, where, update string
-	// children writes, for the row unkeyed, a child of it into a table of keyFills, as that child's
-	// writers on main write one; childWhere selects the child and childWant is its true keys.
+	// children writes, for the row unkeyed, a child of it, as that child's writers on main write
+	// one; childWhere selects the child and childWant is its true keys.
 	children   []string
 	childTable string
 	childWhere string
@@ -112,10 +114,18 @@ var keySeeds = []keySeed{
 	},
 	{
 		table: "issue_components", keys: []string{"project_key"}, want: []string{"PUB"},
-		insert: `insert into issue_components (issue_key, mode, reason) values ('PUB-1', 'none', 'seed')
+		insert: `insert into issue_components (issue_key, mode, reason) values ('PUB-1', 'explicit', null)
 			on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason`,
 		where:  `issue_key = 'PUB-1'`,
 		update: `update issue_components set updated_at = now() where issue_key = 'PUB-1'`,
+		// A member, as writeIssueComponents (api/issue_components.go) writes one, with its issue's
+		// own project: the child a foreign key from issue_component_members to issue_components'
+		// new key column would refuse under an unkeyed parent, which flip slice 2 alone may add.
+		children: []string{
+			`delete from issue_component_members where issue_key = 'PUB-1'`,
+			`insert into issue_component_members (issue_key, project_key, component_id) values ('PUB-1', 'PUB', 'web')`,
+		},
+		childTable: "issue_component_members", childWhere: `issue_key = 'PUB-1' and component_id = 'web'`, childWant: []string{"PUB"},
 	},
 	{
 		table: "issue_external_links", keys: []string{"project_key"}, want: []string{"PUB"},
@@ -428,12 +438,15 @@ func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 // TestAnUnfilledRowTakesTheOldWritersUpdates: for each table of keyFills, a row written as the
 // release before writes it (keySeeds, triggers fired) whose keys are then written null as the
 // owner, as a row stored before the key migration holds them, takes an update of a column that is
-// no key, as the table's writers on main run it; and a child of that unkeyed row, written into a
-// child table of keyFills as its writers on main write one, takes its parent's true keys. It fails
-// on any error.
+// no key, as the table's writers on main run it; and a child of that unkeyed row, written as its
+// writers on main write one, is admitted and holds its true keys. Two parents have such a child: a
+// check result its retraction, whose keys its key trigger computes, and an issue's component
+// attachment its member, whose project its writer sets. It fails on any error.
 //
-// Controls: a check added in a key migration fails it naming the table; a key trigger that reads
-// the parent's new key columns alone fails the child's key comparison.
+// Controls, each on its own fixture: a check added in a key migration fails it naming the table; a
+// key trigger that reads the parent's new key columns fails the retraction's key comparison; and a
+// foreign key from issue_component_members to issue_components' new key column, which only a flip
+// slice may add, refuses the member's insert under its unkeyed attachment.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -559,6 +572,80 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 		t.Fatal("no seeded row is PUB-1's, so this test reads no move")
 	}
 	checkCensus(t, ctx, database, "after PUB-1 moved to MOVE")
+}
+
+// TestAFirstInsertRacingAnIssueMoveTakesTheNewProject: the first row of a table whose key only its
+// trigger holds, inserted and held open while another transaction moves its issue to another
+// project, commits keyed by the new project. The key trigger reads the issue `for key share`, and
+// the move, which updates a column of the unique index issues (key, project_key), takes the issue's
+// FOR UPDATE lock, so the move waits for the open insert; once the insert commits, the move's
+// re-key (issues_rekey_children) sees the row and re-keys it. It reads embedding_issue_sources,
+// whose first insert is the coverage pass's (embedqueue's recordIssueSources), and
+// search_text_versions_spec, whose first insert is the keyword fill's (textversions) and which a
+// request's past-time search reads (store/text_versions.go).
+//
+// Control: dispatch_keys_from_issue without `for key share` lets the move run past the open
+// insert, which then commits keyed by the old project.
+func TestAFirstInsertRacingAnIssueMoveTakesTheNewProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ table, insert, where string }{
+		{"embedding_issue_sources", `insert into embedding_issue_sources (key, source) values ('RACE-1', 'seed')`, `key = 'RACE-1'`},
+		{"search_text_versions_spec", `insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token) values ('RACE-1', 1, 'row', gen_random_uuid())`, `id = 'RACE-1'`},
+	} {
+		t.Run(row.table, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openMigratedTestStore(t, latestVersion)
+			keyExec(t, ctx, database.Pool, "seed the projects and the issue",
+				`insert into projects (key, name, default_assignee) values ('RACE', 'Raced', 'alice'), ('MOVE', 'Moved', 'alice')`,
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('RACE-1', 'RACE', 1, 'Raced', '{"kind":"user","id":"alice"}', 'U0001')`)
+
+			writer, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the writer: %v", err)
+			}
+			defer func() { _ = writer.Rollback(context.Background()) }()
+			var writerPID int
+			if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
+				t.Fatalf("read the writer's backend: %v", err)
+			}
+			if _, err := writer.Exec(ctx, row.insert); err != nil {
+				t.Fatalf("the writer's first insert: %v", err)
+			}
+
+			moved := make(chan error, 1)
+			go func() {
+				_, err := database.Pool.Exec(ctx, `update issues set project_key = 'MOVE' where key = 'RACE-1'`)
+				moved <- err
+			}()
+			received := false
+			moveErr := testwait.Until(t, "the move to finish or to wait on the open insert", func() (error, bool) {
+				select {
+				case err := <-moved:
+					received = true
+					return err, true
+				default:
+				}
+				var waiting bool
+				err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid)))`, writerPID).Scan(&waiting)
+				return err, err != nil || waiting
+			})
+			if moveErr != nil {
+				t.Fatalf("the move, or the read of what it waits on: %v", moveErr)
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("commit the writer: %v", err)
+			}
+			if !received {
+				if err := testwait.Receive(t, "the move to finish once the insert commits", moved); err != nil {
+					t.Fatalf("the move: %v", err)
+				}
+			}
+			if got := readKeys(t, ctx, database.Pool, row.table, row.where, []string{"project_key"}); !slices.Equal(got, []string{"MOVE"}) {
+				t.Errorf("%s's first row, inserted while its issue moved from RACE to MOVE, committed keyed %v, want [MOVE]: the move ran past the open insert", row.table, got)
+			}
+		})
+	}
 }
 
 // keyNotifyChannel finds each channel a migration's SQL sends a notification on, by pg_notify of a

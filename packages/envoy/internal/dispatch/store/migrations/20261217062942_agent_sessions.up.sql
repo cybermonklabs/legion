@@ -5,9 +5,11 @@
 -- to one named project, which every Legion daemon's and worker's token is, or a limited member's
 -- token whose list names exactly one project. api.recordSessionProject writes the row for each
 -- session a proven broker token names: project_key once, from such a token, and never changed after;
--- listed_projects and listed_at from each new token's list as the broker answered it, the newest
--- token's kept. A session no proven token held to one project has a row with a null project_key, or
--- no row if no proven token ever named it, and the rows that session owns are owned by
+-- listed_projects, listed_at and listed_until (when that token expires) from the newest token: a
+-- token writes them only where it expires no earlier than the one that wrote them, so a token issued
+-- earlier that reaches a server late changes nothing. A session no proven token held to one
+-- project has a row with a null project_key, or no row if no proven token ever named it, and the
+-- rows that session owns are owned by
 -- `session:<id>`. store.FillKeys places each session stored before this migration that the proven
 -- project records place in exactly one project (project_controllers.session and published_session,
 -- and issue_role_holders rows with daemon_proven, through their issue's project).
@@ -26,7 +28,8 @@ create table agent_sessions (
     project_key text references projects (key),
     listed_projects text[] not null default '{}',
     first_at timestamptz not null default now(),
-    listed_at timestamptz
+    listed_at timestamptz,
+    listed_until timestamptz
 );
 
 -- This migration creates the table; no released binary writes it.

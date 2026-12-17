@@ -211,3 +211,55 @@ func TestASessionKeepsItsFirstProject(t *testing.T) {
 		t.Errorf("after a token listing OTHER, %s's listed projects are %v, want the newest token's list [OTHER]", brokerTestSession, row.listed)
 	}
 }
+
+// TestTheNewestTokenListsTheSessionAcrossServers: two servers on one store record one session's
+// tokens, each token on the server its turn names. Server A records a narrow token (one project),
+// server B a wide token the broker issued later (two projects), and server A a narrow token issued
+// later still: the row then lists the newest token's narrow list, though server A had already
+// written that list once, and each server's memory names only its own tokens. A token issued
+// before the newest, reaching server B last, changes nothing. And a token's second request, on the
+// server that wrote it, writes nothing.
+//
+// Control: the row's write without its newest-token condition lets the late older token's wide
+// list replace the newest token's.
+func TestTheNewestTokenListsTheSessionAcrossServers(t *testing.T) {
+	t.Parallel()
+	first := newBrokerTokenRig(t)
+	seedSessionProjects(t, first.database, brokerTestProject, "SOLO")
+	secondHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: first.database, brokerTokens: stubBrokerTokens(t, first.broker)})
+	second := &brokerTokenRig{handler: secondHandler, database: first.database, broker: first.broker}
+	caller := newBrokerCaller(t)
+	issued := time.Now()
+	token := func(name string, at time.Duration, projects ...string) string {
+		answer := liveNamedTokenAt(caller.jkt, issued.Add(at))
+		answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, projects
+		first.broker.Says(name, answer)
+		return name
+	}
+	listed := func(after string, want ...string) {
+		t.Helper()
+		if row, ok := readSessionRow(t, first.database, brokerTestSession); !ok || !slices.Equal(row.listed, want) {
+			t.Errorf("after %s the session's row lists %v (a row: %t), want %v", after, row.listed, ok, want)
+		}
+	}
+
+	presentWhoami(t, first, caller, token("narrow-1", 0, brokerTestProject))
+	listed("server A's first narrow token", brokerTestProject)
+	presentWhoami(t, second, caller, token("wide", time.Minute, brokerTestProject, "SOLO"))
+	listed("server B's later wide token", brokerTestProject, "SOLO")
+	presentWhoami(t, first, caller, token("narrow-2", 2*time.Minute, brokerTestProject))
+	listed("server A's newest narrow token, a list server A had written before", brokerTestProject)
+
+	// The newest token's second request, on the server that wrote it, writes nothing.
+	setAside := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := first.database.Pool.Exec(context.Background(), `update agent_sessions set listed_at = $2 where id = $1`, brokerTestSession, setAside); err != nil {
+		t.Fatalf("set the row's listed_at aside: %v", err)
+	}
+	presentWhoami(t, first, caller, "narrow-2")
+	if row, _ := readSessionRow(t, first.database, brokerTestSession); row.at == nil || !row.at.Equal(setAside) {
+		t.Errorf("the newest token's second request moved the row's listed_at to %v, want it left at %v: a process writes a session's row once per token", row.at, setAside)
+	}
+
+	presentWhoami(t, second, caller, token("late-older", 30*time.Second, brokerTestProject, "SOLO"))
+	listed("a token issued before the newest, reaching server B last", brokerTestProject)
+}

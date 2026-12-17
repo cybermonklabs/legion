@@ -2,17 +2,18 @@
 -- its issue's project.
 --
 -- The key trigger search_coverage_issues_keys sets it on each insert and on every update, from the
--- issue key names (dispatch_keys_from_issue, 20261217062945), so every row written from this
--- migration on, by this release or the one before, is keyed by its own write; store.FillKeys keys
--- the rows stored before it. The trigger alone holds it: main gives the table no foreign key to
+-- issue key names (dispatch_keys_from_issue_unlocked, 20261217062945), so every row written from
+-- this migration on, by this release or the one before, is keyed by its own write; store.FillKeys
+-- keys the rows stored before it. The trigger alone holds it: main gives the table no foreign key to
 -- issues, so a row may outlive its issue, and a key that names no issue stays null. The table's
 -- trigger search_coverage_issue_classes returns at once where has_text, model, matched and dead are
 -- as they were (20261124011834), so the fill's update of the key alone writes no delta.
 --
--- It fires on every update, not on an update of key alone, because an issue's move must not wait
--- on an embedding write: an embedding write holds its issue's row here (`for update`, in
--- search_coverage_issue_refresh) until it commits, and main holds an issue move to never wait on
--- one (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy). So issues_rekey_children
+-- It fires on every update, not on an update of key alone, and unlike every other key trigger it
+-- takes no lock on the issue, because an issue's move must not wait on an embedding write: an
+-- embedding write holds its issue's row here (`for update`, in search_coverage_issue_refresh) until
+-- it commits, and main holds an issue move to never wait on one
+-- (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy). So issues_rekey_children
 -- (20261217063010) re-keys this table with `skip locked`, and a row it skipped takes its issue's
 -- new project at the issue's next refresh that writes the row, which this trigger re-derives the
 -- key on, or at the coverage recount's next pass, whose find of stale rows (embedqueue's
@@ -28,4 +29,4 @@
 -- is an image rollback, and the column and the trigger stay.
 alter table public.search_coverage_issues add column project_key text;
 create trigger search_coverage_issues_keys before insert or update on public.search_coverage_issues
-	for each row execute function public.dispatch_keys_from_issue('key');
+	for each row execute function public.dispatch_keys_from_issue_unlocked('key');

@@ -213,7 +213,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	caller, expires, err := s.deps.BrokerTokens.VerifyUntil(r.Context(), r)
 	switch {
 	case err == nil:
 	case errors.Is(err, ciphertoken.ErrNotActive):
@@ -403,8 +403,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	// The session's own row: the project its token holds it to and its token's list
-	// (recordSessionProject), written once per session and token.
-	s.recordSessionProject(r, actor)
+	// (recordSessionProject), written once per session and token, and kept to the newest token.
+	s.recordSessionProject(r, actor, expires)
 	return actor, false, nil
 }
 

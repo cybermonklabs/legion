@@ -12,6 +12,8 @@
 -- - dispatch_keys_from_issue(<issue column>[, <second issue column>]) sets project_key to the
 --   project of the issue its first argument's column names, and target_project_key to that of its
 --   second's where it takes two (issue_links, check_results).
+-- - dispatch_keys_from_issue_unlocked(<issue column>) sets project_key as the one above does, with
+--   no lock on the issue, for search_coverage_issues alone (below).
 -- - dispatch_keys_from_check_result() sets a retraction's project_key and target_project_key to its
 --   result's two issues' projects, read through check_results.issue_key and check_issue_key.
 -- - dispatch_keys_of_write_suggestion() sets project_key to the source's project (its issue, else
@@ -29,6 +31,18 @@
 --   person) holds no project, and the answer is null.
 -- - dispatch_session_owner(session_id) is a session's project, from its own row, or else its owner
 --   `session:<id>` and its parties: itself and each person session_owners ties it to.
+--
+-- Each issue-keyed function but the unlocked one reads the issue it keys from `for key share`, as a
+-- foreign key's check does, so a first insert and an issue's move to another project serialize. A
+-- move updates project_key, a column of the unique index issues (key, project_key)
+-- (20261217062944), so it takes the issue row's FOR UPDATE lock, which conflicts with FOR KEY SHARE:
+-- an insert after the move reads the new project, and a move after an uncommitted insert waits for
+-- it to commit, after which issues_rekey_children (20261217063010) sees the row and re-keys it.
+-- Without the lock, an uncommitted insert keyed by the old project would commit after the move's
+-- re-key ran and keep that key. search_coverage_issues takes the unlocked function: its rows are
+-- written inside the embedding writer's own transaction (search_coverage_issue_refresh), on which
+-- main holds an issue move to never wait (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy),
+-- so its key is kept by the move's `skip locked` re-key and the coverage recount's repair instead.
 --
 -- Each runs as its owner (security definer), so a key is read from the parent's true row and not
 -- from what the writer's policy shows, with search_path pinned to pg_catalog, public. Each revokes
@@ -112,24 +126,39 @@ as $$
 declare
   written jsonb := to_jsonb(new);
 begin
-  new.project_key := (select i.project_key from public.issues i where i.key = written ->> tg_argv[0]);
+  select i.project_key into new.project_key from public.issues i where i.key = written ->> tg_argv[0] for key share;
   if tg_nargs > 1 then
-    new.target_project_key := (select i.project_key from public.issues i where i.key = written ->> tg_argv[1]);
+    select i.project_key into new.target_project_key from public.issues i where i.key = written ->> tg_argv[1] for key share;
   end if;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_from_issue() from public;
 grant execute on function public.dispatch_keys_from_issue() to dispatch_app;
 
+create function public.dispatch_keys_from_issue_unlocked() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+declare
+  written jsonb := to_jsonb(new);
+begin
+  new.project_key := (select i.project_key from public.issues i where i.key = written ->> tg_argv[0]);
+  return new;
+end $$;
+revoke execute on function public.dispatch_keys_from_issue_unlocked() from public;
+grant execute on function public.dispatch_keys_from_issue_unlocked() to dispatch_app;
+
 create function public.dispatch_keys_from_check_result() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 begin
-  select i.project_key, t.project_key into new.project_key, new.target_project_key
-  from public.check_results r
-  left join public.issues i on i.key = r.issue_key
-  left join public.issues t on t.key = r.check_issue_key
-  where r.id = new.result_id;
+  select i.project_key into new.project_key
+  from public.check_results r join public.issues i on i.key = r.issue_key
+  where r.id = new.result_id
+  for key share of i;
+  select t.project_key into new.target_project_key
+  from public.check_results r join public.issues t on t.key = r.check_issue_key
+  where r.id = new.result_id
+  for key share of t;
   return new;
 end $$;
 revoke execute on function public.dispatch_keys_from_check_result() from public;
@@ -139,6 +168,12 @@ create function public.dispatch_keys_of_write_suggestion() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
 begin
+  perform 1 from public.issues i
+  where i.key in (new.source_issue_key, new.suggested_issue_key,
+      (select k.issue_key from public.asks k where k.id = new.source_ask_id),
+      case when new.suggested_kind = 'issue' then new.suggested_id end)
+  order by i.key
+  for key share;
   new.project_key := coalesce(
     (select i.project_key from public.issues i where i.key = new.source_issue_key),
     public.dispatch_project_of_item('document', new.source_artifact_id::text),
