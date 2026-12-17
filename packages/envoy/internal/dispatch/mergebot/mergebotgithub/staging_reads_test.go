@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -197,7 +198,7 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 			}
 			size := len(zipped)
 			if kind == "oversized" {
-				size = int(mergebotgithub.FailedTargetsLimit) + 1
+				size = int(cievidence.FailedTargetsLimit) + 1
 			}
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -327,7 +328,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 	}
 	archives := make(map[string][]byte)
 	for _, a := range listing.Artifacts {
-		if !strings.HasPrefix(a.Name, mergebot.FailedTargetsArtifactPrefix) &&
+		if !strings.HasPrefix(a.Name, cievidence.FailedTargetsArtifactPrefix) &&
 			!strings.HasPrefix(a.Name, mergebot.ExecutedTargetsArtifactPrefix) {
 			continue
 		}
@@ -374,7 +375,7 @@ func TestFailedTargetsReadsTheRecordedStagingDrill(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, job := range failures.Jobs {
-		var file mergebot.FailedTargetsFile
+		var file cievidence.FailedTargetsFile
 		if len(job.TargetsFile) == 0 || json.Unmarshal(job.TargetsFile, &file) != nil || !file.Complete {
 			continue
 		}

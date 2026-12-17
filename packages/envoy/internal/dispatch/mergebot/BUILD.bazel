@@ -143,6 +143,7 @@ go_test(
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",

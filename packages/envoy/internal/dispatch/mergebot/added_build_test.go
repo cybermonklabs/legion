@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -36,7 +37,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	g.run("g2", 21, "failure", "go (leg 1)")
 	g.failedCheckRemoval(2, "g2")
 	g.failedCheckRemoval(3, "g2")
-	g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
+	g.targets[21] = zipOf(t, cievidence.FailedTargetsName, failedTargets(t, true, aTest))
 	reads := mergebotgithub.New(client)
 
 	change, err := reads.Changes(t.Context(), botRepo, 3, botHead(3))

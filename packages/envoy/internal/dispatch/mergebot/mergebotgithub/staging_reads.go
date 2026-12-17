@@ -106,7 +106,7 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		if !ok {
 			continue
 		}
-		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, mergebot.ExecutedTargetsName, FailedTargetsLimit)
+		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, mergebot.ExecutedTargetsName, cievidence.FailedTargetsLimit)
 		if err != nil {
 			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
 				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||

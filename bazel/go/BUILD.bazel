@@ -17,6 +17,18 @@ exports_files(
     ],
 )
 
+# The files the status command reads, which it names through a flag rather than a graph edge: the
+# merge bot's failed-target writer reads `<command>.inputs` as an input of every target of a run
+# that stamps (tools/bazelci/cmd/failed-targets).
+filegroup(
+    name = "contract-order-status.sh.inputs",
+    srcs = [
+        "contract-order-status.sh",
+        "//scripts:daemon-contract-order.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The macros go-build-tags.test.sh reads, which holds the go_vet_darwin step to the build tags
 # go_build_tags.py prints.
 exports_files(

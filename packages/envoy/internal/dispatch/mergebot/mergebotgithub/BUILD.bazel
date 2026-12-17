@@ -48,6 +48,7 @@ go_test(
     data = glob(["testdata/**"]),
     deps = [
         ":mergebotgithub",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",

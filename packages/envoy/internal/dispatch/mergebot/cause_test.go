@@ -7,15 +7,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// failedTargets writes a failed-target file (mergebot.FailedTargetsFile) whose targets each read
+// failedTargets writes a failed-target file (cievidence.FailedTargetsFile) whose targets each read
 // the inputs given; complete says every target the job asked for ran to a result.
 func failedTargets(t *testing.T, complete bool, targets map[string][]string) []byte {
 	t.Helper()
-	file := mergebot.FailedTargetsFile{
-		Version:        mergebot.FailedTargetsVersion,
+	file := cievidence.FailedTargetsFile{
+		Version:        cievidence.FailedTargetsVersion,
 		Complete:       complete,
 		GlobalNames:    []string{"MODULE.bazel", "go.mod", ".bazelrc"},
 		GlobalSuffixes: []string{".bzl"},
@@ -26,9 +27,9 @@ func failedTargets(t *testing.T, complete bool, targets map[string][]string) []b
 		file.Reason = "Bazel ended BUILD_FAILURE"
 	}
 	for label, inputs := range targets {
-		file.Targets = append(file.Targets, mergebot.FailedTarget{Label: label, Status: "FAILED", Inputs: inputs})
+		file.Targets = append(file.Targets, cievidence.FailedTarget{Label: label, Status: "FAILED", Inputs: inputs})
 	}
-	slices.SortFunc(file.Targets, func(x, y mergebot.FailedTarget) int { return strings.Compare(x.Label, y.Label) })
+	slices.SortFunc(file.Targets, func(x, y cievidence.FailedTarget) int { return strings.Compare(x.Label, y.Label) })
 	data, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)
@@ -297,5 +298,39 @@ func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 		if got, leave := c.Verdict(); got != mergebot.CauseLeaves || !slices.Equal(leave, []int{3}) {
 			t.Errorf("a change to %s: verdict %q leaving %v, want #3 to leave (cause %+v)", path, got, leave, c)
 		}
+	}
+}
+
+// testdata/writer-drill-failed-targets.json is a file CI's writer (tools/bazelci/cmd/failed-targets)
+// wrote and uploaded on a real merge-bot staging run of ci.yaml (run 49935708133, leg test-arm64 (6),
+// artifact bazel-failed-153911468091), on a throwaway commit whose one added test,
+// //tools/bazelci/cmd/failed-targets/testdata/drill:drill_test, fails on purpose. Its BUILD file
+// loads bazel/sh/defs.bzl. The member whose change reaches that test leaves, and with none reaching
+// it the group lands; a macro file no package of the test loads reaches nothing.
+func TestMergeBotRedGroupReadsAFileCIsWriterWrote(t *testing.T) {
+	t.Parallel()
+	written, err := os.ReadFile("testdata/writer-drill-failed-targets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		path  string
+		want  mergebot.CauseVerdict
+		leave []int
+	}{
+		{"a change to the failed test's script", "tools/bazelci/cmd/failed-targets/testdata/drill/drill_test.sh", mergebot.CauseLeaves, []int{2}},
+		{"a change to a macro file the test's package loads", "bazel/sh/defs.bzl", mergebot.CauseLeaves, []int{2}},
+		{"a change to a macro file no package of the test loads", "packages/envoy/cmd/listener/test_groups.bzl", mergebot.CauseLands, nil},
+		{"a change the failure does not read", "docs/notes.md", mergebot.CauseLands, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := mergebot.FindCause(failureEntries(written), []mergebot.MemberChange{change(1, "packages/daemon/x.go"), change(2, tc.path)})
+			if c.Unknown != "" || !c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "//tools/bazelci/cmd/failed-targets/testdata/drill:drill_test" {
+				t.Fatalf("cause %+v, want the drill test, the one failed target of a complete file", c)
+			}
+			wantVerdict(t, c, tc.want, tc.leave)
+		})
 	}
 }

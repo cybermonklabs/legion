@@ -1,7 +1,8 @@
 // Package cievidence is Envoy's CI evidence contract: the record of one pull request head's check
 // runs and commit statuses, the revision of that record a reader decodes, the read request for a
 // head and its answer, the order of two observations, the one table of GitHub's conclusion classes,
-// and the names of the store, the revisions stream and Dispatch's durable on it. A revision's text
+// the names of the store, the revisions stream and Dispatch's durable on it, and the failed-target
+// file a failed CI test leg uploads for the merge bot (FailedTargetsFile). A revision's text
 // is its JSON compressed with deflate (compress/flate), which decompresses to at most 16 MiB
 // (DecodedRevisionBytes): EncodeRevision writes it, and DecodeRevision reads it.
 //

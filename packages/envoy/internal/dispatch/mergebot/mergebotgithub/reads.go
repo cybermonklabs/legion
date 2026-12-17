@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// FailedTargetsLimit bounds one failed-target file and its artifact's zip (delivery.ReadArtifactFile):
-// a target's inputs are about 2 MB at the whole tree of cybermonklabs/legion (mergebot's
-// FailedTargetsFile), so a file holds a dozen such targets within it, and one past it names no
-// cause.
-const FailedTargetsLimit = 32 << 20
-
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client   *githubapp.Client
@@ -138,10 +132,10 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the
 // failed-target file of each failed job, in the jobs' order, and whether a job was cancelled beside
 // them. A producer must upload each file as the artifact named
-// mergebot.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
+// cievidence.FailedTargetsArtifactPrefix plus the job's check run id. The attempt's
 // jobs list supplies that id in check_run_url (delivery.FetchedJob.CheckRunID).
-// This reader does not supply the producer step. CI may have none, and missing
-// files leave causes unknown. Each conclusion is read by its class in the one table of
+// Each test leg of ci.yaml uploads it (.github/scripts/ci-leg.sh attribute), and a missing
+// file leaves the job's cause unknown. Each conclusion is read by its class in the one table of
 // conclusion classes (cievidence.Conclusion.Class). Only a pass or no result (success,
 // neutral and skipped) counts as passed: they carry no failed work to explain. Other
 // conclusions, including missing or unrecognized values, retain an unexplained entry.
@@ -216,12 +210,12 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		entry := &failures.Jobs[k]
 		entry.Name = job.Name
 		entry.CheckRunID = job.CheckRunID
-		artifact, uploaded := byName[mergebot.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
+		artifact, uploaded := byName[cievidence.FailedTargetsArtifactPrefix+strconv.FormatInt(job.CheckRunID, 10)]
 		entry.SetupOnly = job.CheckRunID != 0 && !uploaded && failedInSetup(job)
 		if job.CheckRunID == 0 || !uploaded || !explains(job) {
 			continue
 		}
-		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, artifact, mergebot.FailedTargetsName, FailedTargetsLimit)
+		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, artifact, cievidence.FailedTargetsName, cievidence.FailedTargetsLimit)
 		if err != nil {
 			return failures, err
 		}
