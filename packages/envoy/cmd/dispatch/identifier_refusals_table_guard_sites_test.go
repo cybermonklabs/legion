@@ -257,9 +257,12 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 // of an artifact not deleted, and no statement on that table running, its hasSettlements check),
 // the BM25 count fill recording itself done (identifierBM25FillBusy, its hasBM25Fill check), the
 // check states settler settling each mark due (identifierCheckStatesOwedBusy, its
-// hasCheckStatesOwed check) and the keyword spec vector pass marking each replaced issue version
-// (identifierSpecVectorsBusy, its hasSpecMarks wait). The suggestion outcome sweep is held apart
-// (openR4Window). A pass that does not come within r4WindowSettleBound fails the case, named. It
+// hasCheckStatesOwed check), the keyword spec vector pass marking each replaced issue version
+// (identifierSpecVectorsBusy, its hasSpecMarks wait), the delivery worker ending every attempt but
+// those the case holds (identifierPendingDeliveriesBusy), and each related-terms refresh a check
+// started committing its project's totals (identifierTermStatsRefreshesOwed). The suggestion
+// outcome sweep is held apart (openR4Window). A pass that does not come within r4WindowSettleBound
+// fails the case, named. It
 // then waits for each document compaction the stack's serving process will make within lead
 // (identifierAwaitCompactions over compactionReading), under the compaction's own bounds rather than
 // r4WindowSettleBound, since a run of compactions lasts as long as the run. A compaction writes only
@@ -329,6 +332,28 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		}
 		if exists("search_text_versions_spec") {
 			if reason, owed := identifierSpecVectorsBusy(count(identifierSpecVectorsOwedQuery)); owed {
+				busy = append(busy, reason)
+			}
+		}
+		pending := 0
+		for _, table := range []string{"comment_deliveries", "message_deliveries"} {
+			if exists(table) {
+				pending += count(fmt.Sprintf(`select count(*) from %s where state = 'pending'`, pgx.Identifier{"public", table}.Sanitize()))
+			}
+		}
+		if reason, owed := identifierPendingDeliveriesBusy(r4HeldOf(s.Pool), pending); owed {
+			busy = append(busy, reason)
+		}
+		if exists("related_checks") && exists("search_term_totals") {
+			rows, err := s.Pool.Query(ctx, identifierTermStatsRefreshesOwedQuery)
+			if err != nil {
+				t.Fatalf("%s R4 window: read the related-terms refreshes owed: %v", label, err)
+			}
+			projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("%s R4 window: read the related-terms refreshes owed: %v", label, err)
+			}
+			if reason, owed := identifierTermStatsRefreshesOwed(projects); owed {
 				busy = append(busy, reason)
 			}
 		}
@@ -958,9 +983,10 @@ type r4SettleRule struct {
 // table of the row that starts it: the outbox's publication of an event, each cursor worker
 // passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
 // coverage counts' fold, a document's settlement while its timer may be armed
-// (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue) and
-// the keyword spec vector pass's mark of each issue version a keyword row replaced
-// (r4SpecVectorOwes).
+// (r4SettlementArmed), the check states settler's settle of a mark due (r4CheckStateMarkDue), the
+// keyword spec vector pass's mark of each issue version a keyword row replaced
+// (r4SpecVectorOwes) and the related-terms refresh a check started committing its project's totals
+// (identifierRelatedCheckRefreshOwed).
 // A pending event is not in flight, but one backing off to a later attempt is: it retries and can
 // land in a later window, and the poll of a window's end is that window's only exit. The core's
 // settle leaves a backed-off event out, so that a case that makes one does not hang the settle
@@ -984,10 +1010,68 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
 		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
 	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
+	"related_checks": {{worker: "related-terms stats refresh", unsettled: identifierRelatedCheckRefreshOwed,
+		settled: "exists (select from public.search_term_totals t where t.project_key = related_checks.project_key)"}},
 }
 
 func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 	return row["state"] == "pending"
+}
+
+// identifierPendingDeliveriesBusy is the busy reason of a database that holds pending delivery
+// attempts, comment_deliveries' and message_deliveries' (pending), the delivery worker has yet to
+// end, where the case does not hold them on purpose (r4HeldDeliveries): an earlier write's attempt
+// whose end, and the comment watermark it moves (comment_side_table_watermark,
+// 20261213074229_comment_list_marks.up.sql:98-117 at B b8d58194), would land in the next window.
+func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
+	if held&r4HeldDeliveries != 0 || pending == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("delivery attempts still pending: %d", pending), true
+}
+
+// identifierRelatedCheckRefreshStarters are the reasons of a related check that was not made but may
+// have picked its terms first: the related check starts the refresh of a project with no
+// search_term_totals row from its pick (pickRelatedTerms, api/related_terms.go:721-729 at B
+// b8d58194), which a check that searched always ran with lexemes, since a pick with none answers
+// not made, blank_text (api/suggestions.go:587-589), and which a check that timed out, was
+// cancelled or failed its search may or may not have reached.
+var identifierRelatedCheckRefreshStarters = []string{"timeout", "cancelled", "search_failed"}
+
+// identifierTermStatsRefreshesOwedQuery is each project a recorded related check may have started a
+// refresh of (identifierRelatedCheckRefreshStarters) that holds no search_term_totals row yet: the
+// refresh writes its stats and its totals row in one transaction (refreshSearchTermStats,
+// api/related_terms.go:315-352 at B), on the server's lifetime, not the request's (:434-450).
+var identifierTermStatsRefreshesOwedQuery = `select distinct c.project_key from public.related_checks c
+	where (c.search is not null or c.reason = any('{` + strings.Join(identifierRelatedCheckRefreshStarters, ",") + `}'::text[]))
+	  and not exists (select from public.search_term_totals t where t.project_key = c.project_key)
+	order by 1`
+
+// identifierTermStatsRefreshesOwed is the busy reason of a database where a related check started
+// a refresh whose project still holds no totals row (projects), one a seed or an earlier case
+// started that could otherwise land inside the next window.
+func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
+	if len(projects) == 0 {
+		return "", false
+	}
+	return "related-terms refreshes not committed for projects: " + strings.Join(projects, ", "), true
+}
+
+// identifierRelatedCheckRefreshOwed reports whether row, a related_checks row the window added, is a
+// check that started, or may have started (identifierRelatedCheckRefreshStarters), the refresh of a
+// project whose search_term_totals row the window's last snapshot (after) does not hold yet.
+func identifierRelatedCheckRefreshOwed(row map[string]any, after identifierEffectSnapshot) bool {
+	reason, _ := row["reason"].(string)
+	if row["search"] == nil && !slices.Contains(identifierRelatedCheckRefreshStarters, reason) {
+		return false
+	}
+	project, _ := identifierLeafText(row["project_key"])
+	for _, totals := range identifierSnapshotRowsOf(after, "search_term_totals") {
+		if held, _ := identifierLeafText(totals["project_key"]); held == project {
+			return false
+		}
+	}
+	return true
 }
 
 // r4SettlementArmedFor is how young a document's pending-settlement row is while a settle timer may
@@ -1707,35 +1791,44 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 }
 
 // identifierRequestFacts is what one request and its answer name, which a window judged on its own
-// reads its rows against: identifiers, each resource segment of the request's path, its
-// Idempotency-Key and each answer value that names a resource (identifierNamesResource); input,
-// each value of the request's body, query, path and headers and each identity its credential
-// carries; answered, each value of the answer's status, body and headers; and slots, each value the
-// request sent in one of its route's identifier slots (identifierSlotValues).
+// reads its rows against: identifiers, each resource segment of the request's path, each value of
+// one of its route's parameters and what B derives from them (identifierRouteIdentifiers), each
+// value it sent in one of its route's identifier slots (slots), its Idempotency-Key and each answer
+// value that names a resource (identifierNamesResource); input, each value of the request's body,
+// query, path and headers and each identity its credential carries; sent, each value of its own
+// path, query and body alone; logins, each identity its credential carries; answered, each value of
+// the answer's status, body and headers; and slots, each value the request sent in one of its
+// route's identifier slots (identifierSlotValues).
 type identifierRequestFacts struct {
-	identifiers, input, answered, slots map[string]bool
+	identifiers, input, sent, logins, answered, slots map[string]bool
 }
 
 func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, ans httpAnswer) (identifierRequestFacts, error) {
-	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory())}
+	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, sent: map[string]bool{}, logins: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory())}
 	target, err := url.Parse(req.Path)
 	if err != nil {
 		return facts, fmt.Errorf("parse the request's path: %w", err)
 	}
 	for _, segment := range strings.Split(target.EscapedPath(), "/") {
 		if unescaped, err := url.PathUnescape(segment); err == nil && unescaped != "" {
-			facts.input[unescaped] = true
+			facts.input[unescaped], facts.sent[unescaped] = true, true
 			if !identifierRouteWordRe.MatchString(unescaped) {
 				facts.identifiers[unescaped] = true
 			}
 		}
 	}
+	for value := range identifierRouteIdentifiers(req, actorRowLoadInventory()) {
+		facts.identifiers[value] = true
+	}
+	for value := range facts.slots {
+		facts.identifiers[value] = true
+	}
 	for _, value := range credential {
-		facts.input[value] = true
+		facts.input[value], facts.logins[value] = true, true
 	}
 	for _, values := range target.Query() {
 		for _, value := range values {
-			facts.input[value] = true
+			facts.input[value], facts.sent[value] = true, true
 		}
 	}
 	for _, values := range req.Headers {
@@ -1747,7 +1840,10 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 		facts.input[req.IdempotencyKey], facts.identifiers[req.IdempotencyKey] = true, true
 	}
 	if body, err := decodeStrictJSON([]byte(req.Body)); err == nil {
-		identifierLeaves("", body, func(_, leaf string) { facts.input[leaf] = true })
+		identifierLeaves("", body, func(_, leaf string) { facts.input[leaf], facts.sent[leaf] = true, true })
+	}
+	for _, value := range identifierMultipartValues(req, "") {
+		facts.input[value], facts.sent[value] = true, true
 	}
 	facts.answered[strconv.Itoa(ans.status)] = true
 	for _, values := range ans.header {
@@ -1766,35 +1862,73 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	return facts, nil
 }
 
-// identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
-// entries name for the route whose method is req's and whose pattern its path matches with the most
-// literal segments. A field is a JSON body member path (actor.id, items[].actor.id, labels[]), a
-// query parameter (?session), a path parameter (path:session_id) or a multipart field (form:actor).
-func identifierSlotValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
-	values := map[string]bool{}
+// identifierRouteOf is req's route among entries: the entries whose method is req's and whose
+// pattern its path matches with the most literal segments, with the path's unescaped segments and
+// its parsed URL. ok is false for a path that does not parse.
+func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) (route []identifierInventoryEntry, segments []string, target *url.URL, ok bool) {
 	target, err := url.Parse(req.Path)
 	if err != nil {
-		return values
+		return nil, nil, nil, false
 	}
-	var segments []string
 	for _, segment := range strings.Split(target.EscapedPath(), "/") {
 		unescaped, err := url.PathUnescape(segment)
 		if err != nil {
-			return values
+			return nil, nil, nil, false
 		}
 		segments = append(segments, unescaped)
 	}
 	best := -1
-	var route []identifierInventoryEntry
 	for _, entry := range entries {
-		literal, ok := identifierPatternMatch(entry.Pattern, segments)
-		if !strings.EqualFold(entry.Method, req.Method) || !ok || literal < best {
+		literal, matched := identifierPatternMatch(entry.Pattern, segments)
+		if !strings.EqualFold(entry.Method, req.Method) || !matched || literal < best {
 			continue
 		}
 		if literal > best {
 			best, route = literal, nil
 		}
 		route = append(route, entry)
+	}
+	return route, segments, target, true
+}
+
+// identifierRouteIdentifiers is each value req's path holds in one of its route's parameters,
+// whatever it looks like, since the route's pattern, not the value's shape, makes it a name the
+// request looks up; and what B derives from those values as the store keys of the resources they
+// name. A {key} and a {slug} together name the document whose ref key ArtifactRefKey forms as
+// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B b8d58194). A
+// value `<kind>/<id>` names the node of that kind whose store id is id, as decodeNodeAddress reads
+// a node route's {id} (api/node_address.go:96-100 at B).
+func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
+	values := map[string]bool{}
+	route, segments, _, ok := identifierRouteOf(req, entries)
+	if !ok || len(route) == 0 {
+		return values
+	}
+	params := map[string]string{}
+	for i, part := range strings.Split(route[0].Pattern, "/") {
+		if name, isParam := strings.CutPrefix(part, "{"); isParam && strings.HasSuffix(name, "}") {
+			params[strings.TrimSuffix(name, "}")] = segments[i]
+			values[segments[i]] = true
+			if _, id, named := strings.Cut(segments[i], "/"); named && id != "" {
+				values[id] = true
+			}
+		}
+	}
+	if key, slug := params["key"], params["slug"]; key != "" && slug != "" {
+		values[key+"/"+slug] = true
+	}
+	return values
+}
+
+// identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
+// entries name for its route (identifierRouteOf). A field is a JSON body member path (actor.id,
+// items[].actor.id, labels[]), a query parameter (?session), a path parameter (path:session_id) or
+// a multipart field (form:actor).
+func identifierSlotValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
+	values := map[string]bool{}
+	route, segments, target, ok := identifierRouteOf(req, entries)
+	if !ok {
+		return values
 	}
 	var body any
 	decoded := false
@@ -1872,7 +2006,8 @@ func identifierJSONFieldValues(node any, steps []string, found func(string)) {
 	}
 }
 
-// identifierMultipartValues is the value of each part of req's multipart body named name.
+// identifierMultipartValues is the value of each part of req's multipart body named name, or of
+// every part where name is empty.
 func identifierMultipartValues(req identifierBuiltRequest, name string) []string {
 	_, params, err := mime.ParseMediaType(req.Headers.Get("Content-Type"))
 	if err != nil || params["boundary"] == "" {
@@ -1885,7 +2020,7 @@ func identifierMultipartValues(req identifierBuiltRequest, name string) []string
 		if err != nil {
 			return values
 		}
-		if part.FormName() == name {
+		if name == "" || part.FormName() == name {
 			if value, err := io.ReadAll(part); err == nil {
 				values = append(values, string(value))
 			}
@@ -1936,7 +2071,13 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 		switch {
 		case own:
 		case rows[i].table == identifierDeliveryChangesTable:
-			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group rows past the window's first seq")
+			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group or settings rows past the window's first seq")
+		case rows[i].table == identifierCoverageCountsTable:
+			problems = append(problems, rows[i].name+": is no class counter whose items alone moved by exactly the request's own inserts less its deletes of the class's table")
+		case rows[i].table == identifierGraphTuplesTable:
+			problems = append(problems, rows[i].name+": is a graph tuple whose from node, or a to node the window created, is no own node and has no identifier of the request or its answer for its id")
+		case len(identifierOwnerColumns[rows[i].table]) > 0:
+			problems = append(problems, rows[i].name+": its owner column holds no identifier of the request or its answer and no value an own row holds")
 		default:
 			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
 		}
@@ -1972,14 +2113,19 @@ type identifierChangedRow struct {
 }
 
 // identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
-// own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
-// point, a row each column of whose primary key holds a value one own row holds as a resource name
-// (identifierJoinValues), or the key its build forms from such a value (identifierKeyHeld), a
-// text_trees row that stores the tree of a text an own row holds (identifierOwnTextTree), and a
-// meaning vector owner repair queued for an own row's post (identifierOwnOwnerRepair). A row joins
-// from the own row that names it and never the other way, so a row that only names an own row
-// stays apart, and only this window's rows take part. A delivery_changes row names no row, so it is
-// judged last and on its own table (identifierDeliveryChangesOwn).
+// own: a row that holds, at any depth, an identifier of the request or its answer, or whose every
+// primary-key column holds one, a value of the request's own path, query or body, or a login its
+// credential holds (identifierKeyOfRequest); then, to a fixed point, a row each column of whose
+// primary key holds a value one own row holds as a resource name (identifierJoinValues), but for
+// its table's qualifier columns (identifierQualifierColumns), or the key its build forms from such
+// a value (identifierKeyHeld), a row of a table with no key or a serial one whose owner column
+// holds such a value or an identifier (identifierOwnerColumns), a text_trees row that stores the
+// tree of a text an own row holds (identifierOwnTextTree), and a meaning vector owner repair queued
+// for an own row's post (identifierOwnOwnerRepair). A graph tuple is judged by its nodes alone
+// (identifierOwnGraphTuple). A row joins from the own row that names it and never the other way,
+// so a row that only names an own row stays apart, and only this window's rows take part. A class
+// counter and a delivery_changes row name no row, so each is judged last and on its own table
+// (identifierCoverageCountsOwn, identifierDeliveryChangesOwn).
 func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, deliverySeqBefore int64) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
@@ -1991,43 +2137,206 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 			identifierLeaves("", image, func(_, leaf string) { texts[leaf] = true })
 		}
 	}
+	apart := func(table string) bool {
+		_, owned := identifierOwnerColumns[table]
+		return owned || table == identifierDeliveryChangesTable || table == identifierCoverageCountsTable || table == identifierGraphTuplesTable
+	}
 	for i, row := range rows {
-		if row.table == identifierDeliveryChangesTable {
+		if apart(row.table) {
 			continue
 		}
 		holds := false
 		for _, image := range []map[string]any{row.before, row.after} {
 			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
 		}
-		if holds {
+		if holds || identifierKeyOfRequest(row, facts) {
 			take(i)
 		}
 	}
 	for joined := true; joined; {
 		joined = false
 		for i, row := range rows {
-			if own[i] || row.table == identifierDeliveryChangesTable {
+			if own[i] || row.table == identifierDeliveryChangesTable || row.table == identifierCoverageCountsTable {
 				continue
 			}
-			if identifierOwnTextTree(row, texts) {
-				take(i)
-				joined = true
-				continue
+			var joins bool
+			if _, owned := identifierOwnerColumns[row.table]; owned {
+				joins = identifierOwnerHeld(row, named, facts.identifiers)
+			} else if row.table == identifierGraphTuplesTable {
+				joins = identifierOwnGraphTuple(row, rows, own, facts.identifiers)
+			} else if identifierOwnTextTree(row, texts) || identifierOwnOwnerRepair(row, named) {
+				joins = true
+			} else {
+				key, ok := identifierPrimaryKeyValues(row)
+				joins = ok && slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierKeyHeld(row.table, key, held) })
 			}
-			if identifierOwnOwnerRepair(row, named) {
-				take(i)
-				joined = true
-				continue
-			}
-			key, ok := identifierPrimaryKeyValues(row)
-			if ok && slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierKeyHeld(row.table, key, held) }) {
+			if joins {
 				take(i)
 				joined = true
 			}
 		}
 	}
+	identifierCoverageCountsOwn(rows, own)
 	identifierDeliveryChangesOwn(rows, own, deliverySeqBefore)
 	return own
+}
+
+// identifierKeyOfRequest reports whether each column of row's primary key holds an identifier of
+// the request or its answer, a value of the request's own path, query or body (sent), or a login
+// its credential holds (logins): a row the request keyed by what it named and who sent it, as
+// user_issue_state's (login, issue_key) for the issue a me-marks item names
+// (api/state.go:251-259 at B b8d58194).
+func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFacts) bool {
+	key, ok := identifierPrimaryKeyValues(row)
+	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
+		return !facts.identifiers[part.value] && !facts.sent[part.value] && !facts.logins[part.value]
+	})
+}
+
+// identifierQualifierColumns are the primary-key columns, by table, that qualify the resource
+// another key column names rather than naming one: graph_nodes.kind beside the node's id
+// (20261109013400_graph_store.up.sql:36-46 at B b8d58194), refs_grammar_owed.kind, artifact or
+// scope, beside the document's id (20261103205037_refs_grammar_owed.up.sql:23-27), the version
+// number of document_indexed_versions (0121_block_graph.up.sql:70-73) and of doc_updates
+// (0001_init.up.sql:31-33) beside the artifact's id, and search_term_stats.lexeme beside the
+// project's key (0139_related_checks.up.sql:72-77). A key joins on its other columns, of which one
+// at least must be held (identifierKeyHeld).
+var identifierQualifierColumns = map[string][]string{
+	"graph_nodes":               {"kind"},
+	"refs_grammar_owed":         {"kind"},
+	"document_indexed_versions": {"version"},
+	"doc_updates":               {"version"},
+	"search_term_stats":         {"lexeme"},
+}
+
+// identifierOwnerColumns are the columns, by table, that name the owner of a row of a table with no
+// primary key or a serial one, which no own row can name by its key: question_document_revisions'
+// and question_version_revisions' document (20261203165018_question_map_revisions.up.sql:123-153
+// at B b8d58194), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
+// and search_term_queue's document or issue (20261101182508_search_term_queue.up.sql:16-40). Such a
+// row joins only through these columns (identifierOwnerHeld).
+var identifierOwnerColumns = map[string][]string{
+	"question_document_revisions": {"artifact_id"},
+	"question_version_revisions":  {"artifact_id"},
+	"comment_watermarks":          {"issue_key", "artifact_id"},
+	"search_term_queue":           {"artifact_id", "issue_key"},
+}
+
+// identifierOwnerHeld reports whether one of row's owner columns (identifierOwnerColumns) holds, in
+// either image, an identifier of the request or its answer or a value one own row holds as a
+// resource name (named).
+func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, identifiers map[string]bool) bool {
+	for _, column := range identifierOwnerColumns[row.table] {
+		for _, image := range []map[string]any{row.before, row.after} {
+			value, ok := identifierLeafText(image[column])
+			if !ok || value == "" {
+				continue
+			}
+			if identifiers[value] || slices.ContainsFunc(named, func(held map[string]bool) bool { return held[value] }) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const identifierGraphTuplesTable = "graph_tuples"
+
+// identifierOwnGraphTuple reports whether row, a graph_tuples row, is the request's own: its from
+// node (from_kind, from_id) is an own graph_nodes row of rows or has an identifier of the request
+// or its answer for its id, and its to node (to_kind, to_id), where a graph_nodes row of rows
+// created it in the window, is one too, so an edge to a new node of another owner fails. A tuple's
+// key is its serial seq, which no own row holds (20261109013400_graph_store.up.sql:51-60 at B
+// b8d58194).
+func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers map[string]bool) bool {
+	image := row.after
+	if image == nil {
+		image = row.before
+	}
+	field := func(image map[string]any, column string) string {
+		value, _ := identifierLeafText(image[column])
+		return value
+	}
+	isNode := func(other identifierChangedRow, kind, id string) bool {
+		node := other.after
+		if node == nil {
+			node = other.before
+		}
+		return other.table == "graph_nodes" && field(node, "kind") == kind && field(node, "id") == id
+	}
+	ownNode := func(kind, id string) bool {
+		if id != "" && identifiers[id] {
+			return true
+		}
+		for j, other := range rows {
+			if own[j] && isNode(other, kind, id) {
+				return true
+			}
+		}
+		return false
+	}
+	toKind, toID := field(image, "to_kind"), field(image, "to_id")
+	created := slices.ContainsFunc(rows, func(other identifierChangedRow) bool { return other.before == nil && isNode(other, toKind, toID) })
+	return ownNode(field(image, "from_kind"), field(image, "from_id")) && (!created || ownNode(toKind, toID))
+}
+
+const identifierCoverageCountsTable = "search_coverage_counts"
+
+// identifierCountedKinds is each class of search_coverage_counts that search_coverage_count_rows
+// keeps for a table no search index holds, by the table whose statements' rows it counts, plus one
+// for each row inserted and minus one for each deleted, with an empty model and matched and dead
+// false (20261124011834_search_coverage_counts.up.sql:347-358, triggers :456-504 at B b8d58194).
+var identifierCountedKinds = map[string]string{
+	"document_version": "artifact_versions",
+	"component":        "components",
+	"result":           "check_results",
+	"handoff":          "handoffs",
+}
+
+// identifierCoverageCountsOwn marks each search_coverage_counts row whose change is exactly the
+// request's own: a class of identifierCountedKinds whose items alone moved, and by the own rows of
+// its table the window added less those it deleted. The opening settle waits until no delta row is
+// left and the closing one until the window's own are gone (r4AwaitDuePasses, r4SettleRules), so a
+// fold inside the window folds only its own; a recount, which replaces a class's count by the rows
+// committed (embedqueue/counts.go recountStatement at B), moves a true count by the same.
+func identifierCoverageCountsOwn(rows []identifierChangedRow, own []bool) {
+	items := func(image map[string]any) (int64, bool) {
+		if image == nil {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(fmt.Sprint(image["items"]), 10, 64)
+		return n, err == nil
+	}
+	for i, row := range rows {
+		if row.table != identifierCoverageCountsTable || row.after == nil {
+			continue
+		}
+		kind, _ := row.after["kind"].(string)
+		table, counted := identifierCountedKinds[kind]
+		if !counted || row.after["model"] != "" || row.after["matched"] != false || row.after["dead"] != false {
+			continue
+		}
+		if row.before != nil && slices.ContainsFunc(sortedMapKeys(row.before, row.after), func(column string) bool {
+			return column != "items" && !jsonEqualExact(row.before[column], row.after[column])
+		}) {
+			continue
+		}
+		was, okWas := items(row.before)
+		now, okNow := items(row.after)
+		var want int64
+		for j, other := range rows {
+			switch {
+			case !own[j] || other.table != table:
+			case other.before == nil && other.after != nil:
+				want++
+			case other.before != nil && other.after == nil:
+				want--
+			}
+		}
+		if okWas && okNow && want != 0 && now-was == want {
+			own[i] = true
+		}
+	}
 }
 
 // identifierJoinValues is each value a row holds in either image that names a resource
@@ -2106,9 +2415,10 @@ var identifierEmbeddingWindowKinds = map[string]string{
 }
 
 // identifierKeyHeld reports whether key, a row of table's primary key, is one held, the values of
-// one own row, names: each column's value held, or, for an embedding_window_states row whose kind
-// is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key held or formed as
-// that build forms it from that kind and a held id (identifierWindowOwnerHeld).
+// one own row, names: each column's value held, but for the table's qualifier columns
+// (identifierQualifierColumns), and at least one column held; or, for an embedding_window_states
+// row whose kind is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key
+// held or formed as that build forms it from that kind and a held id (identifierWindowOwnerHeld).
 func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bool) bool {
 	if table == "embedding_window_states" && len(key) == 2 {
 		values := map[string]string{key[0].column: key[0].value, key[1].column: key[1].value}
@@ -2116,7 +2426,17 @@ func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bo
 			return identifierWindowOwnerHeld(values["kind"], values["owner_key"], held)
 		}
 	}
-	return !slices.ContainsFunc(key, func(part identifierKeyPart) bool { return !held[part.value] })
+	resources := 0
+	for _, part := range key {
+		if slices.Contains(identifierQualifierColumns[table], part.column) {
+			continue
+		}
+		if !held[part.value] {
+			return false
+		}
+		resources++
+	}
+	return resources > 0
 }
 
 // identifierWindowOwnerHeld reports whether held, the values of one own row, names owner, an item's
@@ -2178,55 +2498,68 @@ const identifierDeliveryChangesTable = "delivery_changes"
 
 // identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
 // table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
-// 6cece6d2, B b8d58194 and H), so its rows are judged on their own table: an insert of the one row
-// delivery_change_log writes for delivery_session_groups_changed, kind session_group and every
-// other column null (0100:31-37, :88-95), for each own change of a delivery_session_groups row (its
-// trigger, 0104:3-4) or of a delivery_session_group_members row (0105:4-5; a group's delete deletes
-// its members by cascade, 0093:27), each with a seq past seqBefore, the highest the snapshot before
-// the window held. Where those inserts are not exactly one for each such change, none is own.
+// 6cece6d2, B b8d58194 and H), so its rows are judged on their own table, kind by kind: an insert
+// of the one row delivery_change_log writes, of its kind and every other column null (0100:31-37),
+// with a seq past seqBefore, the highest the snapshot before the window held, for each own change
+// its trigger logs (identifierDeliveryChangeKinds). Where a kind's inserts are not exactly one for
+// each such change, none of that kind is own.
 func identifierDeliveryChangesOwn(rows []identifierChangedRow, own []bool, seqBefore int64) {
-	changes := 0
-	for i, row := range rows {
-		if own[i] && identifierSessionGroupChangeLogged(row) {
-			changes++
+	for kind, loggedChange := range identifierDeliveryChangeKinds {
+		changes := 0
+		for i, row := range rows {
+			if own[i] && loggedChange(row) {
+				changes++
+			}
 		}
-	}
-	var logged []int
-	for i, row := range rows {
-		if row.table == identifierDeliveryChangesTable && identifierSessionGroupChangeRow(row, seqBefore) {
-			logged = append(logged, i)
+		var logged []int
+		for i, row := range rows {
+			if row.table == identifierDeliveryChangesTable && identifierDeliveryChangeRow(row, kind, seqBefore) {
+				logged = append(logged, i)
+			}
 		}
-	}
-	if len(logged) != changes {
-		return
-	}
-	for _, i := range logged {
-		own[i] = true
+		if len(logged) != changes {
+			continue
+		}
+		for _, i := range logged {
+			own[i] = true
+		}
 	}
 }
 
-// identifierSessionGroupChangeLogged reports whether delivery_session_groups_changed logs row's
-// change: every insert and delete, and an update that moves a column other than updated_at
-// (0100_delivery_changes.up.sql:88-92).
-func identifierSessionGroupChangeLogged(row identifierChangedRow) bool {
-	if row.table != "delivery_session_groups" && row.table != "delivery_session_group_members" {
-		return false
-	}
+// identifierDeliveryChangeKinds reports, by the kind delivery_change_log writes, whether a row's
+// change is one its trigger logs: session_group for every insert and delete of a
+// delivery_session_groups row (its trigger, 0104:3-4) or a delivery_session_group_members row
+// (0105:4-5; a group's delete deletes its members by cascade, 0093:27), and an update that moves a
+// column other than updated_at (0100_delivery_changes.up.sql:88-92); settings for every insert and
+// delete of the delivery_settings row, and an update that moves a column other than its freshness
+// columns (0156_delivery_settings_notify.up.sql:15-22, its trigger 0106:4-5).
+var identifierDeliveryChangeKinds = map[string]func(identifierChangedRow) bool{
+	"session_group": func(row identifierChangedRow) bool {
+		return (row.table == "delivery_session_groups" || row.table == "delivery_session_group_members") && identifierChangeMoves(row, "updated_at")
+	},
+	"settings": func(row identifierChangedRow) bool {
+		return row.table == "delivery_settings" && identifierChangeMoves(row, "last_event_at", "last_reconcile_at", "last_error", "updated_at")
+	},
+}
+
+// identifierChangeMoves reports whether row was inserted or deleted, or moved a column other than
+// ignored.
+func identifierChangeMoves(row identifierChangedRow, ignored ...string) bool {
 	if row.before == nil || row.after == nil {
 		return true
 	}
 	for _, column := range sortedMapKeys(row.before, row.after) {
-		if column != "updated_at" && !jsonEqualExact(row.before[column], row.after[column]) {
+		if !slices.Contains(ignored, column) && !jsonEqualExact(row.before[column], row.after[column]) {
 			return true
 		}
 	}
 	return false
 }
 
-// identifierSessionGroupChangeRow reports whether row is an insert of the change row
-// delivery_session_groups_changed logs, with a seq past seqBefore.
-func identifierSessionGroupChangeRow(row identifierChangedRow, seqBefore int64) bool {
-	if row.before != nil || row.after == nil || row.after["kind"] != "session_group" {
+// identifierDeliveryChangeRow reports whether row is an insert of the change row of kind
+// delivery_change_log writes, with a seq past seqBefore.
+func identifierDeliveryChangeRow(row identifierChangedRow, kind string, seqBefore int64) bool {
+	if row.before != nil || row.after == nil || row.after["kind"] != kind {
 		return false
 	}
 	for _, column := range []string{"run_kind", "repo", "ref", "t_old", "t_new"} {
@@ -2243,12 +2576,13 @@ func identifierSessionGroupChangeRow(row identifierChangedRow, seqBefore int64) 
 // only in may, the tables its caller lets this request change (identifierMayChange), so a refused
 // form changes nothing beyond the keyed layer's stored refusal and a change in any other table,
 // one no snapshot of the case names among them, fails; and each changed row is the request's own
-// (identifierJudgeOwnRows). The values a changed row holds are not judged here: refusal-build sends
+// (identifierJudgeOwnRows), the identities its credential carries (r4CredentialIdentities) among
+// what it names. The values a changed row holds are not judged here: refusal-build sends
 // every form main-control runs to B and compares B's rows with W's column by column under the
 // comparator's bindings (identifierRefusalBuildComparesWToB), which a one-sided rule could only
 // repeat without them.
 func identifierOwnRowProblems(req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, may []string) []string {
-	facts, err := identifierRequestFactsOf(req, nil, ans)
+	facts, err := identifierRequestFactsOf(req, r4CredentialIdentities(req.Credential), ans)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -2789,6 +3123,302 @@ func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 			failsOnly(t, c.name, changes(40, c.logged...), want...)
 		}
 	})
+}
+
+// TestIdentifierMainControlRulesJoinTheRequestsOwnRows holds the own-row rule's joins for rows no own
+// row names by its key, each beside the same row of another owner, which still fails: a graph tuple
+// from an own node or one the path names, to an existing node or a new own one, but not from
+// another owner's node nor to a new node of another owner (a); the document node of the route's
+// key and slug and the node of the path's `<kind>/<id>`, but not another document's or another
+// lens's (b); a key of an own resource with its kind, version or lexeme beside it, but not another
+// resource's with the same qualifier (c); a revision, watermark or queue row whose owner column
+// names an own resource, but not another one's, nor one naming the request in another column (d);
+// a document_version counter moved by the request's one own version, but not by two, nor with no
+// own version, nor with another column moved, and the settings change row of the request's own
+// settings change, but not two, nor one for a freshness-only update (e); an event holding the
+// request's own session slot and the project it names, but not another session's event (f); and a
+// user_issue_state row keyed by the credential's login and the issue the body sent, but not another
+// login's or an issue the request never sent (g).
+func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
+	t.Parallel()
+	row := func(key string, before, after map[string]any) r4TableRow {
+		operation := "changed"
+		switch {
+		case before == nil:
+			operation = "added"
+		case after == nil:
+			operation = "deleted"
+		}
+		return r4TableRow{Key: key, Columns: map[string]any{"operation": operation, "before": before, "after": after}}
+	}
+	judge := func(req identifierBuiltRequest, ans httpAnswer, tables map[string][]r4TableRow) []string {
+		return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables}, identifierMayChange(req, ans, false))
+	}
+	named := func(table, key string) string {
+		return fmt.Sprintf("table %s row #%s ", table, sha256HexString(key)[:12])
+	}
+	failsOnly := func(t *testing.T, name string, problems []string, want ...string) {
+		t.Helper()
+		if len(problems) != len(want) {
+			t.Errorf("%s: want %d problems naming %q, got %v", name, len(want), want, problems)
+			return
+		}
+		for _, prefix := range want {
+			if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, prefix) }) {
+				t.Errorf("%s: no problem names %q: %v", name, prefix, problems)
+			}
+		}
+	}
+	body := func(t *testing.T, v any) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	answer := func(t *testing.T, v any) httpAnswer {
+		return httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(body(t, v))}
+	}
+	node := func(kind, id, state string) map[string]any {
+		return map[string]any{"kind": kind, "id": id, "state": state, "project_key": "IDRFP", "attributes": map[string]any{}}
+	}
+	tuple := func(seq int, fromKind, fromID, kind, toKind, toID string) map[string]any {
+		return map[string]any{"seq": json.Number(strconv.Itoa(seq)), "from_kind": fromKind, "from_id": fromID, "kind": kind,
+			"to_kind": toKind, "to_id": toID, "who": map[string]any{"kind": "session", "id": "0195d1a0-3242-7000-8000-00000000ffff"}}
+	}
+
+	const lens, otherLens, risk = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2", "0195d1a0-3242-7000-8000-0000000000e3"
+	premortem := func(t *testing.T) (identifierBuiltRequest, httpAnswer) {
+		req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-1/artifacts/graph-premortem-md/premortem-convert",
+			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}), ExtraTables: []string{"graph_nodes", "graph_tuples"}}
+		return req, answer(t, map[string]any{"lens_id": lens})
+	}
+
+	t.Run("a-graph-tuple-from-an-own-node", func(t *testing.T) {
+		req, ans := premortem(t)
+		tuples := func(extra ...r4TableRow) []string {
+			return judge(req, ans, map[string][]r4TableRow{
+				"graph_nodes": {row("kind=lens,id="+lens, nil, node("lens", lens, "live"))},
+				"graph_tuples": append([]r4TableRow{
+					row("seq=1", nil, tuple(1, "lens", lens, "state", "value", "live")),
+					row("seq=2", nil, tuple(2, "artifact", "IDRF-1/graph-premortem-md", "moved_to", "lens", lens)),
+					row("seq=3", nil, tuple(3, "session", "sess-a", "state", "value", "live")),
+					row("seq=4", nil, tuple(4, "lens", lens, "project", "value", "IDRFP")),
+				}, extra...),
+			})
+		}
+		if problems := tuples(); len(problems) != 0 {
+			t.Fatalf("tuples from the request's own lens, its document and its session must pass: %v", problems)
+		}
+		failsOnly(t, "a tuple from another owner's node", tuples(row("seq=5", nil, tuple(5, "lens", otherLens, "state", "value", "live"))), named("graph_tuples", "seq=5"))
+		other := judge(req, ans, map[string][]r4TableRow{
+			"graph_nodes":  {row("kind=lens,id="+lens, nil, node("lens", lens, "live")), row("kind=risk,id="+risk, nil, node("risk", risk, "live"))},
+			"graph_tuples": {row("seq=6", nil, tuple(6, "lens", lens, "part_of", "risk", risk))},
+		})
+		failsOnly(t, "a tuple from an own node to a new node of another owner", other, named("graph_nodes", "kind=risk,id="+risk), named("graph_tuples", "seq=6"))
+	})
+
+	t.Run("nodes-the-route-names", func(t *testing.T) {
+		req, ans := premortem(t)
+		documents := func(id string) []string {
+			key := "kind=artifact,id=" + id
+			return judge(req, ans, map[string][]r4TableRow{"graph_nodes": {row(key, node("artifact", id, "live"), node("artifact", id, "gone"))}})
+		}
+		if problems := documents("IDRF-1/graph-premortem-md"); len(problems) != 0 {
+			t.Errorf("the node of the document the route's key and slug name must pass: %v", problems)
+		}
+		failsOnly(t, "another document's node", documents("IDRF-1/other-md"), named("graph_nodes", "kind=artifact,id=IDRF-1/other-md"))
+		settle := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-1/nodes/lens%2F" + lens + "/settle",
+			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}), ExtraTables: []string{"graph_nodes"}}
+		lenses := func(id string) []string {
+			key := "kind=lens,id=" + id
+			return judge(settle, httpAnswer{status: http.StatusOK, header: http.Header{}}, map[string][]r4TableRow{"graph_nodes": {row(key, node("lens", id, "proposed"), node("lens", id, "settled"))}})
+		}
+		if problems := lenses(lens); len(problems) != 0 {
+			t.Errorf("the node of the path's lens/<id> must pass: %v", problems)
+		}
+		failsOnly(t, "another lens's node", lenses(otherLens), named("graph_nodes", "kind=lens,id="+otherLens))
+	})
+
+	const doc, otherDoc = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
+	edits := func(t *testing.T, tables map[string][]r4TableRow) []string {
+		req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-1/artifacts/doc-md/edits",
+			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}),
+			ExtraTables: []string{"artifacts", "artifact_versions", "refs_grammar_owed", "document_indexed_versions", "doc_updates", "search_term_stats",
+				"question_document_revisions", "search_term_queue", "comment_watermarks", "search_coverage_counts"}}
+		tables["artifacts"] = []r4TableRow{row("id="+doc, map[string]any{"id": doc, "issue_key": "IDRF-1", "project_key": "IDRFP", "slug": "doc-md", "head": json.Number("1")},
+			map[string]any{"id": doc, "issue_key": "IDRF-1", "project_key": "IDRFP", "slug": "doc-md", "head": json.Number("2")})}
+		return judge(req, httpAnswer{status: http.StatusOK, header: http.Header{}}, tables)
+	}
+
+	t.Run("qualifier-columns-beside-an-own-resource", func(t *testing.T) {
+		qualified := func(artifact, project string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{
+				"refs_grammar_owed": {row("kind=scope,id="+artifact, map[string]any{"kind": "scope", "id": artifact, "enqueued_at": "2026-12-15T01:00:00Z"},
+					map[string]any{"kind": "scope", "id": artifact, "enqueued_at": "2026-12-15T01:00:01Z"})},
+				"document_indexed_versions": {row("artifact_id="+artifact+",version=2", nil, map[string]any{"artifact_id": artifact, "version": json.Number("2")})},
+				"search_term_stats":         {row("project_key="+project+",lexeme=alpha", nil, map[string]any{"project_key": project, "lexeme": "alpha", "ndoc": json.Number("1")})},
+			}
+		}
+		if problems := edits(t, qualified(doc, "IDRFP")); len(problems) != 0 {
+			t.Errorf("rows keyed by the request's own document or project and a qualifier must pass: %v", problems)
+		}
+		failsOnly(t, "the same rows of another document and project", edits(t, qualified(otherDoc, "IDRFQ")),
+			named("refs_grammar_owed", "kind=scope,id="+otherDoc), named("document_indexed_versions", "artifact_id="+otherDoc+",version=2"),
+			named("search_term_stats", "project_key=IDRFQ,lexeme=alpha"))
+	})
+
+	t.Run("owner-columns-of-keyless-and-serial-rows", func(t *testing.T) {
+		owned := func(artifact, issue string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{
+				"question_document_revisions": {
+					row("qdr-old", map[string]any{"artifact_id": artifact, "weight": json.Number("1"), "xid": "7771"}, nil),
+					row("qdr-new", nil, map[string]any{"artifact_id": artifact, "weight": json.Number("2"), "xid": "7831"}),
+				},
+				"comment_watermarks": {row("cw-new", nil, map[string]any{"issue_key": issue, "artifact_id": nil, "seq": json.Number("18")})},
+				"search_term_queue":  {row("id=39", nil, map[string]any{"id": json.Number("39"), "artifact_id": artifact, "issue_key": nil, "item_id": nil, "kind": "document"})},
+			}
+		}
+		if problems := edits(t, owned(doc, "IDRF-1")); len(problems) != 0 {
+			t.Errorf("rows whose owner column names the request's own document or issue must pass: %v", problems)
+		}
+		failsOnly(t, "the same rows of another document and issue", edits(t, owned(otherDoc, "IDRF-2")),
+			named("question_document_revisions", "qdr-old"), named("question_document_revisions", "qdr-new"), named("comment_watermarks", "cw-new"), named("search_term_queue", "id=39"))
+		elsewhere := edits(t, map[string][]r4TableRow{"search_term_queue": {row("id=40", nil, map[string]any{"id": json.Number("40"), "artifact_id": otherDoc, "issue_key": nil, "item_id": "IDRF-1", "kind": "document"})}})
+		failsOnly(t, "a queue row naming the request's issue outside its owner columns", elsewhere, named("search_term_queue", "id=40"))
+	})
+
+	t.Run("class-counters-and-settings-change-rows", func(t *testing.T) {
+		version := func(id string, session string) r4TableRow {
+			return row("id="+id, nil, map[string]any{"id": id, "artifact_id": doc, "number": json.Number("2"), "created_by": map[string]any{"kind": "session", "id": session}})
+		}
+		counter := func(from, to int, model string) r4TableRow {
+			image := func(items int) map[string]any {
+				return map[string]any{"kind": "document_version", "model": model, "matched": false, "dead": false, "items": json.Number(strconv.Itoa(items))}
+			}
+			return row("kind=document_version,model=,matched=false,dead=false", image(from), image(to))
+		}
+		const counterKey = "kind=document_version,model=,matched=false,dead=false"
+		const v1, v2 = "0195d1a0-3242-7000-8000-0000000000a7", "0195d1a0-3242-7000-8000-0000000000a8"
+		if problems := edits(t, map[string][]r4TableRow{"artifact_versions": {version(v1, "sess-a")}, "search_coverage_counts": {counter(3, 4, "")}}); len(problems) != 0 {
+			t.Errorf("the counter moved by the request's one own version must pass: %v", problems)
+		}
+		failsOnly(t, "a counter moved by two for one own version", edits(t, map[string][]r4TableRow{"artifact_versions": {version(v1, "sess-a")}, "search_coverage_counts": {counter(3, 5, "")}}),
+			named("search_coverage_counts", counterKey))
+		failsOnly(t, "a counter moved with no own version", edits(t, map[string][]r4TableRow{"artifact_versions": {version(v2, "sess-other")}, "search_coverage_counts": {counter(3, 4, "")}}),
+			named("artifact_versions", "id="+v2), named("search_coverage_counts", counterKey))
+		moved := counter(3, 4, "")
+		moved.Columns["after"].(map[string]any)["dead"] = true
+		failsOnly(t, "a counter whose other column moved", edits(t, map[string][]r4TableRow{"artifact_versions": {version(v1, "sess-a")}, "search_coverage_counts": {moved}}),
+			named("search_coverage_counts", counterKey))
+
+		settings := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/settings/delivery",
+			Body: body(t, map[string]any{"actor": map[string]string{"kind": "session", "id": "sess-a"}}), ExtraTables: []string{"delivery_settings", "delivery_changes"}}
+		change := func(seq int) r4TableRow {
+			return row("seq="+strconv.Itoa(seq), nil, map[string]any{"seq": json.Number(strconv.Itoa(seq)), "at": "2026-12-15T01:00:00Z", "kind": "settings",
+				"run_kind": nil, "repo": nil, "ref": nil, "t_old": nil, "t_new": nil})
+		}
+		singleton := func(updatedBy, updatedAt string) map[string]any {
+			return map[string]any{"singleton": true, "updated_by": updatedBy, "updated_at": updatedAt}
+		}
+		put := func(after map[string]any, logged ...r4TableRow) []string {
+			return judge(settings, httpAnswer{status: http.StatusOK, header: http.Header{}}, map[string][]r4TableRow{
+				"delivery_settings": {row("singleton=true", singleton("sess-a", "2026-12-15T00:59:00Z"), after)},
+				"delivery_changes":  logged,
+			})
+		}
+		if problems := put(singleton("sess-b", "2026-12-15T01:00:00Z"), change(1)); len(problems) != 0 {
+			t.Errorf("one settings change row for the request's own settings change must pass: %v", problems)
+		}
+		failsOnly(t, "two change rows for one change", put(singleton("sess-b", "2026-12-15T01:00:00Z"), change(1), change(2)), named("delivery_changes", "seq=1"), named("delivery_changes", "seq=2"))
+		failsOnly(t, "a change row for a freshness-only update", put(singleton("sess-a", "2026-12-15T01:00:00Z"), change(1)), named("delivery_changes", "seq=1"))
+	})
+
+	t.Run("an-event-of-the-request's-session-and-its-project", func(t *testing.T) {
+		req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v2/me/marks", Credential: credPersonalPerson,
+			Body:        body(t, map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "IDRF7-1", "pinned": true, "actor": map[string]string{"kind": "session", "id": "sess-m"}}}}),
+			ExtraTables: []string{"events", "projects", "user_issue_state"}}
+		marks := func(session, project string) []string {
+			return judge(req, httpAnswer{status: http.StatusOK, header: http.Header{}}, map[string][]r4TableRow{
+				"events": {row("id=100", nil, map[string]any{"id": json.Number("100"), "project_key": project, "type": "user_state.updated",
+					"actor": map[string]any{"kind": "user", "id": idRefPersonEmail, "act": map[string]any{"session": session}}, "payload": map[string]any{"changed": []any{"pinned"}}})},
+				"projects": {row("key="+project, map[string]any{"key": project, "last_seq": json.Number("1")}, map[string]any{"key": project, "last_seq": json.Number("2")})},
+			})
+		}
+		if problems := marks("sess-m", "IDRF7"); len(problems) != 0 {
+			t.Errorf("the event of the request's own session and the project it names must pass: %v", problems)
+		}
+		failsOnly(t, "another session's event", marks("sess-other", "IDRF8"), named("events", "id=100"), named("projects", "key=IDRF8"))
+
+		states := func(login, issue string) []string {
+			key := "login=" + login + ",issue_key=" + issue
+			return judge(req, httpAnswer{status: http.StatusOK, header: http.Header{}}, map[string][]r4TableRow{
+				"user_issue_state": {row(key, nil, map[string]any{"login": login, "issue_key": issue, "pinned": true, "seq": json.Number("0")})},
+			})
+		}
+		if problems := states(idRefPersonEmail, "IDRF7-1"); len(problems) != 0 {
+			t.Errorf("the state row of the credential's login and the issue the body sent must pass: %v", problems)
+		}
+		failsOnly(t, "another login's state row", states("grace@example.test", "IDRF7-1"), named("user_issue_state", "login=grace@example.test,issue_key=IDRF7-1"))
+		failsOnly(t, "a state row of an issue the request never sent", states(idRefPersonEmail, "IDRF7-2"), named("user_issue_state", "login="+idRefPersonEmail+",issue_key=IDRF7-2"))
+	})
+}
+
+// TestIdentifierR4WindowSettlesWaitForBackgroundWriters holds an R4 window's waits for the writers
+// that carry an earlier or its own request on: the opening settle names pending delivery attempts
+// unless the case holds them, and each project a related check started a refresh of that holds no
+// totals row yet; the closing settle waits for a related check the window added that searched, or
+// ended in a way that may have started a refresh, while its project's totals row is missing from
+// the window's last snapshot, and not for one whose project holds that row nor for a check not made
+// for want of lexemes.
+func TestIdentifierR4WindowSettlesWaitForBackgroundWriters(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		held    r4Held
+		pending int
+		owed    bool
+	}{
+		{"pending attempts", 0, 2, true},
+		{"no pending attempt", 0, 0, false},
+		{"pending attempts the case holds", r4HeldDeliveries, 2, false},
+	} {
+		if reason, owed := identifierPendingDeliveriesBusy(c.held, c.pending); owed != c.owed || (owed && !strings.Contains(reason, "2")) {
+			t.Errorf("%s: busy=%q owed=%t, want owed=%t naming the count", c.name, reason, owed, c.owed)
+		}
+	}
+	if reason, owed := identifierTermStatsRefreshesOwed([]string{"IDRFA", "IDRFB"}); !owed || !strings.Contains(reason, "IDRFA, IDRFB") {
+		t.Errorf("refreshes owed for two projects: busy=%q owed=%t, want both named", reason, owed)
+	}
+	if _, owed := identifierTermStatsRefreshesOwed(nil); owed {
+		t.Error("no refresh owed was named busy")
+	}
+	totals := func(projects ...string) identifierEffectSnapshot {
+		rows := map[string]map[string]json.RawMessage{}
+		for _, project := range projects {
+			rows["project_key="+project] = map[string]json.RawMessage{"project_key": json.RawMessage(strconv.Quote(project)), "items": json.RawMessage("1")}
+		}
+		return identifierEffectSnapshot{Rows: map[string]identifierSnapshotTable{"search_term_totals": {PrimaryKey: []string{"project_key"}, Rows: rows}}}
+	}
+	check := func(search, reason any) map[string]any {
+		return map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000c9", "project_key": "IDRFA", "search": search, "reason": reason, "outcome": "none"}
+	}
+	for _, c := range []struct {
+		name  string
+		row   map[string]any
+		after identifierEffectSnapshot
+		owed  bool
+	}{
+		{"a check that searched a project with no totals row", check("keywords_only", "no_embedder"), totals(), true},
+		{"a check that timed out on a project with no totals row", check(nil, "timeout"), totals(), true},
+		{"a check whose project's totals row committed", check("keywords_only", "no_embedder"), totals("IDRFA"), false},
+		{"a check not made for want of lexemes", check(nil, "blank_text"), totals(), false},
+		{"a check that searched, another project's totals row committed", check("keywords_only", "no_embedder"), totals("IDRFB"), true},
+	} {
+		if owed := identifierRelatedCheckRefreshOwed(c.row, c.after); owed != c.owed {
+			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
+		}
+	}
 }
 
 // identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
