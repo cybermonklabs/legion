@@ -88,7 +88,9 @@
 #             node_modules (bun on PATH), which repository checks
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
-#             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
+#             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`,
+#             which runs beside the step's Bazel commands from the step's start and which the step
+#             waits for before dispatch-e2e-prepare.sh, failing the leg by name when it fails;
 #             where a test of the part inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a
 #             bazel query of the part's env_inherit), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
@@ -394,6 +396,14 @@ cmd_validate() {
 }
 
 cmd_prepare() {
+  # The plain install writes only node_modules, which no Bazel command reads (REPO.bazel ignores
+  # it), so it runs beside this step's Bazel commands; the step waits for it before
+  # dispatch-e2e-prepare.sh, its one reader here, and before it ends.
+  local bun_pid="" bun_log="$RUNNER_TEMP/ci-leg-bun-install.log"
+  if [ "$bun_checkout" != true ]; then
+    bun install --frozen-lockfile --ignore-scripts > "$bun_log" 2>&1 &
+    bun_pid=$!
+  fi
   # gh-read.sh reads the job's start off the Runner.Worker process among its parents. A test under
   # Bazel has none (the Bazel server is no child of this step), so gh_read_test skips that case;
   # this step's shell is a child of the Runner.Worker, so the case runs here, first, early in the
@@ -410,8 +420,6 @@ cmd_prepare() {
   fi
   if [ "$bun_checkout" = true ]; then
     bazel run --config=ci //bazel/tools:publish_bun_checkout
-  else
-    bun install --frozen-lockfile --ignore-scripts
   fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load
@@ -470,6 +478,13 @@ cmd_prepare() {
   # The part's Go tests, whose executed results the evidence step converts to test2json events.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -n "$bun_pid" ]; then
+    local bun_status=0
+    wait "$bun_pid" || bun_status=$?
+    cat "$bun_log"
+    [ "$bun_status" -eq 0 ] ||
+      fail "bun install --frozen-lockfile --ignore-scripts exited $bun_status, so the checkout has no node_modules for the part's tests (its output above)"
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac

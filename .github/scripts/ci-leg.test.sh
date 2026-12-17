@@ -376,7 +376,23 @@ cat > "$work/bin/go" <<'STUB'
 set -euo pipefail
 printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 STUB
-chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
+# The stand-in Bun logs its start and its end to $STUB_SCRIPT_LOG, and between them waits up to
+# 10 s for a Bazel command, which only an install run beside prepare's Bazel commands sees; it
+# exits 3 when none came, else $STUB_BUN_EXIT (0 when unset).
+cat > "$work/bin/bun" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'bun %s: started\n' "$*" >> "$STUB_SCRIPT_LOG"
+for _ in $(seq 100); do
+  [ ! -s "$STUB_LOG" ] || break
+  sleep 0.1
+done
+[ -s "$STUB_LOG" ] || { echo "stand-in bun: no Bazel command ran while it installed" >&2; exit 3; }
+echo "stand-in bun: installed"
+printf 'bun %s: ended\n' "$*" >> "$STUB_SCRIPT_LOG"
+exit "${STUB_BUN_EXIT:-0}"
+STUB
+chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go" "$work/bin/bun"
 # The stand-in gh-read.test.sh (--runner-worker) and dispatch-e2e-prepare.sh log their name and
 # arguments to $STUB_SCRIPT_LOG, one line, and exit 1 when its name is $STUB_FAILING_SCRIPT, else 0.
 for name in gh-read.test.sh dispatch-e2e-prepare.sh; do
@@ -398,7 +414,7 @@ new_case() {
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_ORDINARY_EXIT \
-    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
+    STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT STUB_BUN_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO
@@ -1153,6 +1169,29 @@ check "records no Oh My Pi, and lays none out" \
 check "runs neither the Runner.Worker case nor the client's install" "$(is "$script_calls" "")"
 check "fetches no history, and writes no stamp option or record" \
   "$(is "$git_calls $(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" "  ")"
+
+new_case "prepare runs the plain bun install beside its Bazel commands, and waits for it before the client's install"
+select_leg test-x86_64 1 '["//:pass_test", "//:reports_test"]'
+export STUB_INHERITS=$inherits_all
+leg prepare test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "the install started, saw a Bazel command run, and ended before dispatch-e2e-prepare.sh" \
+  "$(is "$(sed 's/ .*//' <<<"$script_calls")" "bun
+bun
+dispatch-e2e-prepare.sh")"
+check "the install is the frozen one with no scripts" \
+  "$(has "$script_calls" "bun install --frozen-lockfile --ignore-scripts: ended")"
+check "prints the install's output" "$(contains "$out" "^stand-in bun: installed$")"
+check "publishes nothing through Bazel" "$(is "$(has "$calls" "publish_bun_checkout")" false)"
+
+new_case "a failed plain bun install fails prepare by name, before the client's install"
+select_leg test-x86_64 1 '["//:pass_test"]'
+export STUB_INHERITS=$inherits_all STUB_BUN_EXIT=1
+leg prepare test-x86_64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the install and its exit" \
+  "$(contains "$err" "bun install --frozen-lockfile --ignore-scripts exited 1, so the checkout has no node_modules")"
+check "runs no dispatch-e2e-prepare.sh" "$(is "$(has "$script_calls" "dispatch-e2e-prepare.sh")" false)"
 
 new_case "prepare runs no go for a part with labels under //tools"
 # legion-carry_test and carry_test once built legion-carry with the host go and GOPROXY=off, so
