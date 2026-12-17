@@ -50,7 +50,8 @@ declare global {
 /**
  * Arms the page's measure of the next press: a MutationObserver over the page, installed before
  * the press, that stamps the press's keydown, the first render whose words differ from those
- * drawn now, the render that draws the whole answer, and a failure's render. Each stamp is
+ * drawn now, the render that draws the whole answer, and a failure's render. Each selector is
+ * read inside `root`, or inside the page's body where there is none. Each stamp is
  * `performance.timeOrigin + performance.now()` at the change, so it is the render's own time and
  * reads on the wall clock the stand-in model stamps its replies with.
  */
@@ -59,54 +60,49 @@ export async function armPress(
   root: Locator | undefined,
   watch: AnswerWatch
 ): Promise<void> {
-  const element = root === undefined ? null : await root.elementHandle();
-  await page.evaluate(
-    ([scopeElement, spec]) => {
-      const scope: ParentNode = scopeElement ?? document;
-      const words = () => scope.querySelector(spec.words)?.textContent ?? "";
-      const baseline = words();
-      const stamps: Stamps = {};
-      window.__modelAidPress = stamps;
-      const now = () => performance.timeOrigin + performance.now();
-      window.addEventListener(
-        "keydown",
-        (event) => {
-          stamps.pressAt = performance.timeOrigin + event.timeStamp;
-        },
-        { capture: true, once: true }
+  await (root ?? page.locator("body")).evaluate((scope, spec) => {
+    const words = () => scope.querySelector(spec.words)?.textContent ?? "";
+    const baseline = words();
+    const stamps: Stamps = {};
+    window.__modelAidPress = stamps;
+    const now = () => performance.timeOrigin + performance.now();
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        stamps.pressAt = performance.timeOrigin + event.timeStamp;
+      },
+      { capture: true, once: true }
+    );
+    const failed = () => {
+      const element = scope.querySelector(spec.failed.selector);
+      return (
+        element !== null &&
+        (spec.failed.text === undefined || (element.textContent ?? "").includes(spec.failed.text))
       );
-      const failed = () => {
-        const element = scope.querySelector(spec.failed.selector);
-        return (
-          element !== null &&
-          (spec.failed.text === undefined || (element.textContent ?? "").includes(spec.failed.text))
-        );
-      };
-      const observer = new MutationObserver(() => {
-        if (stamps.pressAt === undefined) return;
-        if (failed()) {
-          stamps.failedAt = now();
-          observer.disconnect();
-          return;
-        }
-        const text = words();
-        if (stamps.firstWordAt === undefined && text !== "" && text !== baseline) {
-          stamps.firstWordAt = now();
-        }
-        if (stamps.firstWordAt !== undefined && scope.querySelector(spec.whole) !== null) {
-          stamps.wholeAt = now();
-          observer.disconnect();
-        }
-      });
-      observer.observe(document.body, {
-        attributes: true,
-        characterData: true,
-        childList: true,
-        subtree: true,
-      });
-    },
-    [element, watch] as const
-  );
+    };
+    const observer = new MutationObserver(() => {
+      if (stamps.pressAt === undefined) return;
+      if (failed()) {
+        stamps.failedAt = now();
+        observer.disconnect();
+        return;
+      }
+      const text = words();
+      if (stamps.firstWordAt === undefined && text !== "" && text !== baseline) {
+        stamps.firstWordAt = now();
+      }
+      if (stamps.firstWordAt !== undefined && scope.querySelector(spec.whole) !== null) {
+        stamps.wholeAt = now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+  }, watch);
 }
 
 /** Waits for the armed press to end, in its words or its failure, for at most `timeoutMs`, and
@@ -216,7 +212,10 @@ export async function delayWordReads(
   await page.route(
     (url) => carries(url.pathname),
     async (route: Route) => {
-      if (delaying && route.request().method() === "GET") await sleep(delayMs);
+      if (delaying && route.request().method() === "GET") {
+        // The hold is the measure: words that reach the page this much past the bar must fail it.
+        await sleep(delayMs);
+      }
       await route.continue();
     }
   );

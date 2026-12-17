@@ -73,12 +73,15 @@ readonly days="${DAYS:-30}"
 [[ "$AFTER_BUILD" != none ]] || unknown "AFTER_BUILD is none: name the after window's builds"
 if [[ -n "${FIXTURE:-}" ]]; then
   [[ -d "$FIXTURE" ]] || unknown "FIXTURE names $FIXTURE, which is no directory"
-  require_commands jq
+  needed=(jq)
 elif [[ "$mode" == visible ]]; then
-  require_commands jq pup
+  needed=(jq pup)
 else
-  require_commands date gcloud jq
+  needed=(date gcloud jq)
 fi
+for command in "${needed[@]}"; do
+  command -v "$command" >/dev/null || unknown "the command $command, which this read needs, is not on PATH"
+done
 
 if [[ -n "${AID:-}" ]]; then
   aid_files=("$here/model-aid-timing.d/$AID.env")

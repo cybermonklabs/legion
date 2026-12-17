@@ -46,13 +46,12 @@ import { expect, type Page, type TestInfo, test } from "./test";
  * group of the caller's own each row must meet its aid's bars. A
  * failed press fails its row.
  *
- * The first row is the control: it holds every read that can carry the words back by the bar and
- * 5 s more, and is marked to fail, so the file passes only where the bar can fail.
+ * One row is the control: it holds every read that can carry the words back by the bar and 5 s
+ * more, and is marked to fail, so the file passes only where the bar can fail.
  */
 
-// The rows run one after another and are never tried again: a press measured while another row
-// loads the machine, or a slow press measured again until it is fast, is not what a person saw.
-test.describe.configure({ mode: "serial", retries: 0 });
+// No row is tried again: a slow press measured again until it is fast is not what a person saw.
+test.describe.configure({ retries: 0 });
 
 const PRESSES = Number(process.env.MODEL_AID_PRESSES ?? "3");
 if (!Number.isInteger(PRESSES) || PRESSES < 1) {
