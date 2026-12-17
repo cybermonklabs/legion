@@ -18,7 +18,7 @@ const CheckRunName = contracts.MergeWindowCheck
 
 // BotCheckRunName is excluded from required-check readiness in the window and bot.
 // Requiring this check would make readiness circular.
-const BotCheckRunName = "merge-bot"
+const BotCheckRunName = contracts.MergeBotCheck
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).
