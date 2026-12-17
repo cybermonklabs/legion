@@ -67,6 +67,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# A file of CI's reach (.github/scripts/check-ci-images.sh): its oci.pull calls fetch the images a
+# requires-docker test loads, and the CI images checks hold it in their data (families/images.bzl).
+# keep
+exports_files(
+    ["MODULE.bazel"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
 # manifest installs, the patches, and the Bun version. Every Bun target with the install holds
@@ -494,12 +502,13 @@ filegroup(
 # No test builds the images of .github/ci-images.yaml's `built:` rows
 # (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it. Every job, and the
-# worker image's tar stage, runs the image at the digest its row pins, and
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at that digest. A build here would
-# download from apt, PGDG, Alpine and GitHub on every merge group, and no job would run what it
-# built.
+# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
+# change lands with the row of an image built from it; each job pins a digest of the package, the
+# worker image's tar stage names its row, and the change that moves the row moves the pins that
+# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
+# merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -531,8 +540,7 @@ filegroup(
 )
 
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -540,10 +548,7 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
