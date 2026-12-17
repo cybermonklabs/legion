@@ -481,20 +481,21 @@ priv_row() {
   dispatch_psql -c "select p.visibility, p.owner, coalesce((select string_agg(a.principal, ' ' order by a.principal) from project_access a where a.project_key = p.key), '') from projects p where p.key = '$PRIV_PROJECT';" 2>&1 || true
 }
 
-# --- The two stand-ins for PUT /api/v1/projects/{key}/access and its persons route, and the only
-# writes this run makes to Dispatch's tables. Those routes write only for the project's owner or an
-# administrator (DISPATCH_ADMINS) signed in to Dispatch, and this run holds no person's sign-in. So
-# each writes the rows the route would, which are the one thing K3's answer and the read rule both
-# read, and its caller reads them back and says so. ---
-# standin_patch_access_private stands in for PUT /api/v1/projects/PRIV/access
-# {"visibility": "private"} and PUT /api/v1/projects/PRIV/access/persons/bob: PRIV private, carol
-# its owner, bob on its access list.
+# --- The two stand-ins for Dispatch's access writes, and the only writes this run makes to
+# Dispatch's tables. PUT /api/v1/projects/{key}/access refuses a switch to private in this release
+# (409 PRIVATE_SWITCH_UNAVAILABLE), and its owner and list writes need the project's owner or an
+# administrator (DISPATCH_ADMINS) signed in to Dispatch, which this run is not. So each writes the
+# rows the route would, which are the one thing K3's answer and the read rule both read, and its
+# caller reads them back and says so. ---
+# standin_patch_access_private writes what PUT /api/v1/projects/PRIV/access {"visibility": "private"},
+# which this release refuses, and PUT /api/v1/projects/PRIV/access/persons/bob would: PRIV private,
+# carol its owner, bob on its access list.
 standin_patch_access_private() {
   dispatch_psql \
     -c "insert into projects (key, name, default_assignee, owner, visibility) values ('$PRIV_PROJECT', '$PRIV_PROJECT', '$PRIV_OWNER', '$PRIV_OWNER', 'private') on conflict (key) do update set owner = excluded.owner, visibility = excluded.visibility;" \
     -c "insert into project_access (project_key, principal_kind, principal, added_by) values ('$PRIV_PROJECT', 'person', '$BOB', jsonb_build_object('kind', 'user', 'id', '$PRIV_OWNER')) on conflict do nothing;"
 }
-# standin_patch_access_owner stands in for PUT /api/v1/projects/PRIV/access {"owner": bob}:
+# standin_patch_access_owner writes what PUT /api/v1/projects/PRIV/access {"owner": bob} would:
 # carol giving PRIV to bob, which takes her off it. The route needs bob signed in to Dispatch.
 standin_patch_access_owner() {
   dispatch_psql \
