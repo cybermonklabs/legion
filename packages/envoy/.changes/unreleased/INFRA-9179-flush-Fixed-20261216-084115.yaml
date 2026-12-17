@@ -6,10 +6,11 @@ body: |-
   until that input is a saved row. An edit that the browser refused to save (its quota, say), or
   that a browser with no store holds, and that Dispatch has not confirmed, now shows as not saved,
   with its text and Copy text, beside the document and on its deleted page, until the page is
-  left or reloaded. The update notice's Reload, and a retired build's own reload, now wait until
-  each open document's input is a saved row or shows as not saved. A page left by a reload, a
-  navigation away or a tab close also keeps the input no store is known to hold in localStorage,
-  and the next load makes it a saved row before the document opens.
+  left or reloaded. The update notice's Reload, a retired build's own reload and the reload after
+  a page chunk failed to download now wait, for at most five seconds, until each open document's
+  input is a saved row or shows as not saved. A page left by a reload, a navigation away or a tab
+  close also keeps the input no store is known to hold in localStorage, and the next load makes it
+  a saved row before the document opens.
 time: 2026-12-16T08:41:15.000000000Z
 custom:
     Issue: INFRA-9179

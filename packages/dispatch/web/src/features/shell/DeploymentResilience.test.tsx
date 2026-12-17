@@ -569,6 +569,27 @@ test("an unknown event offers Reload without a build check or automatic reload",
   }
 });
 
+// A chunk that failed to download reloads the page from the tab's budget, and that reload waits
+// for the open document's save too.
+test("a chunk failure's reload waits for the open document's save", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-reload");
+  try {
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    expect(reload).not.toHaveBeenCalled();
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 // The notice's Reload waits until the open document's input is a saved row, or the store refused
 // it, and reloads only then: a reload taken at once would drop a keystroke the editor had not read
 // and a write IndexedDB had not committed.

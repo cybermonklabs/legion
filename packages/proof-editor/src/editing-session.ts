@@ -103,8 +103,9 @@ const openSessions = new Set<OpenSession>();
 
 /** Has the view of every session with an open connection take its unread input, and settles once
  *  each store has answered of it, with what each answered: what a reload the page starts waits
- *  for. */
-export function saveEverySessionBeforeUnload(): Promise<SaveOutcome[]> {
+ *  for. Answers `undefined` where no session has an open connection: there is nothing to wait for. */
+export function saveEverySessionBeforeUnload(): Promise<SaveOutcome[]> | undefined {
+  if (openSessions.size === 0) return undefined;
   return Promise.all(Array.from(openSessions, (session) => session.save()));
 }
 

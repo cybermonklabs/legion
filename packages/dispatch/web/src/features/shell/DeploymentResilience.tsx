@@ -199,7 +199,8 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-// Reloads the page for a chunk that failed to download while online, from the tab's budget.
+// Reloads the page for a chunk that failed to download while online, from the tab's budget, once
+// the open documents' input is saved (`reloadAfterSave`).
 function reloadForChunkFailure(): void {
   if (leavingPage) {
     return;
@@ -216,7 +217,7 @@ function reloadForChunkFailure(): void {
     return;
   }
   chunkReloadAskedAt = Date.now();
-  window.location.reload();
+  void reloadAfterSave();
 }
 
 // Vite dispatches `vite:preloadError` for a chunk or one of its stylesheets that failed to
