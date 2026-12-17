@@ -345,7 +345,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's handToController), since the pod counts as told once its notice is
+// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //

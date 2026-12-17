@@ -204,11 +204,6 @@ type supervision struct {
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the
 	// sessions it re-adopts without waiting for them to report again.
 	reportStore capabilityReportStore
-	// heldStore is the daemon's own store, in which the teller of a held stale-plugin refresh of a
-	// deployment with no workflow keeps each hold's start, its told mark and the telling's once-only
-	// marks (supervision.logHeldRefresh); nil in a supervision a test builds by hand, which tells
-	// nothing where no workflow queues a telling either.
-	heldStore *store.Pool
 	// applySweepFacts applies the facts a sweep of supervision read, through the workflow's own
 	// handlers (workflowRuntime.applySweepFacts); nil in a deployment with no workflow, which
 	// records no issue a fact could be about. It is the whole of what the silence sweep needs of
@@ -465,7 +460,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
-	supervisionOf.heldStore = st.Pool()
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()

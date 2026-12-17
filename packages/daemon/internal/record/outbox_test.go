@@ -689,7 +689,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a hold's start on a held notice to the controller", payload: ControllerNotice{Kind: "held", HeldSince: new(now)}, reason: "only a refresh-held or a refresh-held-alert notice does"},
 		{name: "a refresh-held notice naming no start", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer}, reason: "names the start of the hold it tells"},
 		{name: "a refresh-held notice naming the zero time as its start", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: new(time.Time{})}, reason: "names the start of the hold it tells"},
-		{name: "a refresh-held controller notice, which the controller no longer gets", payload: ControllerNotice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: new(now)}, reason: "unknown controller notice kind"},
+		{name: "a refresh-held controller notice, a kind the controller notice table does not class", payload: ControllerNotice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: new(now)}, reason: "unknown controller notice kind"},
 		{name: "a claim on a held notice", payload: Notice{Kind: "held", Claim: "legion-legion-legion-208-implementer"}, reason: "only a refresh-held notice"},
 		{name: "a refresh-held notice naming the claim of another issue", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: new(now),
 			Claim: "legion-legion-legion-209-implementer-1"}, reason: "which is not of the issue"},

@@ -114,8 +114,8 @@ func TestADaemonTellsTheOwnerOfAHeldRefreshOnceAcrossItsRestarts(t *testing.T) {
 }
 
 // A whole daemon with no workflow tells the operator of a held refresh in one line of its log,
-// once, and keeps the hold's start and its telling across restarts, through its own store
-// (openSupervision's supervision.heldStore). The first daemon's boot pass starts the hold. A
+// once, and keeps the hold's start and its telling across restarts, through its own store (its
+// supervisor's, openSupervision's). The first daemon's boot pass starts the hold. A
 // second daemon over the same store, with the clock past the hold's start by the limit and a
 // second, writes the one line at its boot pass, with the operator's commands, and its minute sweeps
 // add none. A third writes none. No outbox row of a telling is written.

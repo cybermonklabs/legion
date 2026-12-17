@@ -54,10 +54,10 @@ func refreshHoldTaskEventID(token claim.Token, generation uint64, since time.Tim
 // owner this daemon routes to and no issue it writes on, so its telling is a refresh-held-alert
 // keyed by this daemon's project, naming the held issue, which the alert route delivers. Its acts
 // are the operator's commands (heldOperatorActs), since its reader runs the daemon. The start, the
-// decision, the once-only marks (of the launch, and of the task a telling names), the telling and
-// the told mark are one transaction (enqueueOutboxOnceWith), so no restart and no second teller
-// tells anyone twice. A deployment with no workflow has no outbox: its telling is a line of the
-// daemon's log (logHeldRefresh).
+// decision, the once-only marks (of the launch, and of the task a telling names), the told mark and
+// the telling are one transaction (enqueueOutboxOnceWith, markHeldTelling), so no restart and no
+// second teller tells anyone twice. A deployment with no workflow has no outbox: its telling is a
+// line of the daemon's log (logHeldRefresh).
 //
 // A store or record read or write that fails tells nothing and writes one Warn line, and the next
 // decision or sweep tries again. The telling holds the refresh as it was: it changes no credit, no
@@ -67,7 +67,7 @@ func (s *supervision) refreshHeld(ctx context.Context, c supervise.Claim, held s
 }
 
 // refreshHeldAt is refreshHeld at now, the moment the telling counts from and its told mark keeps.
-// A telling a waiting task owes past its own limit reads that task's mark first (plan.processed),
+// A telling a waiting task owes past its own limit reads that task's mark first (heldRefreshOwed),
 // so a task the launch's telling named costs each later decision and sweep that read alone.
 func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
 	if held.Hold == supervise.HoldNone {
@@ -83,8 +83,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		key = s.cfg.Project
 	}
 	var told store.StaleRefreshHold
-	queued, err := queue(ctx, key, func(ctx context.Context, tx pgx.Tx) (*onceNotice, error) {
-		owed, err := s.heldRefreshOwed(ctx, tx, c, held, now, s.plan.processed, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	queued, err := queue(ctx, key, func(ctx context.Context, tx pgx.Tx, records record.Store) (record.OutboxPayload, error) {
+		owed, err := s.heldRefreshOwed(ctx, tx, records, c, held, now, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			if elsewhere {
 				return heldOperatorActs(c.Token, claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)), nil
 			}
@@ -101,6 +101,9 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 		if err != nil {
 			return nil, err
 		}
+		if fresh, err := markHeldTelling(ctx, tx, records, owed, c.Token, held.Generation, now); err != nil || !fresh {
+			return nil, err
+		}
 		since := owed.hold.HeldSince
 		var payload record.OutboxPayload = record.ControllerNotice{Kind: record.RefreshHeldAlertNotice, Role: c.Role, Claim: named,
 			HeldIssue: c.Issue, HeldSince: &since, Reason: owed.telling.reason()}
@@ -113,9 +116,8 @@ func (s *supervision) refreshHeldAt(ctx context.Context, c supervise.Claim, held
 			}
 			payload = notice
 		}
-		once := owed.once(c.Token, held.Generation, now, payload)
 		told = owed.hold
-		return once, nil
+		return payload, nil
 	})
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
@@ -145,11 +147,11 @@ type heldOwed struct {
 }
 
 // heldRefreshOwed is the telling the hold of c's launch owes at now, nil for none, read through tx:
-// it keeps the hold's start (store.StartStaleRefreshHold), reads through processed whether the
-// once-only mark of a hold told already is written, then reads the acts that end the hold (acts)
-// and the launch's report (launchReport).
-func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, c supervise.Claim, held supervise.RefreshHeld, now time.Time,
-	processed func(context.Context, pgx.Tx, string) (bool, error), acts func(context.Context, pgx.Tx) ([]string, error)) (*heldOwed, error) {
+// it keeps the hold's start (store.StartStaleRefreshHold), reads through records whether the
+// once-only mark of a hold told already is written (processed_events, under terminalSource), then
+// reads the acts that end the hold (acts) and the launch's report (launchReport).
+func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, held supervise.RefreshHeld,
+	now time.Time, acts func(context.Context, pgx.Tx) ([]string, error)) (*heldOwed, error) {
 	hold, err := store.StartStaleRefreshHold(ctx, tx, c.Token, held.Generation, now)
 	if err != nil {
 		return nil, err
@@ -160,7 +162,7 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, c supervis
 		return nil, nil
 	}
 	if !hold.ToldAt.IsZero() {
-		named, err := processed(ctx, tx, eventID)
+		named, err := records.Processed(ctx, tx, terminalSource, eventID)
 		if err != nil || named {
 			return nil, err
 		}
@@ -175,16 +177,28 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, c supervis
 		actions: actions}}, nil
 }
 
-// once is payload queued once under o's mark with the marks it covers, and, where the hold was not
-// told yet, the told mark of token's launch generation at now written beside it.
-func (o *heldOwed) once(token claim.Token, generation uint64, now time.Time, payload record.OutboxPayload) *onceNotice {
-	once := &onceNotice{eventID: o.eventID, covers: o.covers, payload: payload}
-	if o.hold.ToldAt.IsZero() {
-		once.written = func(ctx context.Context, tx pgx.Tx) error {
-			return store.MarkStaleRefreshHoldTold(ctx, tx, token, generation, now)
+// markHeldTelling writes through tx and records the once-only mark owed goes under and, where that
+// mark is fresh, each mark it covers (processed_events, under terminalSource), and the told mark of
+// token's launch generation at now where the hold was not told yet (store.MarkStaleRefreshHoldTold).
+// It answers whether the mark was fresh: a telling whose mark a restart or a second teller wrote
+// already marks nothing more and is not told again.
+func markHeldTelling(ctx context.Context, tx pgx.Tx, records record.Store, owed *heldOwed, token claim.Token, generation uint64,
+	now time.Time) (bool, error) {
+	fresh, err := records.MarkProcessed(ctx, tx, terminalSource, owed.eventID)
+	if err != nil || !fresh {
+		return false, err
+	}
+	for _, covered := range owed.covers {
+		if _, err := records.MarkProcessed(ctx, tx, terminalSource, covered); err != nil {
+			return false, fmt.Errorf("mark %s covered by %s: %w", covered, owed.eventID, err)
 		}
 	}
-	return once
+	if owed.hold.ToldAt.IsZero() {
+		if err := store.MarkStaleRefreshHoldTold(ctx, tx, token, generation, now); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // heldRefreshOperatorLine is the line, at Warn, that tells the operator of a held refresh in a
@@ -194,40 +208,25 @@ const heldRefreshOperatorLine = "supervise: a held stale-plugin refresh has pass
 // logHeldRefresh is refreshHeldAt in a deployment with no workflow, which has no outbox to queue a
 // telling on and no issue to write on: the telling is one line of the daemon's log, at Warn
 // (heldRefreshOperatorLine), for the operator who runs the daemon, the one reader left, with the
-// operator's commands as its acts (heldOperatorActs). The daemon's own store (heldStore) keeps the
-// hold's start, its told mark and the once-only marks of the launch and of the task a line names,
-// under the source a queued telling's marks take (processed_events, terminalSource), all in one
+// operator's commands as its acts (heldOperatorActs). The daemon's own store (the supervisor's)
+// keeps the hold's start, its told mark and the once-only marks of the launch and of the task a
+// line names, under the source a queued telling's marks take (markHeldTelling), all in one
 // transaction, and the line is written only once that transaction commits, so no restart and no
 // second teller writes a line twice. A supervision with no store tells nothing.
 func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, held supervise.RefreshHeld, now time.Time) {
-	if s.heldStore == nil {
+	if s.supervisor == nil || s.supervisor.store == nil {
 		return
 	}
 	records := record.NewStore()
-	processed := func(ctx context.Context, tx pgx.Tx, eventID string) (bool, error) {
-		return records.Processed(ctx, tx, terminalSource, eventID)
-	}
-	if err := store.Transact(ctx, s.heldStore, func(ctx context.Context, tx pgx.Tx) error {
-		owed, err := s.heldRefreshOwed(ctx, tx, c, held, now, processed, func(context.Context, pgx.Tx) ([]string, error) {
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		owed, err := s.heldRefreshOwed(ctx, tx, records, c, held, now, func(context.Context, pgx.Tx) ([]string, error) {
 			return heldOperatorActs(c.Token, claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)), nil
 		})
 		if err != nil || owed == nil {
 			return err
 		}
-		once := owed.once(c.Token, held.Generation, now, nil)
-		fresh, err := records.MarkProcessed(ctx, tx, terminalSource, once.eventID)
-		if err != nil || !fresh {
+		if fresh, err := markHeldTelling(ctx, tx, records, owed, c.Token, held.Generation, now); err != nil || !fresh {
 			return err
-		}
-		for _, covered := range once.covers {
-			if _, err := records.MarkProcessed(ctx, tx, terminalSource, covered); err != nil {
-				return err
-			}
-		}
-		if once.written != nil {
-			if err := once.written(ctx, tx); err != nil {
-				return err
-			}
 		}
 		fields := []any{"claim", c.Token, "issue", c.Issue, "role", c.Role, "generation", held.Generation, "hold", held.Hold,
 			"heldSince", owed.hold.HeldSince, "limit", owed.telling.limit}
@@ -259,9 +258,9 @@ const heldRefreshWarnLine = "supervise: the telling of a held stale-plugin refre
 // and has a bound and a telling of its own; the sweep reads it again once that round ends. A read of
 // the lane's rule that fails tells nothing for that claim and writes one Warn line. A supervision
 // that neither queues a telling (plan.enqueueOnceWith) nor keeps a hold in the daemon's own store
-// (heldStore), which a test builds by hand over the pass alone, tells nothing.
+// (the supervisor's), which a test builds by hand over the pass alone, tells nothing.
 func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.Claim) {
-	if s.plan.enqueueOnceWith == nil && s.heldStore == nil {
+	if s.plan.enqueueOnceWith == nil && (s.supervisor == nil || s.supervisor.store == nil) {
 		return
 	}
 	for _, row := range claims {
@@ -294,7 +293,7 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
 }
 
 // heldRefreshDue is the once-only mark of the telling hold owes at now, "" for none, the further
-// marks that telling covers (onceNotice.covers), and the task it names, nil where none waits. A
+// marks that telling covers (markHeldTelling), and the task it names, nil where none waits. A
 // hold not told yet owes its telling once now is past its start by more than limit, and that
 // telling covers the mark of the task it names. A hold told already owes one more for a waiting
 // task that no telling named, once it has waited past limit itself, under that task's own mark.

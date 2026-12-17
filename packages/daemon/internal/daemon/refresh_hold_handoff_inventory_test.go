@@ -76,12 +76,6 @@ func namesIdent(node ast.Node, name string) bool {
 	return found
 }
 
-// isIdent is whether expr is the identifier name alone.
-func isIdent(expr ast.Expr, name string) bool {
-	ident, ok := expr.(*ast.Ident)
-	return ok && ident.Name == name
-}
-
 // architectEnding is whether call ends a notice undelivered to its architect: the write of how it
 // ended for the architect (noReaderNoticeEnded, noReaderRecordEnded with store.NoReaderArchitect),
 // which every such ending makes, whatever kind the notice is.
@@ -129,13 +123,11 @@ func writtenBefore(path []ast.Node) bool {
 // listener refused, gated on the owner's notice row, and deliverNotice's check of an owner whose
 // claim is suspended, before the wake and the fence. The one ending exempt is the row deleted under
 // its lease (errNoticeRowGone): a drop of a catch-up or a changes request, or another run's lease,
-// took the row, so this run ends nothing. A new ending without the call fails the test. Every hand
-// of a notice to the controller (handToController) takes a disk notice alone (diskNotice), so no
-// telling of a held refresh reaches the controller.
+// took the row, so this run ends nothing. A new ending without the call fails the test.
 func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T) {
 	t.Parallel()
 	fset, files := unheardSource(t)
-	var endings, exempt, missing, handed []string
+	var endings, exempt, missing []string
 	var refusedBranch, suspendedCheck bool
 	for _, file := range files {
 		for _, decl := range file.Decls {
@@ -155,9 +147,6 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 					return true
 				}
 				where := fn.Name.Name + " at " + fset.Position(call.Pos()).String()
-				if calleeName(call) == "handToController" && (len(call.Args) < 2 || !isIdent(call.Args[1], "diskNotice")) {
-					handed = append(handed, where)
-				}
 				if !architectEnding(call) {
 					return true
 				}
@@ -198,9 +187,6 @@ func TestAHeldRefreshTellsItsOwnerAtEveryUndeliveredEndingOfANotice(t *testing.T
 	}
 	if !suspendedCheck {
 		t.Errorf("deliverNotice has no check of an owner whose claim is suspended (waitsOnSuspendedOwner) that calls %s before the wake and the fence", unheardWriter)
-	}
-	if len(handed) != 0 {
-		t.Errorf("these hands of a notice to the controller take more than a disk notice (diskNotice): %v", handed)
 	}
 }
 

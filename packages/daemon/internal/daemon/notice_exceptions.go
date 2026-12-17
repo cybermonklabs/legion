@@ -189,7 +189,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // undelivered once nobody will. Each of those endings that finishes the row undelivered writes a
 // telling of a held refresh on its issue and alerts it first (writeUnheardTelling), and the ending
 // for an architect that will not hold its role again hands a notice of the issue pod's disk to the
-// controller too (handToController). The listener's
+// controller too (tellControllerOfKeptPod). The listener's
 // refusal of the message itself (notify.ErrMessageRefused) is returned as the run's failure and
 // ends the row at that run, with one ERROR line and no follow-up of the kind (messageRefused,
 // permanentRefusal, finishRefused) but the record below and that write. Any other failure is
@@ -292,7 +292,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
-		if err := r.handToController(ctx, diskNotice, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -513,9 +513,9 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
 // is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (handToController), and the telling of
-// a held refresh is written on its issue and alerted (writeUnheardTelling), as it is once its copies
-// are spent. Those checks
+// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod), and the
+// telling of a held refresh is written on its issue and alerted (writeUnheardTelling), as it is
+// once its copies are spent. Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -547,10 +547,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}
-			if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+			if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect,
+				"the architect stopped with its finished tree"); err != nil {
 				return err
 			}
-			if err := r.handToController(ctx, diskNotice, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
@@ -560,7 +561,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
 		if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect,
-			"it was sent again the most times a notice is"); err != nil {
+			"the notice was sent again the most times a notice is"); err != nil {
 			return err
 		}
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",

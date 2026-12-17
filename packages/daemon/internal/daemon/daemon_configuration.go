@@ -628,16 +628,14 @@ type plan struct {
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
-	// enqueueOnceWith runs a caller's decision in one transaction of the workflow's store and
-	// queues the row it decides once, with the caller's write beside it
-	// (workflowRuntime.enqueueOutboxOnceWith); processed answers, inside such a transaction,
-	// whether a once-only mark is written already (workflowRuntime.processed); and leaveKeeps
-	// answers there whether a move of a claim's issue to backlog or icebox leaves that claim
-	// running (workflow.Engine.LeaveKeeps). The teller of a held stale-plugin refresh reads all
-	// three (supervision.refreshHeld); they are nil in a deployment with no workflow, whose teller
+	// enqueueOnceWith runs a caller's decision in one transaction of the workflow's store, through
+	// the workflow's records, and queues the row it decides with the caller's writes beside it
+	// (workflowRuntime.enqueueOutboxOnceWith); leaveKeeps answers inside such a transaction whether
+	// a move of a claim's issue to backlog or icebox leaves that claim running
+	// (workflow.Engine.LeaveKeeps). The teller of a held stale-plugin refresh reads both
+	// (supervision.refreshHeld); they are nil in a deployment with no workflow, whose teller
 	// writes each telling in the daemon's log instead (supervision.logHeldRefresh).
-	enqueueOnceWith func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error)
-	processed       func(ctx context.Context, tx pgx.Tx, eventID string) (bool, error)
+	enqueueOnceWith func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error)
 	leaveKeeps      func(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those

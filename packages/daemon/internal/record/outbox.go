@@ -701,7 +701,7 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's handToController), a pod no path can read,
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator

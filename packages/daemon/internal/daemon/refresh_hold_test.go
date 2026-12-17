@@ -677,7 +677,7 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorByAnAlertOfARoleOnAnotherProjectsIs
 				t.Errorf("no once-only mark of the alert of %s's launch 1", held.Token)
 			}
 
-			// The once-only queue stamps the row due on the wall clock (newOutboxRows), so the
+			// The once-only queue stamps the row due on the wall clock (enqueueOutboxOnceWith), so the
 			// outbox that runs it reads that clock, not the rig's.
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
@@ -873,10 +873,10 @@ func TestAHeldRefreshTellsItsOwnerByAMessageWithinDispatchsBounds(t *testing.T) 
 	for size := 0; size <= 1<<20; size += len(`"claude-background-task",`) {
 		repeated = append(repeated, "claude-background-task")
 	}
-	whys := []string{"it stopped with its finished tree", "its claim has failed, retired, or is not supervised",
+	whys := []string{"the architect stopped with its finished tree", "its claim has failed, retired, or is not supervised",
 		"its tree lingers or has closed", "the issue has no architect the notice can reach",
 		"its architect's session does not take the notice's delivery mode", "the listener's NATS grant denied the forward to its architect",
-		"it was sent again the most times a notice is", "the listener refused the message itself", "its architect's claim is suspended"}
+		"the notice was sent again the most times a notice is", "the listener refused the message itself", "its architect's claim is suspended"}
 	longest := slices.MaxFunc(whys, func(a, b string) int { return len(a) - len(b) })
 	architect, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {

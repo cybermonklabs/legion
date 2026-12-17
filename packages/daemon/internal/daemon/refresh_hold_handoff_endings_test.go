@@ -64,7 +64,7 @@ func unheardEndings() []unheardEnding {
 		{name: "L4f an owner the finished tree suspended", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
 			claims: func(r *unheardRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)}
-			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: "it stopped with its finished tree"},
+			}, answer: rootUnheld, diskToo: true, architect: "LEGION-1", why: "the architect stopped with its finished tree"},
 		{name: "L4g a root architect that failed", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: func(r *unheardRig) []supervise.Claim {
 				return []supervise.Claim{r.architectOf("LEGION-1", supervise.StateFailed, "")}
@@ -93,12 +93,12 @@ func unheardEndings() []unheardEnding {
 				return notice
 			},
 			answer:    rootRefusing(notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_architect_legion-1"}),
-			architect: "LEGION-1", why: "it was sent again the most times a notice is"},
+			architect: "LEGION-1", why: "the notice was sent again the most times a notice is"},
 		{name: "L4i a message the listener refuses", issue: "LEGION-2", role: claim.RoleImplementer, ph: phase.Implementing,
 			claims: rootWorking, answer: rootRefusing(notify.ErrMessageRefused{Status: 413, Message: "nats: maximum payload exceeded"}),
 			why: "the listener refused the message itself"},
 		{name: "L4i the finished-tree check at a re-hold", lingers: true, issue: "LEGION-1", role: claim.RoleTester, ph: phase.Verifying,
-			claims: rootWorking, told: 1, diskToo: true, architect: "LEGION-1", why: "it stopped with its finished tree",
+			claims: rootWorking, told: 1, diskToo: true, architect: "LEGION-1", why: "the architect stopped with its finished tree",
 			run: func(r *unheardRig, row record.OutboxRow, told record.Notice) {
 				r.drain(1)
 				r.withClaims([]supervise.Claim{r.architectOf("LEGION-1", supervise.StateSuspended, supervise.SuspendedByDaemon)})
@@ -191,7 +191,9 @@ func TestAHeldRefreshTellsItsOwnerByAMessageAndAnAlertWhereItsDeliveryEndsUndeli
 // the held role's kind, as each row writes them: the suspend and then the resume, and the stop for
 // every role but a tree's root architect, whose stop the daemon refuses; a role that holds a claim
 // other than its role's own is named by that claim. Each telling ends at a forward the listener's
-// NATS grant denies.
+// NATS grant denies, but the one of a root's architect on an issue no workflow record holds, as the
+// operator spawns one, which ends with no architect the notice can reach: its commands leave out the
+// stop too, since the daemon refuses that claim the stop by the claim it supervises, not by a record.
 func TestAHeldRefreshTellsItsOwnerTheOperatorsCommandsForEachKindOfRole(t *testing.T) {
 	t.Parallel()
 	numbered, err := claim.AgentToken("legion", "LEGION-2", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
@@ -199,31 +201,39 @@ func TestAHeldRefreshTellsItsOwnerTheOperatorsCommandsForEachKindOfRole(t *testi
 		t.Fatalf("the numbered implementer's token: %v", err)
 	}
 	for _, tc := range []struct {
-		name  string
-		issue string
-		role  claim.Role
-		held  claim.Token
-		root  bool
+		name    string
+		issue   string
+		role    claim.Role
+		held    claim.Token
+		root    bool
+		spawned bool
 	}{
 		{name: "a root's architect", issue: "LEGION-1", role: claim.RoleArchitect, root: true},
+		{name: "L4h a root's architect on an issue no workflow record holds, as the operator spawns one", issue: "LEGION-9",
+			role: claim.RoleArchitect, root: true, spawned: true},
 		{name: "a child's architect", issue: "LEGION-2", role: claim.RoleArchitect},
-		{name: "a phase worker", issue: "LEGION-2", role: claim.RoleImplementer},
 		{name: "a numbered agent, whose claim is not its role's own", issue: "LEGION-2", role: claim.RoleImplementer, held: numbered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newUnheardRig(t, unheardOptions{})
-			r.withClaims(rootWorking(r))
-			rootRefusing(notify.ErrPublishDenied{Message: "Permissions Violation for Publish"})(r)
 			told := unheardTelling(tc.role, tc.issue, phase.Implementing, "outbox:41")
 			held := mustClaimToken(t, tc.issue, tc.role)
 			if tc.held != "" {
 				told.Claim, held = tc.held, tc.held
 			}
+			claims, architect, why := rootWorking(r), "LEGION-1", "the listener's NATS grant denied the forward to its architect"
+			if tc.spawned {
+				claims = append(claims, supervise.Claim{Token: held, Tree: tc.issue, Issue: tc.issue, Role: tc.role, State: supervise.StateIdle,
+					Session: "ses_architect_" + strings.ToLower(tc.issue)})
+				architect, why = "", "the issue has no architect the notice can reach"
+			}
+			r.withClaims(claims)
+			rootRefusing(notify.ErrPublishDenied{Message: "Permissions Violation for Publish"})(r)
 			r.queue(tc.issue, told)
 			r.drain(3)
 			r.wantUnheard(unheardWant{told: told, sentences: unheardSentences(tc.role, tc.issue, "outbox:41"), issue: tc.issue,
-				architect: "LEGION-1", why: "the listener's NATS grant denied the forward to its architect", commands: unheardCommands(held, tc.root)})
+				architect: architect, why: why, commands: unheardCommands(held, tc.root)})
 		})
 	}
 }

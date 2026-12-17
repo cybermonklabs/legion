@@ -93,9 +93,9 @@ func (r *heldRig) engineChecking(check claim.Role) *workflow.Engine {
 		Linger: time.Hour, ProductionCheckRole: check, ProductionCheckBound: 48 * time.Hour}, quietLogger())
 }
 
-// daemon is a supervision over the rig's store and clock with the teller's three answers of the
-// workflow (enqueueOnceWith, processed and leaveKeeps), as a daemon started over that store builds
-// it: a second call is a restarted daemon, which keeps nothing of the first one's memory.
+// daemon is a supervision over the rig's store and clock with the teller's two answers of the
+// workflow (enqueueOnceWith and leaveKeeps), as a daemon started over that store builds it: a
+// second call is a restarted daemon, which keeps nothing of the first one's memory.
 func (r *heldRig) daemon() *supervision {
 	r.t.Helper()
 	return r.daemonWith(r.records, r.engine)
@@ -106,17 +106,16 @@ func (r *heldRig) daemon() *supervision {
 func (r *heldRig) daemonWith(records record.Store, engine *workflow.Engine) *supervision {
 	w := &workflowRuntime{pool: r.pool, records: records, dispatchProject: "LEGION", log: quietLogger(), engine: engine}
 	return &supervision{cfg: config.Config{Project: "LEGION", WorkerBackground: tellerLimit, WorkerSilence: 30 * time.Minute},
-		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion",
-			enqueueOnceWith: w.enqueueOutboxOnceWith, processed: w.processed, leaveKeeps: engine.LeaveKeeps}}
+		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion", enqueueOnceWith: w.enqueueOutboxOnceWith, leaveKeeps: engine.LeaveKeeps}}
 }
 
 // noWorkflow is a supervision over the rig's store and clock as a daemon with no workflow builds
-// it: no once-only queue of the workflow, and the daemon's own store for the hold's start, its told
-// mark and the telling's once-only marks (supervision.heldStore). A second call is a restarted
+// it: no once-only queue of the workflow, and the daemon's own store, its supervisor's, for the
+// hold's start, its told mark and the telling's once-only marks. A second call is a restarted
 // daemon.
 func (r *heldRig) noWorkflow() *supervision {
 	return &supervision{cfg: config.Config{Project: "LEGION", WorkerBackground: tellerLimit, WorkerSilence: 30 * time.Minute},
-		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion"}, heldStore: r.pool}
+		log: jsonLogger(r.logs), plan: plan{clock: r.clock, project: "legion"}, supervisor: &supervisor{store: r.st}}
 }
 
 // heldOperatorLine is the line, at Warn, that tells the operator of a held refresh in a daemon
@@ -431,14 +430,9 @@ func (r *heldRig) faultyDaemon(faults heldFaults) *supervision {
 	r.t.Helper()
 	s := r.daemonWith(heldFaultRecords{Store: r.records, faults: faults}, r.engine)
 	queue := s.plan.enqueueOnceWith
-	s.plan.enqueueOnceWith = func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx) (*onceNotice, error)) (bool, error) {
-		return queue(ctx, issue, func(ctx context.Context, tx pgx.Tx) (*onceNotice, error) {
-			once, err := decide(ctx, heldFaultTx{Tx: tx, faults: faults})
-			if once != nil && once.written != nil {
-				written := once.written
-				once.written = func(ctx context.Context, tx pgx.Tx) error { return written(ctx, heldFaultTx{Tx: tx, faults: faults}) }
-			}
-			return once, err
+	s.plan.enqueueOnceWith = func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error) {
+		return queue(ctx, issue, func(ctx context.Context, tx pgx.Tx, records record.Store) (record.OutboxPayload, error) {
+			return decide(ctx, heldFaultTx{Tx: tx, faults: faults}, records)
 		})
 	}
 	if faults.keptRead {

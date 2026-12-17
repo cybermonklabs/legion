@@ -1530,7 +1530,8 @@ the role.
 The minute sweep reads every held claim too, so a claim is told even when no event reaches it,
 but not while it is in a pod update round.
 Each telling the daemon queues writes `supervise: a held stale-plugin refresh has passed its limit;
-its owner is told` at Info, with `claim=`, `generation=`, `hold=`, `heldSince=` and `limit=`.
+its owner is told` at Info, with `claim=`, `issue=`, `generation=`, `hold=`, `heldSince=` and
+`limit=`.
 A telling the store could not write writes `supervise: the telling of a held stale-plugin refresh
 could not be written; nothing was told, and the next decision or sweep tries again` at Warn, with
 the store's error under `error=`, and tells nothing until a later try succeeds.

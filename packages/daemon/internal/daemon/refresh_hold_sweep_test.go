@@ -36,11 +36,11 @@ func newHeldSweepRig(t *testing.T, roles ...podUpdateRole) (*podUpdateRig, *stal
 
 // tellsHeldRefreshes gives rig's supervision the teller's answers of a workflow over the rig's own
 // store and engine, and the limit tellerLimit, as the daemon wires them (plan.enqueueOnceWith,
-// plan.processed, plan.leaveKeeps, config.Config.WorkerBackground).
+// plan.leaveKeeps, config.Config.WorkerBackground).
 func tellsHeldRefreshes(rig *podUpdateRig) {
 	w := &workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "LEGION", log: rig.log, engine: rig.engine}
 	rig.s.cfg.WorkerBackground = tellerLimit
-	rig.s.plan.enqueueOnceWith, rig.s.plan.processed, rig.s.plan.leaveKeeps = w.enqueueOutboxOnceWith, w.processed, rig.engine.LeaveKeeps
+	rig.s.plan.enqueueOnceWith, rig.s.plan.leaveKeeps = w.enqueueOutboxOnceWith, rig.engine.LeaveKeeps
 }
 
 // staleIdle is role's claim of the rig's issue, registered in its pod, idle, on a plugin contract
@@ -181,6 +181,56 @@ func TestATaskThatReachesAHeldIdleRoleWaitsAndTheSweepAloneTellsItsOwner(t *test
 	if c := rig.claimOf(worker); c.Generation != 2 || len(rig.launchesOf(worker)) != 1 || len(rig.rt.CallsOf("Resume")) != 1 {
 		t.Fatalf("after the settled report the role is at launch %d with %d launches and %d resumes, want one refresh: launch 2, one launch, one resume",
 			c.Generation, len(rig.launchesOf(worker)), len(rig.rt.CallsOf("Resume")))
+	}
+}
+
+// A daemon with no workflow, whose supervision has no once-only queue of a workflow and keeps the
+// hold in the daemon's own store (its supervisor's), tells the operator of the same idle held role
+// whose task waits from the sweep alone, since no machine decision of this rig reaches the teller:
+// no line at the limit, then one line of its log past it, naming the task and the operator's
+// commands, however many sweeps follow, and no outbox row.
+func TestADaemonWithNoWorkflowTellsTheOperatorOfAHeldIdleRoleFromTheSweep(t *testing.T) {
+	t.Parallel()
+	worker := claim.RoleImplementer
+	rig := newPodUpdateRig(t, staleIdle(worker))
+	rig.s.cfg.WorkerBackground = tellerLimit
+	reported := rig.reportsBackgroundWork(worker, "async-job")
+	rig.reregistersStale(worker)
+	rig.wantPublished(worker, supervise.HoldBackground)
+	rig.handle(worker, supervise.RequestDeliver{Claim: rig.tokens[worker], Task: "implement the plan", ID: tellerTask,
+		Phase: phase.Implementing, Generation: 1})
+
+	rig.sweepTells()
+	rig.clock.advance(tellerLimit)
+	rig.sweepTells()
+	if lines := operatorLines(t, rig.logs); len(lines) != 0 {
+		t.Fatalf("at the limit the daemon wrote %v to the operator, want nothing", lines)
+	}
+	rig.clock.advance(time.Second)
+	rig.sweepTells()
+	rig.clock.advance(time.Minute)
+	rig.sweepTells()
+
+	lines := operatorLines(t, rig.logs)
+	if len(lines) != 1 {
+		t.Fatalf("past the limit the daemon wrote %d lines to the operator, want one: %v", len(lines), lines)
+	}
+	if lines[0]["claim"] != string(rig.tokens[worker]) || lines[0]["task"] != tellerTask {
+		t.Errorf("the line to the operator is %v, want it naming %s and the waiting task %s", lines[0], rig.tokens[worker], tellerTask)
+	}
+	telling, _ := lines[0]["telling"].(string)
+	wantSentences(t, telling, []string{
+		"The plugin refresh of implementer on " + podUpdateIssue + " is held since " + podUpdateStart.Format(time.RFC3339) + ".",
+		"The limit is " + tellerLimitText + ".",
+		"Reason: the process reported that its background work runs.",
+		"Last report: " + reported.Format(time.RFC3339) + ", background work runs (async-job).",
+		"Task " + tellerTask + " (implementing) waits for the refresh.",
+		"The hold continues and the work continues.",
+		operatorActions(rig.tokens[worker], false),
+		heldLastSentence,
+	})
+	if told := rig.tellings(); len(told) != 0 {
+		t.Errorf("the outbox holds the tellings %+v, want none in a daemon with no workflow", told)
 	}
 }
 

@@ -2742,10 +2742,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
 // will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (handToController). A telling of a held refresh is written on its
-// issue and alerted (writeUnheardTelling) at those endings, at every other ending that finishes it
-// undelivered, and while its architect's claim is suspended by anyone but the idle release
-// (waitsOnSuspendedOwner), where its row keeps waiting for that architect.
+// notice of the issue pod's disk (tellControllerOfKeptPod). A telling of a held refresh is written
+// on its issue and alerted (writeUnheardTelling) at those endings, at every other ending that
+// finishes it undelivered, and while its architect's claim is suspended by anyone but the idle
+// release (waitsOnSuspendedOwner), where its row keeps waiting for that architect.
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -3006,10 +3006,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree"); err != nil {
 			return err
 		}
-		if err := r.handToController(ctx, diskNotice, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
@@ -3727,8 +3727,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// handToController); an issue whose pod an update round cannot replace
-// (`update-stalled`, the daemon's reconcilePodUpdates); a start the session store could not answer
+// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
+// the daemon's reconcilePodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own

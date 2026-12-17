@@ -130,7 +130,7 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
 	{Kind: record.RefreshHeldAlertNotice, Role: claim.RoleImplementer, HeldSince: new(time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)),
 		Reason: "The plugin refresh of implementer on LEGION-208 is held since 2026-12-15T02:00:00Z.\n\n" +
-			"The architect that owns this issue did not take this notice. Reason: the issue has no architect the notice can reach.\n\n" +
+			"No architect that owns this issue took this notice. Reason: the issue has no architect the notice can reach.\n\n" +
 			"The operator of the daemon can end the hold. Do one of these:\n\n" +
 			"- run `legion claims suspend --claim legion-legion-legion-208-implementer`, then run `legion claims resume --claim legion-legion-legion-208-implementer`\n" +
 			"- run `legion claims stop --claim legion-legion-legion-208-implementer`"},

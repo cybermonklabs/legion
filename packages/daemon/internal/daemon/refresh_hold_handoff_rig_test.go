@@ -548,7 +548,7 @@ func (r *unheardRig) wantUnheardWords(what, words string, want unheardWant) {
 		return
 	}
 	wantReasonSentences(r.t, what, paragraphs[0], want.sentences)
-	took := "The architect that owns this issue did not take this notice. Reason: " + want.why + "."
+	took := "No architect that owns this issue took this notice. Reason: " + want.why + "."
 	if want.architect != "" {
 		took = "The architect that owns this issue (" + string(mustClaimToken(r.t, want.architect, claim.RoleArchitect)) +
 			") did not take this notice. Reason: " + want.why + "."
