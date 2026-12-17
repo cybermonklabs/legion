@@ -94,6 +94,7 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
             --fixture-fingerprint SHA256 --loadgen-sha256 SHA256 --stub-port N
             --query-vectors-sha256 SHA256 --recipe-sha256 SHA256 [--r3-reader-sha256 SHA256]
             [--natsd-sha256 SHA256] [--listener-sha256 SHA256] [--oidc-issuer-sha256 SHA256]
+            [--role-timer-ms MS]
   match-inputs --inputs FILE --compared FILE
   match-resources --resources FILE --compared FILE
   query-vectors --queries FILE --vector FILE --out FILE
@@ -415,6 +416,12 @@ interface Inputs {
    */
   cache_preparation: typeof CACHE_PREPARATION & { restart_admission?: string };
   sample_interval_ms: number;
+  /**
+   * The Dispatch role's transaction_timeout default the drive made before its measured boot
+   * (st_timer_setup), or off where it made none: the counted base runs as main runs in production,
+   * with no role default, and every other drive under the role's 5 s (armTimerProblems).
+   */
+  role_timer: RoleTimerInput;
   /** The lock-wait phase a drive runs inside the measured load, after the load span (LockPlan). */
   lock_waits: LockPlan;
   /** Whole-site lock-wait timings (SiteTimeRows): only ok rows of this recipe prove a counted fit. */
@@ -561,29 +568,58 @@ const LOCK_WAIT_INPUTS: Record<string, true> = {
   oidc_issuer_sha256: true,
 };
 
+/** The role's timer as inputs.json records it: on with its transaction_timeout, or off. */
+interface RoleTimerInput {
+  on: boolean;
+  transaction_timeout_ms: number | null;
+}
+
 /**
- * inputsDiffer names, in order, each input two runs' inputs hold apart, LOCK_WAIT_INPUTS left out:
- * the fixture, the cache preparation, the cold phase's and the load span's lengths, the rates, the
- * concurrency, the sampling interval and every digest but the lock-wait phase's must be the same.
- * The whole window's length is no input: the head's goes on through its drives.
+ * inputsDiffer names, in order, each input two runs' inputs hold apart, LOCK_WAIT_INPUTS and the
+ * role's timer left out: the fixture, the cache preparation, the cold phase's and the load span's
+ * lengths, the rates, the concurrency, the sampling interval and every digest but the lock-wait
+ * phase's must be the same. The whole window's length is no input: the head's goes on through its
+ * drives. The role's timer differs by arm (armTimerProblems).
  */
 function inputsDiffer(ours: unknown, theirs: unknown): string[] {
-  const record = (value: unknown): Record<string, unknown> =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
-  const mine = record(ours);
-  const other = record(theirs);
+  const mine = recordOf(ours);
+  const other = recordOf(theirs);
   return [...new Set([...Object.keys(mine), ...Object.keys(other)])]
-    .filter((key) => LOCK_WAIT_INPUTS[key] !== true)
+    .filter((key) => LOCK_WAIT_INPUTS[key] !== true && key !== "role_timer")
     .filter((key) => canonical(mine[key] ?? null) !== canonical(other[key] ?? null))
     .sort();
 }
 
+function recordOf(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * armTimerProblems: the one pair a head is compared in is the head under the role's timer beside
+ * the counted base without it, a line for each run that is not so. Main runs in production with
+ * no role default, and a commit the role's 5 s cuts never enters pg_stat_statements, so a base
+ * under it gives no time per block read; the head proves its lengths by the timer.
+ */
+function armTimerProblems(ours: unknown, theirs: unknown): string[] {
+  const timer = (value: unknown) => recordOf(value).role_timer ?? null;
+  const problems: string[] = [];
+  if (recordOf(timer(ours)).on !== true)
+    problems.push(
+      `role_timer: ${canonical(timer(ours))} here, where a compared head runs under the role's timer`
+    );
+  if (recordOf(timer(theirs)).on !== false)
+    problems.push(
+      `role_timer: ${canonical(timer(theirs))} in the compared run, where the counted base runs without it`
+    );
+  return problems;
+}
+
 /**
  * runMatchInputs is --match-run's comparison of a drive's inputs.json with the compared run's
- * (inputsDiffer): each input they hold apart, a line each with both values, and exit 1 where any
- * is, 0 where none is.
+ * (inputsDiffer, armTimerProblems): each input they hold apart, a line each with both values, and
+ * exit 1 where any is, 0 where none is.
  */
 async function runMatchInputs(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--inputs", "--compared"]);
@@ -595,7 +631,9 @@ async function runMatchInputs(flags: Flags): Promise<number> {
       `${key}: ${canonical(ours[key] ?? null)} here, ${canonical(theirs[key] ?? null)} in the compared run`
     );
   }
-  return differ.length === 0 ? 0 : 1;
+  const timers = armTimerProblems(ours, theirs);
+  for (const line of timers) console.log(line);
+  return differ.length === 0 && timers.length === 0 ? 0 : 1;
 }
 
 /** readRecordFlag reads the JSON object in the file a flag names, or refuses the flag. */
@@ -912,6 +950,7 @@ async function runInputs(flags: Flags): Promise<number> {
     "--natsd-sha256",
     "--listener-sha256",
     "--oidc-issuer-sha256",
+    "--role-timer-ms",
   ]);
   const rates = parseRates(optional(flags, "--rate"));
   if (KINDS.every((kind) => rates[kind] === 0)) throw new InputError("every rate is 0");
@@ -919,6 +958,13 @@ async function runInputs(flags: Flags): Promise<number> {
   const cold = optional(flags, "--cold-s");
   const duration = optional(flags, "--duration-s");
   const interval = optional(flags, "--sample-interval-ms");
+  // The role's transaction_timeout the drive made, or 0 where it made none (st_counted_base).
+  const roleTimerMs = integer(
+    optional(flags, "--role-timer-ms") ?? String(ROLE_TIMER.transaction_timeout_ms),
+    "--role-timer-ms",
+    0,
+    ROLE_TIMER.transaction_timeout_ms
+  );
   const lockWaits = optional(flags, "--lock-waits") ?? "drives";
   if (lockWaits !== "drives" && lockWaits !== "none") {
     throw new InputError("--lock-waits must be drives or none");
@@ -950,6 +996,10 @@ async function runInputs(flags: Flags): Promise<number> {
       interval === undefined
         ? DEFAULT_SAMPLE_INTERVAL_MS
         : integer(interval, "--sample-interval-ms", 10, MAX_SAMPLE_INTERVAL_MS),
+    role_timer:
+      roleTimerMs === 0
+        ? { on: false, transaction_timeout_ms: null }
+        : { on: true, transaction_timeout_ms: roleTimerMs },
     lock_waits: LOCK_PLAN,
     lock_wait_phase: lockWaits,
     ...(optional(flags, "--site-times") === undefined
@@ -41609,13 +41659,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
   } | null = null;
   if (comparedDir !== undefined) {
     const theirInputs = readIfPresent(`${comparedDir}/inputs.json`);
+    const ourInputs = parseJSON(readIfPresent(`${dir}/inputs.json`) ?? "null");
     const inputsApart =
       theirInputs === undefined
         ? null
-        : inputsDiffer(
-            parseJSON(readIfPresent(`${dir}/inputs.json`) ?? "null"),
-            parseJSON(theirInputs)
-          );
+        : [
+            ...inputsDiffer(ourInputs, parseJSON(theirInputs)),
+            ...(armTimerProblems(ourInputs, parseJSON(theirInputs)).length > 0
+              ? ["role_timer"]
+              : []),
+          ];
     // The machine is the compared run's where resourcesDiffer holds no field apart: its online
     // processors may differ where both name the same CPU model.
     const ourResources = readIfPresent(`${dir}/resources.json`);
@@ -42407,13 +42460,40 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "the base ran no lock-wait phase (--lock-waits none): its measured window ended with the load span, and each moved wait's base control is its own drive of the base on a fresh database, under the same samplers and node-pause rule, which this run does not hold"
       );
     }
-    // The base runs under the same role setting as the head, which its 25P04s are evidence by.
-    failures.push(
-      ...timer.problems.map((problem) => `the database's timer: ${problem}`),
-      ...timer.windows.flatMap((window) =>
-        window.failures.map((failure) => `${window.window}: ${failure}`)
-      )
-    );
+    if (lockWaitPhase === "none") {
+      // The counted base runs as main runs in production, with no role default (st_counted_base):
+      // a commit the role's 5 s cuts never enters pg_stat_statements, so under it the base would
+      // give no time per block read. Its lengths and coverage are the samples' and R3's, under
+      // c-cause-named's whole default proof, and a base run under the timer does not count.
+      const ownInputs = parseJSON(readIfPresent(`${dir}/inputs.json`) ?? "null");
+      const recorded = recordOf(ownInputs).role_timer;
+      if (recordOf(recorded).on !== false)
+        failures.push(
+          `the counted base ran under the role's timer (inputs.json role_timer ${canonical(recorded ?? null)}): it runs as main runs in production, with none, since a commit the timer cuts never enters pg_stat_statements`
+        );
+      const made = timerInput.role?.made ?? [];
+      if (made.length > 0)
+        failures.push(
+          `the counted base ran under the role's timer: role-timer.json records its making at ${made.map((one) => isoOf(one.at_us)).join(", ")}`
+        );
+      if (storage === "faster")
+        failures.push(
+          `the base's load span reads ${spanMs} ms per block read, faster than production's ${productionMs} ms: c-cause-named's step 2 counts a base only on storage no faster than production's`
+        );
+      else if (storage === "unknown" && spanMs !== null)
+        failures.push(
+          `the base's load span reads ${spanMs} ms per block read beside no production pair (--production-io), so its storage is not shown no faster than production's`
+        );
+    } else {
+      // Every other base runs under the same role setting as the head, which its 25P04s are
+      // evidence by.
+      failures.push(
+        ...timer.problems.map((problem) => `the database's timer: ${problem}`),
+        ...timer.windows.flatMap((window) =>
+          window.failures.map((failure) => `${window.window}: ${failure}`)
+        )
+      );
+    }
     // Beside what the samples and R3 saw, a 25P04 under the role's 5 s on a path whose site starts
     // no shorter timer of its own shows a transaction of that path over 5 s (timerJudgement's
     // base_evidence): tied by its backend and the statement PostgreSQL logged with it. A span

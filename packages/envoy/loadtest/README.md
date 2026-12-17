@@ -8319,6 +8319,17 @@ writes `analysis.json` and `analysis.md`:
     samplers and the lock-wait holders log in as the administrative role. The measured server
     serves until each open span has ended (`spans-wait`, at most 60 s). `timer-inventory` reads
     the tested commit's code for every set of either timeout (`timer-inventory.json`).
+  - The counted base runs without it. A drive with `--expect baseline` and `--lock-waits none`
+    makes no role default and reads none (`st_counted_base`), and its `inputs.json` records
+    `role_timer` off; every other drive and every cold case records it on, with 5000 ms. Main runs
+    in production with no role default, and a commit that the role's 5 s cuts never enters
+    `pg_stat_statements`, so under the timer the base's embedding commit, which runs past 5 s
+    there, gives no pair of reads and no time per block read. The counted base's lengths and
+    coverage are the samplers' and R3's, under c-cause-named's whole proof: samplers at most
+    100 ms apart with the node-pause rule, R3's coverage holding its spans, a valid pair of
+    statement reads, a share of at least 0.521 and a load span no faster per block read than
+    production's. A counted base under the timer does not count, and `--match-run` (and
+    `--compared-run`) accept only a head under the timer beside a counted base without it.
   - PostgreSQL's log. Each line names its user, backend, virtual transaction and session. Every
     login, every disconnection and every lock wait past 100 ms is logged (`deadlock_timeout` 100
     ms). The lock-wait lines are kept as data.
