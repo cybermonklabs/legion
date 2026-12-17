@@ -166,6 +166,25 @@ class Decide(unittest.TestCase):
         result, record, lines = self.run_decide(event(), UNREAD)
         self.assertIs(record["read"], False)
 
+    def test_the_log_line_is_the_whole_record_and_comes_first(self):
+        # GitHub deletes a re-run job's artifacts of the attempt before and keeps each attempt's
+        # log, so each attempt's record is its one `gate-record:` line: every field of gate.json,
+        # printed before anything that can fail. An --out that cannot be written still logs it.
+        result, record, _ = self.run_decide(event(), state(labels=[HELD]), head_runs([(7, "success")]))
+        logged = [line for line in result.stderr.splitlines() if line.startswith("gate-record: ")]
+        self.assertEqual(len(logged), 1, result.stderr)
+        self.assertEqual(json.loads(logged[0].removeprefix("gate-record: ")), record)
+        blocked = Path(tempfile.mkdtemp(prefix="gate-blocked-")) / "file"
+        blocked.write_text("")
+        directory = Path(tempfile.mkdtemp(prefix="gate-decide-"))
+        (directory / "event.json").write_text(json.dumps(event()))
+        (directory / "pr-state.json").write_text(json.dumps(state()))
+        failed = subprocess.run([sys.executable, str(GATE), "decide", "--event", str(directory / "event.json"), "--state",
+                                 str(directory / "pr-state.json"), "--head-runs", str(directory / "none.json"),
+                                 "--out", str(blocked / "record")], capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('gate-record: {"check":"ci-ok","decision":"test"', failed.stderr)
+
     def test_what_the_gate_refuses(self):
         for why, payload, read, runs in (
                 ("another label's event", event("labeled", "ci:extra"), state(), None),
@@ -368,9 +387,9 @@ class Scripts(unittest.TestCase):
         self.script("pr-state.sh", "--head-runs", str(self.out))
         self.assertEqual([call.split()[2] for call in self.made() if call.startswith("run download")], ["8"])
 
-    def test_a_re_run_keeps_each_attempts_record_and_reads_its_current_one(self):
-        # The approval's re-run is a second attempt of the same run, with its own ci-gate-2 record
-        # beside attempt 1's ci-gate-1: the head's runs read the current attempt's alone.
+    def test_a_re_run_reads_its_current_attempts_record(self):
+        # The approval's re-run is a second attempt of the same run, whose gate uploads ci-gate-2:
+        # the head's runs read the current attempt's record alone, never attempt 1's.
         for status, records, want in (("completed", [(1, "unapproved"), (2, "test")], "test"),
                                       ("in_progress", [(1, "unapproved")], None)):
             with self.subTest(status=status):
@@ -386,7 +405,6 @@ class Scripts(unittest.TestCase):
                                  [{"id": 7, "status": status, "decision": want}])
                 self.assertEqual([call.split()[call.split().index("--name") + 1] for call in self.made()
                                   if call.startswith("run download")], ["ci-gate-2"])
-                self.assertTrue((self.fake / "artifacts/7/ci-gate-1/gate.json").exists())
 
     def test_a_read_that_fails_or_answers_less_is_unread(self):
         self.answers()

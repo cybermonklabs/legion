@@ -7,10 +7,12 @@ The `gate` job of ci.yaml runs .github/scripts/ci-targets/gate.sh: it reads the 
 Why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
 
 decide --event <payload> --state <pr-state.json> --head-runs <file> --out <dir>
-  The first row of `decide_run` that matches. It writes <dir>/gate.json, and appends `decision`,
-  `tests` (`none` where the run tests nothing, else empty), `check` (the name ci-ok posts under),
-  `head`, `run` and `why` to $GITHUB_OUTPUT. It reads --head-runs on a run of the held label's
-  event and where the pull request carries that label, and refuses to miss it there.
+  The first row of `decide_run` that matches. It prints the whole record first, as one log line
+  `gate-record: <json>` (each attempt's record, which outlives a re-run as the job's log does),
+  then writes it to <dir>/gate.json (the newest attempt's file), and appends `decision`, `tests`
+  (`none` where the run tests nothing, else empty), `check` (the name ci-ok posts under), `head`,
+  `run` and `why` to $GITHUB_OUTPUT. It reads --head-runs on a run of the held label's event and
+  where the pull request carries that label, and refuses to miss it there.
 
 approved --state <pr-state.json> --head-runs <file>
   Prints one JSON object: what ci-approved.yaml does for the pull request's current head.
@@ -208,6 +210,10 @@ def decide(args):
     record = {"decision": decision, "check": check, "kind": kind, "head": head, "event_head": event_head, "run": run,
               "why": why, "read": not state.get("unread"), "run_id": os.environ.get("GITHUB_RUN_ID", ""),
               "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "")}
+    # The record of this attempt that outlives a re-run: GitHub deletes a re-run job's artifacts of
+    # the attempt before, and keeps each attempt's job log, so the whole record is this one line,
+    # printed before anything here can fail. ci-gate-<attempt> keeps the newest attempt's file.
+    print(f"gate-record: {json.dumps(record, sort_keys=True, separators=(',', ':'))}", file=sys.stderr, flush=True)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "gate.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
