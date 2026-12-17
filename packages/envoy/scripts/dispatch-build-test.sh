@@ -5,7 +5,7 @@
 # (the go_test compiled with the scenario's build tag, go_tagged_inner) through bazel/go/wrapper.sh,
 # the runner of every tagged or checked Go wrapper.
 #
-#   dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base]
+#   dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
 #                          [--tool <runfile>]... --wrapper <wrapper.sh>
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
@@ -18,7 +18,7 @@
 # --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
 #   a file or a directory the target holds, or a path in such a directory), as its absolute path,
 #   and fails unless it exists: a build the target holds, or a file of this tree's current side.
-# --base prepares the base release into $TEST_TMPDIR/dispatch-base, links its server as
+# --base-build links the server of <runfile>, a base release the target holds, as
 #   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
 #   baseRelease (previous_build_answer_test.go) reads it.
 # --tool puts <runfile>, an executable the target holds, first on the inner's PATH under its own
@@ -39,14 +39,14 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "usage: dispatch-build-test.sh [--build <VARIABLE>=<build>]... [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
   exit 2
 }
 
 builds=()
 declared=()
 tools=()
-base=
+base_build=
 wrapper=
 wrapper_args=()
 test=
@@ -62,9 +62,10 @@ while (($# > 0)); do
     declared+=("$2")
     shift 2
     ;;
-  --base)
-    base=1
-    shift
+  --base-build)
+    (($# >= 2)) && [[ -n "$2" ]] || usage
+    base_build=$2
+    shift 2
     ;;
   --tool)
     (($# >= 2)) && [[ -n "$2" ]] || usage
@@ -122,7 +123,17 @@ if ((${#tools[@]} > 0)); then
   export PATH="$TEST_TMPDIR/bin:$PATH"
 fi
 
-if ((${#builds[@]} > 0)) || [[ -n "$base" ]]; then
+if [[ -n "$base_build" ]]; then
+  [[ -x "$TEST_SRCDIR/$base_build/envoy-dispatch" ]] || {
+    echo "dispatch-build-test.sh: the base build $base_build holds no executable envoy-dispatch" >&2
+    exit 2
+  }
+  mkdir -p "$TEST_TMPDIR/tmp"
+  ln -sfn "$TEST_SRCDIR/$base_build/envoy-dispatch" "$TEST_TMPDIR/tmp/base-dispatch"
+  export TMPDIR="$TEST_TMPDIR/tmp"
+fi
+
+if ((${#builds[@]} > 0)); then
   pin=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || {
     echo "dispatch-build-test.sh: missing .bazelversion runfile" >&2
     exit 2
@@ -150,12 +161,6 @@ if ((${#builds[@]} > 0)) || [[ -n "$base" ]]; then
     prepare_build "${pair#*=}"
     export "${pair%%=*}=$TEST_TMPDIR/dispatch-${pair#*=}"
   done
-  if [[ -n "$base" ]]; then
-    prepare_build base
-    mkdir -p "$TEST_TMPDIR/tmp"
-    ln -sfn "$TEST_TMPDIR/dispatch-base/envoy-dispatch" "$TEST_TMPDIR/tmp/base-dispatch"
-    export TMPDIR="$TEST_TMPDIR/tmp"
-  fi
 fi
 
 filter=()

@@ -2999,14 +2999,14 @@ A reader joins each ordinary current record to the receipt with the same run id,
 A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
 Neither link shows which sources the compiler read.
 
-The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//packages/envoy-client:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
+The cacheable targets (`dispatch_twobuild_previous_test`, `dispatch_twobuild_same_test` and `dispatch_twobuild_first_rollout_gate_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//packages/envoy-client:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
 That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
-Only those two targets write declared receipts, and they run in merge groups and the scheduled run, never in the release route.
-The release route's targets (`dispatch_twobuild_newest_release_test`, `dispatch_twobuild_first_rollout_gate_test`) declare nothing of this tree's side, so their receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
+Only those targets write declared receipts.
+The release route's newest-release target (`dispatch_twobuild_newest_release_test`) declares nothing of this tree's side, so its receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited, beside the edited files, which the row compares with its own edit before it boots the binary.
-With no such variable, a row builds N+1 itself with `go build -overlay` in the checkout, as the release route's targets do.
+With no such variable, a row builds N+1 itself with `go build -overlay` in the checkout, as the newest-release target does.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.
@@ -7526,7 +7526,7 @@ Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that 
 Never use the sessions database or a production database.
 The build script accepts an already-complete build of the same commit.
 The test skips when `DISPATCH_RETRY_ROLLBACK_BUILD` is unset and refuses a different commit.
-`//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` prepares that pinned build (`DISPATCH_RETRY_ROLLBACK_BUILD`) through `packages/envoy/scripts/dispatch-build-prepare.sh` and the shared build cache, so the test runs wherever that target runs.
+`//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` holds that pinned build (`DISPATCH_RETRY_ROLLBACK_BUILD`) as a Bazel output, `//packages/envoy/scripts:dispatch_retry_rollback_release`, so the test runs wherever that target runs.
 Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
 
 A keyed handler runs independently of its client's cancellation and is counted in the server's background wait.
@@ -8720,7 +8720,7 @@ An empty path, an unusable parent or a nonregular output fails the test.
 A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
 Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
-One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac` (`BASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`), which it prepares with `dispatch-build-prepare.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
+One `basebuild` test runs in CI: `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the base release that `packages/envoy/scripts/dispatch-build-pins.txt` pins as `BASE_COMMIT`, which Bazel builds from that commit (`//packages/envoy/scripts:dispatch_base_release`) and the runner links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it, beside this tree's server stamped `1150115011501150115011501150115011501150`, `headBuildStamp`.
 No other `basebuild` test runs in CI.
 
 `TestTwoBuildsPassMessagesBothWays` observes complete `delivery-events` binding decisions in each restarted process's own output rather than treating a quiet interval as an attempt.

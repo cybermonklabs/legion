@@ -580,19 +580,18 @@ harness_test(
 # tests run them. Their 1,800 s deadline covers a build's preparation (a build of a release takes
 # about two minutes on a miss), the servers' start and the run.
 #
-# The cacheable scenarios, dispatch_twobuild_previous_test and dispatch_twobuild_same_test, hold
-# every build they run as a Bazel output and read nothing else of the machine: the pinned releases
+# The cacheable scenarios, all but dispatch_twobuild_newest_release_test, hold every build they run
+# as a Bazel output and read nothing else of the machine: the pinned releases
 # (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
 # this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
 # (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
 # anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
-# other scenarios build from git history or with the host go in the checkout (testcheckout), read
-# the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stay external. Each of those reads
-# _TWO_BUILD_DATA beyond its inner's data. An external twobuild scenario's current-build receipts
-# (twobuild_consumption_test.go) record the commit the checkout stood on when it built
-# envoy-dispatch and dispatch.js: GITHUB_SHA puts the commit CI checked out into the test spawn's
-# environment, which Bazel's execution log records, so a reader compares each receipt with it. No
-# test reads it.
+# newest-release scenario builds from git history with the host go in the checkout (testcheckout),
+# reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
+# record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
+# puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
+# records, so a reader compares each receipt with it. No test reads it.
 #
 # release-comparison: the release route's population (a two-builds-previous dispatch runs these
 # with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). merge-group-placement: these
@@ -620,10 +619,17 @@ go_tagged_inner(
     tag = "twobuild",
 )
 
+# The basebuild inner holds what its one CI test, TestNoReadReachesTheDecisionsDocument, reads of
+# this tree beside the package's own files: the api package's Go files, which it parses, and text's
+# href table.
 # keep
 go_tagged_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    ],
     tag = "basebuild",
 )
 
@@ -787,19 +793,34 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
-    data = _TWO_BUILD_DATA,
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release"},
+    data = _CURRENT_DATA,
     deadline = 1800,
-    env_inherit = ["GITHUB_SHA"],
+    declare = _CURRENT_DECLARE,
+    env = _CURRENT_ENV,
     inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
     tags = [
         "merge-group-placement",
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "x86_64",
     ],
     test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
+)
+
+# The stamp of this tree's server beside the base release: headBuildStamp of
+# previous_build_answer_test.go, the commit the basebuild rows ask cmdtest.BuildStamped for.
+_BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
+
+# This tree's envoy-dispatch stamped with _BASEBUILD_HEAD_STAMP.
+# keep
+go_binary(
+    name = "dispatch_test_basebuild_head",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
+    x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
 
 # The decisions document against the base release at BASE_COMMIT
@@ -808,15 +829,26 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
-    base = True,
-    data = _TWO_BUILD_DATA,
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [":dispatch_test_basebuild_head"],
     deadline = 1800,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+                ],
+                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+            }],
+            "command": "envoy-dispatch",
+        }),
+    },
     inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
     tags = [
         "merge-group-placement",
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",

@@ -71,8 +71,9 @@ build the same app twice on every change to it.
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 
-# The builds the runner prepares from git history (dispatch-build-prepare.sh).
-_PREPARED = ["previous", "first-rollout", "base", "retry-rollback", "same"]
+# The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
+# in main's history, which no pin names.
+_PREPARED = ["previous"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -93,7 +94,7 @@ def dispatch_build_test(
         name,
         inner,
         builds = {},
-        base = False,
+        base = None,
         tag = None,
         test = None,
         deadline = None,
@@ -112,10 +113,11 @@ def dispatch_build_test(
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the build: the
         label of a build output the target holds (dispatch_release_build, dispatch_tree_build),
-        or the name of one the runner prepares from git history (previous, first-rollout, base,
-        retry-rollback or same, as dispatch-build-prepare.sh names them).
-      base: prepare the base release and link its server as $TMPDIR/base-dispatch, with TMPDIR a
-        directory of the test's own, where baseRelease reads it.
+        or previous, the newest release in main's history, which the runner prepares from git
+        history (dispatch-build-prepare.sh).
+      base: the label of a base release the target holds (dispatch_release_build), whose server
+        the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
+        baseRelease reads it.
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
         //tools/bazelci/cmd/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
@@ -138,8 +140,10 @@ def dispatch_build_test(
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
+    if base != None and not _is_label(base):
+        fail("%s: base is the label of a base release the target holds, not %r" % (name, base))
     prepared = []
-    held = []
+    held = [base] if base else []
     for variable, build in builds.items():
         if _is_label(build):
             held.append(build)
@@ -147,7 +151,7 @@ def dispatch_build_test(
             prepared.append(build)
         else:
             fail("%s: %s names the build %s, which is neither a label nor one of %s" % (name, variable, build, ", ".join(_PREPARED)))
-    if (prepared or base) and "no-sandbox" not in tags:
+    if prepared and "no-sandbox" not in tags:
         fail("%s: the builds it prepares read the checkout's git history, so the target takes the tag no-sandbox" % name)
 
     runner_args = []
@@ -164,7 +168,7 @@ def dispatch_build_test(
         runner_args += ["--declare", "%s=$(rlocationpath %s)%s" % (variable, label, "/" + path if path else "")]
         files.append(label)
     if base:
-        runner_args.append("--base")
+        runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--tool", "$(rlocationpath %s)" % _BUN, "--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER, _BUN]
     inner_args = []
@@ -179,16 +183,14 @@ def dispatch_build_test(
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
     inherited = list(env_inherit)
-    if [build for build in prepared if build != "same"] or base:
-        inherited.append("DISPATCH_BUILD_CACHE")
-    if "previous" in prepared:
-        inherited.append("TWO_BUILDS_PREVIOUS")
+    if prepared:
+        inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
     # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
     # to each attribute its inner sets, and passes on GO_TEST_RUN_FROM_BAZEL=1, the variable
     # rules_go's go_test gives its test so that it changes to its package's directory. A target
     # that prepares no build holds neither the preparation nor the pin that finds the checkout.
-    checkout = ["//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] if prepared or base else []
+    checkout = ["//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] if prepared else []
     for label in data + held + files + runner_tools + [inner, _RUNNER] + checkout + _inner_data(inner):
         if label not in files:
             files.append(label)

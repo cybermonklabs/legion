@@ -1629,6 +1629,7 @@ go_srcs(
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_basebuild_head",
         "//packages/envoy/cmd/dispatch:dispatch_test_c1",
         "//packages/envoy/cmd/dispatch:dispatch_test_c2",
         "//packages/envoy/cmd/dispatch:dispatch_test_current",

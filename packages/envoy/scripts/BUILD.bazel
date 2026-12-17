@@ -897,9 +897,9 @@ sh_binary(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch). merge-group-placement: the two ran only in the
-# dispatch-two-builds jobs, in the merge group and never on a pull request, before the graph chose
-# CI's work, and keep that placement, which is no hold.
+# population (a two-builds-previous dispatch). merge-group-excluded: no merge-group target reads
+# what they prepare, since every merge-group two-build target holds its releases as Bazel outputs
+# (dispatch_release_build below), so the scheduled run and the release route run them.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -913,6 +913,7 @@ sh_binary(
         deadline = 1800,
         env_inherit = inherit,
         tags = [
+            "merge-group-excluded",
             "merge-group-placement",
             "no-cache",
             "no-sandbox",
@@ -939,10 +940,11 @@ sh_binary(
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release and the keyed-write rollback build. Each commit is fetched first, with its
-# install and its Go modules (dispatch_release_source, the one action that reads the network), then
-# built from that alone with no network (dispatch_release_build). The remote cache keeps both, so a
-# run fetches and builds one only when its pin moves or the script or the pinned Go and Bun change.
+# first-rollout release, the keyed-write rollback build and the base release. Each commit is fetched
+# first, with its install and its Go modules (dispatch_release_source, the one action that reads the
+# network), then built from that alone with no network (dispatch_release_build). The remote cache
+# keeps both, so a run fetches and builds one only when its pin moves or the script or the pinned Go
+# and Bun change.
 # Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
 # that hold them build them all the same.
 [
@@ -961,6 +963,7 @@ sh_binary(
         ),
     ]
     for build, pin in [
+        ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),

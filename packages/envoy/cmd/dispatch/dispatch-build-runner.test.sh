@@ -61,3 +61,21 @@ held _main/build
 # A declared runfile the runfiles do not hold fails, naming it, before the inner runs.
 if held _main/absent >"$work/absent.out" 2>&1; then echo 'a missing declared runfile accepted' >&2; exit 1; fi
 grep -qF 'DISPATCH_PREVIOUS_BUILD names _main/absent, which the runfiles do not hold' "$work/absent.out"
+
+# A held base release reads no checkout either: --base-build links its server as base-dispatch in
+# the TMPDIR the inner gets, where baseRelease reads it.
+mkdir -p "$work/held/_main/base" "$work/base-tmp"
+printf '#!/bin/sh\necho base server\n' > "$work/held/_main/base/envoy-dispatch"
+chmod +x "$work/held/_main/base/envoy-dispatch"
+cat > "$work/base-wrapper" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$TMPDIR" = "$TEST_TMPDIR/tmp" ]
+[ "$("$TMPDIR/base-dispatch")" = 'base server' ]
+SCRIPT
+chmod +x "$work/base-wrapper"
+based() { TEST_SRCDIR="$work/held" TEST_TMPDIR="$work/base-tmp" bash "$runner" "$@" --wrapper "$work/base-wrapper" --test TestExample inner; }
+based --base-build _main/base
+# A base release with no server fails, naming it, before the inner runs.
+if based --base-build _main/build >"$work/no-server.out" 2>&1; then echo 'a base build with no server accepted' >&2; exit 1; fi
+grep -qF 'the base build _main/build holds no executable envoy-dispatch' "$work/no-server.out"
