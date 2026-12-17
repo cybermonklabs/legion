@@ -822,24 +822,38 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus moves the policy's reload clock to its next tick, which reloads the policy and so
-// applies a tag edit, and asks for name from a fresh session until the create route answers status
-// (and, for an error, code). The move goes a second past the tick: the reload takes its bound
-// (reloadInterval) at the moment it took the tick, so that bound falls due a second after the
-// next tick rather than with it. awaitStatus returns once that next tick is armed, which the
-// ticker does only after the reload has returned and released its bound, so the next call's move
-// fires that tick and never the bound of a reload still running.
+// awaitStatus moves the policy's reload clock a second past its next tick, which reloads the
+// policy and so applies a tag edit, and asks for name from a fresh session until the create route
+// answers status (and, for an error, code). It returns only once that reload has returned, so the
+// next call's move fires the next tick and never the bound of a reload still running.
+//
+// The reload loop (policy.NewCurrentOn) is the one code that arms on the reload clock, and each
+// reload arms it twice: its bound (reloadInterval, a deadline context), then, once it has
+// cancelled that bound, the next tick (clock.Ticker.Next). A wait for a timer at the next tick
+// alone does not tell the two apart: the reload arms its bound when it reads the fake, which may
+// still stand at the tick (clocktest's package doc), and the bound then falls due with the next
+// tick. So awaitStatus waits until the clock has seen both arms and holds one timer: once Next has
+// armed, the bound is cancelled, so that one timer is the next tick and the reload has returned.
+// It reads no deadline into that timer: Next reads the fake for its wait and arms it with Reset
+// under a second hold of the fake's lock, so a reload whose Next read the fake inside the move's
+// gap, and whose Reset came after the move went on, arms the next tick from the move's target, a
+// second after the grid's moment. The next call reads the tick wherever Next put it.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
 	tick := s.reloads.AwaitArmed(t, "the policy's next reload tick", 1)
+	// The loop waits on the tick, so it arms nothing between this reading and the move.
+	armed := s.reloads.Arms()
 	s.reloads.Set(tick[0].Add(time.Second))
 	testwait.Until(t, fmt.Sprintf("POST /v1/requests (%s) to answer %d %s once the reload has run", name, status, code), func() (string, bool) {
 		got, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": signAgentSecretRequest(t, key, s.URL, "reload", name), "session_id": nil})
 		return fmt.Sprintf("%d %s", got, body), got == status && (code == "" || decode[wireError](t, body).Code == code)
 	})
-	s.reloads.AwaitArmedAt(t, "the policy's reload tick after this one, once the reload has returned", tick[0].Add(reloadInterval))
+	what := fmt.Sprintf("the reload to arm its bound and then the next tick (the reload clock's arm count at %d or more, from %d before the move), and to hold the tick alone", armed+2, armed)
+	s.reloads.AwaitArmedWhere(t, what, func(pending []time.Time) bool {
+		return s.reloads.Arms() >= armed+2 && len(pending) == 1
+	})
 }
 
 // pendingListsFor answers whether GET /v1/pending?approver=<person> lists recordID, with the

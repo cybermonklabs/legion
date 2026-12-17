@@ -151,20 +151,20 @@ failing_example:
 
 // specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
 // no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
-// letters as long as the size needs. A size below the shortest such file fails the test.
-func specPaddingFile(t *testing.T, n, size int) string {
-	t.Helper()
+// letters as long as the size needs. A size below the shortest such file is an error, as is a
+// printed file of another size.
+func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()
 	if err != nil || size < len(shortest) {
-		t.Fatalf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
+		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
 	term.Definition = strings.Repeat("a", size-len(shortest)+1)
 	printed, err := term.Print()
 	if err != nil || len(printed) != size {
-		t.Fatalf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
 	}
-	return printed
+	return printed, nil
 }
 
 // specResultsWorkflowPath is the workflow file of the default run, the path its workflow_ref names.
@@ -779,16 +779,35 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
 	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
-	// at the same time. Each builds all of its own, the files that the two padded sets and the two
-	// summed sets hold in common included: sharing the fifteen files of notes.MaxFileSize that the
-	// summed sets hold in common would save a few seconds of a leaf whose time is mostly the judging
-	// of 16 MiB of files, at the cost of a lock and an order of building that a reader must follow.
-	//
+	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
+	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
+	// summed sets share). Printing those files is most of what building a set costs, and nearly
+	// all of what a row whose set the listing refuses costs, so each padding file is printed once,
+	// by the first row that asks for it: a row that asks for a file another row is printing waits
+	// for that print, and takes it.
+	type paddingKey struct{ n, size int }
+	var mu sync.Mutex
+	prints := map[paddingKey]func() (string, error){}
+	paddingFile := func(t *testing.T, n, size int) string {
+		t.Helper()
+		mu.Lock()
+		printOnce, ok := prints[paddingKey{n, size}]
+		if !ok {
+			printOnce = sync.OnceValues(func() (string, error) { return specPaddingFile(n, size) })
+			prints[paddingKey{n, size}] = printOnce
+		}
+		mu.Unlock()
+		file, err := printOnce()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
 	// The probe spec and padding files up to count files in all, each a file the graph logic takes.
 	padded := func(t *testing.T, count int) map[string]string {
 		files := maps.Clone(specResultsFiles)
 		for i := 0; len(files) < count; i++ {
-			files[fmt.Sprintf("n%04d.yaml", i)] = specPaddingFile(t, i, 100)
+			files[fmt.Sprintf("n%04d.yaml", i)] = paddingFile(t, i, 100)
 		}
 		return files
 	}
@@ -798,7 +817,7 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		left := total - len(files["probe.yaml"])
 		for i := 0; left > 0; i++ {
 			size := min(left, notes.MaxFileSize)
-			files[fmt.Sprintf("padding-%02d.yaml", i)] = specPaddingFile(t, i, size)
+			files[fmt.Sprintf("padding-%02d.yaml", i)] = paddingFile(t, i, size)
 			left -= size
 		}
 		return files

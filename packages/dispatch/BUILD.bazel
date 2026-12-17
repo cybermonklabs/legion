@@ -5,9 +5,9 @@ load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
-load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_OTHER_STEP_SPECS")
+load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -326,26 +326,6 @@ bun_script_test(
     script = "check:programs",
 )
 
-# Job test-arm64: "Check the names census of the Dispatch web package" (`bun run census:structure
-# --group names`, in this directory), the group of web/scripts/census/groups/names.ts. A file
-# anywhere in the repository can break two of its rules (a relative import of the browser test
-# harness from outside this package, and a tracked file that names the package's old name), and it
-# reads the tracked files with git ls-files and git grep, so it runs in the checkout (checkout =
-# True), outside the sandbox, with the whole tree in its data, and parses imports with the
-# typescript of the node_modules that the job's bun install writes there.
-bun_script_test(
-    name = "census_names",
-    bun_args = [
-        "--group",
-        "names",
-    ],
-    checkout = True,
-    data = ["//:tree"],
-    install = False,
-    script = "census:structure",
-    tags = ["no-sandbox"],
-)
-
 # Job test-arm64: "Refuse an editor library imported in the dashboard outside its editor widget
 # module" (`bun packages/dispatch/web/scripts/check-editor-imports.ts` from the root), the AST half
 # of the editor import rule, which Biome does not see. It parses every script of web/src, test files
@@ -360,14 +340,19 @@ bun_script_test(
     directory = "",
 )
 
-# The guidance group finds citations in every tracked file; the scripts group reads workflows,
-# guides and both packages. Keep the whole tree and its index, as the native census does, with
-# the install in this test's private copy.
+# The guidance group finds citations in every tracked file; the names group
+# (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
+# for the package's old name, since a file anywhere in the repository can break two of its rules;
+# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
+# as the native census does, with the install, whose typescript the names group parses imports
+# with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
         "--group",
         "guidance",
+        "--group",
+        "names",
         "--group",
         "scripts",
     ],
@@ -474,7 +459,7 @@ filegroup(
 )
 
 # The files of this package that no browser target reads: the package's own guides beside this
-# file (AGENTS.md, README.md) and its Bazel files (this BUILD file, e2e/browser-imports.bzl). No
+# file (AGENTS.md, README.md) and its Bazel files (this BUILD file and the .bzl files). No
 # spec, harness module, suite script or step of the browser workflow (dispatch-browser.yaml) opens
 # one, and the web build's Tailwind scans the build's root alone (web/, web/vite.config.ts), so a
 # change to one of them alone starts no browser target.
@@ -505,10 +490,55 @@ filegroup(
     ) + _LANE_LABELS,
 )
 
+# What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
+# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
+# app imports by relative path. Not the specs (each group declares its own), the test files, the
+# harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
+# harness module imports one, so a change to one of them reaches no group's closure, unless
+# e2e/browser-reads.bzl lists it. An import of a file outside this list fails the action. A file a
+# module opens by path is in the group's reads (e2e/browser-reads.bzl), and every file that list
+# names is an input of every group's closure action, except e2e/shard-weights.json: a group whose
+# modules do not read the file writes the same directory and keeps its key. The row-time table,
+# e2e/shard-weights.json, is a read of the split groups alone (the closures below), and no module
+# imports it, so it is left out here, and a new table selects those groups alone.
+# allow_empty: the package has no file of some of these extensions (.cts today), and each pattern of
+# a glob that allows no empty answer must match one.
+filegroup(
+    name = "e2e_closure_srcs",
+    srcs = glob(
+        ["**/*." + extension for extension in [
+            "cjs",
+            "cts",
+            "js",
+            "json",
+            "jsx",
+            "mjs",
+            "mts",
+            "ts",
+            "tsx",
+        ]],
+        allow_empty = True,
+        exclude = [
+            "**/__recordings__/**",
+            "**/__screenshots__/**",
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            ".tsbuild/**",
+            "e2e/**/*.e2e.ts",
+            "e2e/**/*.spec.ts",
+            "e2e/__tests__/**",
+            "e2e/playwright-report/**",
+            "e2e/shard-weights.json",
+            "e2e/test-results/**",
+            "web/dist/**",
+        ],
+    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+)
+
 # The files a browser spec group reads that are no module of its import graph: the harness's
 # configuration (e2e/tsconfig.json and the three web programs it references, which Playwright's
-# TypeScript loader opens) and the workspace packages it imports. Each group adds its specs, their
-# import closure (e2e/browser-imports.bzl) and the fixtures they open.
+# TypeScript loader opens) and the workspace packages it imports. Each group adds its specs' import
+# closure and the files its modules open by path (e2e/import-closure.bzl).
 filegroup(
     name = "e2e_group_inputs",
     srcs = [
@@ -710,15 +740,8 @@ _BROWSER_GROUPS = [
 # A group whose specs are all gone has no target.
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
-_BROWSER_GROUP_MODULES = {
-    group["id"]: e2e_modules(
-        group["specs"],
-        group["mode"],
-    )
-    for group in _BROWSER_GROUPS_RUN
-}
-
-# Each module's reads (e2e/browser-reads.bzl), a pattern globbed once here.
+# Each file or target a module reads by path (e2e/browser-reads.bzl), a pattern globbed once here,
+# and the modules that read it, separated by spaces, as e2e_import_closure takes them.
 _E2E_READ_INPUTS = {
     module: [
         path
@@ -728,19 +751,74 @@ _E2E_READ_INPUTS = {
     for module, entries in E2E_READS.items()
 }
 
-# What each group's closure opens by path, once each, but a file the closure holds already. The
-# shard reporter reads the row-time table only to place a run of more than one shard
-# (e2e/shard-reporter.ts), which only a split spec's parts are.
-_BROWSER_GROUP_READS = {
-    group["id"]: sorted({
-        path: None
-        for module in _BROWSER_GROUP_MODULES[group["id"]]
-        for path in _E2E_READ_INPUTS.get(module, [])
-        if path not in _BROWSER_GROUP_MODULES[group["id"]] and
-           (group["split"] or path != "e2e/shard-weights.json")
-    })
-    for group in _BROWSER_GROUPS_RUN
+_E2E_READERS = {
+    path: " ".join([module for module, paths in _E2E_READ_INPUTS.items() if path in paths])
+    for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
+
+# Each group's import closure and what its modules open by path, a directory its two targets take
+# as data, which a build action computes from the harness's modules (:e2e_closure_srcs) and the
+# group's specs (e2e/import-closure.bzl). The shard reporter reads the row-time table only to place
+# a run of more than one shard (e2e/shard-reporter.ts), which only a split spec's parts are.
+[
+    e2e_import_closure(
+        name = "e2e_%s_closure" % group["id"],
+        testonly = True,
+        srcs = [":e2e_closure_srcs"],
+        reads = {
+            path: modules
+            for path, modules in _E2E_READERS.items()
+            if group["split"] or path != "e2e/shard-weights.json"
+        },
+        specs = group["specs"],
+        stack = group["mode"],
+    )
+    for group in _BROWSER_GROUPS_RUN
+]
+
+# Job test-arm64: the closure rule on a fixture harness, e2e/__tests__/fixtures/import-closure.
+# check-closure.sh holds the directory the rule writes for its spec a-spec.ts to the files and
+# bytes expected.txt lists, among them the two files the closure's module reads by path, one a
+# build output whose execution path is not its path from the root, and none of what b-spec.ts
+# alone reaches. The test reads the directory as the runner's --overlay, copied onto its copy's
+# root, as a spec group read through the Bun runner reads its closure.
+_CLOSURE_FIXTURE = "e2e/__tests__/fixtures/import-closure"
+
+genrule(
+    name = "import_closure_fixture_bytes",
+    testonly = True,
+    outs = [_CLOSURE_FIXTURE + "/e2e/fixtures/generated.bin"],
+    cmd = "printf '\\377\\376\\000closure' > $@",
+)
+
+e2e_import_closure(
+    name = "import_closure_fixture",
+    testonly = True,
+    srcs = glob([_CLOSURE_FIXTURE + "/e2e/**"]),
+    directory = "packages/dispatch/" + _CLOSURE_FIXTURE,
+    reads = {
+        _CLOSURE_FIXTURE + "/e2e/fixtures/a.json": "e2e/shared.ts",
+        _CLOSURE_FIXTURE + "/e2e/fixtures/b.json": "e2e/only-b.ts",
+        ":import_closure_fixture_bytes": "e2e/shared.ts",
+    },
+    specs = [_CLOSURE_FIXTURE + "/e2e/a-spec.ts"],
+    stack = "stub",
+)
+
+bun_script_test(
+    name = "import_closure_fixture_test",
+    command = [
+        "bash",
+        "e2e/__tests__/fixtures/import-closure/check-closure.sh",
+        "$(rlocationpath :import_closure_fixture)",
+    ],
+    data = [
+        _CLOSURE_FIXTURE + "/check-closure.sh",
+        _CLOSURE_FIXTURE + "/expected.txt",
+    ],
+    install = False,
+    overlay = ":import_closure_fixture",
+)
 
 # The nightly's shard job runs six legs (dispatch-browser.yaml's matrix); a run of ci.yaml places
 # the same targets itself, by .github/ci/test-times.json.
@@ -800,8 +878,8 @@ _REAL_BROWSER_DATA = [
 # (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
-# import closure, what the closure's modules open by path (e2e/browser-reads.bzl), its stub specs'
-# recordings and its stack's built app and programs.
+# import closure with what the closure's modules open by path (its :e2e_<id>_closure directory), its
+# stub specs' recordings and its stack's built app and programs.
 [
     with_tools_test(
         name = "e2e_%s_shard_%d" % (
@@ -828,7 +906,7 @@ _REAL_BROWSER_DATA = [
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"]],
         cacheable = True,
-        data = _BROWSER_GROUP_MODULES[group["id"]] + _BROWSER_GROUP_READS[group["id"]] + (
+        data = [":e2e_%s_closure" % group["id"]] + (
             glob(
                 [
                     "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
@@ -849,7 +927,6 @@ _REAL_BROWSER_DATA = [
         tags = [
             "browser",
             "cpu:4",
-            "daily-compare",
             "e2e-lane:" + lane,
             "e2e-shard:%d" % group["number"],
             "exclusive",
@@ -1031,8 +1108,8 @@ step_test(
 
 # Job test-x86_64: its two browser targets, which run cross-build.multiprocess against an earlier
 # build (e2e/cross-build-run.sh): the directory DISPATCH_PREVIOUS_BUILD or
-# DISPATCH_FIRST_ROLLOUT_BUILD names where a job's steps built it
-# (//packages/envoy/scripts:dispatch_previous_build and :dispatch_first_rollout_build), else a build
+# DISPATCH_FIRST_ROLLOUT_BUILD names where the caller built it
+# (packages/envoy/scripts/build-dispatch-build.sh), else a build
 # each prepares under its own $TEST_TMPDIR (//packages/envoy/scripts:dispatch_build_prepare; the
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Declaring them over
 # :e2e_harness_data puts the web app, contracts, envoy-client and Dispatch server into their graph, so a
