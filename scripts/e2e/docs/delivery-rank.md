@@ -222,4 +222,3 @@ DELIVERY_RANK_STEPS=c-no-setting-two-builds LEGION_TEST_PG_DSN='<loopback Postgr
 
 Use `ALTER TABLE projects ADD COLUMN delivery_rank_lock_control boolean;` for the runner control, the conditional DO block from `TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite` for the first file-read control, and the zero-row insert above for the second.
 Each patched run must fail `c-no-setting-two-builds`: the ALTER at the runner's typed projects lock timeout, the other two at the forward-file read.
-
