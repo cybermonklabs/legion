@@ -677,7 +677,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderKeptWork:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
+			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push each commit to the branch of the working copy that holds it.", issue),
 			"If no such role runs, ask the project's controller to resume one.",
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
@@ -725,7 +725,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask nobody for a confirmation.",
 			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
+			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push each commit to the branch of the working copy that holds it.", issue),
 			"If no such role runs, start one with resume_agent first.",
 			noReaderCarryWork,
 		}
@@ -1026,7 +1026,7 @@ func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	found = append(found,
 		"The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. "+
 			"The daemon does not push for you.",
-		fmt.Sprintf("Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
+		fmt.Sprintf("Push each commit that you keep to the branch of the working copy that holds it, the issue's own branch legion/%s for the issue's own working copy, and abandon the work that you do not keep. "+
 			"You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", issue))
 	return strings.Join(found, " ")
 }
@@ -1078,8 +1078,8 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
-			"You are told this once for this pod.", issue, issue))
+		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push each commit to the branch of the working copy that holds it. "+
+			"You are told this once for this pod.", issue))
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the

@@ -553,7 +553,7 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 	}
 	reach := RepositoriesClause([]string{"acme", "zeta"})
 	const sentences = "The daemon changed your issue's repository from acme/widgets at 2026-11-12T07:30:00Z. " +
-		"Your issue's branch and your issue's pull request are on acme/widgets. " +
+		"Your task's branch and your issue's pull request are on acme/widgets. " +
 		"Your work on this issue is on zeta/tools now."
 
 	s.repository = func(context.Context, string) (launchRepository, error) {
