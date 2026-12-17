@@ -31,6 +31,7 @@ func TestUndrivenDocumentWaitsStayOutsideTheirTransactions(t *testing.T) {
 	t.Run("room-writers/historyReplacedUnderLock", testHeldHistoryCheck)
 	t.Run("room-writers/backfillBlockIDs", testHeldBlockIDs)
 	t.Run("room-writers/RefuseGuarded", testHeldGuardedRefusal)
+	t.Run("room-writers/moveLandedGuards", testHeldGuardMove)
 }
 
 // readyHeldOwedDocumentIndex is a settled document of CORE-1 owed its block index, and the index of
@@ -245,6 +246,26 @@ func testHeldGuardedRefusal(t *testing.T) {
 	for _, row := range storedRows(t, database, room) {
 		requireGuardedClient(t, row.update, f.client, f.clock, false)
 	}
+}
+
+// testHeldGuardMove holds the room's key while a landing's move (moveLandedGuards) waits for it:
+// its batch waits on the key's session hold, in tries, before it opens its transaction, and once
+// the key is free it takes the landed part out of the row that guarded it and drops its marker.
+func testHeldGuardMove(t *testing.T) {
+	database, p, room, f := storeGuardedHistory(t, false, true)
+	landing := storeLanding(t, p, room, f.update)
+	key := store.RoomKey(room)
+	moved, samples := storetest.HoldPastTries(t, database, 0, storetest.HeldKey(key), func() error {
+		return p.moveLandedGuards(context.Background(), room, landing)
+	})
+	samples.RequireOutside(t, key.Session)
+	if moved != nil {
+		t.Fatalf("the move after its room hold: %v", moved)
+	}
+	if markers := guardedMarkerCount(t, database, room); markers != 0 {
+		t.Fatalf("%d markers stand once the move has run", markers)
+	}
+	requireGuardedClient(t, storedRows(t, database, room)[1].update, f.client, f.clock, false)
 }
 
 // TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions holds the owner a background

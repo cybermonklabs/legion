@@ -46,8 +46,10 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) {
 }
 
 // onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
-// complete group's landing commit is stored as an ordinary durable update whose append moves the
-// landed bytes out of their guarded rows (landedGuardRewrites).
+// complete group's landing commit is stored as an ordinary durable update, whose move takes the
+// landed bytes out of their guarded rows once it has committed (moveLandedGuards). A part the
+// load's kept state holds already landed in a row stored before, whose move did not finish: it is
+// moved now (moveHeldGuardsLater), and its restore below skips what the room holds.
 func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
@@ -56,6 +58,11 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	guarded := value.(*roomLoad).takeGuarded()
 	if len(guarded) == 0 {
 		return
+	}
+	if held, err := heldGuardedRanges(doc, guarded); err != nil {
+		s.log().Warn("dispatch: read the clocks of a document's guarded part", "room", room, "error", err)
+	} else if len(held) > 0 {
+		s.moveHeldGuardsLater(room, held)
 	}
 	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
 		s.failRoom(room, fmt.Errorf("restore the document's guarded part: %w", err))
