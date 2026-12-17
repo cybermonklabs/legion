@@ -272,14 +272,15 @@ change() {
 # TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
-# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. Under deploy_run
-# it also refuses a push made with no key file there, as GitHub refuses ssh -i on a missing key; a
-# push to this local path reads no key otherwise.
+# The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
+# PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
+# refuses ssh -i on a missing key; a push to this local path reads no key otherwise. With
+# PUSH_REJECT it refuses every push.
 record_hook() {
   cat > "$1/hooks/pre-receive" <<'HOOK'
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
-[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN"
+[ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -1743,6 +1744,24 @@ push_pin() {
   shift
   deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
 }
+# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
+# and takes one with the key there.
+hook_push() {
+  rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
+  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  set +e
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+    git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
+  rc=$?
+  set -e
+  probe=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/hook-probe || echo none)
+  git -C "$pp/origin.git" update-ref -d refs/heads/hook-probe 2> /dev/null || true
+}
+hook_push keyless
+check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push key
+check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
 push_pin legion-envoy-v9.9.9
 pinned=$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin) || pinned=
 [ "$rc" = 0 ] || printf '%s\n' "$out" | sed 's/^/    push-pin: /'
