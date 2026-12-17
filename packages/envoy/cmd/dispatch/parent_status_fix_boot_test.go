@@ -28,8 +28,8 @@ import (
 )
 
 // fixBootIssues are the issues of each boot's database, which break R24 twice: ACME-2 is open
-// under ACME-1, which is done, and ACME-4 is in work under ACME-3, which nobody started. The boot
-// repair reopens ACME-1 to backlog, keeping ACME-2 under it, and moves ACME-3 to in_progress.
+// under ACME-1, which is done, and ACME-4 is in work under ACME-3, which nobody started. R25's fix
+// unlinks ACME-2 and moves ACME-3 to in_progress.
 var fixBootIssues = []struct{ key, status, parent string }{
 	{"ACME-1", "done", ""},
 	{"ACME-2", "backlog", "ACME-1"},
@@ -41,8 +41,8 @@ var fixBootIssues = []struct{ key, status, parent string }{
 var fixBootRuleOn = map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}
 
 // fixBootAsked are the requests the test sends a booting process: the health probe, and a read of
-// the issue that the fix reopens.
-var fixBootAsked = []string{"/healthz", "/api/v1/issues/ACME-1"}
+// the issue that the fix unlinks.
+var fixBootAsked = []string{"/healthz", "/api/v1/issues/ACME-2"}
 
 // fixBootAskBound is how long one request waits for its answer, and fixBootAskPause how long an
 // asker waits after an answer before it asks again.
@@ -64,11 +64,11 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 	t.Parallel()
 	t.Run("on, with a row that the fix writes locked", func(t *testing.T) {
 		database := breakTheRule(t)
-		// The fix's first step reopens ACME-1, so its write waits for this lock of the row.
-		row := holdInTransaction(t, database, `select key from issues where key = 'ACME-1' for update`)
+		// The fix's first step unlinks ACME-2, so its write waits for this lock of the row.
+		row := holdInTransaction(t, database, `select key from issues where key = 'ACME-2' for update`)
 		process := startFixBoot(t, database, fixBootRuleOn)
 		asker := askWhileBooting(t, process)
-		waitForLockWaiter(t, process, row, "the fix to wait for the row lock of ACME-1")
+		waitForLockWaiter(t, process, row, "the fix to wait for the row lock of ACME-2")
 		asker.waitUnanswered(t, process, "requests sent while the fix waits for the row lock")
 
 		// The table of the record, in exclusive mode: a read of it passes, and the insert of the
@@ -78,7 +78,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 		waitForLockWaiter(t, process, record, "the record of the fix to wait for the lock of its table")
 		// Each change of the fix and its comment are stored, and the record is not.
 		requireFixBootIssues(t, database, fixBootFixed())
-		requireFixBootComments(t, database, "ACME-1", "ACME-3")
+		requireFixBootComments(t, database, "ACME-2", "ACME-3")
 		asker.waitUnanswered(t, process, "requests sent while the record of the fix waits")
 
 		recordReleased := time.Now()
@@ -93,15 +93,15 @@ func TestTheServerAnswersOnlyAfterTheParentStatusFix(t *testing.T) {
 		// The first answer of the read already shows the fix's change.
 		read := answers[slices.IndexFunc(answers, func(answer fixBootAnswer) bool { return answer.path == fixBootAsked[1] })]
 		var issue struct {
-			Status string `json:"status"`
+			Parent *string `json:"parent"`
 		}
-		if err := json.Unmarshal(read.body, &issue); err != nil || read.status != http.StatusOK || issue.Status != "backlog" {
-			t.Errorf("the first answer of GET %s is %d %s (%v), want ACME-1 in backlog", read.path, read.status, read.body, err)
+		if err := json.Unmarshal(read.body, &issue); err != nil || read.status != http.StatusOK || issue.Parent != nil {
+			t.Errorf("the first answer of GET %s is %d %s (%v), want ACME-2 with no parent", read.path, read.status, read.body, err)
 		}
 		requireFixBootIssues(t, database, fixBootFixed())
-		requireFixBootComments(t, database, "ACME-1", "ACME-3")
-		if got := fixBootRecords(t, database); got != "0 2" {
-			t.Errorf("the records of the fix (unlinked, moved) are %q, want %q", got, "0 2")
+		requireFixBootComments(t, database, "ACME-2", "ACME-3")
+		if got := fixBootRecords(t, database); got != "1 1" {
+			t.Errorf("the records of the fix (unlinked, moved) are %q, want %q", got, "1 1")
 		}
 		requireTheRule(t, process, true)
 		stopFixBoot(t, process)
@@ -196,11 +196,10 @@ func fixBootLoaded() map[string]string {
 	return loaded
 }
 
-// fixBootFixed is each issue as the fix leaves it: ACME-1 reopened to backlog with ACME-2 still
-// under it, and ACME-3 in work.
+// fixBootFixed is each issue as the fix leaves it: ACME-2 with no parent, and ACME-3 in work.
 func fixBootFixed() map[string]string {
 	fixed := fixBootLoaded()
-	fixed["ACME-1"] = "backlog -"
+	fixed["ACME-2"] = "backlog -"
 	fixed["ACME-3"] = "in_progress -"
 	return fixed
 }

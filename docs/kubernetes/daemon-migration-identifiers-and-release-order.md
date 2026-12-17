@@ -20,4 +20,4 @@ the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets t
 Before a project moves to the release that deletes linger and child promotion, its Dispatch must serve with `DISPATCH_PARENT_STATUS_RULE=on`.
 Without that rule, a closed root can leave open children under it that never run, and Dispatch does not judge an agent's status write on a child.
 Enable the rule in the project-wide deployment change.
-Its one-time boot repair reopens each necessary ancestor in place and keeps parent links, so it strands no child.
+Its one-time boot repair unlinks each open issue from its `done` parent and moves each not-started ancestor of an issue in work to `in_progress`, so no open child waits under a closed parent.
