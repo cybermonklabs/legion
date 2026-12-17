@@ -92,6 +92,7 @@ import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
@@ -3253,6 +3254,29 @@ test.each([
     } finally {
       view.unmount();
     }
+  }
+);
+
+// An ask option's label has no newline key: Enter and Shift+Enter add the next option there, on a
+// list item line too. The page is given the browser's `insertText` command, which happy-dom lacks,
+// so a list key that ran in the label would write its marker into it.
+test.each(["{Enter}", "{Shift>}{Enter}{/Shift}"])(
+  "%s on a list item line in an ask option's label adds an option and leaves the label as typed",
+  async (key) => {
+    await withInsertText(async () => {
+      const user = userEvent.setup();
+      const { view } = renderComposer({ kind: "ask" });
+      try {
+        const label = screen.getByLabelText<HTMLTextAreaElement>("Option 1 label");
+        await user.click(label);
+        await user.keyboard("- One");
+        await user.keyboard(key);
+        expect(screen.queryAllByLabelText(/^Option \d+ label$/)).toHaveLength(2);
+        expect(label.value).toBe("- One");
+      } finally {
+        view.unmount();
+      }
+    });
   }
 );
 

@@ -23,9 +23,9 @@ const TAB_STOP = 4;
 // A quote marker stands after at most this many spaces; with more, CommonMark reads indented code.
 const MOST_QUOTE_INDENT = 3;
 
-const LIST_MARKER = /^(?:[-*+]|(\d{1,9})[.)])(?=[ \t]|$)/;
-const TASK_BOX = /^\[[ xX]\](?=[ \t]|$)/;
-const THEMATIC_BREAK = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+// Sticky, so each reads at a place of the text and copies none of the line.
+const LIST_MARKER = /(?:[-*+]|(\d{1,9})[.)])(?=[ \t\n]|$)/y;
+const TASK_BOX = /\[[ xX]\](?=[ \t\n]|$)/y;
 
 interface Marker {
   readonly start: number;
@@ -61,6 +61,30 @@ function skipSpaces(text: string, at: number, end: number): number {
   return next;
 }
 
+/** Where on the line `from`..`end` a thematic break can start: the line ends with three or more of
+ *  one of `-`, `*` and `_`, with only spaces and tabs among them, so a break starts at that
+ *  character anywhere from the run's start, `first`, to the third of them from the end, `last`.
+ *  Read once from the line's end, so a line of many markers costs one pass. */
+function breakStarts(
+  text: string,
+  from: number,
+  end: number
+): { readonly char: string; readonly first: number; readonly last: number } | undefined {
+  let at = end;
+  while (at > from && isSpace(text[at - 1])) at--;
+  const char = text[at - 1];
+  if (char !== "-" && char !== "*" && char !== "_") return undefined;
+  let count = 0;
+  let last = -1;
+  for (; at > from && (text[at - 1] === char || isSpace(text[at - 1])); at--) {
+    if (text[at - 1] === char) {
+      count++;
+      if (count === 3) last = at - 1;
+    }
+  }
+  return count < 3 ? undefined : { char, first: at, last };
+}
+
 /** The column at `to` of the line that starts at `from`. */
 function column(text: string, from: number, to: number): number {
   let at = 0;
@@ -86,9 +110,19 @@ function readLine(text: string, start: number): Line {
   }
   const indentEnd = skipSpaces(text, quoteEnd, end);
   const markers: Marker[] = [];
+  const thematic = breakStarts(text, indentEnd, end);
   let words = indentEnd;
-  while (words < end && !THEMATIC_BREAK.test(text.slice(words, end))) {
-    const marker = LIST_MARKER.exec(text.slice(words, end));
+  while (words < end) {
+    if (
+      thematic !== undefined &&
+      text[words] === thematic.char &&
+      words >= thematic.first &&
+      words <= thematic.last
+    ) {
+      break;
+    }
+    LIST_MARKER.lastIndex = words;
+    const marker = LIST_MARKER.exec(text);
     if (marker === null) break;
     const markerEnd = words + marker[0].length;
     const after = skipSpaces(text, markerEnd, end);
@@ -96,7 +130,8 @@ function readLine(text: string, start: number): Line {
     words = after;
   }
   let box: Line["box"];
-  if (markers.length > 0 && TASK_BOX.test(text.slice(words, end))) {
+  TASK_BOX.lastIndex = words;
+  if (markers.length > 0 && words < end && TASK_BOX.test(text)) {
     box = { after: skipSpaces(text, words + 3, end), start: words };
     words = box.after;
   }

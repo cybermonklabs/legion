@@ -27,6 +27,12 @@ function mark(text: string, start: number, end: number): string {
   return `${text.slice(0, start)}{${text.slice(start, end)}}${text.slice(end)}`;
 }
 
+/** Texts that a reader of other lines would read the row's line by otherwise: a fenced code block
+ *  left open, a paragraph that a list starting at 2 cannot interrupt, indented code, and a list
+ *  whose numbers are not the row's. The key reads the caret's line alone, so each row gives the
+ *  same edit under each of them. */
+const ABOVE = ["", "```\n", "Words\n", "    code\n\n", "7. x\n8. y\n"] as const;
+
 /** The newline key's result in the row's notation, or `undefined` where the browser keeps it. */
 function newline(before: string): string | undefined {
   const { text, start, end } = marked(before);
@@ -41,10 +47,13 @@ const CONTINUES: readonly (readonly [string, string])[] = [
   ["* One|", "* One\n* |"],
   ["+ One|", "+ One\n+ |"],
   ["1. One|", "1. One\n2. |"],
+  ["2. b|", "2. b\n3. |"],
   ["9) One|", "9) One\n10) |"],
   ["99. One|", "99. One\n100. |"],
   ["007. One|", "007. One\n008. |"],
   ["12345678. One|", "12345678. One\n12345679. |"],
+  ["123456789. One|", "123456789. One\n123456790. |"],
+  ["123456789) One|", "123456789) One\n123456790) |"],
   ["- [x] One|", "- [x] One\n- [ ] |"],
   ["- [X] One|", "- [X] One\n- [ ] |"],
   ["- [ ] One|", "- [ ] One\n- [ ] |"],
@@ -52,6 +61,7 @@ const CONTINUES: readonly (readonly [string, string])[] = [
   ["  - One|", "  - One\n  - |"],
   ["> - One|", "> - One\n> - |"],
   ["> > 1. One|", "> > 1. One\n> > 2. |"],
+  ["> > - a|", "> > - a\n> > - |"],
   [">- One|", ">- One\n>- |"],
   [">\t- One|", ">\t- One\n>\t- |"],
   ["   > - One|", "   > - One\n   > - |"],
@@ -75,8 +85,8 @@ const CONTINUES: readonly (readonly [string, string])[] = [
 ];
 
 for (const [before, after] of CONTINUES) {
-  test(`the newline key continues ${JSON.stringify(before)}`, () => {
-    expect(newline(before)).toBe(after);
+  test(`the newline key continues ${JSON.stringify(before)} under any text`, () => {
+    for (const above of ABOVE) expect(newline(above + before)).toBe(above + after);
   });
 }
 
@@ -100,8 +110,8 @@ const ENDS: readonly (readonly [string, string])[] = [
 ];
 
 for (const [before, after] of ENDS) {
-  test(`the newline key ends the list on ${JSON.stringify(before)}`, () => {
-    expect(newline(before)).toBe(after);
+  test(`the newline key ends the list on ${JSON.stringify(before)} under any text`, () => {
+    for (const above of ABOVE) expect(newline(above + before)).toBe(above + after);
   });
 }
 
@@ -119,10 +129,13 @@ const LEFT_TO_THE_BROWSER: readonly string[] = [
   "1.One|",
   "1234567890. One|",
   "999999999. One|",
+  "999999999) One|",
   "- - -|",
   "* * *|",
   "_ _ _|",
   "***|",
+  "> * * *|",
+  "> - - -|",
   "    code|",
   "    > - One|",
   "-|   One",
@@ -131,8 +144,8 @@ const LEFT_TO_THE_BROWSER: readonly string[] = [
 ];
 
 for (const before of LEFT_TO_THE_BROWSER) {
-  test(`the newline key is the browser's on ${JSON.stringify(before)}`, () => {
-    expect(newline(before)).toBeUndefined();
+  test(`the newline key is the browser's on ${JSON.stringify(before)} under any text`, () => {
+    for (const above of ABOVE) expect(newline(above + before)).toBeUndefined();
   });
 }
 
@@ -166,3 +179,27 @@ test("the newline key on the last line of a long made-up text reads that line al
     text: "\n",
   });
 });
+
+// A line of many markers is read once from its end for a thematic break, so a press on the box's
+// longest such line costs one pass of it, not a pass for each marker.
+for (const [marker, width] of [
+  ["- ", 2],
+  ["* ", 2],
+  ["-\t", 4],
+] as const) {
+  test(`ten presses after a line of ${JSON.stringify(marker)} markers at the box's limit continue it in under a second`, () => {
+    const markers = Math.floor((31_990 - "x".length) / marker.length);
+    const text = `${marker.repeat(markers)}x`;
+    const inserted = `\n${" ".repeat(width * (markers - 1))}${marker}`;
+    const started = performance.now();
+    for (let press = 0; press < 10; press++) {
+      expect(listLineNewline(text, text.length, text.length)).toEqual({
+        caret: text.length + inserted.length,
+        end: text.length,
+        start: text.length,
+        text: inserted,
+      });
+    }
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+}

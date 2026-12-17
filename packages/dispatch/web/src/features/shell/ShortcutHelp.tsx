@@ -10,6 +10,7 @@ import {
   kbdHint,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
 import { useCloseOnNavigation, useDialog } from "./useDialog";
 
@@ -64,29 +65,20 @@ type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "labe
 
 /**
  * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
- * under "Writing": the keys that send and add a line, the two marks the live view's box reads in
- * what is typed, the three marks that open the reference picker, then the list keys: the newline
- * key's two rows, Tab, Shift+Tab and the exit. Enter sends or saves in two boxes, the live view's
- * and the one at the bottom of the new issue page (`IssueComposer`), whose newline key is
- * Shift+Enter. An ask's option label adds the next option on Enter, Ctrl+Enter included, since a
- * label is one line. Every other box adds a line on Enter, and that includes each box of the
- * default issue page, its Conversation tab's box too. Each row of Enter or Shift+Enter therefore
- * names the boxes it holds for. `/` opens the live view's list
- * where it starts the message or follows a space or a line break (`AgentThread.tsx`'s
- * `slashAtCaret`), and `!` at the start of a Send or Aside is the session's shell input. `@`, `#`
- * and `[[` open the reference picker on the kinds each mark names (`REF_PICKER_TRIGGERS`), and
- * only where a word starts (`readTrigger`). They are no keymap
- * bindings, since a binding would take `Enter`, `Tab` or a typed mark from the box, so the
- * registry never describes them and they always apply. `Control` is written out because the exit
- * is the Control key on a Mac too, where `$mod` shows as Command. Each direction of the exit has a
- * row of its own: both on one row are wider than a phone's screen.
+ * under "Writing". Each row of Enter or Shift+Enter names the boxes it holds for, since Enter
+ * sends in two boxes and adds a line in the others. They are no keymap bindings, since a binding
+ * would take `Enter`, `Tab` or a typed mark from the box, so the registry never describes them
+ * and they always apply. `Control` is written out because the exit is the Control key on a Mac
+ * too, where `$mod` shows as Command. Each direction of the exit has a row of its own: both on one
+ * row are wider than a phone's screen.
  */
 const WRITING_KEYS: readonly ShortcutRow[] = [
   {
     enabled: true,
     id: "send",
     keys: ["$mod+Enter"],
-    label: "Send, or add the next option in an ask's option label",
+    label:
+      "Send. In an ask's option label, add the next option, and in its option description, nothing",
   },
   {
     enabled: true,
@@ -106,7 +98,7 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "new-line-where-enter-sends",
     keys: ["Shift+Enter"],
     label:
-      "New line in the live view's box and the new issue page's bottom box. A plain new line in every other box",
+      "New line in the live view's box and the new issue page's bottom box. A plain new line in every other box, but the next option in an ask's option label",
   },
   {
     enabled: true,
@@ -122,38 +114,43 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     label:
       "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the session supports shell input",
   },
-  {
+  ...(
+    [
+      [
+        "parties",
+        "pick-party",
+        "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+      ],
+      [
+        "issues",
+        "pick-issue",
+        "At the start of a word, in any box but a Threads message box, pick an issue to link to",
+      ],
+      [
+        "all",
+        "pick-anything",
+        "At the start of a word, in any box but a Threads message box, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+      ],
+    ] as const satisfies readonly (readonly [RefPickerDoor, string, string])[]
+  ).map(([door, id, label]) => ({
     enabled: true,
-    id: "pick-party",
-    keys: ["@"],
-    label: "At the start of a word, pick an agent, a role or a person to link to",
-  },
-  {
-    enabled: true,
-    id: "pick-issue",
-    keys: ["#"],
-    label: "At the start of a word, pick an issue to link to",
-  },
-  {
-    enabled: true,
-    id: "pick-anything",
-    keys: ["[["],
-    label:
-      "At the start of a word, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
-  },
+    id,
+    keys: REF_PICKER_TRIGGERS.filter((trigger) => trigger.door === door).map(({ chars }) => chars),
+    label,
+  })),
   {
     enabled: true,
     id: "next-item",
     keys: ["Enter", "Shift+Enter"],
     label:
-      "After a list item's marker, start the next item with the line's indent, quote marks and last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+      "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent, quote marks and last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
   },
   {
     enabled: true,
     id: "end-list",
     keys: ["Enter", "Shift+Enter"],
     label:
-      "On a list item that holds only its marker, end the list: the line is left blank and the cursor goes to a new line below. Shift+Enter in the live view's box and the new issue page's bottom box",
+      "With the cursor at the end of a list item that holds only its marker, end the list: the line keeps only its quote marks, and the cursor goes to a new line below that starts with them. Shift+Enter in the live view's box and the new issue page's bottom box",
   },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },

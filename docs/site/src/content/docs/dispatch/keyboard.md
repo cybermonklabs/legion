@@ -228,21 +228,23 @@ Two boxes send on `Enter`: the live view's message box, as at the agent's termin
 the bottom of the new issue page, where `Enter` also saves a comment being edited.
 **New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
 `Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
-`Ctrl+Enter` sends there, as in every box but an ask's option label.
+`Ctrl+Enter` sends there, as in every box but an ask's option label and its option description.
 
 Every other box starts a new line on `Enter`. That includes each box of the default issue page,
 such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
 plain new line, in a list item too.
 
-An ask's option label is one line: `Enter` and `Ctrl+Enter` add the next option there.
+An ask's option label is one line: `Enter`, `Shift+Enter` and `Ctrl+Enter` add the next option
+there. `Ctrl+Enter` in an option's description does nothing.
 
 To open the reference picker, type `@`, `#` or `[[` at the start of a word: at the start of the
-text, or after a space, a tab, a line break, an opening bracket or a quote mark.
+text, or after a space, a tab, a line break, an opening bracket or a quote mark. The message boxes
+of an issue's Threads have no reference picker.
 The `@` of an email address and the `#` of `issue#5` open nothing.
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send, or add the next option in an ask's option label |
+| `Ctrl+Enter` | Send, add the next option in an ask's option label, or nothing in an option's description |
 | `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
 | `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
 | `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
@@ -251,8 +253,8 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `@` at the start of a word | List agents, roles and people in the reference picker. Pick one to insert a link to it. |
 | `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
 | `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |
-| `Enter` in a list item's line, after its marker | End the line at the cursor and start a new item below it, holding the rest of the line, with the line's indent and quote marks. The new item repeats the line's last marker: a number counts on by one and keeps its width (`007.` gives `008.`), and a task gets an empty box. With the cursor in the indent or the marker, with a selection, or where the number would pass nine digits, `Enter` starts a plain new line. |
-| `Enter` on a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it. Words typed there start a paragraph after the list. |
+| `Enter` in a list item's line, with the cursor in or after its words | End the line at the cursor and start a new item below it, holding the rest of the line, with the line's indent and quote marks. The new item repeats the line's last marker: a number counts on by one and keeps its width (`007.` gives `008.`), and a task gets an empty box. With the cursor in the indent or the marker, with a selection, where the number would pass nine digits, or where the new item would pass the box's length limit, `Enter` starts a plain new line. |
+| `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
 | `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |

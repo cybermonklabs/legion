@@ -38,11 +38,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
-  A writing box's list keys go through `features/conversation/` instead: Tab and Shift+Tab through `textarea-list-tab.ts`, the newline key through `textarea-list-keys.ts`.
-
-- A textarea's newline key: one helper beside `MentionField`, `list-line-keys.ts`, that every textarea calls through `textarea-list-keys.ts`.
-  It reads only the caret's line and parses no Markdown, as GitHub's and Slack's comment boxes do, by the owner's choice: the text agrees with the document editor once it is rendered, not on each press.
-  Its edit is one native edit (`replaceNatively`), so the box's own undo history takes each press back in one step.
+  A writing box's newline key goes through `features/conversation/textarea-list-keys.ts` instead, whose helper `list-line-keys.ts` reads only the caret's line and parses no Markdown, so a press costs the same in a long text, and makes one native edit (`replaceNatively`), so the box's own undo takes each press back in one step.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

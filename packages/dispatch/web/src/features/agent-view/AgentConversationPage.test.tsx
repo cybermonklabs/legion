@@ -6732,10 +6732,9 @@ function OpenDialog(): ReactNode {
 }
 
 // A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
-// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
-// focus back to as it closed, and the focus fell to the page's body. It now goes back to the row
-// the ring stood in, which stays and still draws the delivery picker: the ring's own place in the
-// row holds nothing once the ring has gone.
+// the search bar - closes it, and the ring goes with it, so the dialog gives the focus back to the
+// row the ring stood in, which stays and still draws the delivery picker, rather than to the
+// page's body: the ring's own place in the row holds nothing once the ring has gone.
 test("a dialog opened over the open panel of a ring with no reading gives the focus back to the row under the message box as it closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
