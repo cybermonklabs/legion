@@ -125,6 +125,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -194,6 +196,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
@@ -241,6 +245,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
@@ -326,6 +332,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -404,6 +412,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -482,6 +492,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -542,6 +554,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -620,6 +634,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -722,6 +738,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -790,6 +808,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -886,6 +906,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -988,6 +1010,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1075,6 +1099,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1181,6 +1207,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1368,6 +1396,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - github.com/sjawhar/envoy/internal/dispatch/architecture$
             - github.com/sjawhar/envoy/internal/dispatch/asks$
             - github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1537,6 +1567,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1702,6 +1734,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -1773,6 +1807,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -1957,6 +1993,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -2064,6 +2102,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -2136,6 +2176,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
@@ -2245,6 +2287,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
@@ -2666,6 +2710,8 @@ linters:
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '!**/packages/envoy/cmd/dispatch-freeze-test/**.go'
+            - '!**/packages/envoy/internal/dispatch/dbgauge/dbgaugetest/**.go'
+            - '!**/packages/envoy/cmd/dispatch-gauge-test/**.go'
             - '!**/packages/envoy/internal/dispatch/architecture/notes/notestest/**.go'
             - '!**/packages/envoy/internal/dispatch/delivery/deliverytest/**.go'
             - '!**/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/**.go'
@@ -2700,6 +2746,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/dbgauge/dbgaugetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-gauge-test$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$

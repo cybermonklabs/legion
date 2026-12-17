@@ -103,6 +103,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
 
+## [database-gauge.sh](docs/database-gauge.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
