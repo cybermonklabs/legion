@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // CallTimeout is the window every broker call of Dispatch gets, the dial and the answer's body
@@ -302,6 +303,43 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 		return nil, err
 	}
 	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
+}
+
+// PersonAccess is what a person holds at the broker that outlives their browser session, as GET
+// /v1/person-access counts it (wire.PersonAccessResponse): their own live machine logins, their
+// unrevoked sign-ins on a machine, the exchange entries that name them and the Kubernetes service
+// accounts BROKER_POD_OPERATORS maps to them.
+type PersonAccess struct {
+	MachineLogins, SignIns, ExchangeEntries, PodOperatorMappings int
+}
+
+// Any reports whether the person holds anything at the broker that outlives their browser.
+func (a PersonAccess) Any() bool {
+	return a.MachineLogins > 0 || a.SignIns > 0 || a.ExchangeEntries > 0 || a.PodOperatorMappings > 0
+}
+
+// PersonAccess asks the broker what person holds there that outlives their browser session (GET
+// /v1/person-access), within the client's window (CallTimeout). The broker reads person as
+// fold.Login spells a login and names it so in its answer. Any answer but the broker's 200 for that
+// person is an error and no counts, a 404 among them: the route needs a broker that serves it, and
+// any other 404 is a wrong DISPATCH_AGENT_SECRETS_URL or a proxy in the way.
+func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess, error) {
+	query := url.Values{"person": {person}}
+	body, err := c.do(ctx, http.MethodGet, "/v1/person-access?"+query.Encode(), nil)
+	if err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: ask what %s holds that outlives the browser: %w", person, err)
+	}
+	var answer wire.PersonAccessResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: read what %s holds that outlives the browser: %w", person, err)
+	}
+	if answer.Person != fold.Login(person) {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: asked what %s holds that outlives the browser, and the broker answered for %q", person, answer.Person)
+	}
+	return PersonAccess{
+		MachineLogins: answer.MachineLogins, SignIns: answer.SignIns,
+		ExchangeEntries: answer.ExchangeEntries, PodOperatorMappings: answer.PodOperatorMappings,
+	}, nil
 }
 
 // signInRevoke is the body the broker's sign-in revoke takes. It is not a Decision because a

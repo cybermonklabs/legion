@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 var (
@@ -283,10 +284,15 @@ type Reservation struct {
 // JobProjects for an entry that names none), the session the entry fixes ("" for none), the
 // service its machines or its read-only pods are, and the names of the issuers whose tokens the
 // entry takes (nil from a provider whose entries name none). Where names the entry in a refusal
-// ("account entry 1, …"). This package spells no provider's principal: each provider builds its
-// own listings, and a Set built from them answers every question that needs no token.
+// ("account entry 1, …"). OtherPersons is the person of each further entry of the same identity,
+// for a provider that lists one identity under several entries whose tokens may each name a
+// person of their own (the github provider's result entries of one workflow, one per ref
+// pattern); nil for every other listing. This package spells no provider's principal: each
+// provider builds its own listings, and a Set built from them answers every question that needs
+// no token.
 type Listing struct {
 	Where, Principal, Person, Project, Session, Service string
+	OtherPersons                                        []string
 	Job                                                 JobProjects
 	Issuers                                             []string
 }
@@ -341,6 +347,9 @@ type Set struct {
 	mapped map[string]mapping
 	// listed is every Listing the set was built from, by principal (Listed).
 	listed map[string]Listing
+	// named is how many entries name each person as the one their tokens act for, by the person
+	// as record.CanonicalLogin spells a login (EntriesNaming).
+	named map[string]int
 }
 
 // mapping is what an operator's entry gives the tokens of its principal: a person and one
@@ -370,7 +379,7 @@ func mappingOf(person, project string, job JobProjects) mapping {
 // session name two listings fix, since one name belongs to one principal, each refused naming
 // both entries.
 func NewSet(listings []Listing) (*Set, error) {
-	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings))}
+	set := &Set{mapped: make(map[string]mapping, len(listings)), listed: make(map[string]Listing, len(listings)), named: map[string]int{}}
 	fixedBy := map[string]string{}
 	for _, listing := range listings {
 		if other, listed := set.listed[listing.Principal]; listed {
@@ -384,8 +393,13 @@ func NewSet(listings []Listing) (*Set, error) {
 			set.reservations = append(set.reservations, Reservation{Session: listing.Session, Principal: listing.Principal})
 		}
 		listing.Issuers = slices.Clone(listing.Issuers)
+		listing.OtherPersons = slices.Clone(listing.OtherPersons)
 		set.listed[listing.Principal] = listing
 		set.mapped[listing.Principal] = mappingOf(listing.Person, listing.Project, listing.Job)
+		set.name(listing.Person)
+		for _, person := range listing.OtherPersons {
+			set.name(person)
+		}
 	}
 	return set, nil
 }
@@ -421,6 +435,24 @@ func (s *Set) Listed(principal string) (Listing, bool) {
 	}
 	listing, ok := s.listed[principal]
 	return listing, ok
+}
+
+// name counts one more entry naming person, and none for an entry naming nobody.
+func (s *Set) name(person string) {
+	if person = record.CanonicalLogin(person); person != "" {
+		s.named[person]++
+	}
+}
+
+// EntriesNaming is how many entries give person as the person their tokens act for: each
+// listing's Person and each of its OtherPersons, read as record.CanonicalLogin spells a login. A
+// read entry and an entry acting as its own account or service name nobody, an empty person is
+// named by no entry, and a nil set names nobody.
+func (s *Set) EntriesNaming(person string) int {
+	if s == nil {
+		return 0
+	}
+	return s.named[record.CanonicalLogin(person)]
 }
 
 // EntryProjects is the list a token an operator's entry maps carries: that entry's one project,

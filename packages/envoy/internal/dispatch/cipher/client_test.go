@@ -447,6 +447,77 @@ func TestRevokeSignInSendsBearerPathAndThePerson(t *testing.T) {
 	}
 }
 
+// PersonAccess asks the broker's person-access route for the person Dispatch names and answers the
+// four counts the broker writes, so Any reads each of them; a person asked in another spelling is
+// answered for the login the broker reads it as. Any status but 200, a 404 among them, and a 200
+// for another person are an error and no counts: a caller that cannot tell what the person has
+// keeps their token.
+func TestPersonAccessDecodesTheFourCountsAndReadsA404AsAnError(t *testing.T) {
+	answerOf := func(answer wire.PersonAccessResponse) string {
+		t.Helper()
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, answer := range []wire.PersonAccessResponse{
+		{Person: "ada@example.com", MachineLogins: 1},
+		{Person: "ada@example.com", SignIns: 2},
+		{Person: "ada@example.com", ExchangeEntries: 3},
+		{Person: "ada@example.com", PodOperatorMappings: 4},
+	} {
+		body := answerOf(answer)
+		server, captured := serveCapturing(t, http.StatusOK, body)
+		got, err := New(server.URL, tokenFile(t, "account-token")).PersonAccess(context.Background(), "ada@example.com")
+		server.Close()
+		if err != nil {
+			t.Fatalf("PersonAccess on the broker's answer %s: %v", body, err)
+		}
+		want := PersonAccess{MachineLogins: answer.MachineLogins, SignIns: answer.SignIns, ExchangeEntries: answer.ExchangeEntries, PodOperatorMappings: answer.PodOperatorMappings}
+		if got != want || !got.Any() {
+			t.Errorf("PersonAccess on the broker's answer %s = %+v (Any %t), want %+v (Any true)", body, got, got.Any(), want)
+		}
+		if captured.Method != http.MethodGet || captured.Path != "/v1/person-access?person=ada%40example.com" || captured.Auth != "Bearer account-token" {
+			t.Fatalf("request = %s %s with %q, want GET /v1/person-access?person=ada%%40example.com with Bearer account-token", captured.Method, captured.Path, captured.Auth)
+		}
+	}
+	if (PersonAccess{}).Any() {
+		t.Error("PersonAccess{}.Any() = true, want false: a person with no count holds nothing at the broker")
+	}
+
+	server, _ := serveCapturing(t, http.StatusOK, answerOf(wire.PersonAccessResponse{Person: "ada@example.com", SignIns: 1}))
+	got, err := New(server.URL, tokenFile(t, "account-token")).PersonAccess(context.Background(), " Ada@Example.com")
+	server.Close()
+	if err != nil || got != (PersonAccess{SignIns: 1}) {
+		t.Errorf("PersonAccess(%q) on the broker's answer for ada@example.com = %+v, %v; want one sign-in", " Ada@Example.com", got, err)
+	}
+
+	for _, c := range []struct {
+		what         string
+		status       int
+		body         string
+		brokerStatus int
+	}{
+		{"a broker answering 404", http.StatusNotFound, "404 page not found", http.StatusNotFound},
+		{"a broker answering for another person", http.StatusOK, answerOf(wire.PersonAccessResponse{Person: "grace@example.com", MachineLogins: 1}), 0},
+	} {
+		server, _ := serveCapturing(t, c.status, c.body)
+		got, err := New(server.URL, tokenFile(t, "account-token")).PersonAccess(context.Background(), "ada@example.com")
+		server.Close()
+		var brokerErr *Error
+		switch {
+		case err == nil:
+			t.Errorf("PersonAccess on %s = %+v and no error, want an error", c.what, got)
+		case c.brokerStatus != 0 && (!errors.As(err, &brokerErr) || brokerErr.Status != c.brokerStatus):
+			t.Errorf("PersonAccess on %s answered the error %v, want an *Error of status %d", c.what, err, c.brokerStatus)
+		}
+		if got != (PersonAccess{}) {
+			t.Errorf("PersonAccess on %s = %+v alongside its error, want no counts", c.what, got)
+		}
+	}
+}
+
 // Capabilities is read on every page load, so what it costs the broker and what it answers when
 // the broker says nothing are as much its contract as the facts it carries.
 func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
