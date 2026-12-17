@@ -3,7 +3,7 @@
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { baseUrl, dashboardOrigin } from "./api";
-import { binaryB, dispatchProcesses, processPinCookie } from "./harness-processes";
+import { binaryB, dispatchProcesses, processPinCookie, servesThisTree } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { expect, test } from "./test";
@@ -20,7 +20,9 @@ import { signIn } from "./users";
  * real SDK to start the Inbox view, triggers the SDK's page-exit flush while the page is still
  * open, and requires that the process that served the page answered the SDK's same-origin forward
  * (`/api/v2/rum/forward`) with the receiver's 202. A browser's own POST to the receiver is refused,
- * and the SDK sends nothing off origin.
+ * and the SDK sends nothing off origin. B's row runs only where B also serves this tree's page
+ * (`servesThisTree`, e2e/harness-processes.ts): a `DISPATCH_E2E_WEB_DIST_B` of another build puts
+ * that build's page on B.
  */
 
 const rumForwardPath = "/api/v2/rum/forward";
@@ -45,6 +47,11 @@ for (const pageProcess of dispatchProcesses) {
   const name = `Dispatch ${pageProcess.toUpperCase()}`;
 
   test(`${name} forwards the Inbox's RUM view to the intake`, async ({ browser }) => {
+    test.skip(
+      !servesThisTree(pageProcess),
+      `${name} serves a dashboard other than this tree's (DISPATCH_E2E_WEB_DIST_B), and this row ` +
+        "tests this tree's page"
+    );
     const context = await browser.newContext();
     await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
     await signIn(context, "alice");

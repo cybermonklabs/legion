@@ -512,6 +512,11 @@ While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives 
 The receiver refuses a direct browser POST.
 The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
 `e2e/rum.multiprocess.e2e.ts` opens the Inbox with its page on each process in turn, waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that the page's own Dispatch returned the receiver's acknowledgement for that view.
+B's row runs only where B also serves this tree's page: a `DISPATCH_E2E_WEB_DIST_B` of another build puts that build's page on B (`servesThisTree`, `e2e/harness-processes.ts`).
+
+`e2e/newer-content.multiprocess.e2e.ts` gives a document an element this build cannot read, through the test hook `POST /api/v1/artifacts/{id}/_test/newer-content` of one process, and opens it with a page pinned to that process, each process in turn.
+The page says it cannot show the content and offers no upload or rebuild to replace it, and the stored document keeps the element and gains no update while the page holds it open.
+B's row runs only where B is this tree, its server and its page, as in the RUM spec.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and

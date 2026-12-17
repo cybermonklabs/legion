@@ -1,11 +1,10 @@
-/** A web dist read from disk: its entry chunk, the hash of its `index.html` and the hash of each
- *  file under `assets/`, and the commit a `build-dispatch-build.sh` directory says it was built
- *  from. A file is named by the path a page requests it by, `/assets/<name>`, as `entryChunkOf`
- *  names the entry. */
+/** A web dist read from disk: its entry chunk, the hashes of its `index.html` and of that entry
+ *  chunk, and the commit a `build-dispatch-build.sh` directory says it was built from. The entry is
+ *  named by the path a page requests it by, `/assets/<name>`, as `entryChunkOf` names it. */
 
 import { createHash } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { entryChunkIn } from "./harness-processes";
 
@@ -17,46 +16,37 @@ export interface Dist {
   readonly entry: string;
   /** The sha256 of `index.html`. */
   readonly indexSha256: string;
-  /** Every file under `assets/` with its sha256, by the path a page requests it by. A compressed
-   *  copy (`.br`, `.gz`) is the same file under another encoding, and a source map is never
-   *  loaded by a page, so neither is here. */
-  readonly files: ReadonlyMap<string, string>;
+  /** The sha256 of the entry chunk, the file a page of this dist loads itself from. */
+  readonly entrySha256: string;
 }
 
-/** Leaves out the files of `assets/` that are no file a page loads: compressed copies and source
- *  maps. */
-const notLoaded = /\.(br|gz|map)$/;
-
-/** Reads the web dist at `dir`. A directory with no `index.html`, or whose `index.html` names no
- *  entry chunk, is refused by name: it is no dist a page comes from. */
-export function readDist(dir: string): Dist {
-  const page = join(dir, "index.html");
-  let html: Buffer;
+/** The bytes of the file at `path`, refused as `missing` where there is no such file. */
+function readOrRefuse(path: string, missing: string): Buffer {
   try {
-    html = readFileSync(page);
+    return readFileSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error(`${dir} holds no index.html, so it is no web dist`);
-    }
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(missing);
     throw error;
   }
+}
+
+/** Reads the web dist at `dir`. A directory with no `index.html`, whose `index.html` names no entry
+ *  chunk, or that holds no file of the entry chunk it names, is refused by name: it is no dist a
+ *  page comes from. */
+export function readDist(dir: string): Dist {
+  const page = join(dir, "index.html");
+  const html = readOrRefuse(page, `${dir} holds no index.html, so it is no web dist`);
   const entry = entryChunkIn(html.toString("utf8"), page);
-  const indexSha256 = createHash("sha256").update(html).digest("hex");
-  const files = new Map<string, string>();
-  const assets = join(dir, "assets");
-  let listed: Dirent[] = [];
-  try {
-    listed = readdirSync(assets, { recursive: true, withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  for (const file of listed) {
-    if (!file.isFile() || notLoaded.test(file.name)) continue;
-    const path = join(file.parentPath, file.name);
-    const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-    files.set(`/assets/${relative(assets, path)}`, sha256);
-  }
-  return { dir, entry, indexSha256, files };
+  const chunk = readOrRefuse(
+    join(dir, entry),
+    `${dir} holds no ${entry}, the entry chunk its index.html names, so it is no web dist`
+  );
+  return {
+    dir,
+    entry,
+    entrySha256: createHash("sha256").update(chunk).digest("hex"),
+    indexSha256: createHash("sha256").update(html).digest("hex"),
+  };
 }
 
 /** The commit a dist was built from: the `COMMIT` that `build-dispatch-build.sh` writes beside the

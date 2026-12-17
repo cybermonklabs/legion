@@ -10,7 +10,7 @@
  *  directory and passes it; otherwise the script names one under TEST_TMPDIR. */
 
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -30,7 +30,6 @@ interface Recorded {
   readonly stallDir: string;
   readonly processes: string;
   readonly signIn: string;
-  readonly webDistB: string;
   readonly args: readonly string[];
 }
 
@@ -39,9 +38,8 @@ interface Recorded {
 const standIn = [
   "#!/usr/bin/env bash",
   "args=$(IFS=$'\\x1f'; printf '%s' \"$*\")",
-  `printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "\${0##*/}" "\${DISPATCH_E2E_PG_STALL_DIR-${unset}}" \\`,
-  `  "\${DISPATCH_E2E_PROCESSES-${unset}}" "\${DISPATCH_E2E_SIGNIN-${unset}}" \\`,
-  `  "\${DISPATCH_E2E_WEB_DIST_B-${unset}}" "$args" >> "$RECORD"`,
+  `printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "\${0##*/}" "\${DISPATCH_E2E_PG_STALL_DIR-${unset}}" \\`,
+  `  "\${DISPATCH_E2E_PROCESSES-${unset}}" "\${DISPATCH_E2E_SIGNIN-${unset}}" "$args" >> "$RECORD"`,
   "",
 ].join("\n");
 
@@ -50,7 +48,7 @@ const standIn = [
 async function launch(env: Record<string, string>): Promise<readonly Recorded[]> {
   const directory = scratch();
   const bin = join(directory, "bin");
-  await Bun.$`mkdir -p ${bin}`.quiet();
+  mkdirSync(bin, { recursive: true });
   for (const tool of ["bun", "bunx"]) {
     writeFileSync(join(bin, tool), standIn, { mode: 0o755 });
   }
@@ -76,9 +74,8 @@ async function launch(env: Record<string, string>): Promise<readonly Recorded[]>
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [tool = "", stallDir = "", processes = "", signIn = "", webDistB = "", args = ""] =
-        line.split("\t");
-      return { args: args.split("\x1f"), processes, signIn, stallDir, tool, webDistB };
+      const [tool = "", stallDir = "", processes = "", signIn = "", args = ""] = line.split("\t");
+      return { args: args.split("\x1f"), processes, signIn, stallDir, tool };
     });
 }
 
@@ -89,7 +86,7 @@ function outputOf(args: readonly string[]): string | undefined {
 }
 
 /** Holds the two runs every launch makes: the dashboard run, then the sign-in run, each with an
- *  output of its own, and no run of a build B. Answers the dashboard run. */
+ *  output of its own. Answers the dashboard run. */
 function expectTwoRuns(calls: readonly Recorded[]): Recorded {
   expect(
     calls.map(({ args, tool }) => [tool, ...args].join(" ")),
@@ -99,17 +96,13 @@ function expectTwoRuns(calls: readonly Recorded[]): Recorded {
     "bunx playwright test --config e2e/playwright.config.ts --output " +
       "e2e/test-results/e2e_multiprocess/sign-in e2e/signin.multiprocess.e2e.ts",
   ]);
-  const [dashboard, signIn] = calls as [Recorded, Recorded];
+  const [dashboard, signIn] = calls;
   expect(outputOf(dashboard.args)).not.toBe(outputOf(signIn.args));
   expect(dashboard.processes, "the dashboard run's process count is e2e:multiprocess:run's").toBe(
     unset
   );
   expect(dashboard.signIn).toBe(unset);
   expect([signIn.processes, signIn.signIn], "the sign-in run's profile").toEqual(["2", "oidc"]);
-  expect(
-    calls.filter((call) => call.webDistB !== unset || call.args.join(" ").includes("two-builds")),
-    "no run is given a build B or names the two-builds spec"
-  ).toEqual([]);
   return dashboard;
 }
 

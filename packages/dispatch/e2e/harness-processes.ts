@@ -10,8 +10,8 @@
  * Like `e2e/harness-ports.ts`, which imports it, this module reads only the environment, so every
  * process in `e2e/` may import it and each refuses a bad value alike. Two of its helpers read a
  * file as well: `webDistOf` names a build's dist and `entryChunkOf` reads the entry chunk that
- * dist's `index.html` names, which the two multiprocess specs share rather than each deciding for
- * itself.
+ * dist's `index.html` names. Every spec and helper that reads a page's build, `servesThisTree`
+ * below included, reads it through them rather than deciding for itself.
  */
 
 import { readFileSync } from "node:fs";
@@ -72,6 +72,14 @@ export function webDistOf(target: DispatchProcess): string {
   if (target === "a") return resolve(envoyDirectory, treeDist);
   if (binaryB !== undefined) return resolve(dirname(binaryB), "web");
   return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
+}
+
+/** Whether `target` is this tree, its server and the page it serves. A always is. B is where no
+ *  `DISPATCH_E2E_BINARY_B` runs in place of this tree's server and B serves A's dist (`webDistOf`):
+ *  a `DISPATCH_E2E_WEB_DIST_B` of another build puts another page on this tree's server. A spec
+ *  that tests this tree's page on each process skips B's row where this answers false. */
+export function servesThisTree(target: DispatchProcess): boolean {
+  return target === "a" || (binaryB === undefined && webDistOf("b") === webDistOf("a"));
 }
 
 /** The entry chunk a dist's `index.html` names, `/assets/index-*.js`: the file a page of that

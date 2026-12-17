@@ -1311,7 +1311,7 @@ binaries: `.github/scripts/dispatch-browser-built-inputs.sh` runs it before the 
 ## Multiprocess dashboard
 
 Runs the multiprocess specs through the round-robin proxy with both processes serving A's
-dashboard, the `//packages/dispatch:web_dist` the target takes from Bazel: the step names no DISPATCH_E2E_WEB_DIST_B, and
+dashboard, the `//packages/dispatch:web_dist` the target takes from Bazel.
 e2e/playwright.config.ts leaves the two-process witness file out of a run that does not name it, which
 the two-process witness job runs ([its section](#two-process-witness-job)). `bun run e2e:multiprocess:run` runs the rows alone, where
 `bun run e2e:multiprocess`, the command a person runs, builds the contracts and the dashboard first
