@@ -17,7 +17,8 @@
  * there is a hit, pending or not.
  *
  * It prints the pending findings, then the files that draw the package's card header, row and
- * tooltip, and counts each rule's findings and each pending entry's.
+ * tooltip, then, where a held path has a finding, how to fix it, and counts each rule's findings
+ * and each pending entry's.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -35,6 +36,13 @@ const PENDING = "packages/dispatch/web/scripts/design-pending";
 const MARK = "design-allow";
 /** The package's compositions and control whose callers the browser checks read from the census. */
 const DRAWN = ["CardHeader", "Row", "Tooltip"];
+
+/** What the group prints when a held path has a finding: how to fix it, where the reader is. */
+const FIX_ADVICE =
+  "fix: write each held finding with a class of the scale its rule names; a deliberate exception " +
+  "is `// design-allow <rule>: <reason>` on the line above it, which the reviewer reads. The " +
+  "pending list (web/scripts/design-pending) only shrinks: nobody adds an entry, and an entry " +
+  "goes once `bun run census:ui -- --paths <entry>` prints no finding for it";
 
 const SOURCE = /\.(tsx?|css)$/;
 const TEST_NAME = /\.(test|spec|e2e)\.|fixture/;
@@ -157,6 +165,7 @@ const group: CensusGroup = {
     for (const [name, callers] of drawnBy(files)) {
       console.log(`callers of ${name}: ${callers.length > 0 ? callers.join(", ") : "none"}`);
     }
+    if (hits.length > 0) console.log(FIX_ADVICE);
     return { filesRead: files.length, hits, counts };
   },
 };

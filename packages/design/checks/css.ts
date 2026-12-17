@@ -89,7 +89,11 @@ export function withoutFallbacks(value: string): string {
       if (value[end] === "(") depth++;
       else if (value[end] === ")" && --depth === 0) break;
     }
-    const name = value.slice(start + "var(".length, end).split(",")[0]?.trim() ?? "";
+    const name =
+      value
+        .slice(start + "var(".length, end)
+        .split(",")[0]
+        ?.trim() ?? "";
     kept += `${value.slice(at, start)}var(${name})`;
     at = end + 1;
   }

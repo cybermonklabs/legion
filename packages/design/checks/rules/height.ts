@@ -17,14 +17,16 @@ const rule: DesignRule = {
     const type = attributeOf(node, "type")?.initializer;
     const check =
       type !== undefined && ts.isStringLiteral(type) && /^(checkbox|radio)$/.test(type.text);
-    return classWords(className).filter(({ word }) => {
-      const [, kind, value] = HEIGHT.exec(utilityOf(word)) ?? [];
-      if (kind === undefined) return false;
-      if (check) return !(kind === "size" && CHECK_SIZES.includes(Number(value)));
-      return kind === "min-h"
-        ? Number(value) !== TOUCH_MIN_HEIGHT
-        : !CONTROL_HEIGHTS.includes(Number(value));
-    }).map(({ word, at }) => ({ at, text: word }));
+    return classWords(className)
+      .filter(({ word }) => {
+        const [, kind, value] = HEIGHT.exec(utilityOf(word)) ?? [];
+        if (kind === undefined) return false;
+        if (check) return !(kind === "size" && CHECK_SIZES.includes(Number(value)));
+        return kind === "min-h"
+          ? Number(value) !== TOUCH_MIN_HEIGHT
+          : !CONTROL_HEIGHTS.includes(Number(value));
+      })
+      .map(({ word, at }) => ({ at, text: word }));
   },
 };
 

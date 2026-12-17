@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { git } from "../../web/scripts/census/git";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, type Tree } from "./committed-tree";
 
@@ -80,7 +79,7 @@ const mixed: Tree = {
   [`${WEB}/features/probe/OffStep.tsx`]: offScale("p-5"),
   [`${WEB}/features/probe/OnScale.tsx`]: offScale("p-4 pl-indent"),
   [`${WEB}/features/probe/Reasoned.tsx`]:
-    "export const Box = () => (\n  // design-allow spacing: the Inbox list keeps its structural minimum\n  <div className=\"p-[13px]\" />\n);\n",
+    'export const Box = () => (\n  // design-allow spacing: the Inbox list keeps its structural minimum\n  <div className="p-[13px]" />\n);\n',
   [`${WEB}/features/probe/Unreasoned.tsx`]:
     'export const Box = () => (\n  // design-allow spacing:\n  <div className="p-[13px]" />\n);\n',
   [`${WEB}/features/probe/Probe.test.tsx`]: offScale("p-5"),
@@ -97,6 +96,7 @@ beforeAll(async () => {
 
 test("a new off-scale padding in a held path fails naming its file, line and rule", () => {
   expect(run.code).toBe(1);
+  expect(run.lines.filter((line) => line.startsWith("fix: "))).toHaveLength(1);
   expect(hits(run.lines)).toEqual(
     expect.arrayContaining([
       expect.stringMatching(
@@ -237,6 +237,7 @@ test(
   async () => {
     const clean = await census(committed(scratch, base));
     expect(clean.code).toBe(0);
+    expect(clean.lines.filter((line) => line.startsWith("fix: "))).toEqual([]);
     expect(clean.lines).toContain("files read: 2");
     const none = await census(committed(scratch, base), ["--paths", `${WEB}/features/none/`]);
     expect(none.code).toBe(1);
@@ -259,29 +260,29 @@ const PENDING_FILES = [
   "packages/dispatch/web/scripts/design-pending/tools.txt",
 ];
 
-test(
-  "the repository's pending list is its owners' files, and each entry names a path git tracks",
-  async () => {
-    const root = fileURLToPath(new URL("../../../..", import.meta.url));
-    expect(
-      readdirSync(join(root, PENDING))
-        .map((name) => `${PENDING}/${name}`)
-        .sort()
-    ).toEqual(PENDING_FILES);
-    const tracked = (await git(["ls-files", "-z", "--", "packages"], root)).split("\0");
-    expect(tracked.length).toBeGreaterThan(1000);
-    const stale = PENDING_FILES.flatMap((file) =>
-      readFileSync(join(root, file), "utf8")
-        .split("\n")
-        .filter((entry) => entry !== "")
-        .filter((entry) =>
-          entry.endsWith("/")
-            ? !tracked.some((path) => path.startsWith(entry))
-            : !tracked.includes(entry)
-        )
-        .map((entry) => `${file}: ${entry}`)
-    );
-    expect(stale).toEqual([]);
-  },
-  rowLimit("short")
-);
+// An entry may name a file a planned pull request creates under a pending directory, so that the
+// file stays pending once the directory's own entry goes; an entry outside the roots the group
+// reads covers nothing.
+test("the repository's pending list is its owners' files, each entry under a root the group reads", () => {
+  const root = fileURLToPath(new URL("../../../..", import.meta.url));
+  expect(
+    readdirSync(join(root, PENDING))
+      .map((name) => `${PENDING}/${name}`)
+      .sort()
+  ).toEqual(PENDING_FILES);
+  const entries = PENDING_FILES.flatMap((file) =>
+    readFileSync(join(root, file), "utf8")
+      .split("\n")
+      .filter((entry) => entry !== "")
+      .map((entry) => ({ file, entry }))
+  );
+  expect(entries.length).toBeGreaterThan(PENDING_FILES.length);
+  const roots = [
+    "packages/dispatch/web/src/",
+    "packages/proof-editor/src/",
+    "packages/design/src/",
+  ];
+  expect(entries.filter(({ entry }) => !roots.some((prefix) => entry.startsWith(prefix)))).toEqual(
+    []
+  );
+});

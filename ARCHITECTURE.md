@@ -56,6 +56,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/proof-editor/ARCHITECTURE.md`: Dispatch's document editor, on Milkdown and ProseMirror, partly copied from a fork and kept apart from legion's own modules.
 
+- `packages/design/ARCHITECTURE.md`: the design language of Dispatch's web app, its tokens and the design rules that a census holds the app's source to.
+
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
 - `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener and Dispatch, with the `dispatch` command.
@@ -83,7 +85,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Issues live in Dispatch, never in GitHub issues.
 
-- Every TypeScript package but `packages/test-fixtures` imports the shapes it shares with another component from `@legion/contracts`.
+- Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
 
 - An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
@@ -93,7 +95,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
-- `packages/test-fixtures` depends on no workspace package, and each of the nine other TypeScript packages depends on it for its tests alone.
+- `packages/test-fixtures` depends on no workspace package, and each other TypeScript package but `packages/design`, nine in all, depends on it for its tests alone.
 
 ## How it is built and run
 

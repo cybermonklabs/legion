@@ -189,7 +189,9 @@ async function checkClasses(
     }
     const ruled: RuleDeclaration = {
       property: declaration.property,
-      value: utilityOf(name).includes("[") ? declaration.value : withoutFallbacks(declaration.value),
+      value: utilityOf(name).includes("[")
+        ? declaration.value
+        : withoutFallbacks(declaration.value),
       context: declaration.context,
       className: name,
     };
@@ -289,7 +291,8 @@ export async function designViolations(
   const marks = new Map(files.map((file) => [file.path, marksOf(file.text)]));
   for (const [file, byLine] of marks) {
     for (const [line, mark] of byLine) {
-      if (!mark.reasoned) push({ file, line, text: `${MARK} ${mark.rule ?? ""}`.trim(), rule: MARK });
+      if (!mark.reasoned)
+        push({ file, line, text: `${MARK} ${mark.rule ?? ""}`.trim(), rule: MARK });
     }
   }
   return [...found.values()]

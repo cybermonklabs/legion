@@ -17,13 +17,12 @@ const rule: DesignRule = {
   says: "spacing is a step of the scale: 0, px, 1, 2, 3, 4, 6, 8 or indent; auto for a margin or an inset, a fraction or full for an inset; no arbitrary value but a safe-area `env()`",
   declaration: ({ property, className }) => {
     if (className === undefined || !SPACING_PROPERTY.test(property)) return false;
-    const groups = SPACING_CLASS.exec(utilityOf(className))?.groups;
-    const step = groups?.["step"];
+    const { step, margin, inset } = SPACING_CLASS.exec(utilityOf(className))?.groups ?? {};
     if (step === undefined) return false;
     if (step.startsWith("[")) return !step.startsWith("[env(");
     if (STEPS.has(step)) return false;
-    if (step === "auto" && (groups?.["margin"] ?? groups?.["inset"]) !== undefined) return false;
-    return !(groups?.["inset"] !== undefined && (step === "full" || /^\d+\/\d+$/.test(step)));
+    if (step === "auto" && (margin ?? inset) !== undefined) return false;
+    return !(inset !== undefined && (step === "full" || /^\d+\/\d+$/.test(step)));
   },
 };
 

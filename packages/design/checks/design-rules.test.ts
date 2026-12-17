@@ -61,6 +61,7 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height"]],
   ["apply.css", ".a { @apply p-4; }", ["apply"]],
   ["style-key.tsx", '<div style={{ color: "red" }} />;', ["style"]],
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
   ["style-place.tsx", "<div style={{ transform: `translateY(${y}px)` }} />;", []],
   ["style-prop.tsx", "<div style={look} />;", ["styleProp"]],
   ["style-text.ts", 'el.setAttribute("style", "color: red");', ["styleText"]],
@@ -76,7 +77,11 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     '// design-allow spacing: the Inbox list keeps its structural minimum\n<div className="p-[13px]" />;',
     [],
   ],
-  ["allowed-other-rule.tsx", '// design-allow type: words\n<div className="p-[13px]" />;', ["spacing"]],
+  [
+    "allowed-other-rule.tsx",
+    '// design-allow type: words\n<div className="p-[13px]" />;',
+    ["spacing"],
+  ],
   [
     "allowed-no-reason.tsx",
     '// design-allow spacing: -\n<div className="p-[13px]" />;',
