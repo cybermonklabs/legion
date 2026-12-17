@@ -88,6 +88,7 @@ go_test(
         "podgit_test.go",
         "processgroup_test.go",
         "realtools_test.go",
+        "release_before_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
         "review_object_test.go",

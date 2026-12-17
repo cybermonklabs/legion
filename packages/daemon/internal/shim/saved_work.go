@@ -78,6 +78,38 @@ const restoreAtLaunchBudget = 2 * time.Minute
 // own start besides.
 const DefaultRestoreBudget = 3 * time.Minute
 
+// checkOutForReleaseBefore checks the issue's own workspace out whole (workspace.ProvisionShared)
+// before the shim says hello and starts the agent, at a launch that names an issue and its
+// workspace and no agent session (workspace.AgentEnv): a launch a daemon of the release before
+// made, after a rollback, in a pod this release made, which keeps this image. That daemon's roles
+// work in the issue's workspace, which this release provisions with no file, and its task of the
+// issue's own branch names no `legion working-copy` that would check it out. A launch whose
+// checkout fails ends with the failure, which the daemon reads as a failed launch: an agent in a
+// workspace with no file builds nothing, and jj tracks no file it writes there. The lock's wait
+// and the commands before the checkout share restoreAtLaunchBudget; the checkout runs to the
+// shim's end, within workspace.CheckoutTimeout. A workspace already whole is left as it is.
+func (s *shim) checkOutForReleaseBefore() error {
+	issue := shimwire.EnvValue(s.cfg.Env, "LEGION_ISSUE")
+	if issue == "" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" || shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv) != "" {
+		return nil
+	}
+	// The runner starts every jj with the git it names (workspace's execRunner).
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return fmt.Errorf("worker-shim: git is not on PATH (%s); no git for the jj that checks the issue's workspace out", os.Getenv("PATH"))
+	}
+	opened, done, err := s.openWorkspace(restoreAtLaunchBudget)
+	if err != nil {
+		return err
+	}
+	defer done()
+	run := workspace.NewRunner(s.children.Starter(), restoreAtLaunchBudget, map[string]string{"git": git, "jj": opened.jj})
+	if _, _, err := workspace.ProvisionShared(opened.ctx, s.commands, run, opened.dir, claim.IssueBranch(issue), func(line string) { s.log.Printf("[worker-shim] %s", line) }); err != nil {
+		return fmt.Errorf("worker-shim: check out the issue's workspace %s for a role a daemon of the release before launched: %w", opened.dir, err)
+	}
+	return nil
+}
+
 // restoreAtLaunch puts the working copies of this launch's agent session back on their saved work
 // before the shim says hello and starts the agent: a role that resumes mid-task must not work on a
 // copy without its work. It runs once for the launch, whatever the stream's reconnects, and while
@@ -90,6 +122,14 @@ const DefaultRestoreBudget = 3 * time.Minute
 // there. Another session's copies wait for that session's launch, and a save the release before
 // made of a branch's shared copy, <key> or <key>.<part>, waits for the `legion working-copy` of that
 // branch, which only a session that works the branch runs (workspace.RestoreSaved).
+//
+// A launch that names no agent session is one a daemon of the release before made
+// (checkOutForReleaseBefore), whose roles work the copies every session shared, and it restores
+// as that release's launch did: the issue's own workspace comes back within the launch's restore
+// bounds, or the launch ends with the restore's failure, which the daemon reads as a failed
+// launch; then each shared copy of a task's branch that a save names, <key>.<part>, is made again
+// (workspace.ProvisionShared) and put back within Config.RestoreBudget. A session's saves wait for
+// a launch of that session.
 func (s *shim) restoreAtLaunch() error {
 	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
 		return nil
@@ -99,9 +139,6 @@ func (s *shim) restoreAtLaunch() error {
 		return errors.New("worker-shim: LEGION_ISSUE is not set, so the saved work of this launch cannot be named")
 	}
 	agent := shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
-	if agent == "" {
-		return nil
-	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return fmt.Errorf("worker-shim: git is not on PATH (%s); no git to restore the saved work with", os.Getenv("PATH"))
@@ -112,6 +149,11 @@ func (s *shim) restoreAtLaunch() error {
 		return err
 	}
 	defer done()
+	if agent == "" {
+		if err := s.restoreCopy(opened, git, issue, opened.dir); err != nil {
+			return err
+		}
+	}
 	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
 	copies, err := workspace.SavedCopies(runIn, opened.jj, git, opened.dir, issue)
 	if err != nil {
@@ -121,14 +163,8 @@ func (s *shim) restoreAtLaunch() error {
 	tasks, cancel := context.WithTimeout(opened.ctx, budget)
 	defer cancel()
 	for _, copy := range copies {
-		name, own := strings.CutSuffix(copy, ".agent."+agent)
-		if !own {
-			continue
-		}
-		branch := claim.IssueBranch(issue)
-		if slug, task := strings.CutPrefix(name, strings.ToLower(issue)+"."); task {
-			branch = claim.TaskBranch(issue, slug)
-		} else if name != strings.ToLower(issue) {
+		branch, ours := savedBranch(issue, copy, agent)
+		if !ours {
 			continue
 		}
 		if tasks.Err() != nil {
@@ -136,7 +172,13 @@ func (s *shim) restoreAtLaunch() error {
 			continue
 		}
 		run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": opened.jj})
-		made, err := workspace.ProvisionTask(tasks, tasks, run, opened.dir, branch, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+		log := func(line string) { s.log.Printf("[worker-shim] %s", line) }
+		var made workspace.Workspace
+		if agent == "" {
+			made, _, err = workspace.ProvisionShared(tasks, tasks, run, opened.dir, branch, log)
+		} else {
+			made, err = workspace.ProvisionTask(tasks, tasks, run, opened.dir, branch, claim.Agent(agent), log)
+		}
 		if err == nil {
 			err = s.restoreCopy(opened, git, issue, made.Dir)
 		}
@@ -145,6 +187,25 @@ func (s *shim) restoreAtLaunch() error {
 		}
 	}
 	return nil
+}
+
+// savedBranch is the branch of the saved working copy named copy of issue that a launch of agent
+// restores, and whether it restores it: a copy of agent's own session, <key>.agent.<agent> or
+// <key>.<part>.agent.<agent>; or, with no agent, the shared copy of a task's branch,
+// <key>.<part>, since restoreAtLaunch has restored the issue's own workspace, <key>, already.
+func savedBranch(issue, copy, agent string) (string, bool) {
+	if agent == "" {
+		branch, shared := workspace.SharedCopyBranch(issue, copy)
+		return branch, shared && branch != claim.IssueBranch(issue)
+	}
+	name, own := strings.CutSuffix(copy, ".agent."+agent)
+	if !own {
+		return "", false
+	}
+	if slug, task := strings.CutPrefix(name, strings.ToLower(issue)+"."); task {
+		return claim.TaskBranch(issue, slug), true
+	}
+	return claim.IssueBranch(issue), name == strings.ToLower(issue)
 }
 
 // holdSession takes the lease of the shim's agent session on its working copies

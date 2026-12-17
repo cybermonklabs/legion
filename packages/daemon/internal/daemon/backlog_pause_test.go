@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // pausedChild is the rig's child started (startedChild), each worker its phase launched booted
@@ -239,9 +240,12 @@ func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSa
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// The shim is told an agent session, as this release's daemon tells every role: a launch
+		// told none is one a daemon of the release before made, whose shim checks the issue's
+		// workspace out whole first.
 		_, _ = workershim.Run(ctx, workershim.Config{Network: "unix", Address: path, BootToken: "backlog-test",
 			Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
-			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+doorChild), Log: io.Discard})
+			Env:  append(fixtureenv.Isolated(home), "LEGION_WORKSPACE="+work, "LEGION_ISSUE="+doorChild, workspace.AgentEnv+"=implementer"), Log: io.Discard})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second)); err != nil {

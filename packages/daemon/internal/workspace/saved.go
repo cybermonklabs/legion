@@ -49,6 +49,24 @@ func preSessionCopyName(name string) (string, bool) {
 	return name[:cut], true
 }
 
+// SharedCopyBranch is the branch whose shared copy a save of issue names copy (SavedRef), as the
+// release before named its copies: issue's own branch for <key>, a task's for <key>.<part>. ok is
+// false for a session's copy (preSessionCopyName) and for a name of no copy of issue. A launch a
+// daemon of the release before made restores these saves (internal/shim's restoreAtLaunch).
+func SharedCopyBranch(issue, copy string) (string, bool) {
+	if _, session := preSessionCopyName(copy); session {
+		return "", false
+	}
+	key := strings.ToLower(issue)
+	if copy == key {
+		return claim.IssueBranch(issue), true
+	}
+	if part, ok := strings.CutPrefix(copy, key+"."); ok && part != "" {
+		return claim.TaskBranch(issue, part), true
+	}
+	return "", false
+}
+
 // SaveWork pushes, for each working copy of issue in the clone of dir (the issue's own working
 // copy) that holds work origin does not hold, its working-copy commit to SavedRef on origin, with
 // the git credential of the environment run runs in. A copy that holds nothing saves nothing. It

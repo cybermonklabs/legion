@@ -25,8 +25,10 @@ const workingCopyEnv = "LEGION_WORKSPACE"
 // where the first line of its task names it. It works in the session's own working copy of the
 // branch: the agent session the role's process is (workspace.AgentEnv) has a copy of its own of
 // each branch it works, so no other session's edit or move reaches it, and work passes between
-// sessions as commits they push. The delivery of a task runs none of it: the role that runs this
-// command does so in its own turn.
+// sessions as commits they push. A process that names no agent session is a role a daemon of the
+// release before launched into a pod of this release, after a rollback: it works the copy every
+// session of its issue shared (workspace.ProvisionShared), as that release's command made it. The
+// delivery of a task runs none of it: the role that runs this command does so in its own turn.
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
 	var branch, base, mergedHead string
 	command := &cobra.Command{
@@ -44,10 +46,9 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			if dir == "" {
 				return fmt.Errorf("%s is not set, so there is no working copy to make or start; run this command in the role's own session", workingCopyEnv)
 			}
+			// No refusal of an empty agent: a daemon of the release before names none to the roles
+			// it launches into a pod of this release, and its roles work the shared copies.
 			agent := legionclaim.Agent(ws.getenv(workspace.AgentEnv))
-			if agent == "" {
-				return fmt.Errorf("%s is not set, so this process names no agent session whose working copy to make or start; run this command in the role's own session", workspace.AgentEnv)
-			}
 			jj, ok := lookpath.On(ws.getenv("PATH"), "jj")
 			if !ok {
 				return fmt.Errorf("jj is not on PATH (%s), and this command runs jj", ws.getenv("PATH"))
@@ -81,9 +82,10 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 }
 
 // startWorkingCopy starts the session's own working copy dir of the issue's own branch, branch,
-// for a next change (workspace.StartAtBranch), and prints what the start did. Its commands share one
-// slow-command budget, as one step of a role's turn. A refusal goes out in the start's own words,
-// which name the jj command out of it.
+// for a next change (workspace.StartAtBranch), or the issue's own workspace for a role of the
+// release before (workspace.ProvisionShared), and prints what the start did. Its commands share
+// one slow-command budget, as one step of a role's turn. A refusal goes out in the start's own
+// words, which name the jj command out of it.
 func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess, jj, dir, branch, base, mergedHead string) error {
 	budget := programbound.Of(&commandBudget)
 	bounded, cancel := context.WithTimeout(ctx, budget)
@@ -110,7 +112,11 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 
 // makeSessionCopy makes agent's own working copy of branch, the issue's own branch or a task's,
 // beside the issue's workspace dir, or brings the one there up to date (workspace.ProvisionTask),
-// and answers its directory and whether it was made now. The lock waits and the commands before
+// and answers its directory and whether it was made now. With no agent, the role is one a daemon
+// of the release before launched, and the copy is the one every session of the issue shared
+// (workspace.ProvisionShared): the shared copy <key>.<part> of a task's branch, and for the issue's
+// own branch the issue's workspace, checked out whole where this release provisioned it with no
+// file; it was made now where its files were written now. The lock waits and the commands before
 // the checkout share one slow-command budget; the checkout gets workspace.CheckoutTimeout, since a
 // whole checkout outlives that budget. In a launch that asks for the restore of a backlog's saved
 // work (shimwire.RestoreSavedWorkEnv), the copy is then put back on the work its saved branch holds
@@ -118,11 +124,13 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // this command, and so does it leave a save the release before made of the branch's shared copy,
 // which goes into the first session copy of the branch this command restores.
 func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string, agent legionclaim.Agent) (string, bool, error) {
-	target, err := workspace.CopyDir(dir, branch, agent)
-	if err != nil {
-		return "", false, fmt.Errorf("the working copy of %s: %w", branch, err)
+	target := ""
+	if agent != "" {
+		var err error
+		if target, err = workspace.CopyDir(dir, branch, agent); err != nil {
+			return "", false, fmt.Errorf("the working copy of %s: %w", branch, err)
+		}
 	}
-	_, missing := os.Lstat(target)
 	git, ok := lookpath.On(ws.getenv("PATH"), "git")
 	if !ok {
 		return "", false, fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", ws.getenv("PATH"), branch)
@@ -131,11 +139,21 @@ func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch st
 	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 	defer cancel()
 	run := ws.runner(budget, map[string]string{"git": git, "jj": jj})
-	own, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, agent, func(line string) {
-		fmt.Fprintln(cmd.ErrOrStderr(), line)
-	})
-	if err != nil {
-		return "", false, fmt.Errorf("make the working copy of %s: %w", branch, err)
+	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
+	var own workspace.Workspace
+	var made bool
+	if agent == "" {
+		var err error
+		if own, made, err = workspace.ProvisionShared(bounded, cmd.Context(), run, dir, branch, log); err != nil {
+			return "", false, fmt.Errorf("make the working copy of %s: %w", branch, err)
+		}
+	} else {
+		_, missing := os.Lstat(target)
+		var err error
+		if own, err = workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, agent, log); err != nil {
+			return "", false, fmt.Errorf("make the working copy of %s: %w", branch, err)
+		}
+		made = missing != nil
 	}
 	if ws.getenv(shimwire.RestoreSavedWorkEnv) == "1" {
 		restoring, cancel := context.WithTimeout(cmd.Context(), budget)
@@ -148,7 +166,7 @@ func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch st
 			return "", false, fmt.Errorf("put the saved work of %s back: %w", own.Dir, err)
 		}
 	}
-	return own.Dir, missing != nil, nil
+	return own.Dir, made, nil
 }
 
 // warmSessionCopy starts the build of the CodeGraph index of the working copy dir, which a role

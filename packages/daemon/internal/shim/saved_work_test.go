@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -343,5 +346,146 @@ func TestAPanesShimWithNoIssueWorkspaceStartsItsAgent(t *testing.T) {
 			p.send(t, shimwire.Shutdown{})
 			sh.wait(t)
 		})
+	}
+}
+
+// noFile leaves the pod's issue workspace as this release's provisioning leaves it: on a new
+// commit at the issue's branch, whose tree holds f.txt, with the one sparse pattern `.git`, so it
+// holds no file of that tree.
+func (pod *taskPod) noFile(t *testing.T) {
+	t.Helper()
+	pod.jj(t, pod.issue, "new", "-R", pod.issue, "legion/INFRA-1@origin")
+	if _, err := os.Stat(filepath.Join(pod.issue, "f.txt")); err != nil {
+		t.Fatalf("fixture: the issue's workspace %s on its branch lacks the branch's f.txt: %v", pod.issue, err)
+	}
+	pod.jj(t, pod.issue, "sparse", "set", "-R", pod.issue, "--clear", "--add", ".git")
+	if _, err := os.Stat(filepath.Join(pod.issue, "f.txt")); err == nil {
+		t.Fatalf("fixture: the issue's workspace %s holds f.txt under the pattern .git, want no file", pod.issue)
+	}
+}
+
+// patterns is the sparse patterns of the pod's issue workspace, one per line.
+func (pod *taskPod) patterns(t *testing.T) string {
+	t.Helper()
+	return pod.jj(t, pod.issue, "sparse", "list", "-R", pod.issue, "--ignore-working-copy", "--color=never")
+}
+
+// A daemon of the release before, after a rollback, launches roles into the pods this release made,
+// which keep this image, and names no agent session to them: its roles work in the issue's
+// workspace, which this release provisioned with no file, and its task of the issue's own branch
+// names no `legion working-copy`. The launch checks that workspace out whole before its agent
+// starts, and a launch whose checkout fails ends with the failure, its agent not started. A launch
+// of this release names its agent session and leaves the workspace as provisioning made it.
+func TestALaunchOfTheReleaseBeforeChecksTheIssuesWorkspaceOutWhole(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	t.Run("a launch of the release before, which names no agent", func(t *testing.T) {
+		pod := newTaskPod(t)
+		pod.noFile(t)
+		pod.shimWith(t, workspace.AgentEnv+"=")
+		if body, err := os.ReadFile(filepath.Join(pod.issue, "f.txt")); err != nil || string(body) != "one\n" {
+			t.Fatalf("the issue's workspace holds f.txt as %q, %v once the shim said hello; want the branch's file", body, err)
+		}
+		if got := pod.patterns(t); got != "." {
+			t.Fatalf("the issue's workspace's patterns once the shim said hello = %q, want the whole tree, .", got)
+		}
+	})
+	t.Run("a launch of this release, which names its agent", func(t *testing.T) {
+		pod := newTaskPod(t)
+		pod.noFile(t)
+		pod.shimWith(t)
+		if _, err := os.Stat(filepath.Join(pod.issue, "f.txt")); err == nil {
+			t.Fatal("a launch that names its agent session checked the issue's workspace out")
+		}
+		if got := pod.patterns(t); got != ".git" {
+			t.Fatalf("the issue's workspace's patterns after a launch that names its agent = %q, want .git as provisioning left them", got)
+		}
+	})
+	t.Run("a launch of the release before whose checkout fails", func(t *testing.T) {
+		pod := newTaskPod(t)
+		pod.noFile(t)
+		// The jj the shim finds on PATH is the pod's own wrapper (newTaskPod), which a jj that
+		// refuses the checkout now stands in front of.
+		jj, err := exec.LookPath("jj")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(jj, jj+"-wrapped"); err != nil {
+			t.Fatal(err)
+		}
+		refusing := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) echo 'the checkout is refused' >&2; exit 1;; esac\nexec '" + jj + "-wrapped' \"$@\"\n"
+		if err := testexec.WriteFile(jj, []byte(refusing), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sh, _ := pod.launch(t, nil, workspace.AgentEnv+"=")
+		// A launch that goes on to its agent runs until the test stops it, so the wait is bounded
+		// well inside the test binary's deadline.
+		if !testwait.Holds(2*time.Minute, testwait.Poll, sh.exited) {
+			t.Fatalf("the launch whose checkout fails is still running after 2m; want it ended before its agent starts; log:\n%s", sh.log)
+		}
+		if sh.code != 1 || !strings.Contains(sh.err(), "check out the issue's workspace") || !strings.Contains(sh.err(), "the checkout is refused") {
+			t.Fatalf("the launch whose checkout fails ended %d, %q; want exit 1 and the checkout's failure", sh.code, sh.err())
+		}
+		if strings.Contains(sh.log.String(), "spawned") {
+			t.Fatalf("the launch whose checkout fails started its agent; log:\n%s", sh.log)
+		}
+	})
+}
+
+// A launch of the release before that asks for the restore puts back the saves that release made,
+// as its own launch did, before its agent starts: the issue's workspace, checked out whole first,
+// and each shared copy of a task's branch, <key>.<part>, made again beside it. The save of a
+// session's copy, which this release made before the rollback, waits on origin for a launch of
+// that session.
+func TestARestoringLaunchOfTheReleaseBeforePutsTheSharedCopiesBack(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	saving := pod.shimWith(t, workspace.AgentEnv+"=")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jj, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": git, "jj": jj})
+	shared, _, err := workspace.ProvisionShared(context.Background(), context.Background(), run, pod.issue, "legion/INFRA-1.d", func(string) {})
+	if err != nil {
+		t.Fatalf("make the shared copy of task d: %v", err)
+	}
+	session := pod.taskCopy(t, "legion/INFRA-1.b.2")
+	for dir, name := range map[string]string{pod.issue: "committed.txt", shared.Dir: "task.txt", session: "session.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod.jj(t, pod.issue, "commit", "-R", pod.issue, "-m", "unpushed work")
+	if err := os.WriteFile(filepath.Join(pod.issue, "edit.txt"), []byte("edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := pod.save(t, saving); !got.OK || len(got.Saved) != 3 {
+		t.Fatalf("the save answered %#v, want the issue's workspace, the shared copy and the session's copy saved", got)
+	}
+	for _, dir := range []string{shared.Dir, session} {
+		pod.jj(t, pod.issue, "workspace", "forget", "-R", pod.issue, filepath.Base(dir))
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The issue's workspace goes on a new commit at its branch, which leaves its work beside it,
+	// with no file, as a pod this release provisioned holds it.
+	pod.noFile(t)
+
+	pod.shimWith(t, workspace.AgentEnv+"=", shimwire.RestoreSavedWorkEnv+"=1")
+	for _, file := range []string{filepath.Join(pod.issue, "committed.txt"), filepath.Join(pod.issue, "edit.txt"), filepath.Join(shared.Dir, "task.txt")} {
+		if _, err := os.Stat(file); err != nil {
+			t.Fatalf("after the launch of the release before, %s is not back: %v", file, err)
+		}
+	}
+	if _, err := os.Stat(session); err == nil {
+		t.Fatalf("the launch of the release before made the session's copy %s again, want its save left for a launch of that session", session)
+	}
+	if refs := pod.savedRefs(t); refs == "" || strings.Count(refs, "\n") != 0 || !strings.HasPrefix(refs, "refs/heads/legion-saved/INFRA-1/infra-1.b.2.agent.tester ") {
+		t.Fatalf("the remote's saved refs after the launch are %q, want the session copy's alone", refs)
 	}
 }

@@ -23,6 +23,9 @@ const taskCopyLockPoll = 100 * time.Millisecond
 // lockTaskCopy takes the lock of the working copy of a task at dir, across processes and within
 // one, and returns the function that lets it go. ProvisionTask takes it before any jj or git
 // command on the working copy and before the clone's lock (CloneLock), and holds it to its return.
+// checkOutIssueWorkspace takes the one of the issue's own workspace, <key>.lock, around its
+// checkout for a role of the release before, as RestoreSaved takes it around the take of that
+// release's save of the workspace.
 // The lock is an exclusive flock of the file <dir>.lock, taken through an open file of this call's
 // own. A flock belongs to the open file it was taken through, so two provisions in one process
 // exclude each other as two processes do, and the kernel lets it go when its holder exits, so a

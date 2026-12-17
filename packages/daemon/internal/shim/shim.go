@@ -208,6 +208,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 		release = held
 	}
+	if err := s.checkOutForReleaseBefore(); err != nil {
+		release()
+		return 1, err
+	}
 	if err := s.restoreAtLaunch(); err != nil {
 		release()
 		return 1, err
