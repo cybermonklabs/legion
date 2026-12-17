@@ -33,8 +33,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"request with no credential, or one whose credential does not verify, is answered as every route " +
 			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
-			"answer 500 INTERNAL_ERROR, never a shorter list. A listed subject's token reads this route alone: " +
-			"every other route of the API, public ones and the test hooks included, and the live socket answer it " +
+			"answer 500 INTERNAL_ERROR, never a shorter list. A listed subject's token reads this route alone, and " +
+			"the access answers if DISPATCH_ACCESS_ACCOUNTS lists it too: every other route of the API, public ones " +
+			"and the test hooks included, and the live socket answer it " +
 			"401 UNAUTHORIZED before anything is read; the paths that read no credential (/healthz, /livez, " +
 			"/metrics, /auth/*, the dashboard's files) answer it as they answer any request.",
 		Handler:  s.getProjectRepositories,
