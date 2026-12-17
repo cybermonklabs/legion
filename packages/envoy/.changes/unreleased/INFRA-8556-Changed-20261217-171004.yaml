@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A search that reads each kind's own index, and whose projects hold 5% of the search items or
+  more, reads its keyword candidates faster: each kind's scan now gives each candidate that scan's
+  score, and the read scores only the 20 candidates of each kind that scan answers first again
+  from their text, where it scored every one of up to 100 from its text before. Such a search is
+  one of projects holding from 5% to 30% of the items, and one of any projects, every project
+  among them, that also names an author, an issue status or a date window, or whose query writes
+  a condition; a restricted member's search of every project counts the projects that member
+  sees. On production on 2026-12-17, over 368 real callers' queries, the searches of LINUX, BET and
+  OSSV took a median of 0.66 s and a 90th percentile of 1.60 s instead of 2.39 s and 4.12 s; the
+  searches of projects of 2% or less gained nothing, so they still score every candidate from its
+  text. A candidate past the first 20 of its kind keeps a score on its kind's own statistics, where
+  the first 20 hold scores on every kind's, so the two can order apart from how their text scores
+  would. How that changes the answers is measured against a read that scores every candidate from
+  its text before this ships. A search's record names the new read narrow-rescored on its
+  bm25_read step. While the index over every kind is missing, every candidate keeps its scan's
+  score, as before.
+time: 2026-12-17T17:10:04Z
+custom:
+  Issue: INFRA-8556

@@ -1024,10 +1024,10 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // of the name index over every kind that find the few names holding every word
 // (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
 // ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
-// candidate_text), which a candidate no wide body scan scored is scored from. There is no other read
-// of the table: on the narrow path the index over every kind's text lends its statistics to the
-// read's order and is scanned by none, and the newest items a query of conditions alone reads are
-// no read of a query with words.
+// candidate_text), which a title-only candidate, one no body scan found, is scored from. There is
+// no other read of the table: on the narrow path the index over every kind's text lends its
+// statistics to the rescore of each kind's first candidates and is scanned by none, and the newest
+// items a query of conditions alone reads are no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
 	var want []string

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch API documents describe a third value of `path` on the `bm25_read` step of
+  `SearchStep`, which `GET /api/v1/search-records` and `GET /api/v2/search-records` answer:
+  `narrow-rescored`, the read of each kind's own index that scores only its first 20 candidates of
+  each kind from their text, beside `wide` and `narrow`.
+time: 2026-12-17T17:33:15Z
+custom:
+    Issue: INFRA-8556
