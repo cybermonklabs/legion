@@ -12,6 +12,8 @@ of a `Settle` and of a `SettleStart`, where it held before:
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
 - `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
   and owes nothing), or moves a task on (`moveOn`).
+- `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry) or rejoins an
+  attester (it waits for its join and owes nothing).
 -/
 
 namespace Workflow
@@ -309,16 +311,49 @@ theorem settleAttestations_keeps_of
       | with_reducible exact hrej
       | with_reducible exact hmv _ _ _
 
+/-! ## The return pass -/
+
+theorem lastImplementation_default : lastImplementation (default : Task) = 0 := by decide
+
+/-- A task the return pass returns stands at an index of the list: past the list, the default task has no
+implementing place. -/
+theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementation (l.getD i default) ≠ 0) :
+    i < l.length := by
+  refine Classical.byContradiction fun hge => h ?_
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
+  exact lastImplementation_default
+
+/-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
+failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
+theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) h ?_
+    intro t _ q hq
+    show AgentInv (lackingStep st.s t q).s
+    unfold lackingStep
+    split
+    · rename_i hc
+      have hi : lastImplementation (lackingTask q t) ≠ 0 := by
+        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+        exact hc.2
+      rw [← returnInput_moved]
+      exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
+    · split
+      · exact calm_keeps (rejoin_calm q _) hq
+      · exact hq
+
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros and the join of the carried joins, in that order. -/
+release of held retros, the join of the carried joins and the return pass, in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none))).s
-  exact joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h)))
+  show AgentInv (returnLacking
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
+  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
+    (settleAttestations_keeps_of hmove _ h))))
 
 end StartAgentSettle
 

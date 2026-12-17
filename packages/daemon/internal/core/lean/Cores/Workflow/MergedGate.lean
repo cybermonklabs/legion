@@ -229,7 +229,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       unfold childrenHold
       simp [hpr, hpst, hpib, hm'.1, hm'.2])
     (by rw [hph]; decide)
-    (by unfold AgentBusy; rw [hph]; simp)
+    (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
       unfold takesMergeAtMove

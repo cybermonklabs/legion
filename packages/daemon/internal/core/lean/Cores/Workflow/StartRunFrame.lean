@@ -521,6 +521,21 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
+/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
+no open run. -/
+theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · refine rf_run (rf_forIn h fun t _ y hy => rfStep_yield ?_)
+    unfold lackingStep
+    split
+    · rw [← returnInput_moved]
+      exact Rf.returnInput hy
+    · split
+      · exact Rf.rejoinAttester hy
+      · exact hy
+
 /-! ## Every event -/
 
 /-- The output of a step keeps only open runs of `s`, at `s`'s generation. -/
@@ -645,7 +660,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns (Rf.settleAttestations (rf_init s t)))))
+  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
+    (Rf.settleAttestations (rf_init s t))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
