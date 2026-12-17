@@ -30,6 +30,7 @@ import {
   isCarryContainer,
   type LoggedCharacter,
   type LoggedElement,
+  marksKey,
   type PendingMoveRecord,
   type PendingMoves,
   rootOf,
@@ -57,6 +58,8 @@ type Entry =
 interface Deleted {
   readonly id: ItemId;
   readonly content: string;
+  /** Its marks before the transaction, as `marksKey` writes them. */
+  readonly marks: string;
   readonly before: ItemId | null;
   readonly after: ItemId | null;
 }
@@ -224,10 +227,10 @@ export class DeliberateDeleteLog implements DeletionLog {
       pairInlineNodes(reading, rewrites);
       this.handOver(reading, rewrites);
       if (!local) continue;
-      for (const { after, before, content, id } of kept) {
+      for (const { after, before, content, id, marks } of kept) {
         this.add({
           kind: "character",
-          value: { after, at, before, content, id, unit, unitBlockId: blockId },
+          value: { after, at, before, content, id, marks, unit, unitBlockId: blockId },
         });
       }
     }
@@ -536,8 +539,8 @@ function heldInDocument(element: Y.XmlElement, blockId: string): boolean {
  * A character or inline node of a textblock, read in its order with what the transaction did: a
  * visible one, which it neither inserted nor deleted and no compensating delete waits for; a
  * `queued` one, which a compensating delete the page has not written yet waits for; one it
- * deleted, which a rewrite may pair where it is a character no `excluded` range names; and one it
- * inserted. A character's `key` is its text.
+ * deleted, which a rewrite may pair where it is a character no `excluded` range names, with the
+ * marks it had; and one it inserted. A character's `key` is its text.
  */
 type Token =
   | { readonly kind: "visible"; readonly key: string; readonly id: ItemId }
@@ -547,6 +550,7 @@ type Token =
       readonly key: string;
       readonly id: ItemId;
       readonly inline: boolean;
+      readonly marks?: string;
     };
 
 /**
@@ -582,10 +586,21 @@ function readTextblock(
       continue;
     }
     if (!(type instanceof Y.XmlText)) continue;
+    // The marks each character had before the transaction, read as `YText.toDelta` reads them.
+    const current = new Map<string, unknown>();
+    let marks = marksKey({});
     for (let item = type._start; item !== null; item = item.right) {
-      if (!(item.content instanceof Y.ContentString)) continue;
       const inserted = addedBy(transaction, item);
       const deletedHere = !inserted && item.deleted && Y.isDeleted(deleteSet, item.id);
+      if (item.content instanceof Y.ContentFormat) {
+        if (inserted || (item.deleted && !deletedHere)) continue;
+        const value: unknown = item.content.value;
+        if (value === null) current.delete(item.content.key);
+        else current.set(item.content.key, value);
+        marks = marksKey(Object.fromEntries(current));
+        continue;
+      }
+      if (!(item.content instanceof Y.ContentString)) continue;
       let offset = 0;
       for (const character of item.content.str) {
         const id = { client: item.id.client, clock: item.id.clock + offset };
@@ -599,7 +614,7 @@ function readTextblock(
           );
         } else if (deletedHere) {
           if (!excluded.has(id.client, id.clock)) pairable.add(tokens.length);
-          tokens.push({ ...token, kind: "deleted" });
+          tokens.push({ ...token, kind: "deleted", marks });
         }
       }
     }
@@ -621,8 +636,14 @@ function readTextblock(
   for (const at of pairable) {
     const token = tokens[at];
     if (token.kind !== "deleted" || token.inline) continue;
-    const { key: content, id } = token;
-    deleted.push({ after: neighbour(next[at]), before: neighbour(previous[at]), content, id });
+    const { key: content, id, marks: deletedMarks = marksKey({}) } = token;
+    deleted.push({
+      after: neighbour(next[at]),
+      before: neighbour(previous[at]),
+      content,
+      id,
+      marks: deletedMarks,
+    });
   }
   const restored: Restored[] = [];
   for (let at = 0; at < count; at++) {

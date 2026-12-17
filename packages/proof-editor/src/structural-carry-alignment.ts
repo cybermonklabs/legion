@@ -39,7 +39,8 @@ export interface UnitToken {
 /**
  * A character or inline node of a target after the transaction: live, or inserted by this
  * transaction and deleted by it (a ghost, with its content, or a wildcard where it arrived
- * collected). `offset` is where it stands in the target's content; a ghost takes no room.
+ * collected). `offset` is where it stands in the target's content; a ghost takes no room. A
+ * character has its marks, as the planner writes them (`marksKey`).
  */
 export interface TargetToken {
   readonly key: string;
@@ -49,16 +50,18 @@ export interface TargetToken {
   readonly offset: number;
   readonly live: boolean;
   readonly fresh: boolean;
+  readonly marks?: string;
 }
 
 /**
- * Where a character the page deliberately deleted stood: its content, its own item (deleted, or
- * of the copy the carry deleted it in last), and the characters or inline nodes it stands
- * between, `null` at the unit's start or end. The log keeps both neighbours visible: a later
- * delete of one hands over that delete's own neighbours, and a rewrite of one its new id.
+ * Where a character the page deliberately deleted stood: its content and marks, its own item
+ * (deleted, or of the copy the carry deleted it in last), and the characters or inline nodes it
+ * stands between, `null` at the unit's start or end. The log keeps both neighbours visible: a
+ * later delete of one hands over that delete's own neighbours, and a rewrite of one its new id.
  */
 export interface LoggedPlace {
   readonly content: string;
+  readonly marks: string;
   readonly id: ItemId;
   readonly before: ItemId | null;
   readonly after: ItemId | null;
@@ -105,13 +108,13 @@ export interface UnitOrder {
  * visible character is. A logged character stands only where its place is certain: at the gap
  * its own item gives it where Yjs origins order every token between its neighbours against that
  * item (`ownGap`), or between its two neighbours where they stand next to each other
- * (`adjacentGap`), and anywhere in the run of characters equal to it there, which no reader can
- * tell apart. One whose place is not certain explains nothing and comes back, as at `main`. It
- * explains one live character the replacer inserted that the first alignment left over, between
- * the counterparts of the nearest matched characters on either side, and that character is
- * deleted by its id (case 8). A character the update kept explains nothing (case 7), and a copy
- * that already lacks the logged character leaves nothing over to explain. Answers each explained
- * character with the logged one that explains it and its index in `target`.
+ * (`adjacentGap`). One whose place is not certain explains nothing and comes back, as at `main`.
+ * It explains one live character the replacer inserted that the first alignment left over,
+ * equal to it in content and marks, between the counterparts of the nearest matched characters
+ * on either side, and that character is deleted by its id (case 8). A character the update kept
+ * explains nothing (case 7), and a copy that already lacks the logged character leaves nothing
+ * over to explain. Answers each explained character with the logged one that explains it and
+ * its index in `target`.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
@@ -144,36 +147,33 @@ export function explainLogged<Logged extends LoggedPlace>(
       return gap === undefined ? [] : [{ character, gap, rank }];
     })
     .sort((a, b) => a.gap - b.gap || a.rank - b.rank);
-  // The logged characters that share a window and a content pair with the replacer's fresh
-  // characters of that content there only where the two counts agree: equal fresh characters
-  // carry no sign of which one copies a logged character, so one the replacer typed beside its
-  // copy of it leaves the window to explain nothing. So does a run of equal characters around
-  // the place that holds one of the replacer's own: the alignment's pairing of it with one of the
-  // equal characters of its copy is a guess, and the one it leaves over may be the replacer's.
+  // The logged characters that share a window, a content and marks pair with the replacer's fresh
+  // characters equal to them there only where the two counts agree: equal fresh characters carry
+  // no sign of which one copies a logged character, so one the replacer typed beside its copy of
+  // it leaves the window to explain nothing. So does a character beside the place with the logged
+  // one's content: the alignment may have paired it with the copy of the logged character, and
+  // the equal character it leaves over may be another's.
   const windows = new Map<
     string,
-    { from: number; to: number; content: string; logged: Logged[] }
+    { from: number; to: number; content: string; marks: string; logged: Logged[] }
   >();
   for (const { character, gap } of placed) {
-    let low = gap;
-    let high = gap;
-    while (low > 0 && unit[low - 1].key === character.content) low--;
-    while (high < count && unit[high].key === character.content) high++;
-    if (unit.slice(low, high).some(({ client }) => client === replacer)) continue;
-    const from = before[low] + 1;
-    const to = after[high];
-    const id = `${from} ${to} ${character.content}`;
-    const window = windows.get(id) ?? { content: character.content, from, logged: [], to };
+    const { content, marks } = character;
+    if (unit[gap - 1]?.key === content || unit[gap]?.key === content) continue;
+    const from = before[gap] + 1;
+    const to = after[gap];
+    const id = `${from} ${to} ${content} ${marks}`;
+    const window = windows.get(id) ?? { content, from, logged: [], marks, to };
     window.logged.push(character);
     windows.set(id, window);
   }
   const explained: { logged: Logged; at: number; range: ItemRange }[] = [];
-  for (const { content, from, logged: sharing, to } of windows.values()) {
+  for (const { content, from, logged: sharing, marks, to } of windows.values()) {
     const candidates: number[] = [];
     for (let at = from; at < to; at++) {
       const token = target[at];
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
-      if (token.key === content) candidates.push(at);
+      if (token.key === content && token.marks === marks) candidates.push(at);
     }
     if (candidates.length !== sharing.length) continue;
     for (const [rank, at] of candidates.entries()) {

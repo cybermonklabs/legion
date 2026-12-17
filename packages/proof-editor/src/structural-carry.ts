@@ -145,6 +145,8 @@ export interface LoggedElement {
 /** A character the page deleted deliberately inside an element it kept, and when. */
 export interface LoggedCharacter {
   readonly content: string;
+  /** The marks it had when it was deleted, as `marksKey` writes them. */
+  readonly marks: string;
   /** The deleted character's own item, or that of the copy the carry deleted it in last. */
   readonly id: ItemId;
   readonly unitBlockId: string;
@@ -405,6 +407,14 @@ function stableJson(value: unknown): string {
       ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : inner
   );
+}
+
+/**
+ * `marks` as one string, equal for two characters whose format attributes are equal, so the carry
+ * matches a logged character only with a copy that reads the same, authorship included.
+ */
+export function marksKey(marks: Marks): string {
+  return stableJson(marks);
 }
 
 /** A character or inline node of a unit as it stood before the transaction, with what it is. */
@@ -1217,8 +1227,14 @@ class Carry {
     return tokens;
   }
 
+  /**
+   * Appends `text`'s characters to `tokens`, each with the marks the live format items before it
+   * give it, read as `YText.toDelta` reads formatting.
+   */
   private targetText(text: Y.XmlText, from: number, tokens: TargetToken[]): number {
     let offset = from;
+    const current = new Map<string, unknown>();
+    let marks = marksKey({});
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
       const content = item.content;
@@ -1226,7 +1242,13 @@ class Carry {
       const live = !item.deleted;
       if (!live && !fresh) continue;
       const { client, clock } = item.id;
-      if (content instanceof Y.ContentString) {
+      if (content instanceof Y.ContentFormat) {
+        if (!live) continue;
+        const value: unknown = content.value;
+        if (value === null) current.delete(content.key);
+        else current.set(content.key, value);
+        marks = marksKey(Object.fromEntries(current));
+      } else if (content instanceof Y.ContentString) {
         let at = 0;
         for (const character of content.str) {
           tokens.push({
@@ -1236,6 +1258,7 @@ class Carry {
             key: character,
             length: character.length,
             live,
+            marks,
             offset,
           });
           at += character.length;
