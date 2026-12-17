@@ -35,26 +35,28 @@ func promptsTo(t *testing.T, key string, roles ...claim.Role) []record.CapPrompt
 }
 
 // One agent that works both a planning step and a testing step of the task is one agent: the cap's
-// prompt gives it the architect's choice of remedy once and has it revise the plan once
-// (capRemedy), and an agent of neither step is in neither list. On a task with no planning step the
-// architect revises the plan with the agents of its testing steps.
+// prompt has it write the new plan once (capReplanners), beside the reviewer, and an agent of
+// none of those steps is not among them. On a task with no planning step the architect writes the
+// new plan with the agents of its testing and review steps.
 func TestTheCapNamesAnAgentOfThePlanningAndTheTestingStepOnce(t *testing.T) {
 	t.Parallel()
 	both := capAgent{addressedRole: addressedRole{token: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), role: claim.RoleTester, issue: "LEGION-208"},
 		types: []plan.Type{plan.TypePlanning, plan.TypeTesting}}
 	implementer := capAgent{addressedRole: addressedRole{token: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer)), role: claim.RoleImplementer, issue: "LEGION-208"},
 		types: []plan.Type{plan.TypeImplementation}}
-	planned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypePlanning}, {Type: plan.TypeImplementation}, {Type: plan.TypeTesting}}}
-	given, revisers, hasPlanning := capRemedy(planned, []capAgent{both, implementer})
-	if !hasPlanning || !slices.Equal(given, []string{"the tester"}) || !slices.Equal(revisers, []string{"the tester"}) {
-		t.Errorf("capRemedy of one agent on the planning and the testing step = %q, %q, %v; want that agent once in each list", given, revisers, hasPlanning)
+	reviewer := capAgent{addressedRole: addressedRole{token: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleReviewer)), role: claim.RoleReviewer, issue: "LEGION-208"},
+		types: []plan.Type{plan.TypeReview}}
+	planned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypePlanning}, {Type: plan.TypeImplementation}, {Type: plan.TypeTesting}, {Type: plan.TypeReview}}}
+	replanners, hasPlanning := capReplanners(planned, []capAgent{both, implementer, reviewer})
+	if !hasPlanning || !slices.Equal(replanners, []string{"the tester", "the reviewer"}) {
+		t.Errorf("capReplanners of one agent on the planning and the testing step = %q, %v; want that agent once and the reviewer", replanners, hasPlanning)
 	}
-	unplanned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypeImplementation}, {Type: plan.TypeTesting}}}
+	unplanned := Walk{Task: "default", Steps: []record.PlanStep{{Type: plan.TypeImplementation}, {Type: plan.TypeTesting}, {Type: plan.TypeReview}}}
 	tester := both
 	tester.types = []plan.Type{plan.TypeTesting}
-	given, revisers, hasPlanning = capRemedy(unplanned, []capAgent{implementer, tester})
-	if hasPlanning || !slices.Equal(given, []string{"the tester"}) || !slices.Equal(revisers, []string{"the architect", "the tester"}) {
-		t.Errorf("capRemedy of a task with no planning step = %q, %q, %v; want the tester given the remedy and revising with the architect", given, revisers, hasPlanning)
+	replanners, hasPlanning = capReplanners(unplanned, []capAgent{implementer, tester, reviewer})
+	if hasPlanning || !slices.Equal(replanners, []string{"the architect", "the tester", "the reviewer"}) {
+		t.Errorf("capReplanners of a task with no planning step = %q, %v; want the architect, the tester and the reviewer", replanners, hasPlanning)
 	}
 }
 

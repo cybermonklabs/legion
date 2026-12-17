@@ -195,17 +195,17 @@ func trainCache(content []byte) ([]byte, error) {
 	return json.Marshal(comments)
 }
 
-// issueKey is the shape of an issue key; check-private-names.sh rule 6 counts one only with no
-// letter or digit on either side.
+// issueKey is the shape of an issue key: a capital, more capitals or digits, a "-" and a number.
+// acmeKeys counts a match as a key only with no ASCII letter or digit on either side.
 var issueKey = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
 
 func alnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
-// acmeKeys is the transform's second part: each issue key of one of the projects, standing alone
-// as rule 6 reads it, becomes ACME-<n>. back maps each ACME key to the key it stands for; two keys
-// with one number refuse the transform.
+// acmeKeys is the transform's second part: each issue key of one of the projects, LEGION never
+// among them, with no ASCII letter or digit on either side, becomes ACME-<n>. back maps each ACME
+// key to the key it stands for; two keys with one number refuse the transform.
 func acmeKeys(original []byte, projects []string) ([]byte, map[string]string, error) {
 	if bytes.Contains(original, []byte("ACME-")) {
 		return nil, nil, fmt.Errorf("the reader already holds an ACME key")

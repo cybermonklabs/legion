@@ -227,7 +227,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 			return root, root.Phase == phase.Admitted && root.Awaiting == nil
 		})
 	}
-	if status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
+	if status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state after the retry = %d: %s", status, body)
 	}
 }

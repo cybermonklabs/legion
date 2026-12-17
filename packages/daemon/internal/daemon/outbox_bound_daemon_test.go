@@ -209,7 +209,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			}
 		}
 	})
-	if status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
+	if status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
 		t.Fatalf("daemon state = %d %s", status, body)
 	}
 

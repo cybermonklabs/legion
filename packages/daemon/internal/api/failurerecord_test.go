@@ -312,24 +312,21 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	// every claim of it, beside the budgets an operator already reads there, so the seat that
 	// runs the command is told the cause the daemon chose rather than left to read it out of
 	// the sentence. This route narrows by no contract — it answers an operator's token, not a
-	// pod's plugin — so both claims carry the record whole, the retired one included.
+	// pod's plugin — so both claims carry the record whole, the retired one included. The list
+	// asked with no parameter shows live claims and retired claims of open trees, and the retired
+	// claim's tree has left the workflow, so that claim is read where an operator finds it, in its
+	// issue's list (`issue=`), which answers the issue's claims in any state.
 	t.Run("GET /legion/v1/operator/claims", func(t *testing.T) {
-		recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("list the claims = %d, want 200; body %s", recorder.Code, recorder.Body)
-		}
-		var list OperatorClaims
-		if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil {
-			t.Fatalf("decode the listing %s: %v", recorder.Body, err)
-		}
-		listed := make(map[claim.Token]OperatorClaim, len(list.Claims))
-		for _, c := range list.Claims {
-			listed[c.Token] = c
+		listed := map[claim.Token]OperatorClaim{}
+		for _, query := range []string{"", "?issue=" + failureLeftTreeIssue} {
+			for _, c := range listClaims(t, h, query).Claims {
+				listed[c.Token] = c
+			}
 		}
 		for _, held := range []supervise.Claim{failed, retired} {
 			got, ok := listed[held.Token]
 			if !ok {
-				t.Fatalf("the listing carries no %s: %s", held.Token, recorder.Body)
+				t.Fatalf("neither the list asked with no parameter nor %s's list carries %s", failureLeftTreeIssue, held.Token)
 			}
 			// Field by field, as the state's row above: the moment crosses the wire as a
 			// timestamp, which is equal to the claim's rather than identical to it.

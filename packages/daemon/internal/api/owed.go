@@ -72,8 +72,7 @@ type OwedResponse struct {
 // the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
 // packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
 // failed, asked from the session it records, is answered that nothing is owed without the secret:
-// the answer names no work, and that the claim is failed is what the unauthenticated
-// GET /legion/v1/state already serves. That is the answer that ends the reminding of a session
+// the answer names no work or architect. That is the answer that ends the reminding of a session
 // whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
 // the first such turn, a reminder's own included, which it judges from the turn-outcome report
 // (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder

@@ -31,12 +31,13 @@
 -- paragraph (migrations.WayBack). Run it with every project's daemon on that database stopped, in
 -- a rollback to a release that does not hold this migration, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It puts back
--- issues.linger_until, empty, and the handovers table, empty, which the release before reads and
--- which 20261117064152 reads when a rollback past it runs it again. Every root at phase done that
--- the operator does not hold gets a linger that ends at the rollback, so the release before reads
--- it as a tree that left the workflow — parked or closed — and closes or keeps it as its own
--- expired linger would have; a root the operator holds keeps linger_until NULL, since the workflow
--- records nothing of such a tree. It writes the close rows,
+-- issues.linger_until, empty, with the index 20261211045931 built on it (issues_lingering_roots,
+-- which the drop of the column drops), and the handovers table, empty, which the release before
+-- reads and which 20261117064152 reads when a rollback past it runs it again. Every root at phase
+-- done that the operator does not hold gets a linger that ends at the rollback, so the release
+-- before reads it as a tree that left the workflow — parked or closed — and closes or keeps it as
+-- its own expired linger would have; a root the operator holds keeps linger_until NULL, since the
+-- workflow records nothing of such a tree. It writes the close rows,
 -- the tree closes and workspace removals and the processed closes back in the release before's
 -- words, and step_run_witness and outbox_project_kind_due as that release wrote them, and deletes
 -- this migration's schema_version row, so the roll forward applies this file again. The deleted
@@ -45,6 +46,8 @@
 --
 -- begin;
 -- alter table issues add column if not exists linger_until timestamptz;
+-- create index if not exists issues_lingering_roots on issues (project, linger_until)
+--   where linger_until is not null and key = tree;
 -- create table if not exists handovers (
 --     issue text primary key references issues(key) on delete cascade,
 --     tree text not null,

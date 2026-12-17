@@ -353,13 +353,12 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 // owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
 // version holds an ask block opener of the pairs ($1 block id, $4 LIKE pattern for its opener)
 // with no ask of its own under that id, read through asks_block_id_unique as copiedAskSourcesQuery
-// reads it, and returns the value it binds as $3. A deleted document is left out (its row of
-// artifact_deletions), so no settlement of copies is owed of one and none writes it: its restore
-// settles it (SettleRestoredDocument). The ask is looked for by a scalar subquery,
-// `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed
-// subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even with
-// sequential scans disabled), while it runs a scalar subquery once per candidate document and
-// block, each run one probe of the index.
+// reads it, and returns the value it binds as $3. A document an earlier build marked deleted is
+// left out (its row of artifact_deletions), so no settlement of copies is owed of one and none
+// writes it. The ask is looked for by a scalar subquery, `(select … limit 1) is null`, not by NOT
+// EXISTS: Postgres may run a NOT EXISTS as a hashed subplan, whose hash table it builds from a full
+// scan of asks (Postgres 18 does even with sequential scans disabled), while it runs a scalar
+// subquery once per candidate document and block, each run one probe of the index.
 func owedCopiesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	return `
@@ -632,30 +631,6 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-// SettleCopiesOfWithdrawn marks owed, as SettleCopiesOf does for one ask, the settlement of every
-// other document of each ask's owner showing a copy of one of asks, for the delete of a document,
-// which withdraws its open block asks and writes no block of them (api.withdrawDocumentAsks): it
-// reads nothing ahead of a block write. Every ask's copies are marked in this one call, so every
-// copy lock comes before the first pending row (lockedCopiesOf); asks of one document are read
-// together (blockAskDocuments). Each of asks is a block ask, its BlockID and BlockArtifactID set,
-// and the caller holds each one's owner lock, under which it read it.
-func (s *Service) SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error {
-	if len(asks) == 0 {
-		return nil
-	}
-	tx, documents, err := blockAskDocuments(ctx, asks)
-	if err != nil {
-		return err
-	}
-	copies, err := owedCopiesOf(ctx, tx, nil, documents...)
-	if err != nil {
-		return err
-	}
-	ledger := ledgerFrom(ctx)
-	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
-	return nil
-}
-
 // blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the
 // owner read in that transaction without locking it (documentOwner): what SettleCopiesOf reads
 // the copies of ask over.
@@ -672,34 +647,6 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 		return nil, documentAsks{}, err
 	}
 	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
-}
-
-// blockAskDocuments is the transaction ctx joined and the documents of asks, each a block ask,
-// once each in the order asks first names them, each with its asks and its owner read once in
-// that transaction without locking it (documentOwner): what SettleCopiesOfWithdrawn reads the
-// copies of asks over.
-func blockAskDocuments(ctx context.Context, asks []model.Ask) (pgx.Tx, []documentAsks, error) {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return nil, nil, errUnjoined
-	}
-	documents := make([]documentAsks, 0, 1)
-	for _, ask := range asks {
-		if ask.BlockID == nil || ask.BlockArtifactID == nil {
-			return nil, nil, fmt.Errorf("ask %q is not a block ask", ask.ID)
-		}
-		i := slices.IndexFunc(documents, func(document documentAsks) bool { return document.artifactID == *ask.BlockArtifactID })
-		if i < 0 {
-			owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
-			if err != nil {
-				return nil, nil, err
-			}
-			i = len(documents)
-			documents = append(documents, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner})
-		}
-		documents[i].asks = append(documents[i].asks, ask)
-	}
-	return tx, documents, nil
 }
 
 // likeLiteral escapes text for a LIKE pattern, under its default escape character.

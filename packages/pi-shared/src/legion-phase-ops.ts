@@ -623,17 +623,20 @@ export async function mintClaimGrant(
 }
 
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
- * about two kilobytes where the whole-project body answers megabytes. The words for an issue
- * the daemon records nothing of are the ones `read_record` answered while it read the project.
- * `claim`, a claim token, asks the record for the completion metadata of that claim: the phase
- * its completion is of (`completionPhase`) and whether it serves a retro of no phase
- * (`completionRetroReport`). Every other refusal of the route throws as it came. */
+ * about two kilobytes where the whole-project body answers megabytes, with the claim's own
+ * credential, its token and secret, which every state read presents (daemon API contract entry
+ * 20261130025255). The words for an issue the daemon records nothing of are the ones
+ * `read_record` answered while it read the project. `claim`, a claim token, asks the record for
+ * the completion metadata of that claim: the phase its completion is of (`completionPhase`) and
+ * whether it serves a retro of no phase (`completionRetroReport`). Every other refusal of the
+ * route throws as it came. */
 async function recordFrom(
   daemon: LegionDaemonClient,
+  reader: ClaimCapability,
   issue: string,
   claim?: string
 ): Promise<LegionIssue> {
-  const record = await daemon.record(issue, claim === undefined ? undefined : { claim });
+  const record = await daemon.record(issue, claim === undefined ? { reader } : { reader, claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -768,7 +771,7 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, issue) };
+      return { record: await recordFrom(daemon, claim, issue) };
     }
     case "read_release_records":
       return releaseRecords(runtime, args.since);
@@ -878,7 +881,7 @@ export async function executePhaseOp(
       let head = "";
       let failure: string | undefined;
       try {
-        const record = await recordFrom(daemon, claim.issue);
+        const record = await recordFrom(daemon, claim, claim.issue);
         head = await runtime.branchHead(claimStep(runtime, record));
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
@@ -1134,7 +1137,7 @@ async function completeHandoff(
   // The record is read for the claim, so it carries that claim's completion metadata: whether the
   // claim serves a retro of no phase (`completionRetroReport`) and the phase its completion is of
   // (`completionPhase`), which the report below reads.
-  const record = await recordFrom(daemon, claim.issue, claim.claimToken);
+  const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
   // A completion carrying a rating of the plan and no verdict, from a claim the daemon's record
   // says serves a retro Legion runs as a task of no phase (the retro after a close, or the retro
   // beside the merge, which goes on while a failed merger's claim holds the issue in merging and

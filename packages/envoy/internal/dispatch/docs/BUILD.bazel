@@ -1,6 +1,18 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
+# The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
+# alone in its declared tree.
+BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
+
+# The tests that walk every non-test Go file under internal/dispatch and cmd (dispatchSourceFiles,
+# block_index_fence_test.go), which docs_walks_test runs with those two trees in its data, so that
+# docs_test and its other parts do not read, and run again on, every source file there.
+WALKS = [
+    "TestAStaleWriteCannotAssertAParentANewerEditReplaced",
+    "TestTheIndexPassesAreStoreWritersAndNoRepairExists",
+]
+
 go_library(
     name = "docs",
     srcs = [
@@ -501,31 +513,42 @@ go_test(
         "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl), less the tests
-    # docs_norace_test runs.
+    # The third group of test_groups.bzl, and every test no group names, less the tests
+    # docs_norace_test runs. The block-path test runs in docs_block_path_test, since it runs go,
+    # and the source walks in docs_walks_test.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + BLOCK_PATH + WALKS),
     ],  # keep
     data = [
-        "//:go_work",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
-        # block_path_visits_test.go builds this package's tests with the host go in the checkout's
-        # module (testcheckout).
-        "//packages/envoy:tree",  # keep
-        "//packages/envoy/cmd:tree",  # keep
-        "//packages/envoy/internal/dispatch:tree",  # keep
+        # corpus_rooms_test.go and room_heap_test.go read pmdoc's corpus (../pmdoc/testdata/corpus).
+        # Each part but docs_block_path_test and docs_walks_test, which name their own data, takes
+        # this data, so a test moved between groups keeps its files.
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":docs"],
-    # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
+    # The race detector and Go's cleanup detector run together: a read that walks a live document
+    # without its lock races the room's peers, which an ordinary build cannot show, and the
+    # cleanup detector fails a closure or argument that keeps its cleanup's object alive. The
+    # package's TestMain (storetest.Main) also fails when services remain alive. Its tests use the
+    # Postgres server its services start (DISPATCH_TEST_DATABASE_URL); storetest.Open skips a test
+    # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache.
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    # resources:memory, of each race target of this package, is its measured peak plus a tenth,
+    # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
+    # uncached on a 16-CPU build pod (RUSAGE_CHILDREN's ru_maxrss, Job
+    # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
+    # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_walks_test
+    # 1,319,676 kB (1,351 MB), docs_block_path_test 1,973,140 kB (2,020 MB). The reservation
+    # schedules the target; it does not cap it. docs_walks_test takes docs_test's.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:2600",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -594,8 +617,10 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest
-# but _NORACE_TESTS, which docs_norace_test runs.
+# The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
+# detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
+# _NORACE_TESTS, which docs_norace_test runs.
+# merge-group-placement: as before the port, a pull request runs docs_test's group alone.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -604,12 +629,10 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
-    # of this group, and docs_test also runs tests they skip.
+    race = "on",
     tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
+        "merge-group-placement",
+        "resources:memory:3600",
     ],
 )
 
@@ -620,18 +643,67 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+        "-test.skip",
+        anchored(WALKS),
     ],
-    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
-    # of this group, and docs_test also runs tests they skip.
+    race = "on",
     tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
+        "merge-group-placement",
+        "resources:memory:3700",
+    ],
+)
+
+# The two source walks, under the race and cleanup detectors with docs_test's Postgres server:
+# dispatchSourceFiles reads every non-test Go file under internal/dispatch ("..") and cmd
+# ("../../../cmd"), and the fence test also reads refs' sources (../refs), which the runfiles hold
+# only through these two trees. An edit to any file there runs these two tests again, and not
+# docs_test.
+# keep
+go_test_part(
+    name = "docs_walks_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(WALKS),
+    ],
+    data = [
+        "//packages/contracts:files_fixtures_decision_blocks_any",
+        "//packages/envoy/cmd:tree",
+        "//packages/envoy/internal/dispatch:tree",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    race = "on",
+)
+
+# The block-path test, in the race build as the race-docs job ran it, which builds this package's
+# tests with the declared go and module proxy in the tree of the files declared here (source_tree,
+# testcheckout; go:embed takes its real files) and runs that counted binary against the Postgres
+# server docs_test's services start.
+# keep
+go_test_part(
+    name = "docs_block_path_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(BLOCK_PATH),
+    ],
+    data = [
+        "//:go_work",
+        "//packages/envoy:tree",
+        "//packages/envoy/cmd:tree",
+        "//packages/envoy/internal/dispatch:tree",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    race = "on",
+    tags = ["resources:memory:2300"],
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
 # The xid window rows the race build cannot judge, by their prefix, so a row added later lands
-# here: alone on its test leg's runner (exclusive).
+# here: alone on its test leg's runner (exclusive), in the plain build.
 # keep
 go_test_part(
     name = "docs_alone_test",
@@ -646,14 +718,8 @@ go_test_part(
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
     },
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from docs_test, so they name external again.
-    tags = [
-        "exclusive",
-        "external",
-        "requires-network",
-    ],
+    # Its own tags, exclusive alone; it starts the Postgres server docs_test's services name.
+    tags = ["exclusive"],
 )
 
 # The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
@@ -668,10 +734,12 @@ go_test_part(
         "-test.v",
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    # Its own tags: a plain build, which takes neither docs_test's race-build memory nor a sandbox
+    # exit, and starts the Postgres server docs_test's services name. cpu:4: its parallel tests
+    # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
+    # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
+    # infra-legion-envoygo-proof-d6bg8).
+    tags = ["cpu:4"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -139,12 +139,17 @@ var (
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
-	// DocumentDeleted is a request that reads or writes a document its delete marked, or that
-	// writes under the name or the slug a deleted document holds.
+	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
+	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = Condition{"document deleted"}
-	// DocumentNotDeletable is the delete of an issue's primary document, or of a document that
-	// plays a role.
-	DocumentNotDeletable = Condition{"document not deletable"}
+	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
+	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
+	// is no document.
+	ArtifactTouched = Condition{"document touched"}
+	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
+	ProjectDocumentRemoved = Condition{"removal of a project document"}
+	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
+	RestoreWithheld = Condition{"restore withheld"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -173,9 +178,6 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
-	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed.
-	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.

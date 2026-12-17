@@ -12,8 +12,9 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   `generation`: the listener record's state version.
   `snapshot`: the record's hash.
 
-- Each `check_runs` entry is `{name, id, conclusion}`.
+- Each `check_runs` entry is `{name, id, conclusion, app_id}`.
   `conclusion` is GitHub's own word for that run (`success`, `skipped`, `neutral`, `timed_out` and the rest, and a word GitHub adds later), absent where the record holds none and from every entry a listener of an earlier release sends.
+  `app_id` is the id of the GitHub App that posted the run, absent where the record names none and from every entry a listener of an earlier release sends; a base branch's rule that names an App for a check (`integration_id`) counts only that App's run.
   Show a check by its word, and order and decide by the ids and the status groups.
   The `skipped` group names each check whose run GitHub concluded `skipped` or `neutral`; neither proves a pass.
   A `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing: read the word to tell them apart.
