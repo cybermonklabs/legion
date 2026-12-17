@@ -14,12 +14,14 @@
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which database?",
       "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000001",
       "reply": {
         "body": "Alice's reply.",
         "id": "00000000-0000-4000-8000-000000000002"
-      }
+      },
+      "root": "DONE-1"
     },
     {
       "answer": {
@@ -52,8 +54,10 @@
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which region?",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000004"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000004",
+      "root": "DONE-1"
     },
     {
       "answer": {
@@ -77,8 +81,10 @@
           "title": "The rows the Done view draws"
         }
       },
+      "project": "DONE",
       "question": "Which transport?",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005",
+      "root": "DONE-1"
     }
   ],
   "limit": 50,

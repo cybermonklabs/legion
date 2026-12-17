@@ -23,13 +23,18 @@ function json<T>(path: string): T {
 
 type Json = RouteSchema["schema"];
 
-/** Each read's properties INFRA-8121 adds, by the component that gains them: a client deployed
- *  before it reads none of them, so ignores them. Any other property the base does not declare is
- *  one the head renamed, or added without naming it here. */
+/** Each read's properties added since the merge base, by the component that gains them:
+ *  INFRA-8121's answer marks and issue context on /api/v1, and on /api/v2 the project and
+ *  whole-tree root #6467 serves there. A client deployed before reads none of them, so ignores
+ *  them. Any other property the base does not declare is one the head renamed, or added without
+ *  naming it here. */
 const ADDED: Record<"v1" | "v2", Readonly<Record<string, readonly string[]>>> = {
   v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person", "project", "root"] },
-  v2: {},
+  v2: { MyAnswerRow: ["project", "root"] },
 };
+
+/** The answer marks only /api/v1 carries. */
+const V1_ONLY_MARKS = ["event_id", "through_token", "waiting_on_person"] as const;
 
 /** `value` with every object schema in it, at any depth, that leaves `additionalProperties`
  *  unsaid taking no property it does not declare. */
@@ -139,11 +144,15 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
         rows.some((row) => typeof row.project === "string" && typeof row.root === "string")
       ).toBe(true);
     } else {
+      // The v2 read carries the project and whole-tree root, but none of the answer marks.
       for (const row of rows) {
-        for (const property of ADDED.v1.MyAnswerRow ?? []) {
+        for (const property of V1_ONLY_MARKS) {
           expect(row).not.toHaveProperty(property);
         }
       }
+      expect(
+        rows.some((row) => typeof row.project === "string" && typeof row.root === "string")
+      ).toBe(true);
     }
   });
 
