@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -11,12 +13,11 @@ import (
 )
 
 const (
+	cutoverRulesetID   int64 = 12331919
 	githubActionsAppID int64 = 15368
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
-// cutoverChecks are the checks the cutover's ruleset may require, each pinned to the App that
-// posts it. pr-title and merge-bot are required; Legion verification joins once it is required.
 var cutoverChecks = map[string]int64{
 	"pr-title":            githubActionsAppID,
 	"merge-bot":           queueWriterAppID,
@@ -25,7 +26,7 @@ var cutoverChecks = map[string]int64{
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
 	r.Repo = o.repo
-	if err := c.get(ctx, "/repos/"+o.repo+"/rulesets/12331919", &r.Ruleset); err != nil {
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, cutoverRulesetID), &r.Ruleset); err != nil {
 		return err
 	}
 	var file struct {
@@ -73,6 +74,14 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.unread("%v", err)
 		return out
 	}
+	switch {
+	case r.Ruleset.ID != cutoverRulesetID:
+		out.fail("the record holds ruleset %d, not %d", r.Ruleset.ID, cutoverRulesetID)
+	case r.Ruleset.Enforcement == "":
+		out.unread("ruleset %d records no enforcement", cutoverRulesetID)
+	case r.Ruleset.Enforcement != "active":
+		out.fail("ruleset %d enforcement is %s, not active, so GitHub requires none of its checks", cutoverRulesetID, r.Ruleset.Enforcement)
+	}
 	for _, rule := range r.Ruleset.Rules {
 		if rule.Type != "required_status_checks" {
 			continue
@@ -107,42 +116,95 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-// workflowTriggers names the events of a workflow's `on:` key, in any of its three forms: one
-// event, a list of events, or a map from event to its filters.
 func workflowTriggers(text string) ([]string, error) {
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("the record holds no text")
+		return nil, errors.New("the record holds no text")
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	var doc, next yaml.Node
+	if err := decoder.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("not YAML: %w", err)
 	}
-	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("not a YAML mapping")
+	// GitHub reads one document; this check must not read part of what GitHub would refuse.
+	if err := decoder.Decode(&next); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, fmt.Errorf("not YAML: %w", err)
+		}
+		return nil, errors.New("it holds more than one YAML document")
 	}
-	top := doc.Content[0].Content
-	for i := 0; i+1 < len(top); i += 2 {
-		if top[i].Value != "on" {
-			continue
-		}
-		on := top[i+1]
-		var triggers []string
-		switch on.Kind {
-		case yaml.ScalarNode:
-			triggers = append(triggers, on.Value)
-		case yaml.SequenceNode:
-			for _, event := range on.Content {
-				triggers = append(triggers, event.Value)
-			}
-		case yaml.MappingNode:
-			for j := 0; j < len(on.Content); j += 2 {
-				triggers = append(triggers, on.Content[j].Value)
-			}
-		}
-		if len(triggers) == 0 {
-			return nil, fmt.Errorf("its on: key names no event")
-		}
-		return triggers, nil
+	top, err := mappingPairs(&doc)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("it has no on: key")
+	on, found := top.values["on"]
+	if !found {
+		return nil, errors.New("it has no on: key")
+	}
+	var events []*yaml.Node
+	switch on.Kind {
+	case yaml.ScalarNode:
+		events = []*yaml.Node{on}
+	case yaml.SequenceNode:
+		events = on.Content
+	case yaml.MappingNode:
+		pairs, err := mappingPairs(on)
+		if err != nil {
+			return nil, fmt.Errorf("its on: key %w", err)
+		}
+		events = pairs.keys
+	}
+	if len(events) == 0 {
+		return nil, errors.New("its on: key names no event")
+	}
+	triggers := make([]string, 0, len(events))
+	for _, event := range events {
+		event = resolved(event)
+		if event.Kind != yaml.ScalarNode || event.ShortTag() != "!!str" || strings.TrimSpace(event.Value) == "" {
+			return nil, errors.New("its on: key names an event that is not a non-empty string")
+		}
+		triggers = append(triggers, event.Value)
+	}
+	return triggers, nil
+}
+
+type mapping struct {
+	keys   []*yaml.Node
+	values map[string]*yaml.Node
+}
+
+// mappingPairs reads a mapping with its aliases resolved. A repeated key or a merge key would let
+// GitHub and this check read different values for one key, so either is refused.
+func mappingPairs(node *yaml.Node) (mapping, error) {
+	node = resolved(node)
+	if node.Kind != yaml.MappingNode {
+		return mapping{}, errors.New("not a YAML mapping")
+	}
+	m := mapping{values: map[string]*yaml.Node{}}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := resolved(node.Content[i])
+		if key.Kind != yaml.ScalarNode {
+			return mapping{}, errors.New("has a key that is not a scalar")
+		}
+		if key.ShortTag() == "!!merge" {
+			return mapping{}, errors.New("uses a merge key (<<), which this check does not read")
+		}
+		if _, repeated := m.values[key.Value]; repeated {
+			return mapping{}, fmt.Errorf("repeats the key %q", key.Value)
+		}
+		m.keys = append(m.keys, key)
+		m.values[key.Value] = resolved(node.Content[i+1])
+	}
+	return m, nil
+}
+
+// resolved is the node an alias names, or a document's one node. An alias always names an anchored
+// node, which is never itself an alias, so one step resolves it.
+func resolved(node *yaml.Node) *yaml.Node {
+	switch {
+	case node.Kind == yaml.AliasNode:
+		return node.Alias
+	case node.Kind == yaml.DocumentNode && len(node.Content) == 1:
+		return node.Content[0]
+	}
+	return node
 }

@@ -16,10 +16,13 @@ import (
 func TestRequiredSetFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []fixtureCase{
-		// ruleset 12331919 and ci.yaml on main as read on 2026-12-16, before the cutover
 		{"today", 1, "ci-ok"},
 		{"cutover-base", 0, ""},
 		{"cutover", 0, ""},
+		{"ruleset-other-id", 1, "holds ruleset 25817641, not 12331919"},
+		{"ruleset-disabled", 1, "enforcement is disabled"},
+		{"ruleset-evaluate", 1, "enforcement is evaluate"},
+		{"ruleset-no-enforcement", 3, "records no enforcement"},
 		{"cutover-extra-ci-ok", 1, "ci-ok"},
 		{"cutover-extra-other", 1, "unexpected-check"},
 		{"cutover-legion-verdict", 1, "legion-verdict"},
@@ -30,11 +33,29 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"merge-bot-other-app", 1, "merge-bot from App 15368"},
 		{"merge-bot-any-app", 1, "merge-bot from any App"},
 		{"legion-verification-other-app", 1, "Legion verification from App 15368"},
-		{"ci-merge-group", 1, "merge_group"},
-		{"ci-merge-group-list", 1, "merge_group"},
-		{"ci-merge-group-scalar", 1, "merge_group"},
-		{"ci-missing", 3, "ci.yaml"},
-		{"ci-no-triggers", 3, "ci.yaml"},
+		{"ci-merge-group", 1, "still has a merge_group trigger"},
+		{"ci-merge-group-list", 1, "still has a merge_group trigger"},
+		{"ci-merge-group-scalar", 1, "still has a merge_group trigger"},
+		{"ci-alias-list", 1, "still has a merge_group trigger"},
+		{"ci-alias-key", 1, "still has a merge_group trigger"},
+		{"ci-alias-on", 1, "still has a merge_group trigger"},
+		{"ci-alias-on-key", 1, "still has a merge_group trigger"},
+		{"ci-merge-key", 3, "merge key"},
+		{"ci-missing", 3, "holds no text"},
+		{"ci-no-triggers", 3, "has no on: key"},
+		{"ci-not-yaml", 3, "not YAML"},
+		{"ci-not-mapping", 3, "not a YAML mapping"},
+		{"ci-two-documents", 3, "more than one YAML document"},
+		{"ci-duplicate-on", 3, `repeats the key "on"`},
+		{"ci-duplicate-event", 3, `repeats the key "pull_request"`},
+		{"ci-on-null", 3, "names an event that is not a non-empty string"},
+		{"ci-on-empty", 3, "names an event that is not a non-empty string"},
+		{"ci-on-empty-string", 3, "names an event that is not a non-empty string"},
+		{"ci-on-empty-list", 3, "names no event"},
+		{"ci-list-null-entry", 3, "names an event that is not a non-empty string"},
+		{"ci-map-empty-key", 3, "names an event that is not a non-empty string"},
+		{"ci-map-complex-key", 3, "has a key that is not a scalar"},
+		{"ci-second-document-not-yaml", 3, "not YAML"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -43,7 +64,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 	}
 }
 
-// The live read takes ci.yaml from main beside the ruleset, and the record replays to the same verdict.
 func TestRequiredSetLiveReadsCIWorkflowOnMain(t *testing.T) {
 	t.Parallel()
 	fixture := readFixture[requiredSetRecord](t, "required-set", "ci-merge-group")

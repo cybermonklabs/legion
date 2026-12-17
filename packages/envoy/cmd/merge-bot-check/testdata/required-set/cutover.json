@@ -23,7 +23,8 @@
           ]
         }
       }
-    ]
+    ],
+    "enforcement": "active"
   },
   "ci_workflow": {
     "path": ".github/workflows/ci.yaml",

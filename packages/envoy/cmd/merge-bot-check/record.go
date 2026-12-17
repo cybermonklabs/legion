@@ -37,6 +37,7 @@ type job struct {
 
 type ruleset struct {
 	ID           int64             `json:"id"`
+	Enforcement  string            `json:"enforcement,omitempty"`
 	BypassActors []json.RawMessage `json:"bypass_actors"`
 	Rules        []struct {
 		Type       string `json:"type"`
@@ -62,7 +63,6 @@ type requiredSetRecord struct {
 	CIWorkflow workflowFile `json:"ci_workflow"`
 }
 
-// workflowFile is a workflow file as GitHub's contents API answered it at one ref.
 type workflowFile struct {
 	Path string `json:"path"`
 	Ref  string `json:"ref"`
