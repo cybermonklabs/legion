@@ -162,6 +162,8 @@ def values(attribute):
         return ()
     if "stringValue" in attribute:
         return (attribute["stringValue"],)
+    if "labelKeyedStringDictValue" in attribute:
+        return tuple(entry["key"] for entry in attribute["labelKeyedStringDictValue"])
     return tuple(attribute.get("stringListValue", ()))
 
 
