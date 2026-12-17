@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -499,9 +502,9 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 }
 
 // recordGiveUp records in tx, in which given was given up, the stream position of its delivery,
-// and registers the hooks its commit runs: the wake of the outbox lane of the notice that counted
-// it (wakeOnGiveUps), then the line that logs the give-up with JetStream's delivery count
-// (logGiveUp). whole is the error before the record cut it.
+// and registers the hooks its commit runs: the wakes the give-up asks (wakeOnGiveUps), then the
+// line that logs the give-up with JetStream's delivery count (logGiveUp). whole is the error
+// before the record cut it.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
 		return err
@@ -513,14 +516,36 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 }
 
 // wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
-// hook that wakes the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox).
+// hooks that wake the outbox lane of the project's controller notices once, where any of them was
+// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile the key of
+// each issue a message of the Dispatch consumer among them was about, once each
+// (ConsumerSpec.DispatchGivenUp): the event given up may have moved that issue's status, label or
+// parent, which no other event then carries.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
+	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
+		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
+	}
+	if spec.DispatchGivenUp == nil {
+		return
+	}
+	dispatch := dispatchConsumerName(spec.Project)
+	var issues []string
 	for _, failure := range given {
-		if failure.NoticeID != 0 && spec.WakeOutbox != nil {
-			pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
-			return
+		// The issue an event's subject names, read in both forms by the one reader the decoder reads
+		// a delivery's subject by (subjectforms.IssueEventKey, decodeMessage): the key alone, and the
+		// key under its project. A subject that names no issue, a project's event among them, is no
+		// issue's loss.
+		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
+		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+			issues = append(issues, issue)
 		}
+	}
+	if len(issues) != 0 {
+		pg.OnCommit(ctx, func() {
+			for _, issue := range issues {
+				spec.DispatchGivenUp(issue)
+			}
+		})
 	}
 }
 

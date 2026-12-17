@@ -574,6 +574,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["scripts/skill-scenarios/rig.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test-arm64: the gofmt check of the skill-scenario rig's standalone Go files, which belong to
 # no module (daemon-pane.go and its testdata test run through an overlay in packages/daemon,
 # dispatch-blocks*.go through one in packages/envoy, and label-features.go with go run): gofmt -l
