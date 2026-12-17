@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	neturl "net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -296,11 +298,18 @@ func TestAMigrationCancelsTheMaintenanceBackendThatHoldsItUp(t *testing.T) {
 // left waiting times out at once.
 func heldUpMigration(t *testing.T, ctx context.Context, url string, locking Locking, application string, key bool) (holder, error) {
 	t.Helper()
+	return heldUpMigrationAs(t, ctx, url, url, locking, application, key)
+}
+
+// heldUpMigrationAs is heldUpMigration with the holder signed in through holderURL, which names
+// url's database: every login may take the lock on t.
+func heldUpMigrationAs(t *testing.T, ctx context.Context, url, holderURL string, locking Locking, application string, key bool) (holder, error) {
+	t.Helper()
 	runner := connect(t, ctx, url)
-	if _, err := runner.Exec(ctx, `create table t (id int)`); err != nil {
+	if _, err := runner.Exec(ctx, `create table t (id int); grant all on t to public`); err != nil {
 		t.Fatal(err)
 	}
-	h := holdUp(t, ctx, url, application, key, "lock table t in share update exclusive mode", true)
+	h := holdUp(t, ctx, holderURL, application, key, "lock table t in share update exclusive mode", true)
 	locking.Timeout = time.Second
 	return h, execIn(ctx, locking, runner, Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"})
 }
@@ -327,6 +336,36 @@ func TestAMigrationLeavesAKeyHolderWithoutTheMaintenanceIdentity(t *testing.T) {
 	url := testpg.URL(t)
 	var gave gaveWays
 	h, err := heldUpMigration(t, ctx, url, Locking{GiveWay: gave.giveWay()}, "another-program", true)
+	requireLeftAlone(t, ctx, url, err, gave.all(), h)
+}
+
+// TestAMigrationLeavesAMaintenanceBackendOfAnotherLogin: a holder named as a maintenance backend
+// that takes the key but signs in as another login, as another program on the same instance might,
+// is not signalled, though the test's own login could signal it: the migration ends in a
+// *LockTimeoutError behind it, Gave is told of nothing, and the holder runs on.
+func TestAMigrationLeavesAMaintenanceBackendOfAnotherLogin(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	parsed, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	// A role is the whole server's, so its name carries the test's own database's.
+	other := strings.TrimPrefix(parsed.Path, "/") + "_other"
+	admin := connect(t, ctx, url)
+	if _, err := admin.Exec(ctx, "create role "+other+" login password 'other'"); err != nil {
+		t.Fatal(err)
+	}
+	// Registered before the holder connects, so the holder closes first.
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "drop owned by "+other+"; drop role "+other); err != nil {
+			t.Errorf("drop the test's role: %v", err)
+		}
+	})
+	parsed.User = neturl.UserPassword(other, "other")
+	var gave gaveWays
+	h, err := heldUpMigrationAs(t, ctx, url, parsed.String(), Locking{GiveWay: gave.giveWay()}, testMaintenanceApplication, true)
 	requireLeftAlone(t, ctx, url, err, gave.all(), h)
 }
 

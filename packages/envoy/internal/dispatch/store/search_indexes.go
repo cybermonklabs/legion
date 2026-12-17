@@ -222,9 +222,11 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 }
 
 // acquireIndexBuildSession takes a shared-pool connection and tries the session advisory key.
-// If the key is held it returns held; otherwise it pins the session and disables client connection
-// checks so a sent build can outlive its caller. The caller releases the key and closes the
-// connection with finishIndexBuildSession, unless a build outlives it.
+// If the key is held it returns held; otherwise it pins the session, disables client connection
+// checks so a sent build can outlive its caller, and names the session
+// MaintenanceIndexBuildApplication, so a repair gate leaves the build out (MaintenanceBackend). The
+// caller releases the key and closes the connection with finishIndexBuildSession, unless a build
+// outlives it: the connection never goes back to the pool, so the name reaches no other caller.
 func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -243,7 +245,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, MaintenanceIndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
