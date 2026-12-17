@@ -355,9 +355,10 @@ export const ISSUE_1196 = {
 const CHILD_REQUIREMENTS = 14;
 /** The length of a paragraph that links, which the references read quotes beside the link. */
 const LINKING_PARAGRAPH = 700;
-/** The blocks of each document that cites the workload: under the 2,000 a write indexes in its
- *  own request (`deferBlockIndexBlocks`), so the three of them are indexed as they are written. */
-const CITING_BLOCKS = 1_537;
+/** The blocks of each document that cites the workload: about 730 bytes each, so a document stays
+ *  under the 1 MiB a markdown document may hold (`CAP_EXCEEDED`), and under the 2,000 blocks a
+ *  write indexes in its own request (`deferBlockIndexBlocks`); four of them hold 4,612. */
+const CITING_BLOCKS = 1_153;
 
 const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
 
@@ -548,7 +549,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
       name: image ? `figure-${index + 1}.png` : `trace-${index + 1}.bin`,
     });
   });
-  // The three citing documents, on the first child, each block linking to the workload or to a
+  // The four citing documents, on the first child, each block linking to the workload or to a
   // requirement of its spec.
   await tenAtATime(Math.ceil(ISSUE_1196.links.in / CITING_BLOCKS), (part) =>
     createIssueArtifact(children[0] ?? key, {
