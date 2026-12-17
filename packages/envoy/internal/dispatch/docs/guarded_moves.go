@@ -36,12 +36,7 @@ type guardLanding struct {
 
 // guardMoveRows and guardMoveBytes bound one batch of a landing's move (moveLandedBatch) and of a
 // refusal's rewrite (refusalBatch): the rows it rewrites, and the bytes those rows hold, past its
-// first row, which a batch takes whatever its size. Measured cold as the branch's batch bounds are
-// (TestALandingsMoveBatchStaysUnderItsBoundCold: shared buffers emptied before each batch, wall
-// time plus each block read at 0.687 ms), a whole batch with its listing and reads came to 0.78 s
-// for 256 one-character rows each on a heap page of its own (117 ms wall, 972 blocks), 0.36 s for
-// rows of 6 KB, and 0.41 s for a fold row of over a megabyte that 256 markers name, under the
-// 1.5 s the branch keeps a batch to, a third of the 5 s a transaction keeps.
+// first row, which a batch takes whatever its size.
 const (
 	guardMoveRows  = 256
 	guardMoveBytes = 256 << 10
@@ -121,21 +116,19 @@ type guardMove struct {
 // it back before the next, so the room's other writers wait for one batch at most.
 func (p *PgVersioned) moveLandedGuards(ctx context.Context, room string, landing guardLanding) error {
 	move := &guardMove{landing: landing}
-	for {
-		if p.beforeGuardMoveBatch != nil {
-			if err := p.beforeGuardMoveBatch(room); err != nil {
+	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
+		for {
+			if p.beforeGuardMoveBatch != nil {
+				if err := p.beforeGuardMoveBatch(room); err != nil {
+					return err
+				}
+			}
+			more, err := p.moveLandedBatch(ctx, conn, room, move)
+			if err != nil || !more {
 				return err
 			}
 		}
-		more := false
-		if err := p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-			var err error
-			more, err = p.moveLandedBatch(ctx, conn, room, move)
-			return err
-		}); err != nil || !more {
-			return err
-		}
-	}
+	})
 }
 
 // moveLandedBatch runs one batch of move through conn, which holds room's lock: every writer of the
