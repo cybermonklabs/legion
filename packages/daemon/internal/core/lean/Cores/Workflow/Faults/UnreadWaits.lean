@@ -11,7 +11,7 @@ the read by that run's entry), so it was not done, not returned, and the `Settle
 forever. On `carriedCase` (#9982's `c`, passed at `head-c` with its pull request open, no read of `head-c`, no run of
 `c`) the plant leaves `c` passed.
 
-`refutes` reads `ReturnsUnread`; `control`: `c` is in the decided case, the copy's pass returns it to its implementation
+`refutes` reads `ReturnsIn UnreadCase` (`unread_returns`); `control`: `c` is in the decided case, the copy's pass returns it to its implementation
 step, running, its count of returns raised, and the plant leaves it passed, its count of returns as it was.
 -/
 
@@ -39,7 +39,7 @@ theorem control :
 
 /-- `unread_returns` refuses the plant: `c` is in the decided case and the plant leaves its count of returns as it
 was. -/
-theorem refutes : ¬ ReturnsUnread lackingPass := by
+theorem refutes : ¬ ReturnsIn UnreadCase lackingPass := by
   intro h
   obtain ⟨hu, -, -, -, -, -, hp⟩ := control
   obtain ⟨hk, -, -⟩ := h carriedCase carriedCase_contract 1 (by decide) hu

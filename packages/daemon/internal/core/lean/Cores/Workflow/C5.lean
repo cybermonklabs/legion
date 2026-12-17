@@ -2413,7 +2413,8 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
-/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`). -/
+/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
+it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
@@ -2422,7 +2423,10 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
   · rename_i hc
     have hst : st.s.attests = true := by
       revert hc; cases st.s.attests <;> simp
+    have hstl : st.s.lingers = false := by
+      revert hc; cases st.s.lingers <;> simp
     have hat : s.attests = true := h.settings.1.symm.trans hst
+    have hal : s.lingers = false := h.settings.2.symm.trans hstl
     refine forIn_inv (Ok s e A) h fun t _ p hp => ?_
     show Ok s e A (lackingStep st.s t p)
     unfold lackingStep
@@ -2432,7 +2436,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         exact hcond.2
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
-    · exact hp
+    · split
+      · exact Ok.rejoinAttester hp (Or.inr he) hat hal
+      · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st) : Ok s e A (returnAttested st ti c).2 := by

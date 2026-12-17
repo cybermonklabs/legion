@@ -572,7 +572,7 @@ theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} 
     AddsOwes.mk h rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
-/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
 theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -582,7 +582,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
     unfold lackingStep
     split
     · exact AddsOwes.returnMoved hp
-    · exact hp
+    · split
+      · exact AddsOwes.rejoinAttester hp
+      · exact hp
 
 /-! ## The clause -/
 

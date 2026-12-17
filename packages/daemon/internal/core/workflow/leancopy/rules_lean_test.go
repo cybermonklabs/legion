@@ -707,6 +707,8 @@ func TestLean_Faults_MergedGateUnloaded_refutes(t *testing.T) {
 
 var unreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnreadRules",
 	"Workflow.UnreadRules.unread_returns",
+	"Workflow.UnreadRules.gate_unread_returns",
+	"Workflow.UnreadRules.attester_unread_rejoins",
 	"Workflow.UnreadRules.returnsLacking_iff",
 	"Workflow.UnreadRules.cases_disjoint",
 	"Workflow.UnreadRules.returnLacking_frame",
@@ -714,6 +716,14 @@ var unreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnreadRules
 
 func TestLean_UnreadRules_unread_returns(t *testing.T) {
 	unreadRules.Check(t, "Workflow.UnreadRules.unread_returns")
+}
+
+func TestLean_UnreadRules_gate_unread_returns(t *testing.T) {
+	unreadRules.Check(t, "Workflow.UnreadRules.gate_unread_returns")
+}
+
+func TestLean_UnreadRules_attester_unread_rejoins(t *testing.T) {
+	unreadRules.Check(t, "Workflow.UnreadRules.attester_unread_rejoins")
 }
 
 func TestLean_UnreadRules_returnsLacking_iff(t *testing.T) {
@@ -736,7 +746,11 @@ var witnessesUnreadReturn = leanlink.NewTheorems("../../lean", "Cores.Workflow.W
 	"Workflow.Witnesses.UnreadReturn.no_run_returns",
 	"Workflow.Witnesses.UnreadReturn.run_complete_read_finishes",
 	"Workflow.Witnesses.UnreadReturn.merged_no_run_stands",
-	"Workflow.Witnesses.UnreadReturn.no_run_input_running_waits")
+	"Workflow.Witnesses.UnreadReturn.no_run_input_running_waits",
+	"Workflow.Witnesses.UnreadReturn.gate_no_run_returns",
+	"Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read",
+	"Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins",
+	"Workflow.Witnesses.UnreadReturn.attester_run_is_read")
 
 func TestLean_Witnesses_UnreadReturn_no_run_returns(t *testing.T) {
 	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.no_run_returns")
@@ -754,6 +768,22 @@ func TestLean_Witnesses_UnreadReturn_no_run_input_running_waits(t *testing.T) {
 	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.no_run_input_running_waits")
 }
 
+func TestLean_Witnesses_UnreadReturn_gate_no_run_returns(t *testing.T) {
+	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.gate_no_run_returns")
+}
+
+func TestLean_Witnesses_UnreadReturn_gate_run_unread_is_read(t *testing.T) {
+	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read")
+}
+
+func TestLean_Witnesses_UnreadReturn_attester_no_run_rejoins(t *testing.T) {
+	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins")
+}
+
+func TestLean_Witnesses_UnreadReturn_attester_run_is_read(t *testing.T) {
+	witnessesUnreadReturn.Check(t, "Workflow.Witnesses.UnreadReturn.attester_run_is_read")
+}
+
 var faultsUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.UnreadWaits",
 	"Workflow.Faults.UnreadWaits.control",
 	"Workflow.Faults.UnreadWaits.refutes")
@@ -764,6 +794,30 @@ func TestLean_Faults_UnreadWaits_control(t *testing.T) {
 
 func TestLean_Faults_UnreadWaits_refutes(t *testing.T) {
 	faultsUnreadWaits.Check(t, "Workflow.Faults.UnreadWaits.refutes")
+}
+
+var faultsGateUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateUnreadWaits",
+	"Workflow.Faults.GateUnreadWaits.control",
+	"Workflow.Faults.GateUnreadWaits.refutes")
+
+func TestLean_Faults_GateUnreadWaits_control(t *testing.T) {
+	faultsGateUnreadWaits.Check(t, "Workflow.Faults.GateUnreadWaits.control")
+}
+
+func TestLean_Faults_GateUnreadWaits_refutes(t *testing.T) {
+	faultsGateUnreadWaits.Check(t, "Workflow.Faults.GateUnreadWaits.refutes")
+}
+
+var faultsAttesterUnreadWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttesterUnreadWaits",
+	"Workflow.Faults.AttesterUnreadWaits.control",
+	"Workflow.Faults.AttesterUnreadWaits.refutes")
+
+func TestLean_Faults_AttesterUnreadWaits_control(t *testing.T) {
+	faultsAttesterUnreadWaits.Check(t, "Workflow.Faults.AttesterUnreadWaits.control")
+}
+
+func TestLean_Faults_AttesterUnreadWaits_refutes(t *testing.T) {
+	faultsAttesterUnreadWaits.Check(t, "Workflow.Faults.AttesterUnreadWaits.refutes")
 }
 
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",

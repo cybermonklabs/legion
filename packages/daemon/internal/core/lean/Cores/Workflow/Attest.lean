@@ -655,14 +655,16 @@ def readLacksInput (s : State) (t : Task) : Bool :=
   implements t && inputsDone s.tasks t && (joinInputs s.tasks t).2 && ownHeadCovered t &&
     (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
 
-/-- Go's `unreadable`: `t` implements, its needs are done, no read of its own current head stands (`ownHeadCovered`),
-and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the runs of the issue's current generation
-alone, so a task a re-admission carried passed into a new generation, its place and joined head with it, has none, and
-the read of its head, which names that run's entry (`queueAttestationRead`), is never asked. The settle returns such a
-passed task to its last implementation step through the ordinary start (`returnLacking`, `Step.lean`), as one whose
-own head's read lacks an input, unless it stands as on main (LEGION's decision of 2026-12-17 06:33Z, INFRA-3570). -/
+/-- Go's `unreadable`: the read of `t`'s head is due but can never be asked: its needs are done, no read of its own
+current head stands (`ownHeadCovered`), and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the
+runs of the issue's current generation alone, so a task a re-admission carried into a new generation, its place and
+joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). The settle's
+last pass returns such a task that implements, passed or waiting for attestation at the merge's gate, to its last
+implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such
+a passed task that implements nothing (`rejoinAttester`, 08:05Z), unless it stands as on main (`returnLacking`,
+`Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
-  implements t && inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
+  inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
 
 /-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
 current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether

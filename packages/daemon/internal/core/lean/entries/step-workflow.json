@@ -824,6 +824,16 @@
       "test": "TestLean_UnreadRules_unread_returns"
     },
     {
+      "name": "Workflow.UnreadRules.gate_unread_returns",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_gate_unread_returns"
+    },
+    {
+      "name": "Workflow.UnreadRules.attester_unread_rejoins",
+      "module": "Cores.Workflow.UnreadRules",
+      "test": "TestLean_UnreadRules_attester_unread_rejoins"
+    },
+    {
       "name": "Workflow.UnreadRules.returnsLacking_iff",
       "module": "Cores.Workflow.UnreadRules",
       "test": "TestLean_UnreadRules_returnsLacking_iff"
@@ -862,6 +872,26 @@
       "name": "Workflow.Witnesses.UnreadReturn.no_run_input_running_waits",
       "module": "Cores.Workflow.Witnesses.UnreadReturn",
       "test": "TestLean_Witnesses_UnreadReturn_no_run_input_running_waits"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.gate_no_run_returns",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_gate_no_run_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_gate_run_unread_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_attester_no_run_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.UnreadReturn.attester_run_is_read",
+      "module": "Cores.Workflow.Witnesses.UnreadReturn",
+      "test": "TestLean_Witnesses_UnreadReturn_attester_run_is_read"
     },
     {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
@@ -5936,6 +5966,26 @@
       "test": "TestLean_Faults_UnreadWaits_refutes",
       "valid": "Workflow.Faults.UnreadWaits.control",
       "valid_test": "TestLean_Faults_UnreadWaits_control"
+    },
+    {
+      "id": "gate-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateUnreadWaits",
+      "refutes": "Workflow.UnreadRules.gate_unread_returns",
+      "witness": "Workflow.Faults.GateUnreadWaits.refutes",
+      "test": "TestLean_Faults_GateUnreadWaits_refutes",
+      "valid": "Workflow.Faults.GateUnreadWaits.control",
+      "valid_test": "TestLean_Faults_GateUnreadWaits_control"
+    },
+    {
+      "id": "attester-unread-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttesterUnreadWaits",
+      "refutes": "Workflow.UnreadRules.attester_unread_rejoins",
+      "witness": "Workflow.Faults.AttesterUnreadWaits.refutes",
+      "test": "TestLean_Faults_AttesterUnreadWaits_refutes",
+      "valid": "Workflow.Faults.AttesterUnreadWaits.control",
+      "valid_test": "TestLean_Faults_AttesterUnreadWaits_control"
     },
     {
       "id": "mr-review-report-bad-input",
