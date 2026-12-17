@@ -146,14 +146,56 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 	return true
 }
 
-func inputsDone(stored *record.StoredPlan, task record.PlanTask) bool {
+// ownPullRequestMerged is whether task's own pull request merged, whoever merged it: its work is
+// merged, so no return of the task can bring in an input its head lacks.
+func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	s, _ := scopeOn(issue, stored, task.Task)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	return err == nil && pr != nil && pr.State == record.PullRequestMerged, err
+}
+
+// inputDone is whether need holds neither a task that needs it nor the merge's gate: it is done, or
+// its steps passed and its own pull request merged, so it stands as merged and is done only as any
+// task is, through finishAttested.
+func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
+	if need.State == record.TaskDone {
+		return true, nil
+	}
+	if !need.State.StepsPassed() {
+		return false, nil
+	}
+	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
+}
+
+func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
-		if !ok || need.State != record.TaskDone {
-			return false
+		if !ok {
+			return false, nil
+		}
+		if done, err := e.inputDone(ctx, tx, issue, stored, need); err != nil || !done {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
+}
+
+// readLacksInput is whether task implements, its needs are done and its join is ready, a read of
+// its own current head stands, and that read lacks an input its attesters need: one its join takes
+// now, or the head at which an input was attested by an attester that does not read task. The head
+// cannot change, so no later read of it answers otherwise.
+func (e *Engine) readLacksInput(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
+	if !stored.Implements(task.Task) || !ownHeadCovered(task) {
+		return false, nil
+	}
+	if _, ready := stored.JoinInputs(task.Task); !ready {
+		return false, nil
+	}
+	done, err := e.inputsDone(ctx, tx, issue, stored, task)
+	if err != nil || !done {
+		return false, err
+	}
+	return !joinedCurrent(stored, task) || !containsAttestationHeads(stored, task, evidence), nil
 }
 
 func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
@@ -202,13 +244,20 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 		for _, task := range stored.Tasks {
 			if task.State == record.TaskPassed {
-				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
+				if err := e.queueAttestationRead(ctx, tx, issue, stored, task); err != nil {
 					return err
 				}
 			}
-			if task.State != record.TaskPassed || !inputsDone(stored, task) || !joinedCurrent(stored, task) ||
+			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
 				!taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
 				!containsAttestationHeads(stored, task, evidence) {
+				continue
+			}
+			done, err := e.inputsDone(ctx, tx, issue, stored, task)
+			if err != nil {
+				return err
+			}
+			if !done {
 				continue
 			}
 			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task)
@@ -372,51 +421,58 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			// Another attester already returned this input. Never start it twice.
 			continue
 		}
-		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
-		if !ok {
-			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
-		}
-		back, _ := scopeOn(*current, stored, id)
-		pr, err := e.scopePullRequestRow(ctx, tx, back)
-		if err != nil {
-			return err
-		}
-		to := plan.RunsAs(step.Role)
-		open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
-		if err != nil {
-			return err
-		}
-		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
-			return err
-		}
-		if countsRound {
-			if err := e.recordRound(ctx, tx, back.issue, back.walk, pr, open); err != nil {
-				return err
-			}
-		}
 		reportText := joinedText
 		if reportText == "" {
 			reportText = attestationReport(s.issue, report.row)
 		}
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
-		if len(open) > 0 {
-			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
-				return err
-			}
-			continue
-		}
-		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, report.row, pr, why)
-		if err != nil {
-			return err
-		}
-		// pr judges the input's ended work. startMove chooses the new run's pull request.
-		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
-			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
+		if err := e.returnToImplementation(ctx, tx, *current, stored, id, s.at(), report.row, why, countsRound); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// returnToImplementation sends task id of issue, whose plan is stored, back to its last
+// implementation step through the ordinary start: one pass counted from phase from, and one review
+// round where countsRound, its start carrying why and the report of row. Open children hold that
+// start as they hold any other.
+func (e *Engine) returnToImplementation(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, id string, from phase.Phase,
+	row record.PhaseRow, why string, countsRound bool,
+) error {
+	step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
+	if !ok {
+		return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
+	}
+	back, _ := scopeOn(issue, stored, id)
+	pr, err := e.scopePullRequestRow(ctx, tx, back)
+	if err != nil {
+		return err
+	}
+	to := plan.RunsAs(step.Role)
+	open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
+	if err != nil {
+		return err
+	}
+	if err := e.recordPass(ctx, tx, back, from, to, pr, len(open) > 0); err != nil {
+		return err
+	}
+	if countsRound {
+		if err := e.recordRound(ctx, tx, back.issue, back.walk, pr, open); err != nil {
+			return err
+		}
+	}
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+	if len(open) > 0 {
+		return e.holdForChildren(ctx, tx, back, TriggerBackward, to, place, row, pr, why, open, back.walk.endingRole(back.at()), nil)
+	}
+	waitedFrom, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, place, nil, row, pr, why)
+	if err != nil {
+		return err
+	}
+	// pr judges the task's ended work. startMove chooses the new run's pull request.
+	return e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
+		start: record.WaitedStart{StepWaitFrom: waitedFrom, StartMovedBack: true, StartReport: startReport(issue, row, priorReportsOf(back.walk)), StartReason: why}})
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
@@ -632,8 +688,85 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 				return err
 			}
 		}
+		if err := e.returnLacking(ctx, tx, key); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// returnLacking returns each task whose own head's read lacks an input (readLacksInput) to its
+// last implementation step through the ordinary start, naming that head and what it lacks: a task
+// that passed, and the task that merges where it waits for attestation at the merge's gate. The
+// head cannot change, so only its implementer can bring the input in, and a task that merges
+// reaches the gate again only through a read of its new head. A task whose own pull request merged
+// is not returned: it stands as merged (inputDone).
+func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || stored == nil || !stored.TaskAttestations {
+		return err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	for _, task := range stored.Tasks {
+		s, _ := scopeOn(*issue, stored, task.Task)
+		if task.State != record.TaskPassed && (task.State != record.TaskRunning || task.StepWait != record.StepWaitAttestation || !s.walk.Merges) {
+			continue
+		}
+		lacks, err := e.readLacksInput(ctx, tx, *issue, stored, task, evidence)
+		if err != nil {
+			return err
+		}
+		if !lacks {
+			continue
+		}
+		merged, err := e.ownPullRequestMerged(ctx, tx, *issue, stored, task)
+		if err != nil {
+			return err
+		}
+		if merged {
+			continue
+		}
+		why := fmt.Sprintf("task %s head %s does not contain every input it needs: inputs not contained: %s. "+
+			"Merge those heads into the task's branch, keep your own commits, and hand off again.",
+			task.Task, task.JoinedHead, strings.Join(lackingInputs(stored, task, evidence), ", "))
+		current, err := e.store.Issue(ctx, tx, key)
+		if err != nil || current == nil {
+			return err
+		}
+		latest, err := e.store.Plan(ctx, tx, key, current.Generation)
+		if err != nil {
+			return err
+		}
+		if err := e.returnToImplementation(ctx, tx, *current, latest, task.Task, s.at(), record.PhaseRow{}, why, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lackingInputs is each input task's attesters need that its head's read did not find, as
+// key=head, sorted.
+func lackingInputs(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) []string {
+	expected, _ := stored.JoinInputs(task.Task)
+	if expected == nil {
+		expected = map[string]string{}
+	}
+	maps.Copy(expected, stored.NeededAttestationHeads(task.Task, evidence))
+	var lacking []string
+	for key, head := range expected {
+		if task.JoinedInputs[key] != head && task.JoinedHead != head {
+			lacking = append(lacking, key+"="+head)
+		}
+	}
+	slices.Sort(lacking)
+	return lacking
 }
 
 // mergeAttested runs before arrive: a move can take an already-merged PR and start its retro.
@@ -653,19 +786,26 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		return false, err
 	}
 	s.plan = stored
-	for _, task := range stored.Tasks {
-		if task.Task != s.walk.Task && task.State != record.TaskDone {
-			return false, nil
+	for _, other := range stored.Tasks {
+		if other.Task == s.walk.Task {
+			continue
+		}
+		if done, err := e.inputDone(ctx, tx, s.issue, stored, other); err != nil || !done {
+			return false, err
 		}
 	}
 	task, _ := stored.TaskOf(s.walk.Task)
-	if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
+	if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task); err != nil {
 		return false, err
 	}
-	current, err := e.passedHeadCurrent(ctx, tx, s.issue, stored, task)
-	return current && inputsDone(stored, task) && joinedCurrent(stored, task) &&
-		taskAttested(stored, task.Task, evidence) && attesterCovered(stored, task.Task, evidence) &&
-		containsAttestationHeads(stored, task, evidence), err
+	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
+		!containsAttestationHeads(stored, task, evidence) {
+		return false, nil
+	}
+	if done, err := e.inputsDone(ctx, tx, s.issue, stored, task); err != nil || !done {
+		return false, err
+	}
+	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task)
 }
 
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
@@ -725,12 +865,15 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 	return true
 }
 
-func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if !inputsDone(stored, task) {
+// queueAttestationRead asks the ancestry read of task's head where its needs are done and no read
+// of its own current head stands. A head is read once: the read that stands answers for it,
+// whether it found every input or lacks one (readLacksInput).
+func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
+	if ownHeadCovered(task) {
 		return nil
 	}
-	if ownHeadCovered(task) && joinedCurrent(stored, task) && containsAttestationHeads(stored, task, evidence) {
-		return nil
+	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
+		return err
 	}
 	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 	if err != nil {

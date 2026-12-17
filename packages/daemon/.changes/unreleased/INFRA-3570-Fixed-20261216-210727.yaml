@@ -4,9 +4,16 @@ body: |-
   input. A task's pass carries its join's inputs to the head it passed at, and the finishing check
   counted them there: a read that found an input missing at that head kept it, and a pull request
   merged at that head let the task finish with no read of that head. Each read's answer now
-  replaces the carried inputs, and a merged head waits for its read. When the read finds an input
-  missing, a passed implementing task waits instead of finishing, and a task with no
+  replaces the carried inputs, a merged head is read too, and each head is read once.
+
+  When that read finds an input missing, a passed implementing task, and the task that merges when
+  it waits at the merge's gate, go back to their last implementation step through the ordinary
+  start, which names the input to merge. A task whose own pull request merged is not sent back: it
+  stands as merged and holds neither a task that needs it nor the merge's gate. A task with no
   implementation step joins its inputs again if the missing input is one its join takes.
+
+  A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
+  done, so each such head is read once more after the upgrade.
 time: 2026-12-16T21:07:27Z
 custom:
   Issue: INFRA-3570

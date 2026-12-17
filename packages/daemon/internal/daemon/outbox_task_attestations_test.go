@@ -98,7 +98,7 @@ func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	}
 }
 
-func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t *testing.T) {
+func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
 	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
 		plannedTask{id: "d", needs: []string{"a"}}, plannedTask{id: "e", needs: []string{"c", "d"}, stepType: stepplan.TypeReview})
@@ -157,17 +157,6 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 		t.Fatal(err)
 	}
 	row.ID = 9001
-	err = r.runner.execute(ctx, row)
-	if err == nil {
-		t.Fatal("D finished although its head lacks the head that attested A")
-	}
-	// The wait names the one input D's head lacks, C's attestation of A, at the head C read.
-	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("D's held read = %v, want a wait that ends %q", err, want)
-	}
-	if task := r.task(t, "d"); task.State != record.TaskPassed {
-		t.Fatalf("a pass at another head released D: %+v", task)
-	}
 	// Moving the branch is not a step pass. E's read still attests D at its old own-pass head.
 	tree := git.Run(r.github.Dir(), "git", "merge-tree", "--write-tree", d, attested)
 	merged := git.Run(r.github.Dir(), "git", "commit-tree", tree, "-p", d, "-p", attested, "-m", "include the attested input")
@@ -196,6 +185,25 @@ func TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead(t 
 	}
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", d, merged)
 	git.Run(r.github.Dir(), "git", "merge-base", "--is-ancestor", attested, merged)
+
+	// At D's own-pass head the read finds that head lacks C's attestation of A, at the head C read.
+	// The head cannot change, so D goes back to its implementation step, whose start names that head.
+	git.Run(r.github.Dir(), "git", "update-ref", "refs/heads/"+r.branch(t, "d"), d, merged)
+	err = r.runner.execute(ctx, row)
+	if want := "inputs not contained: attestation:a:c:1=" + attested; !errors.Is(err, wait.ErrWaiting) || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("D's read = %v, want a wait that ends %q", err, want)
+	}
+	if task := r.task(t, "d"); task.State != record.TaskRunning || task.Place.Position != 1 || task.Counts.Pass != 1 {
+		t.Fatalf("D, whose head lacks the head that attested A, = %+v, want it running again at its implementation step, one pass counted", task)
+	}
+	var starts string
+	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(payload->>'task', ' '), '') from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'planTask' = 'd'`, taskBranchIssue.Key).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(starts, "attestation:a:c:1="+attested) {
+		t.Fatalf("D's starts after its return = %q, want one naming the head that attested A", starts)
+	}
 }
 
 func TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion(t *testing.T) {

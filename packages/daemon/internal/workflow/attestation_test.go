@@ -1155,7 +1155,7 @@ func TestATaskThatMergesWhoseReadLacksAnInputLeavesTheGateForItsImplementation(t
 }
 
 // C's own pull request merged at head-c, its passed head, and the read of head-c found that head
-// lacks A. C's work is on main, so no return can bring A in: C stands as on main. It is not
+// lacks A. C's work is merged, so no return can bring A in: C stands as merged. It is not
 // returned and not done, its head is not read again, and it holds no task that needs it: E, which
 // needs C, has its own head read and is done on that read.
 //
@@ -1197,7 +1197,7 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	}
 	readE, queued := f.queuedRead("e")
 	if !queued {
-		t.Fatal("no ancestry read of E's head was queued: C, which stands as on main, holds E")
+		t.Fatal("no ancestry read of E's head was queued: C, which stands as merged, holds E")
 	}
 	f.answerRead(readE, "head-e", map[string]string{"c": "head-c"}, map[string]string{"c": "head-c", "head:e": "head-e"})
 	if e := tasksOf(t, f.pool, f.engine, f.issue.Key)["e"]; e.State != record.TaskDone {

@@ -175,7 +175,6 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 // of no issue, with no agent; and a check left unvalidated or missing.
 func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, generationBoundsVersion-1)
 	execAll(t, store,
@@ -198,8 +197,8 @@ func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 		`insert into plan_steps (issue, generation, task, position, role, type)
 			values ('LEGION-304', 0, 'a', 1, 'implementer', 'implementation')`)
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the upgrade applied %d migrations, %v; want the generation bounds over these rows", applied, err)
+	if applied := migrateThrough(t, store, generationBoundsVersion); applied != 1 {
+		t.Fatalf("the upgrade applied %d migrations; want the generation bounds over these rows", applied)
 	}
 	const runs = `select concat_ws(' ', issue, generation, task, place, starts, run, entry) from step_starts order by issue, task, generation`
 	want := []string{
