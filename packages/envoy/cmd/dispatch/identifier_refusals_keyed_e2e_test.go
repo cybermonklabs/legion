@@ -769,7 +769,7 @@ func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *
 // W 6cece6d2, B b8d58194 and H), its heartbeat being identifierProcessHeartbeat under the quiet
 // schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
 // inside which a server heartbeating every 5 minutes is seldom listed.
-const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
+const identifierServerLiveWindow = 15 * time.Second
 
 // identifierLiveBuildsSQL counts the builds whose server processes heartbeated within the window
 // $1 (in seconds), each commit one build and every empty commit together one, as each server's
