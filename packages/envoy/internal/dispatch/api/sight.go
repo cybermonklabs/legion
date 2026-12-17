@@ -490,7 +490,7 @@ func viewerReadRefusal(err error) error {
 // answer is written, alike for both.)
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
-	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
+	if route.Method != "" {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
