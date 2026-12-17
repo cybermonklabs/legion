@@ -1061,6 +1061,9 @@ func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
 // check that started, or may have started (identifierRelatedCheckRefreshStarters), the refresh of a
 // project whose search_term_totals row the window's last snapshot (after) does not hold yet.
 func identifierRelatedCheckRefreshOwed(row map[string]any, after identifierEffectSnapshot) bool {
+	if row != nil {
+		return false
+	}
 	reason, _ := row["reason"].(string)
 	if row["search"] == nil && !slices.Contains(identifierRelatedCheckRefreshStarters, reason) {
 		return false
