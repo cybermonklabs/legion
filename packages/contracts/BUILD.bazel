@@ -44,14 +44,22 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/, whose tests
-# import @legion/test-fixtures).
-bun_script_test(
-    name = "typecheck",
-    data = glob(
+# What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
+# @legion/test-fixtures, which src/'s tests import. The control test of issue-create-clients.sh's
+# signin-scopes reads them too (//scripts:control_issue_create_clients_signin_scopes).
+filegroup(
+    name = "typecheck_files",
+    srcs = glob(
         ["**"],
         exclude = _GENERATED,
     ) + ["//packages/test-fixtures:srcs"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
+bun_script_test(
+    name = "typecheck",
+    data = [":typecheck_files"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
@@ -133,6 +141,7 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        ":files_fixtures_dispatch_api_all",
         # The web client's captured approval reads and writes, also compiled by its typecheck.
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
@@ -368,6 +377,25 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# The check.state_changed contract: its payload's schema and lists of CI cases, and the golden
+# payload both builds write and read. Each check-state test holds it in its data, so a change to the
+# contract selects every one of them.
+# keep
+filegroup(
+    name = "check_state_contract",
+    srcs = [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
@@ -613,6 +641,18 @@ filegroup(
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# The answers-read fixtures are shared by the API recorder and the deployed-client
+# compatibility tests in the web app.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_api_all",
+    srcs = glob(["fixtures/dispatch-api/**"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

@@ -134,7 +134,7 @@ import {
   useInboxOpenResult,
 } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadOwner } from "./list-row";
+import { threadDocument, threadOwner } from "./list-row";
 import { type InboxSelection, InboxSelectionContext } from "./pane-selection";
 import { ThreadOn } from "./ThreadOn";
 
@@ -1074,7 +1074,7 @@ function AskThreadBody({
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
-        owner={thread.document}
+        owner={threadDocument(thread)}
         thread="inline"
         threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}

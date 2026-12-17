@@ -289,8 +289,16 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
 
 class StatesSnapshot {
   #titles: ReadonlyMap<string, string> | undefined;
+  /** The titles a snapshot before this one gave, which this one gives again while its own are
+   *  the same, until it has given its own. */
+  #earlier: ReadonlyMap<string, string> | undefined;
 
-  constructor(readonly entries: ReadonlyMap<string, StatesEntry>) {}
+  constructor(
+    readonly entries: ReadonlyMap<string, StatesEntry>,
+    earlier?: ReadonlyMap<string, string>
+  ) {
+    this.#earlier = earlier;
+  }
 
   entry(value: string): StatesEntry | undefined {
     return this.entries.get(value);
@@ -300,6 +308,9 @@ class StatesSnapshot {
     return this.entries.get(SESSION + sessionId);
   }
 
+  /** The titles of the sessions named by id: the same map as the snapshot before gave while they
+   *  are the same, so a reader of titles alone is drawn again only when a title changes, never
+   *  when a state does. */
   titles(): ReadonlyMap<string, string> {
     if (this.#titles === undefined) {
       const titles = new Map<string, string>();
@@ -309,10 +320,29 @@ class StatesSnapshot {
         const row = registeredAgent(entry.rows, sessionId);
         if (row !== undefined) titles.set(sessionId, row.title);
       }
-      this.#titles = titles;
+      const earlier = this.#earlier;
+      this.#titles = earlier !== undefined && sameTitles(earlier, titles) ? earlier : titles;
+      this.#earlier = undefined;
     }
     return this.#titles;
   }
+
+  /** The titles this snapshot gave, else the ones it holds from before: what the next snapshot
+   *  gives again while its own are the same. */
+  lastTitles(): ReadonlyMap<string, string> | undefined {
+    return this.#titles ?? this.#earlier;
+  }
+}
+
+function sameTitles(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [sessionId, title] of left) {
+    if (right.get(sessionId) !== title) return false;
+  }
+  return true;
 }
 
 /**
@@ -329,6 +359,9 @@ class StatesLedger extends Subscribed {
   readonly #reads = new Map<string, number>();
 
   readonly snapshot = (): StatesSnapshot => this.#snapshot;
+
+  /** The titles of the current snapshot (`StatesSnapshot.titles`). */
+  readonly titles = (): ReadonlyMap<string, string> => this.#snapshot.titles();
 
   // Readers use only their value's row, so unchanged rows must retain their entry identity.
   answered(values: readonly string[], rows: readonly AgentStateRow[], read: number): void {
@@ -359,7 +392,7 @@ class StatesLedger extends Subscribed {
       entries.delete(value);
     }
     if (entries === undefined) return;
-    this.#snapshot = new StatesSnapshot(entries);
+    this.#snapshot = new StatesSnapshot(entries, this.#snapshot.lastTitles());
     this.notify();
   }
 
@@ -380,7 +413,7 @@ class StatesLedger extends Subscribed {
       entries.set(value, entry);
     }
     if (entries === undefined) return;
-    this.#snapshot = new StatesSnapshot(entries);
+    this.#snapshot = new StatesSnapshot(entries, this.#snapshot.lastTitles());
     this.notify();
   }
 }
@@ -751,4 +784,13 @@ class TextNames extends Subscribed {
   }
 }
 
-export { listRegistry, listSettled, RegistryPage, registryOf, statesRegistry, TextNames };
+export {
+  listRegistry,
+  listSettled,
+  RegistryPage,
+  registryOf,
+  type StatesLedger,
+  type StatesSnapshot,
+  statesRegistry,
+  TextNames,
+};

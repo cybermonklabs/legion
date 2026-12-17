@@ -264,6 +264,14 @@ func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(
 	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
+	// The new consumer's first leader answers the create, and a member can still lag behind the
+	// meta log then, holding the deleted consumer's assignment; once its copy of the deleted group
+	// knows no leader and its JetStream has run 10 s, it answers every read of the consumer at once
+	// with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
+	// isGroupLeaderless). The row reads the consumer next, through check or reconcile, so the
+	// remake ends once every member has applied the meta group's log (AwaitMetaApplied), as
+	// docs/testing/a-request-after-a-delete-on-a-cluster.md has a request after a delete wait.
+	h.cluster.AwaitMetaApplied(t)
 }
 
 // writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or
