@@ -5,7 +5,7 @@
  * where it puts `carryTiming` on `globalThis`. Each of its functions builds one case's input, times
  * the carry's work on it with `performance.now()`, and answers each timed run's time in
  * milliseconds; each throws where its case did not run as the row needs. It is no row of
- * `bun test`, and no row imports it.
+ * `bun test`; Dispatch's `e2e/__tests__/carry-timing.test.ts` imports it to count the runs it times.
  */
 
 import * as Y from "yjs";
@@ -39,7 +39,10 @@ function letters(seed: number): () => string {
 }
 
 /** Each of `runs` timed runs of `work`, after one run it does not time, whose answer it answers. */
-function timed<T>(runs: number, work: () => T): { readonly answer: T; readonly times: number[] } {
+export function timed<T>(
+  runs: number,
+  work: () => T
+): { readonly answer: T; readonly times: number[] } {
   const answer = work();
   const times: number[] = [];
   for (let run = 0; run < runs; run++) {

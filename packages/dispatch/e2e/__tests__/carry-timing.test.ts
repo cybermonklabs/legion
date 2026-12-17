@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 
 import {
   ALIGNMENT_GATE_MS,
@@ -24,8 +25,17 @@ const KINDS = [
   [FALLBACK_GATE_MS, FALLBACK_RUNS],
 ] as const;
 
-test("the timing tool times 15 runs of each alignment case and 7 of the fallback, Verification v38's counts", () => {
-  expect([ALIGNMENT_RUNS, FALLBACK_RUNS]).toEqual([15, 7]);
+test("each alignment case times 15 runs after one it does not time, and the fallback times each of its 7 runs, Verification v38's counts", async () => {
+  const page = (await import(CARRY_TIMING_PAGE)) as {
+    timed: (runs: number, work: () => number) => { readonly times: readonly number[] };
+  };
+  let calls = 0;
+  expect(page.timed(ALIGNMENT_RUNS, () => ++calls).times).toHaveLength(15);
+  expect(calls).toBe(16);
+  const { carryTiming } = globalThis as unknown as CarryTimingPage;
+  expect(carryTiming.full(9, 9, ALIGNMENT_RUNS)).toHaveLength(15);
+  // Enough characters that the band's first width needs more cells than the bound: each run takes the fallback.
+  expect(carryTiming.fallback(120_000, FALLBACK_RUNS).times).toHaveLength(7);
 });
 
 test("a case whose median is at its gate and whose slowest run is at 1.5 times it passes, and a hundredth of a millisecond over either fails that bound alone", () => {
