@@ -7409,6 +7409,9 @@ So a caller whose ceiling is under the deployment's rate leaves the rest to the 
 The answerer joins the process's pacer at boot; a call the limiters cannot serve inside the run's time left ends the run as its deadline does.
 
 Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
+Once a call of Rewrite and Define ends, its charge is corrected to the tokens the provider reported it used, its prompt, its cache writes and reads and its reply (`modelpace.Reservation.Settle`): what it did not use goes back to the limiters at once, and a call waiting on them starts as soon as they serve it, not when they refill.
+A call the provider reported no usage for, such as one whose stream broke, keeps its whole charge, and so does each call of the answerer, whose chat transport reads no usage.
+A waiting call takes none of the tokens a call that waits before it needs.
 The pacer refuses for good a call that costs more than a minute's whole quota.
 The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
 So a minute's quota not more than that prompt and the reply bound could serve no call, and each Rewrite and each Define would fail.
@@ -7417,7 +7420,7 @@ That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's d
 Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
 The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
 A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
-Set well more, since each call also carries its text: the group serves at most about ceiling / (bound + prompt) calls a minute.
+Set well more, since each call also carries its text: at most about ceiling / (bound + prompt) of the group's calls run at once.
 
 ### The stand-in model
 

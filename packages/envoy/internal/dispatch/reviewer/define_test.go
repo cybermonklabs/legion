@@ -113,6 +113,9 @@ func TestDefineRejectsBlankDefinitions(t *testing.T) {
 					Usage: agentloop.Usage{Input: standInTokens(requests[0].Text), Output: standInTokens(blank), Metered: true},
 					Fault: agentloop.FaultMalformed,
 				}
+				if len(defined.Calls) == 1 {
+					want.Elapsed = defined.Calls[0].Elapsed
+				}
 				if len(defined.Calls) != 1 || defined.Calls[0] != want {
 					t.Errorf("calls = %+v, want the retained blank reply's call %+v", defined.Calls, want)
 				}

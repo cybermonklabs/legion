@@ -707,23 +707,28 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 }
 
 // A Define and a Rewrite call one model group through one share of its deployment's pacer
-// (modelpace): a quota that serves one call a minute at once makes the second call wait for the
-// tokens the first spent, whichever of the two each is.
+// (modelpace): a quota that serves one call a minute at once makes a call wait while the other
+// still holds its charge, whichever of the two each is.
 func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	t.Parallel()
 	var (
 		mu    sync.Mutex
+		now   = time.Now()
 		waits []time.Duration
 	)
-	start := time.Now()
 	pacer := modelpace.New(modelpace.Config{
-		// The pacer's clock stands still, so no tokens come back between the two calls, and its
-		// wait is recorded rather than slept.
-		Now: func() time.Time { return start },
+		// The pacer's clock moves only by the waits it asks for, which are recorded rather than
+		// slept.
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
 		Sleep: func(_ context.Context, d time.Duration) error {
 			mu.Lock()
 			defer mu.Unlock()
 			waits = append(waits, d)
+			now = now.Add(d)
 			return nil
 		},
 	})
@@ -732,26 +737,29 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"},
 		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
 	})
-	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute})
+	// The rewrite's reply never comes during the test, so its call holds its charge throughout.
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute, rules: []modeltest.Rule{
+		{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}},
+	}})
 	recorded := func() []time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(waits)
 	}
+	rig.rewrite(rig.ask(rewriteQuestion))
+	pollUntil(t, 20*time.Second, "the rewrite's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
+	if got := recorded(); len(got) != 0 {
+		t.Fatalf("the first call of the group waited %v, want no wait", got)
+	}
 	id := rig.ask(rewriteQuestion + " The store holds it.")
 	if defined := rig.define("alice", map[string]any{"ask_id": id, "words": []string{"store"}}); defined.Failure != "" {
 		t.Fatalf("the Define failed: %s", defined.Failure)
 	}
-	if got := recorded(); len(got) != 0 {
-		t.Fatalf("the first call of the group waited %v, want no wait", got)
-	}
-	rig.rewrite(rig.ask(rewriteQuestion))
-	pollUntil(t, 20*time.Second, "the rewrite's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
 	if got := recorded(); len(got) != 1 || got[0] <= 0 {
-		t.Fatalf("the second call of the group waited %v, want one wait for the tokens the Define spent", got)
+		t.Fatalf("the second call of the group waited %v, want one wait for the tokens the rewrite holds", got)
 	}
 	if requests := len(rig.stand.Requests()); requests != 2 {
-		t.Fatalf("the stand-in got %d requests, want the Define's and the rewrite's", requests)
+		t.Fatalf("the stand-in got %d requests, want the rewrite's and the Define's", requests)
 	}
 }
 
