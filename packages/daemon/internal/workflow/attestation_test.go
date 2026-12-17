@@ -1806,6 +1806,18 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 				if report.Refusal == nil || report.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !report.Unspent {
 					t.Fatalf("C's own reviewer's report of the failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", report, report.Refusal)
 				}
+				applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+					return f.engine.settleAttestations(ctx, tx, []string{f.issue.Key})
+				})
+				again := 0
+				for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+					if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
+						again++
+					}
+				}
+				if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; again != 1 || c.Counts.Pass != 0 {
+					t.Fatalf("after the refused report and a settle, C = %+v, its reviewer told %d times; want C not sent back, told once", c, again)
+				}
 			}
 		})
 	}

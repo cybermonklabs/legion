@@ -14,18 +14,21 @@ body: |-
   step has no run in the issue's current generation cannot be read: one that implements goes back
   the same way, where before it failed the settle of every fact of its issue, and one that
   implements nothing is joined again. A task whose own pull request merged into the issue's
-  base is not sent back: it stands as merged and holds neither a task that needs it, the merge's
-  gate, nor a stopped merge's move into verifying. The task that merges, merged so, goes on from
-  its gate to its merge. A test or review failure of such a task returns nothing of it, and a
-  failure that names only such tasks is refused `409 FAILED_INPUTS_ON_MAIN` (contract entry
-  20261217042417, failed-inputs-on-main), a task's own tester or reviewer failing it included; a pull request review
-  that requests changes of only such tasks is not applied, and its reviewer is told the failure is
-  main's. A task with no
-  implementation step joins its inputs again if the missing input is one its join takes.
+  base is not sent back for a failure of its own work: it stands as merged and holds neither a
+  task that needs it, the merge's gate, nor a stopped merge's move into verifying. The task that
+  merges, merged so, goes on from its gate to its merge. A test or review failure of such a task
+  returns nothing of it, and a failure that names only such tasks is refused
+  `409 FAILED_INPUTS_ON_MAIN` (contract entry 20261217042417, failed-inputs-on-main), a task's own
+  tester or reviewer failing it included; a pull request review that requests changes of only such
+  tasks on the task's own pull request is not applied, and its reviewer is told the failure is
+  main's. A request for changes on a pull request the issue links is of other work and is applied,
+  so it sends the task back to work that pull request. A task with no implementation step joins its
+  inputs again if the missing input is one its join takes.
 
   A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
   done, so each such head is read once more after the upgrade, under a fact key no release before
-  this one wrote.
+  this one wrote, and forgets the read facts of this release, so a roll forward after its way back
+  reads each such head again too.
 time: 2026-12-16T21:07:27Z
 custom:
   Issue: INFRA-3570

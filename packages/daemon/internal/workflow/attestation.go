@@ -978,8 +978,8 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 		return false, err
 	}
 	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("Your review of task %s at head %s requested changes, and every implementation input it fails, %s, is "+
-		"merged as that input's own work, so no return can take that work back: the failure is main's. No input returned. "+
+	body := fmt.Sprintf("A review of task %s's pull request at head %s requested changes, and every implementation task it fails, %s, is "+
+		"merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
 		"Approve the pull request, then pass this step, and tell the architect what fails on main.", s.walk.Task, row.Decision.Head, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
