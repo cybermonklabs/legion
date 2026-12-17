@@ -97,9 +97,10 @@
 //     written on it (Given), Phase, the phase its start recorded (record.Run.Phase), which a later
 //     version of the plan does not change, and ReviewType, whether the step record its start kept
 //     names the type review (record.Run.Kept.Type). A place's current run is its run of the highest
-//     Entry: an Entry-0 run stands only at the place its task stands, as that place's latest run, its
-//     current run (LEGION's loader contract of 2026-12-17 11:08Z), and beside it only the reported
-//     claim's own earlier run.
+//     Entry. An Entry-0 run stands only at the place its task stands, as that place's latest run, or
+//     as the reported claim's own run, and never beside another run of its Task, Place and Role: of
+//     two such runs the loader gives the later alone, by their start (LEGION's loader contract of
+//     2026-12-17 11:08Z, ruled at 12:11Z).
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
