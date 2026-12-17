@@ -2,10 +2,11 @@
 # chromium on the worker image's PATH: /usr/local/bin/chromium is a link to
 # /opt/chromium-launcher/bin/chromium, this file (packages/daemon/docker/worker.Dockerfile, the
 # toolchain stage). The image carries no browser. This launcher runs the Chrome for Testing
-# release that /opt/chromium-launcher/pin names, the image's ARG CHROMIUM_VERSION and ARG
-# CHROMIUM_SHA256, and downloads it from Google's Chrome for Testing archive the first time a pod
-# launches it. Oh My Pi's browser tools and agent-browser both find it as `chromium` on PATH, so
-# neither downloads a browser of its own.
+# release that /opt/chromium-launcher/pin names, the image's ARG CHROMIUM_VERSION, the Chrome for
+# Testing platform of the image's architecture (linux64 or linux-arm64) and that platform archive's
+# SHA-256 (ARG CHROMIUM_SHA256 or ARG CHROMIUM_ARM64_SHA256), and downloads it from Google's Chrome
+# for Testing archive the first time a pod launches it. Oh My Pi's browser tools and agent-browser
+# both find it as `chromium` on PATH, so neither downloads a browser of its own.
 #
 # `chromium --version`, that one argument alone, prints the pinned version and exits 0: it
 # downloads nothing and starts nothing. The image build's toolchain step and the browser row of
@@ -16,7 +17,7 @@
 # execs its chrome with the caller's arguments unchanged: it adds none, the sandbox flags among
 # them, so each caller's own launch flags reach the browser as they would reach any chrome. Where
 # the install is not there, chromium-install beside this file makes it: it fetches the pinned
-# chrome-linux64.zip, checks its SHA-256 before it unpacks anything, leaves the archive's
+# chrome-<platform>.zip, checks its SHA-256 before it unpacks anything, leaves the archive's
 # WidevineCdm directory out, and renames the unpacked tree into place in one step, so a launch
 # finds a whole install or none. A failed fetch, a SHA-256 that does not match or any other failed
 # step installs nothing and runs nothing: the launcher exits 1 after `chromium: ...` lines on
@@ -42,16 +43,24 @@
 # leaves no file in the cache; a failed install prints the log on stderr.
 set -eu
 pin=/opt/chromium-launcher/pin
-version='' sha256=''
+version='' platform='' sha256=''
 while IFS='=' read -r key value; do
 	case $key in
 	CHROMIUM_VERSION) version=$value ;;
+	CHROMIUM_PLATFORM) platform=$value ;;
 	CHROMIUM_SHA256) sha256=$value ;;
 	esac
 done <"$pin"
 case $version in
 '' | *[!0-9.]*)
 	echo "chromium: $pin names no Chrome for Testing version" >&2
+	exit 1
+	;;
+esac
+case $platform in
+linux64 | linux-arm64) ;;
+*)
+	echo "chromium: $pin names no Chrome for Testing platform this launcher installs (linux64 or linux-arm64)" >&2
 	exit 1
 	;;
 esac
@@ -82,7 +91,7 @@ if [ ! -x "$install/chrome" ]; then
 	rm -f -- "$log"
 	echo "chromium: installing Chrome for Testing $version into $install" >&2
 	if ! setsid -w /usr/bin/flock -w 600 -- "$cache" \
-		/opt/chromium-launcher/bin/chromium-install "$cache" "$install" "$version" "$sha256" \
+		/opt/chromium-launcher/bin/chromium-install "$cache" "$install" "$version" "$platform" "$sha256" \
 		</dev/null >&3 2>&3 4<&-; then
 		cat <&4 >&2
 		echo "chromium: Chrome for Testing $version is not installed, so no browser was started" >&2

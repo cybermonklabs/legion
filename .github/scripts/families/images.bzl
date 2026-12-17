@@ -233,6 +233,17 @@ def images_targets():
         ],
     )
 
+    # Job test-arm64: the worker image's index step, which makes and reads back the index of the two
+    # images the legs pushed (a stand-in docker).
+    harness_test(
+        name = "worker_image_index_test",
+        src = "worker-image-index.test.sh",
+        data = [
+            "test-lib.sh",
+            "worker-image-index.sh",
+        ],
+    )
+
     # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
     # the run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
     # captured answers under testdata/dispatch-worker-image. The script sources gh-read.sh and

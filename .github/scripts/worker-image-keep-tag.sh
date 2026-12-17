@@ -19,7 +19,9 @@
 #   * The registry holds no TAG: it prints that this run builds, writes nothing and exits 0.
 #   * A non-release run keeps the digest without reading attestations or labels.
 #   * A release reads the digest's provenance attestations in GITHUB_REPOSITORY, verifies them
-#     under the consumers' terms with BUILT_SHA as the source digest, and reads its version label.
+#     under the consumers' terms with BUILT_SHA as the source digest, and reads its version label:
+#     the one label every image of the index carries, or the one image's where the tag names a
+#     single manifest.
 #     No passing attestation or a version other than RELEASE_VERSION means it builds and moves
 #     the tag: it writes nothing and exits 0.
 #   * Where it keeps the image, it writes digest=<digest> and kept=true to $GITHUB_OUTPUT, prints
@@ -35,8 +37,8 @@
 #     gets no answer,
 #   * on a release build, gh's verify fails with any last line but the three below that say no
 #     attestation passes,
-#   * or, on a release build, buildx refuses the read of the image's labels or answers no JSON
-#     object.
+#   * or, on a release build, buildx refuses the read of the image's labels or answers neither an
+#     image nor a map of platforms to images.
 #
 # Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
 #   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
@@ -140,13 +142,19 @@ if ! gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" --source-dig
   exit 1
 fi
 
-if ! labels=$(docker buildx imagetools inspect --format '{{json .Image.Config.Labels}}' "$ref" 2>"$error_file"); then
+# The worker image is an index of one image per architecture, whose `.Image` buildx answers as a
+# map of each platform to its image; an image pushed before the image had two architectures is one
+# manifest, whose `.Image` is that image. Either way every image must carry the release's version.
+if ! images=$(docker buildx imagetools inspect --format '{{json .Image}}' "$ref" 2>"$error_file"); then
   cat "$error_file" >&2
   echo "::error::buildx cannot read the labels of $ref, which $TAG names (its words are above)"
   exit 1
 fi
-if ! version=$(jq -r '.["org.opencontainers.image.version"] // ""' <<<"$labels" 2>"$error_file"); then
-  echo "::error::buildx answered the labels of $ref, which $TAG names, with no JSON object: $(head -n 1 "$error_file")"
+if ! version=$(jq -r '
+  (if type == "object" and has("config") then [.] elif type == "object" and length > 0 then [.[]] else error("no image") end)
+  | map(.config.Labels["org.opencontainers.image.version"] // "") | unique
+  | if length == 1 then .[0] else "different versions: " + join(", ") end' <<<"$images" 2>"$error_file"); then
+  echo "::error::buildx answered the labels of $ref, which $TAG names, with neither an image nor a map of platforms to images: $(head -n 1 "$error_file")"
   exit 1
 fi
 if [ "$version" != "$RELEASE_VERSION" ]; then

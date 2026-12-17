@@ -8,19 +8,27 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 version=$(sed -n 's/^ARG CHROMIUM_VERSION=//p' "$here/../worker.Dockerfile")
-sha256=$(sed -n 's/^ARG CHROMIUM_SHA256=//p' "$here/../worker.Dockerfile")
+case $(uname -m) in
+x86_64) platform=linux64 sha256=$(sed -n 's/^ARG CHROMIUM_SHA256=//p' "$here/../worker.Dockerfile") ;;
+aarch64) platform=linux-arm64 sha256=$(sed -n 's/^ARG CHROMIUM_ARM64_SHA256=//p' "$here/../worker.Dockerfile") ;;
+*)
+	echo "chromium-smoke: the worker image pins Chrome for Testing for x86_64 and aarch64, not $(uname -m)" >&2
+	exit 1
+	;;
+esac
 work=$(mktemp -d "${TMPDIR:?}/legion-chromium-smoke.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p "$work/opt/chromium-launcher/bin" "$work/pod/scratch/tmp"
 cp "$here/chromium" "$here/chromium-install" "$work/opt/chromium-launcher/bin/"
-printf 'CHROMIUM_VERSION=%s\nCHROMIUM_SHA256=%s\n' "$version" "$sha256" > "$work/opt/chromium-launcher/pin"
+printf 'CHROMIUM_VERSION=%s\nCHROMIUM_PLATFORM=%s\nCHROMIUM_SHA256=%s\n' "$version" "$platform" "$sha256" > "$work/opt/chromium-launcher/pin"
 
 # shellcheck disable=SC2016 # This script is expanded only inside the isolated shell.
 unshare --user --map-root-user --mount --pid --fork --mount-proc sh -eu -c '
 work=$1
 version=$2
-sha256=$3
+platform=$3
+sha256=$4
 mount --make-rprivate /
 mount --bind "$work/opt" /opt
 mount --bind "$work/pod" /legion
@@ -70,7 +78,7 @@ echo "chromium-smoke: later call reused the same binary"
 
 # Change only the private fixture pin, not production code, environment handling or the URL.
 bad=$(printf "%064d" 0)
-printf "CHROMIUM_VERSION=%s\nCHROMIUM_SHA256=%s\n" "$version" "$bad" > /opt/chromium-launcher/pin
+printf "CHROMIUM_VERSION=%s\nCHROMIUM_PLATFORM=%s\nCHROMIUM_SHA256=%s\n" "$version" "$platform" "$bad" > /opt/chromium-launcher/pin
 # A killed installer left this staging; the verified install of the good pin stands beside it.
 mkdir "$cache/.install.killed"
 printf "partial" > "$cache/.install.killed/chrome.zip"
@@ -86,4 +94,4 @@ grep -q "SHA-256 mismatch" "$TMPDIR/bad.log"
 [ -x "$install/chrome" ]
 [ -z "$(find "$cache" -mindepth 1 -maxdepth 1 -name "install.*.log" -print)" ]
 echo "chromium-smoke: hash mismatch unpacked and ran nothing; the next installer removed killed staging only, and no launch left an install log"
-' chromium-smoke "$work" "$version" "$sha256"
+' chromium-smoke "$work" "$version" "$platform" "$sha256"

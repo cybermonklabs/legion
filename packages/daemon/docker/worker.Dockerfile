@@ -20,7 +20,7 @@
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
 # ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
 # runs `legion gh` beside it; the
-# pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
+# pinned OMP fork build, the release .omp-pin names from its linux archive for the build's architecture, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
 # packages/pi-legion at /opt/legion/pi-envoy and /opt/legion/pi-legion, the two roots a pod names as
@@ -133,16 +133,26 @@
 # Pins not derived from daemon code. The OMP fork pin is deliberately NOT an ARG: it is the one line of
 # the repository's .omp-pin, its only home, which the tools stage copies; ARG OMP_SHA256 below is the
 # digest of that release's archive, and it moves with the pin.
+# The image is an index of a linux/amd64 and a linux/arm64 build, each built on a machine of its own
+# architecture (.github/workflows/worker-image.yaml). A download that differs by architecture has two
+# digests: ARG <TOOL>_SHA256, the one the linux/amd64 build checks, and ARG <TOOL>_ARM64_SHA256, the one
+# the linux/arm64 build checks. Each stage that downloads one reads BuildKit's TARGETARCH, takes the
+# asset name and the digest of that architecture, and refuses any other architecture by name. A bump
+# moves both digests in one commit: the merge group builds both architectures
+# (//packages/daemon:worker_image and //packages/daemon:worker_image_arm64), and either fails its
+# check on a digest the bump left behind. Each arm64 digest was read on 2026-12-17 the way its amd64
+# digest's comment says, and the amd64 digest read the same way that day still matched its ARG.
 ARG BUN_VERSION=1.4.4
 ARG MISE_VERSION=v2026.8.12
-# SHA-256 of the tools stage's linux-x64 archive (the image builds linux/amd64 only; `install-jj`'s
-# mise step reads this pair from here too). Take the hash from the output of
+# SHA-256 of the tools stage's linux-x64 archive, and MISE_ARM64_SHA256 that of its linux-arm64
+# archive (`install-jj`'s mise step reads the first pair from here too). Take the hash from the output of
 # `gpg --decrypt SHASUMS256.asc` — never by grepping the `.asc` file itself: a forged line added
 # outside its signed block does not stop `gpg --verify` from reporting a good signature, but
 # `gpg --decrypt`'s stdout is exactly the signed text, nothing else. Take the hash only once that
 # command reports a good signature from release key 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
+ARG MISE_ARM64_SHA256=3ec7d4fd8ebd923794612a3cc89cb44617943845ebf0f4cea9a325dbb3756184
 # sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
 # chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
 # budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
@@ -183,9 +193,13 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the Oh My Pi release .omp-pin names (omp-v<version>-linux-x64.tar.gz), the x86_64
 # musl archive of the jj release ARG JJ_TOOL names (jj-v<version>-x86_64-unknown-linux-musl.tar.gz,
 # whose jj binary is the one the `jj` row of .github/ci-tools.yaml pins), and the linux amd64
-# archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
-# and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
-# digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
+# archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli); and
+# each one's *_ARM64_SHA256, the SHA-256 of the same release's linux-arm64 archive
+# (omp-v<version>-linux-arm64.tar.gz), aarch64 musl archive
+# (jj-v<version>-aarch64-unknown-linux-musl.tar.gz, whose jj binary the `jj-aarch64` row pins) and
+# linux arm64 archive (gh_<version>_linux_arm64.tar.gz). A pin and its digests move in one commit: a
+# bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves a digest fails the tools stage's sha256sum
+# check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261215-204018 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
@@ -198,26 +212,35 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
+# The arm64 archives were read the same way, jj's and gh's at the same pins, and gh attestation
+# verify passed for both, gh's against cli/cli's deployment.yml at refs/heads/trunk.
 ARG OMP_SHA256=97dff383d2077d6435cf0907c4c75deaeff750cb209dbc7f801d37c5f67d21d3
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
+ARG JJ_ARM64_SHA256=39cf7c142b0f2590dd301090bb1d78615956319740c4c6aa95927529c11f0486
+ARG GH_ARM64_SHA256=cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
-# ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
+# ships bare binaries, `linux-amd64` and `linux-arm64`, no archive), and GH_STACK_ARM64_SHA256 that of
+# its linux-arm64 binary. Read on 2026-11-22 as the `digest` GitHub's API
 # gives that release asset, equal to the sha256 of the binary downloaded from the address the tools
 # stage reads, and `gh attestation verify linux-amd64 --repo github/gh-stack` verified that binary
 # against github/gh-stack's release.yml workflow at refs/tags/v0.3.0. A bump repeats those reads
 # and moves this digest in the same commit, or the tools stage's check fails the build.
 ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
+ARG GH_STACK_ARM64_SHA256=803ec91eeba9b2ac38827e299a79830fe75ca7284f0c28d60e6a2704bb34ed13
 # bazelisk, on PATH as `bazel` and `bazelisk`, and the Bazel it runs for the version .bazelversion
 # pins, from /opt/bazelisk with no download (the bazel stage). They are the `bazelisk` and `bazel`
-# rows of .github/ci-tools.yaml, which .github/actions/setup-bazel installs on a runner:
+# rows of .github/ci-tools.yaml, which .github/actions/setup-bazel installs on a runner, and their
+# arm64 digests the `bazelisk-aarch64` and `bazel-aarch64` rows:
 # .github/scripts/check-ci-tools.sh holds each row's version and digest equal to the ARG of the
-# same tool here, and the bazel row's version to .bazelversion, so a bump moves the four together.
+# same tool here, and the bazel row's version to .bazelversion, so a bump moves them together.
 # Each digest is the SHA-256 of the release binary whole, as the rows' are.
 ARG BAZELISK_VERSION=1.31.0
 ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
+ARG BAZELISK_ARM64_SHA256=202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf
 ARG BAZEL_VERSION=8.9.0
 ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
+ARG BAZEL_ARM64_SHA256=db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f
 # The pin of the shared public leak check: the tag of the repository a deployment names in its
 # leak check setting (legion.yaml's leak_check, or LEGION_LEAK_CHECK_REPOSITORY), whose leak-check
 # directory holds it. The image carries the pin alone. The pod's launcher names this tag to the
@@ -237,38 +260,52 @@ ARG LEAK_CHECK_TAG=leak-check-v49
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
-# go${GO_VERSION}.linux-amd64.tar.gz (its ?mode=json&include=all listing), which a version bump reads
-# from there again.
+# go${GO_VERSION}.linux-amd64.tar.gz (its ?mode=json&include=all listing), and GO_ARM64_SHA256, the one
+# it publishes for go${GO_VERSION}.linux-arm64.tar.gz, which a version bump reads from there again.
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+ARG GO_ARM64_SHA256=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
 ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION=0.13.5
 ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
-# Node 24 LTS.
+# uv-aarch64-unknown-linux-gnu.tar.gz's, equal to the .sha256 file the release publishes beside it.
+ARG UV_ARM64_SHA256=4bb69cf95ed13f23713bb7bc09f241896ea0c75b7c557e615a20604b82f9c403
+# Node 24 LTS. NODE_SHA256 is node-v<version>-linux-x64.tar.xz's line in the release's SHASUMS256.txt,
+# and NODE_ARM64_SHA256 the line of node-v<version>-linux-arm64.tar.xz.
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
+ARG NODE_ARM64_SHA256=dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e
 # The Chrome for Testing pin that the chromium launcher installs on first real use, never during the
-# image build: the version and SHA-256 of chrome-linux64.zip from Google's public Chrome for Testing
-# archive. This release carries the Chrome Root Store revision that distrusts the compromised emSign
+# image build: the version, and the SHA-256 of chrome-linux64.zip (linux64) and of
+# chrome-linux-arm64.zip (linux-arm64) of that version from Google's public Chrome for Testing
+# archive, each the sha256 of the archive downloaded from the address the launcher reads; the
+# runtime-base stage's browser libraries are the deb.deps both archives carry, which are the same
+# list. This release carries the Chrome Root Store revision that distrusts the compromised emSign
 # root. packages/daemon/docker/chromium/chromium says how the launcher installs and runs it.
 ARG CHROMIUM_VERSION=158.0.8127.107
 ARG CHROMIUM_SHA256=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7
+ARG CHROMIUM_ARM64_SHA256=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10
 ARG AWS_CLI_VERSION=2.38.4
 # AWS publishes no SHA-256 for the CLI, only a PGP signature. This pin is the SHA-256 of the zip whose
 # `.sig` gpg verified as a good signature from the AWS CLI Team key
-# FB5DB77FD5C118B80511ADA8A6310ACC4672475C. A version bump repeats that check before taking its hash.
+# FB5DB77FD5C118B80511ADA8A6310ACC4672475C: awscli-exe-linux-x86_64-<version>.zip's, and
+# AWS_CLI_ARM64_SHA256 awscli-exe-linux-aarch64-<version>.zip's. A version bump repeats that check
+# before taking a hash.
 ARG AWS_CLI_SHA256=10ab32a95b27138d7cc1c1ac4ebb4d3acab60cd0a0df2fc37c4e2c440ed40bce
+ARG AWS_CLI_ARM64_SHA256=c470ba2276497f3fe3b9360ff372e893bba77475ed00089fbfb1947c12b7040c
 # kubectl, pinned to the minor version of the API server of the production cluster the Legion workers
 # run on (v1.35.7 when this pin was set): Kubernetes' version skew policy supports kubectl one minor
 # version either side of its server, so a bump follows that server's minor. A deployment whose cluster
 # runs another minor layers its own kubectl on this image (docs/kubernetes.md, "Per-deployment
 # toolchains layer on top"). The pin is the SHA-256 Kubernetes publishes beside the binary
-# (https://dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256), taken only once the binary's
-# keyless Sigstore signature (kubectl.sig and kubectl.cert, beside it) verifies for the release identity
+# (https://dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256, and bin/linux/arm64 for
+# KUBECTL_ARM64_SHA256), taken only once the binary's keyless Sigstore signature (kubectl.sig and
+# kubectl.cert, beside it) verifies for the release identity
 # krel-staging@k8s-releng-prod.iam.gserviceaccount.com issued by https://accounts.google.com. A version
 # bump repeats both checks.
 ARG KUBECTL_VERSION=1.35.9
 ARG KUBECTL_SHA256=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb
+ARG KUBECTL_ARM64_SHA256=39c98bca82875d9a9ddfb6f3c5ab17c3f78ea0801230683e538a67d5c053308d
 # mikefarah's yq, the YAML processor: model-gateway/apply_test.sh of example-org/deployment, and
 # the `apply` program it tests, call the bare name `yq` on PATH. A package runner does reach yq —
 # `go run github.com/mikefarah/yq/v4@v4.54.1` works with this image's Go — but it could supply that
@@ -279,7 +316,9 @@ ARG KUBECTL_SHA256=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c
 # wrapper over jq, 3.4.3 in trixie, whose command language is another one — so this is a pinned
 # fetch, and an apt package must never take its place. The pin is the SHA-256 of yq_linux_amd64 as
 # the release's own signed `checksums` file gives it: field 19 of that file's yq_linux_amd64 row,
-# because line 18 of the `checksums_hashes_order` published beside it reads SHA-256. That file was
+# because line 18 of the `checksums_hashes_order` published beside it reads SHA-256; YQ_ARM64_SHA256
+# is field 19 of its yq_linux_arm64 row, read from the same file after the same check on 2026-12-17.
+# That file was
 # taken only once its signature verified. The command, run on 2026-11-05, was
 # `go run github.com/sigstore/cosign/v2/cmd/cosign@v2.6.0 verify-blob --bundle checksums.bundle
 # --certificate-identity 'https://github.com/mikefarah/yq/.github/workflows/release.yml@refs/tags/v4.54.1'
@@ -288,6 +327,7 @@ ARG KUBECTL_SHA256=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c
 # version bump repeats that check.
 ARG YQ_VERSION=4.54.1
 ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+ARG YQ_ARM64_SHA256=189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
 # The Google Cloud SDK, whose gcloud and bq the toolchain stage puts on PATH for every deployment
 # (gsutil stays in the archive and is not linked): the versioned release archive
 # google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz of dl.google.com's rapid channel. 594.0.0
@@ -299,23 +339,30 @@ ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
 # was downloaded on 2026-11-18. That day the unversioned latest archive was 594.0.0 too, matched the
 # SHA-256 the page published for it (8cf5b2d7987e7aac008264fecda7c083423227ecfb26878707bd20c6219d7dab),
 # and unpacked to the same files as the versioned one. A version bump repeats that comparison before
-# it takes a hash.
+# it takes a hash. GCLOUD_ARM64_SHA256 is the SHA-256 of google-cloud-cli-${GCLOUD_VERSION}-linux-arm.tar.gz,
+# the arm64 archive of the same channel, as it was downloaded on 2026-12-17; by then the unversioned
+# latest archive had moved past 594.0.0, so no published SHA-256 could be compared with it.
 ARG GCLOUD_VERSION=594.0.0
 ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde
+ARG GCLOUD_ARM64_SHA256=e58fb86fff3dfd7101e1ff138f06bd4e338c7bf12a7508a7871985e7ea886275
 # The CPython uv installs for azure-cli in the toolchain stage: the newest 3.13 release that uv
 # 0.13.5 (ARG UV_VERSION) offers, read with `uv python list --all-versions --only-downloads` on
-# 2026-11-18. uv checks the CPython it downloads against the SHA-256 it carries for that release.
+# 2026-11-18, for the image's architecture (cpython-<version>-linux-x86_64-gnu or
+# cpython-<version>-linux-aarch64-gnu). uv checks the CPython it downloads against the SHA-256 it
+# carries for that release.
 # azure-cli's own version is no ARG: it lives in packages/daemon/docker/azure-cli/requirements.in,
-# its one home, and in the hashed lock beside it, requirements.txt.
+# its one home, and in the hashed lock beside it, requirements.txt, which serves both architectures.
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # agent-browser (github.com/vercel-labs/agent-browser), the browser driver compound-engineering's
 # ce-dogfood skill runs when the session's host offers no built-in browser that covers its test
 # matrix; it launches the image's chromium. The agent-browser RUN of the toolchain stage fetches
 # two files of the release this pin names and checks each before it installs anything. The binary
-# is the release's own linux-x64 asset: AGENT_BROWSER_SHA256 is the `digest` GitHub's API gives
-# it (`gh api repos/vercel-labs/agent-browser/releases/tags/v<version> --jq '.assets[]'`), equal
+# is the release's own linux-x64 asset, or its linux-arm64 asset on arm64: AGENT_BROWSER_SHA256 and
+# AGENT_BROWSER_ARM64_SHA256 are the `digest` GitHub's API gives each
+# (`gh api repos/vercel-labs/agent-browser/releases/tags/v<version> --jq '.assets[]'`), equal
 # to the sha256 of the file downloaded from the address the stage reads and of bin/agent-browser
-# in npm's @agent-browser/cli-linux-x64-gnu at the same version. The release carries no GitHub
+# in npm's @agent-browser/cli-linux-x64-gnu, or @agent-browser/cli-linux-arm64-gnu, at the same
+# version. The release carries no GitHub
 # attestation: the attestations API answers 404 for that digest. The skill files the binary's
 # `skills` command serves, which `agent-browser skills get core` (the first step of ce-dogfood's
 # driver) reads, and the LICENSE and axe-core license files of the release ship only in the npm
@@ -331,6 +378,7 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 # A bump reads both digests again and moves the three lines in one commit.
 ARG AGENT_BROWSER_VERSION=0.45.0
 ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
+ARG AGENT_BROWSER_ARM64_SHA256=dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224
 ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e8563ca6d543f9f615b07536031923b5dd7c3342212f61a227bc3b2d1e6342e54056eeb5e9eaf31730
 # The language servers Oh My Pi's LSP tools start for TypeScript and Python install from the
 # committed lockfile at packages/daemon/docker/language-servers (COPY'd into the toolchain stage),
@@ -494,7 +542,8 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
-# optionalDependency (`@colbymchenry/codegraph-linux-x64`) — but this stage's base image has no
+# optionalDependency (`@colbymchenry/codegraph-linux-x64`, or `-linux-arm64` on arm64, the one Bun
+# installs for the build's architecture) — but this stage's base image has no
 # system `node` (only bun's own fallback shim, which the final runtime stage does not copy over),
 # so the shim itself cannot start. The platform package's own `bin/codegraph` is a `#!/bin/sh`
 # wrapper that execs a *bundled* Node 24 runtime sitting beside it — fully self-contained, no
@@ -507,11 +556,18 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # LICENSE.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
-    && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
-    && /out/codegraph/bin/codegraph --version \
-    && /out/codegraph/node --version > /out/codegraph-node-version
+ARG TARGETARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) platform=linux-x64 ;; \
+      arm64) platform=linux-arm64 ;; \
+      *) echo "plugin-deps: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /out; \
+    bun install --frozen-lockfile --ignore-scripts; \
+    cp -a "node_modules/@colbymchenry/codegraph-${platform}" /out/codegraph; \
+    /out/codegraph/bin/codegraph --version; \
+    /out/codegraph/node --version > /out/codegraph-node-version
 
 # ------------------------------------------------------------------------------------------------
 # plugin: the two packed plugins and claude-envoy, built on plugin-deps from this checkout's source.
@@ -592,15 +648,18 @@ RUN set -eu; \
     done
 
 # ------------------------------------------------------------------------------------------------
-# tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
-# anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256, or
+# MISE_ARM64_SHA256 on arm64, before anything extracts or runs it, the same shape the toolchain stage
+# below uses for uv, Node and the AWS CLI; .github/actions/install-jj reads the amd64 pair for the CI
+# runner's own mise. The image carries this mise for the scripts a role runs (the runtime stage says
+# which), and the build runs nothing of it past `mise --version`. TARGETARCH is BuildKit's
+# architecture of the build, amd64 or arm64; any other refuses by its name.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
+ARG TARGETARCH
 ARG MISE_VERSION
 ARG MISE_SHA256
+ARG MISE_ARM64_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
@@ -608,10 +667,15 @@ ARG GH_STACK_TOOL
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) asset=linux-x64; want=$MISE_SHA256 ;; \
+      arm64) asset=linux-arm64; want=$MISE_ARM64_SHA256 ;; \
+      *) echo "tools: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     t=/tmp/mise; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
-    printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
+      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-${asset}.tar.gz"; \
+    printf '%s  %s\n' "$want" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
@@ -621,7 +685,8 @@ COPY .omp-pin /omp-pin
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
 # binary of its release, fetched from the address GitHub serves a release asset at,
 # https://github.com/<owner>/<repo>/releases/download/<tag>/<name>, and checked against its ARG
-# *_SHA256 before it is unpacked or installed. That address makes no GitHub API call.
+# *_SHA256, or *_ARM64_SHA256 on arm64, before it is unpacked or installed. That address makes no
+# GitHub API call.
 # Until 2026-11-21 mise resolved the three through the API (the release by its tag, cli/cli's release
 # list, the artifact attestations) with the run's GITHUB_TOKEN, whose hourly budget of 15,000 calls
 # every job of this repository's CI shares. That day the budget ran out before its hour reset at
@@ -637,7 +702,7 @@ COPY .omp-pin /omp-pin
 # it: bin/omp. Each fetch refuses by the tool's name and the address it read: a digest ARG that is
 # no 64-hex sha256, a download curl did not complete (a 404, a truncated body), or an archive
 # whose sha256 is not the pinned one, so the log says which of the four failed and why, though
-# BuildKit marks every line of this RUN. The four digests are declared here, after the layers
+# BuildKit marks every line of this RUN. The eight digests are declared here, after the layers
 # above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh lays out an
 # extension it installs, a directory gh-stack holding the executable gh-stack, and must print the
 # version its pin names.
@@ -645,6 +710,10 @@ ARG OMP_SHA256
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
+ARG OMP_ARM64_SHA256
+ARG JJ_ARM64_SHA256
+ARG GH_ARM64_SHA256
+ARG GH_STACK_ARM64_SHA256
 RUN set -eu; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
@@ -662,6 +731,15 @@ RUN set -eu; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
     gh_version="${GH_TOOL#gh@}"; \
     stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_version="${GH_STACK_TOOL##*@}"; \
+    case "$TARGETARCH" in \
+      amd64) omp_arch=x64; jj_arch=x86_64; gh_arch=amd64; \
+        omp_arg=OMP_SHA256; omp_want=$OMP_SHA256; jj_arg=JJ_SHA256; jj_want=$JJ_SHA256; \
+        gh_arg=GH_SHA256; gh_want=$GH_SHA256; stack_arg=GH_STACK_SHA256; stack_want=$GH_STACK_SHA256 ;; \
+      arm64) omp_arch=arm64; jj_arch=aarch64; gh_arch=arm64; \
+        omp_arg=OMP_ARM64_SHA256; omp_want=$OMP_ARM64_SHA256; jj_arg=JJ_ARM64_SHA256; jj_want=$JJ_ARM64_SHA256; \
+        gh_arg=GH_ARM64_SHA256; gh_want=$GH_ARM64_SHA256; stack_arg=GH_STACK_ARM64_SHA256; stack_want=$GH_STACK_ARM64_SHA256 ;; \
+      *) echo "tools: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
@@ -672,15 +750,15 @@ RUN set -eu; \
     }; \
     asset() { printf 'https://github.com/%s/releases/download/%s/%s' "$1" "$2" "$3"; }; \
     t=/tmp/tools; mkdir -p "$t" /opt/omp /opt/tools; \
-    fetch omp OMP_SHA256 "$OMP_SHA256" "$(asset "$omp_repo" "$omp_tag" "omp-${omp_tag}-linux-x64.tar.gz")" "$t/omp.tar.gz"; \
-    fetch jj JJ_SHA256 "$JJ_SHA256" "$(asset "$jj_repo" "$jj_tag" "jj-${jj_tag}-x86_64-unknown-linux-musl.tar.gz")" "$t/jj.tar.gz"; \
-    fetch gh GH_SHA256 "$GH_SHA256" "$(asset cli/cli "v${gh_version}" "gh_${gh_version}_linux_amd64.tar.gz")" "$t/gh.tar.gz"; \
-    fetch gh-stack GH_STACK_SHA256 "$GH_STACK_SHA256" "$(asset "$stack_repo" "v${stack_version}" linux-amd64)" "$t/gh-stack"; \
+    fetch omp "$omp_arg" "$omp_want" "$(asset "$omp_repo" "$omp_tag" "omp-${omp_tag}-linux-${omp_arch}.tar.gz")" "$t/omp.tar.gz"; \
+    fetch jj "$jj_arg" "$jj_want" "$(asset "$jj_repo" "$jj_tag" "jj-${jj_tag}-${jj_arch}-unknown-linux-musl.tar.gz")" "$t/jj.tar.gz"; \
+    fetch gh "$gh_arg" "$gh_want" "$(asset cli/cli "v${gh_version}" "gh_${gh_version}_linux_${gh_arch}.tar.gz")" "$t/gh.tar.gz"; \
+    fetch gh-stack "$stack_arg" "$stack_want" "$(asset "$stack_repo" "v${stack_version}" "linux-${gh_arch}")" "$t/gh-stack"; \
     tar -xzf "$t/omp.tar.gz" -C /opt/omp --strip-components=1 --no-same-owner; \
     tar -xzf "$t/jj.tar.gz" -C "$t" --no-same-owner ./jj; \
-    tar -xzf "$t/gh.tar.gz" -C "$t" --no-same-owner "gh_${gh_version}_linux_amd64/bin/gh"; \
+    tar -xzf "$t/gh.tar.gz" -C "$t" --no-same-owner "gh_${gh_version}_linux_${gh_arch}/bin/gh"; \
     install -m 0755 "$t/jj" /opt/tools/jj; \
-    install -m 0755 "$t/gh_${gh_version}_linux_amd64/bin/gh" /opt/tools/gh; \
+    install -m 0755 "$t/gh_${gh_version}_linux_${gh_arch}/bin/gh" /opt/tools/gh; \
     install -D -m 0755 "$t/gh-stack" /opt/tools/gh-extensions/gh-stack/gh-stack; \
     rm -rf "$t"; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
@@ -689,10 +767,11 @@ RUN set -eu; \
 
 # ------------------------------------------------------------------------------------------------
 # bazel: bazelisk and the Bazel .bazelversion pins, each fetched from the release asset its
-# .github/ci-tools.yaml row names as its primary and checked against its ARG *_SHA256 before it is
-# installed. /out/bazelisk is bazelisk's home laid out as bazelisk v1.31.0 reads it (core/core.go,
-# downloadBazelIfNecessary), as .github/actions/setup-bazel lays out a runner's:
-# downloads/metadata/bazelbuild/bazel-<version>-linux-x86_64 holds the release's sha256, and
+# .github/ci-tools.yaml row names as its primary (the `-aarch64` row's on arm64) and checked against
+# its ARG *_SHA256 (*_ARM64_SHA256 on arm64) before it is installed. /out/bazelisk is bazelisk's
+# home laid out as bazelisk v1.31.0 reads it (core/core.go, downloadBazelIfNecessary), as
+# .github/actions/setup-bazel lays out a runner's: downloads/metadata/bazelbuild/bazel-<version>-<os>-<arch>
+# (linux-x86_64 or linux-arm64, the release asset's own suffix) holds the release's sha256, and
 # downloads/sha256/<sha256>/bin/bazel is the binary, so bazelisk runs it and downloads nothing.
 # /out/bazeliskrc names that home to bazelisk (BAZELISK_HOME): the runtime stage puts it at the
 # runtime user's ~/.bazeliskrc, which bazelisk reads after its environment and a workspace's
@@ -700,23 +779,31 @@ RUN set -eu; \
 # volume, where no image layer reaches. A stage of its own, on the tools stage's curl, so a Bazel
 # bump rebuilds no layer of the tools stage.
 FROM tools AS bazel
+ARG TARGETARCH
 ARG BAZELISK_VERSION
 ARG BAZELISK_SHA256
+ARG BAZELISK_ARM64_SHA256
 ARG BAZEL_VERSION
 ARG BAZEL_SHA256
+ARG BAZEL_ARM64_SHA256
 RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) bazelisk_asset=bazelisk-linux-amd64; bazel_platform=linux-x86_64; bazelisk_sha=$BAZELISK_SHA256; bazel_sha=$BAZEL_SHA256 ;; \
+      arm64) bazelisk_asset=bazelisk-linux-arm64; bazel_platform=linux-arm64; bazelisk_sha=$BAZELISK_ARM64_SHA256; bazel_sha=$BAZEL_ARM64_SHA256 ;; \
+      *) echo "bazel: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     t=/tmp/bazel; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
-      "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
+      "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/${bazelisk_asset}"; \
     curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
-      "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
-    printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
+      "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-${bazel_platform}"; \
+    printf '%s  %s\n' "$bazelisk_sha" "$t/bazelisk" "$bazel_sha" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     home=/out/bazelisk; \
     install -D -m 0755 "$t/bazelisk" /out/bin/bazelisk; \
-    install -D -m 0755 "$t/bazel" "$home/downloads/sha256/${BAZEL_SHA256}/bin/bazel"; \
+    install -D -m 0755 "$t/bazel" "$home/downloads/sha256/${bazel_sha}/bin/bazel"; \
     install -d -m 0755 "$home/downloads/metadata/bazelbuild"; \
-    printf '%s' "$BAZEL_SHA256" > "$home/downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-x86_64"; \
+    printf '%s' "$bazel_sha" > "$home/downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-${bazel_platform}"; \
     printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
     rm -rf "$t"
 
@@ -931,39 +1018,53 @@ RUN test -n "$LEGION_REVISION" \
 # command that names its own. The process environment outranks go.env, so each of those wins.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
+ARG TARGETARCH
 ARG UV_VERSION
 ARG UV_SHA256
+ARG UV_ARM64_SHA256
 ARG NODE_VERSION
 ARG NODE_SHA256
+ARG NODE_ARM64_SHA256
 ARG AWS_CLI_VERSION
 ARG AWS_CLI_SHA256
+ARG AWS_CLI_ARM64_SHA256
 ARG KUBECTL_VERSION
 ARG KUBECTL_SHA256
+ARG KUBECTL_ARM64_SHA256
 ARG YQ_VERSION
 ARG YQ_SHA256
+ARG YQ_ARM64_SHA256
 ARG GO_VERSION
 ARG GO_SHA256
+ARG GO_ARM64_SHA256
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
+    case "$TARGETARCH" in \
+      amd64) uv_triple=x86_64-unknown-linux-gnu; node_platform=linux-x64; aws_platform=linux-x86_64; go_platform=linux-amd64; k8s_arch=amd64; yq_asset=yq_linux_amd64; \
+        uv_sha=$UV_SHA256; node_sha=$NODE_SHA256; aws_sha=$AWS_CLI_SHA256; go_sha=$GO_SHA256; kubectl_sha=$KUBECTL_SHA256; yq_sha=$YQ_SHA256 ;; \
+      arm64) uv_triple=aarch64-unknown-linux-gnu; node_platform=linux-arm64; aws_platform=linux-aarch64; go_platform=linux-arm64; k8s_arch=arm64; yq_asset=yq_linux_arm64; \
+        uv_sha=$UV_ARM64_SHA256; node_sha=$NODE_ARM64_SHA256; aws_sha=$AWS_CLI_ARM64_SHA256; go_sha=$GO_ARM64_SHA256; kubectl_sha=$KUBECTL_ARM64_SHA256; yq_sha=$YQ_ARM64_SHA256 ;; \
+      *) echo "toolchain: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
-      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_triple}.tar.gz"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${node_platform}.tar.xz"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-${aws_platform}-${AWS_CLI_VERSION}.zip"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.${go_platform}.tar.gz"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${k8s_arch}/kubectl"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
-      "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
-    printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
-      "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
-      "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" > "$t/SHA256SUMS"; \
+      "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/${yq_asset}"; \
+    printf '%s  %s\n' "$uv_sha" "$t/uv.tar.gz" "$node_sha" "$t/node.tar.xz" \
+      "$aws_sha" "$t/awscli.zip" "$go_sha" "$t/go.tar.gz" \
+      "$kubectl_sha" "$t/kubectl" "$yq_sha" "$t/yq" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/uv.tar.gz" -C /out/bin --strip-components=1 --no-same-owner \
-      uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx; \
+      "uv-${uv_triple}/uv" "uv-${uv_triple}/uvx"; \
     install -m 0755 "$t/kubectl" /out/bin/kubectl; \
     install -m 0755 "$t/yq" /out/bin/yq; \
     tar -xJf "$t/node.tar.xz" -C /opt/node --strip-components=1 --no-same-owner; \
@@ -1025,12 +1126,18 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
+ARG GCLOUD_ARM64_SHA256
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
+    case "$TARGETARCH" in \
+      amd64) platform=linux-x86_64; want=$GCLOUD_SHA256 ;; \
+      arm64) platform=linux-arm; want=$GCLOUD_ARM64_SHA256 ;; \
+      *) echo "toolchain: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
-      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
-    printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-${platform}.tar.gz"; \
+    printf '%s  %s\n' "$want" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
     sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
@@ -1058,7 +1165,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # 0.13.5 in an INFRA issue pod on 2026-11-18, it cut an `az rest` call from about 2.0 s of CPU to
 # 1.0 s. The lock is 150 distributions; the environment is 657 MB, 305 MB of it bytecode, and the
 # Python 98 MB. uv writes `.lock` (mode 0666), `.temp` and `.gitignore` into its install directory,
-# which the RUN deletes, and a cpython-3.13-linux-x86_64-gnu link beside the versioned tree, which
+# which the RUN deletes, and a cpython-3.13-linux-<machine>-gnu link beside the versioned tree, which
 # stays; the environment's python links to the versioned tree, and the wheel's `az` entry script
 # gets the absolute shebang #!/opt/azure-cli/env/bin/python, so the tree runs at /opt/azure-cli and
 # nowhere else. `chmod -R a+rX,go-w` leaves it readable by the runtime user and writable by root
@@ -1068,54 +1175,70 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # that makes it root's and mode 0755 itself, so an edit of it rebuilds that one layer and
 # reinstalls none of the 150 wheels. The LICENSE.txt of the wheel and the one of the CPython go to
 # the notices stage, each read from the python3.<minor> directory the RUN derives from ARG
-# AZURE_CLI_PYTHON_VERSION, so a bump of its minor reads the new directory.
+# AZURE_CLI_PYTHON_VERSION, so a bump of its minor reads the new directory. The CPython is the build's
+# architecture's, x86_64 or aarch64, and so are the wheels uv picks from the lock's hashes: the lock
+# carries every wheel of each pinned version, and its aarch64 resolution is the same set of versions
+# (requirements.in says how that was read).
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     set -eu; \
+    case "$TARGETARCH" in \
+      amd64) machine=x86_64 ;; \
+      arm64) machine=aarch64 ;; \
+      *) echo "toolchain: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
+    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-${machine}-gnu" /opt/azure-cli/env; \
     /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
       --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
     rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"; \
     chmod -R a+rX,go-w /opt/azure-cli; \
     ln -s /opt/azure-cli/bin/az /out/bin/az; \
     cp /opt/azure-cli/env/lib/"$py"/site-packages/azure_cli-*.dist-info/licenses/LICENSE.txt /out/licenses/azure-cli-LICENSE.txt; \
-    cp /opt/azure-cli/python/cpython-"${AZURE_CLI_PYTHON_VERSION}"-linux-x86_64-gnu/lib/"$py"/LICENSE.txt /out/licenses/azure-cli-python-LICENSE.txt
+    cp /opt/azure-cli/python/cpython-"${AZURE_CLI_PYTHON_VERSION}"-linux-"${machine}"-gnu/lib/"$py"/LICENSE.txt /out/licenses/azure-cli-python-LICENSE.txt
 COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # agent-browser, in a RUN of its own after azure-cli's, so a bump of its pin rebuilds this layer and
-# the wrapper's and no other of this stage. It fetches the release's linux-x64 binary and the
-# registry tarball of the npm package agent-browser, and checks them against AGENT_BROWSER_SHA256
-# and AGENT_BROWSER_PACKAGE_SHA512 (the ARG block says where each comes from) before it installs
-# either. /opt/agent-browser takes that package's own bin/<binary> layout: the binary at
-# bin/agent-browser-linux-x64, and the package's skill-data/ and skills/ beside bin/, in the
+# the wrapper's and no other of this stage. It fetches the release's linux-x64 binary (linux-arm64 on
+# arm64) and the registry tarball of the npm package agent-browser, and checks them against
+# AGENT_BROWSER_SHA256 (AGENT_BROWSER_ARM64_SHA256 on arm64) and AGENT_BROWSER_PACKAGE_SHA512 (the ARG
+# block says where each comes from) before it installs either. /opt/agent-browser takes that
+# package's own bin/<binary> layout: the binary at bin/agent-browser-linux-x64 or
+# bin/agent-browser-linux-arm64, and the package's skill-data/ and skills/ beside bin/, in the
 # directory the binary reads them from, its own directory's parent (find_package_root,
 # cli/src/skills.rs of the pinned release), with the package's LICENSE. The rest of the package,
 # its bin/agent-browser.js launcher and the scripts that launcher and npm's install run, stays
 # out: the image runs the binary itself. The RUN fails unless the core guide, the skill
 # `agent-browser skills get core` prints, is there. /usr/local/bin/agent-browser, through
 # /out/bin, is a link to /opt/agent-browser/bin/agent-browser,
-# packages/daemon/docker/agent-browser/agent-browser: the wrapper that sets the system-CA
+# packages/daemon/docker/agent-browser/agent-browser: the wrapper that runs the binary of the
+# machine it runs on, sets the system-CA
 # default, documents its scope and caller opt-outs, and changes no browser argument.
 # It is copied after the install, root's and mode 0755, as az's is. The two axe-core
 # license files the package ships go to the notices stage.
 ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256
+ARG AGENT_BROWSER_ARM64_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
 RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) binary=agent-browser-linux-x64; want=$AGENT_BROWSER_SHA256 ;; \
+      arm64) binary=agent-browser-linux-arm64; want=$AGENT_BROWSER_ARM64_SHA256 ;; \
+      *) echo "toolchain: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
-      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
+      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/${binary}"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
       "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
-    printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$want" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     printf '%s  %s\n' "$AGENT_BROWSER_PACKAGE_SHA512" "$t/package.tgz" > "$t/SHA512SUMS"; \
     sha512sum --check --strict "$t/SHA512SUMS"; \
     a11y=package/cli/src/native/a11y; \
     tar -xzf "$t/package.tgz" -C "$t" --no-same-owner package/LICENSE package/skill-data package/skills \
       "$a11y/LICENSE-axe-core.txt" "$a11y/LICENSE-axe-core-THIRD-PARTY.txt"; \
-    install -m 0755 "$t/agent-browser" /opt/agent-browser/bin/agent-browser-linux-x64; \
+    install -m 0755 "$t/agent-browser" "/opt/agent-browser/bin/${binary}"; \
     mv "$t/package/LICENSE" "$t/package/skill-data" "$t/package/skills" /opt/agent-browser/; \
     test -s /opt/agent-browser/skill-data/core/SKILL.md; \
     chmod -R a+rX,go-w /opt/agent-browser; \
@@ -1128,13 +1251,22 @@ COPY --chmod=0755 packages/daemon/docker/agent-browser/agent-browser /opt/agent-
 # The browser launcher and its pin, not a browser. Nothing in this stage fetches Chrome.
 # A pin bump changes this small layer alone; the runtime's version probes read the pin without
 # downloading or loading Chrome. The launcher's first real launch installs the verified archive
-# into the pod's shared cache (packages/daemon/docker/chromium/chromium).
+# into the pod's shared cache (packages/daemon/docker/chromium/chromium). The pin names the Chrome
+# for Testing platform of the build's architecture, linux64 or linux-arm64, and that platform's
+# archive digest.
 ARG CHROMIUM_VERSION
 ARG CHROMIUM_SHA256
-RUN mkdir -p /opt/chromium-launcher/bin \
-    && printf 'CHROMIUM_VERSION=%s\nCHROMIUM_SHA256=%s\n' "$CHROMIUM_VERSION" "$CHROMIUM_SHA256" > /opt/chromium-launcher/pin \
-    && chmod 0444 /opt/chromium-launcher/pin \
-    && ln -s /opt/chromium-launcher/bin/chromium /out/bin/chromium
+ARG CHROMIUM_ARM64_SHA256
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) platform=linux64; want=$CHROMIUM_SHA256 ;; \
+      arm64) platform=linux-arm64; want=$CHROMIUM_ARM64_SHA256 ;; \
+      *) echo "toolchain: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/chromium-launcher/bin; \
+    printf 'CHROMIUM_VERSION=%s\nCHROMIUM_PLATFORM=%s\nCHROMIUM_SHA256=%s\n' "$CHROMIUM_VERSION" "$platform" "$want" > /opt/chromium-launcher/pin; \
+    chmod 0444 /opt/chromium-launcher/pin; \
+    ln -s /opt/chromium-launcher/bin/chromium /out/bin/chromium
 COPY --chmod=0755 packages/daemon/docker/chromium/chromium packages/daemon/docker/chromium/chromium-install /opt/chromium-launcher/bin/
 
 # ------------------------------------------------------------------------------------------------
@@ -1219,9 +1351,11 @@ RUN git init \
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
 # Configure uses the options and flags from debian/rules and each hardening flag Ubuntu 26.04's
-# dpkg-buildflags enables on amd64, at Ubuntu's fortify level 3 (through fortify-headers).
-# Omit a flag only if the toolchain rejects it. debian/rules' future=+lfs adds no flag on amd64,
-# where 64-bit off_t is built in. The build uses -static-pie for PIE and also adds
+# dpkg-buildflags enables on the build's architecture, at Ubuntu's fortify level 3 (through
+# fortify-headers): its branch feature is -fcf-protection on amd64 and -mbranch-protection=standard on
+# arm64, and every other flag is the same on both. Omit a flag only if the toolchain rejects it.
+# debian/rules' future=+lfs adds no flag on either, where 64-bit off_t is built in. The build uses
+# -static-pie for PIE and also adds
 # -Wl,-z,now, dpkg's bindnow feature, which Ubuntu does not enable by default. The other
 # dpkg-buildflags defaults (-g, LTO, frame pointers, -ffile-prefix-map, -Wdate-time,
 # -Wl,-Bsymbolic-functions and -Werror=implicit-function-declaration) are not hardening features
@@ -1318,10 +1452,16 @@ RUN set -eu; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
     sha256sum --check --strict /src/SHA256SUMS
+ARG TARGETARCH
 RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=/tmp/tar/apply-patches.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/patches,target=/tmp/tar/patches \
     set -eu; \
     work=/tmp/tar-build; logs="$work/logs"; mkdir -p "$work/source" "$logs"; \
+    case "$TARGETARCH" in \
+      amd64) branch='-fcf-protection' ;; \
+      arm64) branch='-mbranch-protection=standard' ;; \
+      *) echo "tar: TARGETARCH is '$TARGETARCH', and this image builds for amd64 and arm64 alone" >&2; exit 1 ;; \
+    esac; \
     failed() { echo "tar: $1 failed; the last 100 lines of its output:" >&2; tail -n 100 "$logs/$2" >&2; exit 1; }; \
     xz -dc "/src/tar_${TAR_VERSION%-*}.orig.tar.xz" > "$work/orig.tar"; \
     xz -dc "/src/tar_${TAR_VERSION}.debian.tar.xz" > "$work/debian.tar"; \
@@ -1334,14 +1474,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
     case "$changelog" in "tar ($TAR_VERSION) "*) ;; *) echo "tar: the first line of debian/changelog does not name ARG TAR_VERSION, $TAR_VERSION" >&2; exit 1 ;; esac; \
     sh /tmp/tar/apply-patches.sh "$src" /tmp/tar/patches; \
     env -C "$src" AUTOPOINT=true autoreconf -f -i > "$logs/autoreconf" 2>&1 || failed 'autoreconf -f -i' autoreconf; \
-    cflags='-O2 -Wall -Wno-analyzer-null-argument -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection'; \
+    cflags="-O2 -Wall -Wno-analyzer-null-argument -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security $branch"; \
     cppflags='-D_FORTIFY_SOURCE=3'; ldflags='-static-pie -Wl,-z,relro -Wl,-z,now'; \
     echo "tar: configure with CFLAGS='$cflags' CPPFLAGS='$cppflags' LDFLAGS='$ldflags'"; \
     echo "tar: the flags of debian/rules: DEB_CFLAGS_MAINT_APPEND -Wall -Wno-analyzer-null-argument;" \
       "DEB_BUILD_MAINT_OPTIONS future=+lfs, which adds no flag on a 64-bit architecture (dpkg's lfs is built in there)." \
-      "The hardening features Ubuntu 26.04's dpkg-buildflags enables on amd64: stackprotectorstrong -fstack-protector-strong," \
+      "The hardening features Ubuntu 26.04's dpkg-buildflags enables on $TARGETARCH: stackprotectorstrong -fstack-protector-strong," \
       "stackclash -fstack-clash-protection, fortify -D_FORTIFY_SOURCE=3 (Ubuntu's level), format -Wformat -Werror=format-security," \
-      "relro -Wl,-z,relro, branch -fcf-protection, pie (built into the compiler; here -static-pie)." \
+      "relro -Wl,-z,relro, branch $branch, pie (built into the compiler; here -static-pie)." \
       "-Wl,-z,now is dpkg's bindnow feature, which Ubuntu does not enable by default, added beyond them."; \
     env -C "$src" ./configure --prefix=/usr RSH=/usr/bin/rsh --libexecdir=/usr/sbin --enable-backup-scripts \
       --with-lzma=xz --disable-silent-rules --disable-nls ac_cv_func_openat2=no \
@@ -1670,8 +1810,8 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # three sections next after the Debian list: GNU tar's COPYING, after a paragraph that says where
 # its source is (the source package at Launchpad, its two files by name and SHA-256, and the patches
 # and this Dockerfile at the commit the image's org.opencontainers.image.revision label names);
-# libacl's licence; and musl's, which also stands for /usr/local/bin/jj, the jj release's x86_64
-# musl build, whose own sections name no musl. The tar stage's /out/licenses holds the three texts,
+# libacl's licence; and musl's, which also stands for /usr/local/bin/jj, the jj release's musl build
+# for the image's architecture, whose own sections name no musl. The tar stage's /out/licenses holds the three texts,
 # each named with its version, which the assembly reads back out of the names. A missing or empty
 # file fails the build. The fetches depend only on the pins they read, so they come first, in a
 # layer a source change reuses; the assembly reads the other stages' outputs after them.
@@ -1816,7 +1956,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
-      "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
+      "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's musl build for this image's architecture: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
@@ -2607,7 +2747,7 @@ ARG BAZEL_VERSION
 # built channel server (dist/envoy-channel.js) and every rebuilt role plugin's manifest
 # (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
-# which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
+# which must pin one exact version and lock it and the per-platform package of the machine the probe runs on (linux-x64 on amd64, linux-arm64 on arm64) with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here
 # rather than at a pod's first claim. The image carries no Claude Code, and this step fetches none:
 # what it proves is that the image is self-consistent, and the fetch itself is proved where it
@@ -2789,7 +2929,7 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
         entries += 1
         parts = path.lower().split("/")
         if (path in {"/opt/chromium", "/usr/lib/chromium"}
-                or "chrome-linux64" in parts or "widevinecdm" in parts
+                or "chrome-linux64" in parts or "chrome-linux-arm64" in parts or "widevinecdm" in parts
                 or "ms-playwright" in parts or "legion-chrome-for-testing" in parts
                 or "/.agent-browser/browsers" in path
                 or "/.cache/puppeteer" in path):
@@ -2825,6 +2965,7 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                 archives += 1
                 with archive:
                     if any("chrome-linux64/" in item.filename.lower()
+                           or "chrome-linux-arm64/" in item.filename.lower()
                            or "widevinecdm/" in item.filename.lower()
                            for item in archive.filelist):
                         refuse("Chrome archive at " + path)

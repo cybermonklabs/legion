@@ -7,8 +7,10 @@
 #
 # The stand-in docker answers `docker buildx imagetools inspect --format <format> <ref>` as buildx
 # does: the digest read of the case's tag with the case's digest on stdout, or with the case's
-# refusal on stderr and exit 1; and the labels read of the image by that digest, the same way, with
-# the case's labels. The refusals are buildx's own words as release-push.test.sh records them for
+# refusal on stderr and exit 1; and the images read of the image by that digest (`{{json .Image}}`),
+# the same way, with the case's answer: a map of each platform to its image for an index, as the
+# worker image is, or one image for an image pushed as a single manifest. The refusals are buildx's
+# own words as release-push.test.sh records them for
 # release-envoy-listener.yaml's Determine latest step (buildx v0.38.1):
 # `ERROR: <image>:<tag>: not found` for a tag the registry does not hold, `unexpected status from
 # HEAD request to <url>: 503 Service Unavailable` for a registry that fails, and
@@ -35,13 +37,16 @@
 #   2. a non-release run in the interval before attestation: keeps the digest, writes kept=true,
 #      and reads no attestations or labels;
 #   3. a release over an unattested tag: builds and moves the tag without reading labels;
-#   4. a release over a main-attested tag with its own version label: keeps the digest and marker;
+#   4. a release over a main-attested tag with its own version label: keeps the digest and marker,
+#      for an index whose two images carry that label and for a single-manifest image that does;
 #   5. a release over a tag attested under other terms: builds and moves the tag;
-#   6. a release over a main-attested tag with another version label: builds and moves the tag;
+#   6. a release over a main-attested tag with another version label, or an index whose images
+#      carry different version labels: builds and moves the tag;
 #   7. a failed attestations read, or an unclassified verify error: exit 1 and no output keys;
 #   8. any other refusal of the tag read: exit 1 and no output keys;
 #   9. a digest that is not sha256:<64 hex>: exit 1 and nothing else read;
-#  10. a release build's refused labels read, and invalid labels JSON: exit 1;
+#  10. a release build's refused labels read, and an answer that is neither an image nor a map of
+#      platforms to images: exit 1;
 #  11. an empty input: exit 1 and no read.
 #
 # NO CASE REACHES THE NETWORK: every case is the stand-ins and the script.
@@ -84,9 +89,17 @@ main_attested=$(attested "$built_sha")
 labels() {
   printf '{"org.opencontainers.image.revision":"%s","org.opencontainers.image.source":"https://github.com/cybermonklabs/legion","org.opencontainers.image.version":"%s"}' "$1" "$2"
 }
+# image_of <labels> [<architecture>]: buildx's `{{json .Image}}` of one image with those labels.
+image_of() {
+  printf '{"architecture":"%s","config":{"Labels":%s},"os":"linux"}' "${2:-amd64}" "$1"
+}
+# index_of <amd64 labels> <arm64 labels>: buildx's `{{json .Image}}` of an index of two images.
+index_of() {
+  printf '{"linux/amd64":%s,"linux/arm64":%s}' "$(image_of "$1" amd64)" "$(image_of "$2" arm64)"
+}
 
 digest_read="buildx imagetools inspect --format {{.Manifest.Digest}} $tag"
-labels_read() { printf 'buildx imagetools inspect --format {{json .Image.Config.Labels}} %s' "$image@$1"; }
+labels_read() { printf 'buildx imagetools inspect --format {{json .Image}} %s' "$image@$1"; }
 list_read() {
   printf 'gh [api][--method][GET][--include][repos/%s/attestations/%s][-f][per_page=1][-f][predicate_type=https://slsa.dev/provenance/v1]' "$repo" "$1"
 }
@@ -105,7 +118,7 @@ mkdir -p "$work/bin"
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
 # `docker buildx imagetools inspect --format <format> <ref>`: the digest read of STAND_IN_TAG is
-# answered from TAG_ANSWER, the labels read of STAND_IN_IMAGE@STAND_IN_DIGEST from LABELS_ANSWER.
+# answered from TAG_ANSWER, the images read of STAND_IN_IMAGE@STAND_IN_DIGEST from LABELS_ANSWER.
 # `out:<text>` prints the text, `err:<text>` prints it on stderr and exits 1, as buildx refuses.
 printf '%s\n' "$*" >> "$STAND_IN_CALLS"
 answer() {
@@ -119,7 +132,7 @@ answer() {
 if [ "$#" -eq 6 ] && [ "$1 $2 $3 $4" = "buildx imagetools inspect --format" ]; then
   case "$5|$6" in
     "{{.Manifest.Digest}}|$STAND_IN_TAG") answer "$TAG_ANSWER" "$*" ;;
-    "{{json .Image.Config.Labels}}|$STAND_IN_IMAGE@$STAND_IN_DIGEST") answer "$LABELS_ANSWER" "$*" ;;
+    "{{json .Image}}|$STAND_IN_IMAGE@$STAND_IN_DIGEST") answer "$LABELS_ANSWER" "$*" ;;
   esac
 fi
 echo "stand-in docker: unexpected call: $*" >&2
@@ -242,13 +255,16 @@ result "interval: exit 0, digest and kept=true, no gh or labels read" \
   0 "digest=$released"$'\nkept=true' "$digest_read"
 
 echo "case 3: release over an unattested tag"
-keep 27.0.0 "out:$released" "" "out:$(labels "$built_sha" 27.0.0)"
+keep 27.0.0 "out:$released" "" "out:$(index_of "$(labels "$built_sha" 27.0.0)" "$(labels "$built_sha" 27.0.0)")"
 result "unattested release: exit 0, no output keys, list but no verify or labels read" \
   0 "" "$(reads "$released")"
 
 echo "case 4: release over a main-attested tag with the matching version"
-keep 27.0.0 "out:$released" "$main_attested" "out:$(labels "$built_sha" 27.0.0)"
+keep 27.0.0 "out:$released" "$main_attested" "out:$(index_of "$(labels "$built_sha" 27.0.0)" "$(labels "$built_sha" 27.0.0)")"
 result "matching release: exit 0, digest and kept=true, consumers' verify flags then labels by digest" \
+  0 "digest=$released"$'\nkept=true' "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
+keep 27.0.0 "out:$released" "$main_attested" "out:$(image_of "$(labels "$built_sha" 27.0.0)")"
+result "matching release of a single-manifest image: exit 0, digest and kept=true, verify then labels by digest" \
   0 "digest=$released"$'\nkept=true' "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
 
 echo "case 5: release over a tag attested under other terms"
@@ -269,10 +285,13 @@ result "another source commit: exit 0, no output keys, verify but no labels read
   0 "" "$(reads "$released" verify)"
 
 echo "case 6: release over a main-attested tag with another version"
-keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(labels "$built_sha" sha-b7563a8277b6)"
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(index_of "$(labels "$built_sha" sha-b7563a8277b6)" "$(labels "$built_sha" sha-b7563a8277b6)")"
 result "other version: exit 0, no output keys, verify then labels by digest" \
   0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
-keep 27.0.0 "out:$dispatched" "$main_attested" 'out:{"org.opencontainers.image.version":"27.0.0\n::stop-commands::x\r::add-mask::y"}'
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(index_of "$(labels "$built_sha" 27.0.0)" "$(labels "$built_sha" sha-b7563a8277b6)")"
+result "an index whose images carry different versions: exit 0, no output keys, verify then labels by digest" \
+  0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
+keep 27.0.0 "out:$dispatched" "$main_attested" "out:$(image_of '{"org.opencontainers.image.version":"27.0.0\n::stop-commands::x\r::add-mask::y"}')"
 result "version with newline and CR: exit 0, no output keys, verify then labels by digest" \
   0 "" "$(reads "$dispatched" verify)"$'\n'"$(labels_read "$dispatched")"
 check "version text starts no workflow command" "$(is "$(contains "$out" '^::')" false)"
@@ -321,13 +340,13 @@ for answer in "sha256:$(tr a-f A-F <<<"${released#sha256:}")" "${released%?}" "$
   result "digest '$answer': exit 1, no output keys, only the digest read" 1 "" "$digest_read"
 done
 
-echo "case 10: refused labels read and invalid labels JSON"
+echo "case 10: refused labels read and an answer that is no image"
 answer="ERROR: unexpected status from GET request to https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$released: 503 Service Unavailable"
 keep 27.0.0 "out:$released" "$main_attested" "err:$answer"
 result "labels read error: exit 1, no output keys, verify then labels by digest" \
   1 "" "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"
 diagnostics "labels read" "$answer"
-for answer in "not json" '["org.opencontainers.image.version"]'; do
+for answer in "not json" '["org.opencontainers.image.version"]' '{}' '"linux/amd64"'; do
   keep 27.0.0 "out:$released" "$main_attested" "out:$answer"
   result "labels '$answer': exit 1, no output keys, verify then labels by digest" \
     1 "" "$(reads "$released" verify)"$'\n'"$(labels_read "$released")"

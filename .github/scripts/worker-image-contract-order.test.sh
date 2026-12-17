@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # worker-image-contract-order.test.sh - Runs the `contract_order` step of worker-image.yaml's
-# build job, its own `run:` text read out of the workflow, over a shallow clone of a scratch
-# repository, as that job runs it over its one-commit checkout. A caller can run the workflow from
+# leg job, its own `run:` text read out of the workflow, over a shallow clone of a scratch
+# repository, as each leg runs it over its one-commit checkout. A caller can run the workflow from
 # another revision than the commit the job checks out, so the step can meet a head from before the
 # cutover to entry files (dispatch://INFRA-1569): in such a head, version.go declares
 # `const DaemonAPIVersion = <n>`, no scripts/daemon-contract-order.sh exists, and its Dockerfile
@@ -42,9 +42,9 @@ import sys
 import yaml
 
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-steps = [step for step in jobs["build"]["steps"] if step.get("id") == "contract_order"]
+steps = [step for step in jobs["leg"]["steps"] if step.get("id") == "contract_order"]
 if len(steps) != 1:
-    sys.exit(f"worker-image.yaml's build job holds {len(steps)} steps of id contract_order, not one")
+    sys.exit(f"worker-image.yaml's leg job holds {len(steps)} steps of id contract_order, not one")
 print(steps[0]["run"])
 PY
 

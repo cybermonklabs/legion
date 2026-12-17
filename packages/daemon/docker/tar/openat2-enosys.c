@@ -28,12 +28,18 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-/* The filter checks the calling architecture against this one, and the build is linux/amd64. */
-#if !defined(__x86_64__)
-#error "openat2-enosys filters the x86_64 system call table only"
+/* The filter checks the calling architecture against the one this is built for, the image's: the
+ * worker image builds for linux/amd64 and linux/arm64. */
+#if defined(__x86_64__)
+#define FILTER_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define FILTER_ARCH AUDIT_ARCH_AARCH64
+#else
+#error "openat2-enosys filters the x86_64 and aarch64 system call tables only"
 #endif
 
-/* openat2 is 437 on x86_64; a C library's headers that predate it lack the name. */
+/* openat2 is 437 on x86_64 and on aarch64's generic table; a C library's headers that predate it
+ * lack the name. */
 #ifndef SYS_openat2
 #define SYS_openat2 437
 #endif
@@ -56,7 +62,7 @@ static int run(char **command) {
   struct sock_filter filter[] = {
       /* A call of another architecture's table could reach openat2 by another number: kill it. */
       BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, FILTER_ARCH, 1, 0),
       BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
       BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
       BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat2, 0, 1),

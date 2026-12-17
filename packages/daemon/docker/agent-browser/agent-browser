@@ -1,11 +1,13 @@
 #!/bin/sh
 # agent-browser on the worker image's PATH: /usr/local/bin/agent-browser is a link to
 # /opt/agent-browser/bin/agent-browser, this file (packages/daemon/docker/worker.Dockerfile, the
-# toolchain stage). It runs the pinned release's binary beside it by that binary's own path. The
-# binary finds the skill files its `skills` command serves in its own directory's parent
-# (find_package_root, cli/src/skills.rs of the pinned release): /opt/agent-browser/skill-data and
-# /opt/agent-browser/skills. So `agent-browser skills get core`, the first step of
-# compound-engineering's ce-dogfood driver, reads the pinned release's guide and downloads nothing.
+# toolchain stage). It runs the pinned release's binary beside it by that binary's own path: the
+# release's linux-x64 binary on an x86_64 machine and its linux-arm64 binary on an aarch64 one, the
+# one the image's build installed for its architecture. The binary finds the skill files its
+# `skills` command serves in its own directory's parent (find_package_root, cli/src/skills.rs of the
+# pinned release): /opt/agent-browser/skill-data and /opt/agent-browser/skills. So
+# `agent-browser skills get core`, the first step of compound-engineering's ce-dogfood driver, reads
+# the pinned release's guide and downloads nothing.
 #
 # Defaults live here rather than in image ENV: Oh My Pi's Python tool starts with an allowlisted
 # environment that drops these names (the az wrapper and docs/kubernetes.md explain the pattern).
@@ -40,4 +42,9 @@
 # the flag.
 : "${AGENT_BROWSER_USE_SYSTEM_CA:=1}"
 export AGENT_BROWSER_USE_SYSTEM_CA
-exec /opt/agent-browser/bin/agent-browser-linux-x64 "$@"
+case $(uname -m) in
+x86_64) exec /opt/agent-browser/bin/agent-browser-linux-x64 "$@" ;;
+aarch64) exec /opt/agent-browser/bin/agent-browser-linux-arm64 "$@" ;;
+esac
+echo "agent-browser: the image holds agent-browser for x86_64 and aarch64 machines, not $(uname -m)" >&2
+exit 1
