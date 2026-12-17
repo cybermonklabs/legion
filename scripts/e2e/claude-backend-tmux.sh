@@ -233,6 +233,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
@@ -293,6 +295,7 @@ cleanup() {
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
@@ -616,6 +619,7 @@ start_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
+    "${dispatch_broker_dispatch_env[@]}" \
     "$work/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
@@ -648,6 +652,9 @@ envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
 dispatch_url: http://127.0.0.1:$port_dispatch
+# The daemon's own Dispatch calls present the token it trades at the run's broker
+# (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.
+dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
 # default repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
@@ -696,7 +703,9 @@ EOF
 # since the bundle's path is known only inside the run, after legion.yaml is written. The listener
 # and Dispatch run outside any such run.
 start_daemon() {
-  local -a daemon=("$work/legion" start --config "$work/legion.yaml")
+  # The broker's trade environment is the daemon's alone: env sets it right before legion start,
+  # inside the proxy run below, so neither agent-secrets run sees the fake broker.
+  local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
   keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
@@ -1240,6 +1249,9 @@ fi
 # legion.yaml's github_apps is the block proved. On the key route the review App's key command runs
 # once, here, in this shell's own environment, into $work/app-key, which the daemon reads the key
 # from and cleanup removes; the proxy route has no key (write_role_apps).
+# Each role's token_command runs in the daemon's environment, which names the fake broker; the
+# preamble gives its agent-secrets this shell's own broker and identity back.
+github_apps_client_preamble=$dispatch_broker_client_preamble
 write_role_apps
 # The Bun on PATH must be the release the repository's .bun-version pins, the file
 # packages/claude-envoy/scripts/build.ts reads: the rig builds the run's claude-envoy with it, and
@@ -1315,12 +1327,14 @@ note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_
 # No listener creates a bucket it copies: the run provisions its own server with them
 # before the listener starts.
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+# The fake broker runs this checkout's fake-broker.ts, which needs its node_modules.
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
+dispatch_broker_start
 start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
-(cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
