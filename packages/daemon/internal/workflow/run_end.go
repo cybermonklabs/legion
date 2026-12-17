@@ -78,7 +78,7 @@ type factRuns struct {
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
 type afterStart struct {
 	issue string
-	then  func(context.Context) error
+	then  func(context.Context, pgx.Tx) error
 }
 
 // afterStarts holds then, a part of a move of issue that reads what the move's start wrote (the
@@ -86,8 +86,10 @@ type afterStart struct {
 // mergeForwardOnEntry), where ctx's fact holds a start of issue for the workflow core: that start is
 // made, or held on the core's wait for its agent, only at the fact's settle (giveStarts), which runs
 // then once it has given the core every start of issue it holds, in the order the fact held them.
-// It says whether it held then; where it did not, the caller goes on at once.
-func afterStarts(ctx context.Context, issue string, then func(context.Context) error) bool {
+// It says whether it held then; where it did not, the caller goes on at once. then runs on the
+// settle's transaction, never on the one its move held: a move a joined write made ran under a
+// savepoint (store.TransactWith), which is released, and so closed, before the fact settles.
+func afterStarts(ctx context.Context, issue string, then func(context.Context, pgx.Tx) error) bool {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || !runs.handsOff(issue) {
 		return false
@@ -336,7 +338,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 			}
 			then := runs.after[at].then
 			runs.after = slices.Delete(runs.after, at, at+1)
-			if err := then(ctx); err != nil {
+			if err := then(ctx, tx); err != nil {
 				return err
 			}
 			continue

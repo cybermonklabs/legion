@@ -160,7 +160,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // the move's start left (holdStartedWorker), so where the fact holds a start of s's issue for the
 // workflow core, which makes it only at the fact's settle, it waits for that start (afterStarts).
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-	if afterStarts(ctx, s.issue.Key, func(ctx context.Context) error { return e.mergeForwardOnEntry(ctx, tx, s) }) {
+	if afterStarts(ctx, s.issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.mergeForwardOnEntry(ctx, tx, s) }) {
 		return nil
 	}
 	current, hold := s.standing()

@@ -299,7 +299,7 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
 // read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if afterStarts(ctx, issue.Key, func(ctx context.Context) error { return e.queueMovedNews(ctx, tx, issue) }) {
+	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
 		return nil
 	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
