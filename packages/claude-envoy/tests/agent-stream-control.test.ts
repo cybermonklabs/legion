@@ -1983,8 +1983,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
     // A row the watch's restore reads before the follower's catch-up ends reaches a viewer by a
     // replay and never by a frame (`watchThenWrite`): the replay after the watch answers once that
     // restore has read the transcript, which does not exist yet.
-    await live.control(SESSION, replayRequest, "_INBOX.watched")
-    await waitFor(async () => live.answered("_INBOX.watched") !== undefined, "the watch's restore")
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       {
         ...prompt("task", wrapper),
@@ -2100,6 +2099,9 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     ])
   try {
     await live.control(SESSION, watchRequest)
+    // The replay after the watch answers once the watch's restore has read the transcript, which
+    // does not exist yet, so the follower's catch-up alone draws the rows written below.
+    await replayOf(live, "_INBOX.restored")
     live.mod.push(
       { ...prompt("socket-first", "First input."), at: 1_001 },
       { ...answer("turn", "Draft."), at: 1_004, done: false },
