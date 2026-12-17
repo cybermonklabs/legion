@@ -41,8 +41,8 @@
 #
 # The driver's daemon carries the merge order (scripts/daemon-contract-order.sh --stamp HEAD,
 # which build_daemon_driver writes into the binary), as each driver that meets a plugin of another
-# commit does (lib/live-daemon-proof.sh's STAMP row names them), since an unstamped build numbers
-# its entries by id rather than in the order main gives them. The order is main's with this
+# commit does (docs/lib/live-daemon-proof.md's STAMP row names them), since an unstamped build
+# numbers its entries by id rather than in the order main gives them. The order is main's with this
 # checkout's own entries after it: the order main takes if this checkout merges next. The script
 # reads the history of HEAD and of main, which a shallow clone, as CI's checkout is, lacks, so
 # this script first fetches both without blobs, main into refs/remotes/origin/main, where the
