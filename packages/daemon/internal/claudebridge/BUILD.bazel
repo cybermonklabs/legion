@@ -101,6 +101,7 @@ go_test(
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
+        "undecidedpass_test.go",
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]) + [
