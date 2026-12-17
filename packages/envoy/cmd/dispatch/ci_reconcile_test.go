@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -60,7 +59,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 
 	bucket := ciStateBucket(t, natsURL)
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
@@ -131,7 +130,7 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
 		}
 	}
-	// The process's own reader (busCIRecords) keeps a read that failed apart from an absent
+	// The process's own reader (windowCIRecords) keeps a read that failed apart from an absent
 	// record: a record that does not decode answers 500, and a head with no record 404.
 	broken := strings.Repeat("b", 40)
 	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
@@ -307,7 +306,7 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 				"id": 12, "name": "tester", "head_sha": ciReconcileHeadSHA,
 				"status": "completed", "conclusion": "success",
 				"completed_at": "2026-01-02T03:04:06Z",
-				"app":          map[string]any{"id": ciReconcileReviewerApp},
+				"app":          map[string]any{"id": json.Number(ciReconcileReviewerApp)},
 			},
 		}})
 	})

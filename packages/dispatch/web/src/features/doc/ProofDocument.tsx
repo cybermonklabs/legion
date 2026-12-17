@@ -19,8 +19,8 @@ import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
-  isArtifactNotFound,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
@@ -58,13 +58,17 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { KeptEditsPanel } from "../kept-edits/KeptEdits";
+import { recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -76,13 +80,7 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import {
-  type ConnectionState,
-  colorForLogin,
-  dropPendingEdits,
-  lastReadDeleteCount,
-  recordDeleteCount,
-} from "./connection";
+import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -169,9 +167,10 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
  * offers to rebuild, content this build of Dispatch cannot read yet, which the page reads again on
- * its own, or any other failure. */
+ * its own, a document that is gone or deleted, whose saved edits the page shows, or any other
+ * failure. */
 interface AdmissionBlock {
-  readonly kind: "repair" | "rebuild" | "newer" | "failed";
+  readonly kind: "repair" | "rebuild" | "newer" | "removed" | "deleted" | "failed";
   readonly message: string;
 }
 
@@ -185,6 +184,12 @@ function admissionBlock(error: unknown): AdmissionBlock {
   }
   if (isDocumentNewerContent(error)) {
     return { kind: "newer", message };
+  }
+  if (isDocumentRemoved(error)) {
+    return { kind: "removed", message };
+  }
+  if (isArtifactDeleted(error)) {
+    return { kind: "deleted", message };
   }
   return { kind: "failed", message };
 }
@@ -200,6 +205,14 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
  * `SCHEMA_REFUSAL_DELAYS_MS`: a release that rolls out a build reading it takes minutes, and the
  * page says it reloads in a minute. */
 const NEWER_CONTENT_RELOAD_MS = 60_000;
+
+/** How long after a document view starts loading, its admission's `/text` read and transport
+ * import included, the page's reads wait for its first sync before they stop waiting for its first
+ * wave of link titles (`ReadTogether`). A socket that connects and never syncs, or an admission that
+ * never ends, would otherwise hold the margin's reads, which Dispatch answers over HTTP, for good. A
+ * document that has synced by then holds them until its first wave mounts, however long its editor
+ * takes to build. */
+const FIRST_SYNC_WAIT_MS = 2_500;
 
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
  * bar's Comment, beside Define, which writes nothing): the server admits every socket on a closed
@@ -225,6 +238,8 @@ function editorAccess(
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
+  /** The document the toolbar is of, whose kept rows its connection dot links to. */
+  artifactId: string;
   connection: ConnectionState;
   pending: PendingState | undefined;
   isNamingVersion: boolean;
@@ -431,6 +446,11 @@ export function ProofDocument({
   // the document it is about.
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
+  // Whether the page's reads have stopped waiting for this load's first sync: its connection went
+  // offline before it, or `FIRST_SYNC_WAIT_MS` passed without it. Its editor may then never come,
+  // so the page's reads stop waiting for this document's first wave (`ReadTogether`), and the
+  // provider's reconnect tries, which report `connecting` again, do not hold them again.
+  const [syncGivenUp, setSyncGivenUp] = useState(false);
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   /** Why the closed document's last Comment opened no composer, for the reader. */
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
@@ -516,10 +536,18 @@ export function ProofDocument({
   // nothing of it, since it has already reported the block upward and its host shows the
   // question's own card instead.
   const newerContent = page && admission?.kind === "newer";
-  // An admission the page explains in place of the editor: the repair and rebuild offers, and the
-  // newer-content note.
+  // An admission the page explains in place of the editor: the repair and rebuild offers, the
+  // newer-content note, and a document that is gone or deleted (`isDocumentRemoved`,
+  // `isArtifactDeleted`), where the page shows the edits this browser kept of it.
+  const removedAdmission =
+    page && (admission?.kind === "removed" || admission?.kind === "deleted")
+      ? { kind: admission.kind, message: admission.message }
+      : undefined;
   const admissionHidesEditor =
-    repairError !== undefined || rebuildError !== undefined || newerContent;
+    repairError !== undefined ||
+    rebuildError !== undefined ||
+    newerContent ||
+    removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
@@ -837,6 +865,22 @@ export function ProofDocument({
 
   const openDecision = openBlockAsks[Math.min(openDecisionIndex, openBlockAsks.length - 1)];
 
+  // The address names this document by owner and slug, which a removal frees: the address's
+  // not-found branch finds the edits this browser kept of it through this record
+  // (`KeptEditsNotFound`). An issue's address takes the slug or the file name.
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    if (owner.kind === "issue") {
+      for (const slug of [artifact.slug, artifact.name]) {
+        recordShownDocument({ issue: owner.key }, slug, artifact.id);
+      }
+    } else {
+      recordShownDocument({ project: owner.project }, owner.slug, artifact.id);
+    }
+  }, [artifact.id, artifact.name, artifact.slug, owner, page]);
+
   // A pane reports no toolbar: the version controls, the connection dot and the block-link copy
   // belong to the page the document is the page of, never to a column beside a list.
   useEffect(() => {
@@ -844,6 +888,7 @@ export function ProofDocument({
       return;
     }
     onToolbarChange?.({
+      artifactId: artifact.id,
       connection,
       pending,
       copyBlockLink,
@@ -852,6 +897,7 @@ export function ProofDocument({
       versions,
     });
   }, [
+    artifact.id,
     connection,
     pending,
     copyBlockLink,
@@ -900,12 +946,19 @@ export function ProofDocument({
     setPending(undefined);
     setLoadError(undefined);
     setAdmission(undefined);
+    setSyncGivenUp(false);
     schemaReadOnlyRef.current = false;
     setSchemaReadOnly(false);
     // A transport or editor chunk that fails while online (after `DeploymentResilience` has
     // spent its reload) would otherwise leave the document "connecting" forever. Once failed,
     // the live provider's later status events must not repaint the dot over the alert.
     let failed = false;
+    let currentSync: { synced: boolean } | undefined;
+    let syncWaitOver = false;
+    const syncWait = window.setTimeout(() => {
+      syncWaitOver = true;
+      if (mounted && currentSync?.synced !== true) setSyncGivenUp(true);
+    }, FIRST_SYNC_WAIT_MS);
     const reportLoadFailure = (error: unknown) => {
       if (!mounted) {
         return;
@@ -916,6 +969,8 @@ export function ProofDocument({
     };
     const teardown = () => {
       const tornDown = editor;
+      currentSync = undefined;
+      if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
       // The construction is the editor, built or still building: destroying it tears a bound
       // editor down and stops a build still running alike.
@@ -1045,8 +1100,8 @@ export function ProofDocument({
     // connection go, and the admission reads the text again on the refusal schedule. The run of
     // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
     // of either kind is given up on after the same five tries.
-    const readAfterRefusal = () => {
-      if (!mounted) {
+    const readAfterRefusal = (sync: { synced: boolean }) => {
+      if (!mounted || currentSync !== sync) {
         return;
       }
       teardown();
@@ -1081,30 +1136,11 @@ export function ProofDocument({
           (text) => {
             // A server of the build before the count answers none, and the socket sends none.
             deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            // The tab's record of it, which a read that finds the document deleted drops the saved
-            // edits by: this editor's admission read, in this mount or a later one, and the
-            // document's deleted page.
-            if (deleteCount !== undefined) {
-              recordDeleteCount(artifact.id, deleteCount);
-            }
             return undefined;
           },
-          async (error: unknown) => {
-            // The server's answer that the document is gone, or deleted: either way no room
-            // takes what this browser kept of it, and a restore would bring the document back
-            // for the first editor after it to send those rows (`dropPendingEdits`). A deleted
-            // document drops the rows written at the count of its deletes this tab last read, in
-            // this mount of the editor or an earlier one (`lastReadDeleteCount`), or lower, or
-            // every row where the tab has read none: a row at a higher count was written by a tab
-            // that read the document after a restore this tab has not heard of, and that tab
-            // keeps it.
-            if (isArtifactNotFound(error)) {
-              await dropPendingEdits(artifact.id);
-            } else if (isArtifactDeleted(error)) {
-              await dropPendingEdits(artifact.id, lastReadDeleteCount(artifact.id));
-            }
-            return admissionBlock(error);
-          }
+          // An answer that the document is gone or deleted blocks the admission like any other
+          // failure, and deletes no saved row: the block shows the rows the browser kept of it.
+          (error: unknown) => admissionBlock(error)
         );
       void Promise.all([textRead, loadTransport()])
         .then(([block, connect]) => {
@@ -1140,6 +1176,9 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          const sync = { synced: false };
+          currentSync = sync;
+          if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
             deleteCount,
             schemaCreatable: compiledSchemaCreatable,
@@ -1149,18 +1188,20 @@ export function ProofDocument({
               setSchemaReadOnly(readOnly);
               construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
-            onOutsideSchema: () => readAfterRefusal(),
+            onOutsideSchema: () => readAfterRefusal(sync),
             // The document was deleted after this connection's read of it, or this connection
             // joined a room that did not hold the document the read answered. The editor and its
             // connection go, and the read that follows answers the count the next connection
-            // sends, which sweeps the edits this browser kept at a lower one before it restores
-            // any (`deleteStalePendingEdits`): what was typed while the document was deleted goes,
-            // and what a tab opened after the restore kept, at the count it answers, stays. A read
-            // that finds the document deleted or gone drops every edit of it (`admit`).
-            onDeletedSinceOpened: () => readAfterRefusal(),
+            // sends; that connection keeps every row this browser kept at a lower count and sends
+            // none of them. A read that finds the document deleted or gone shows the rows the
+            // browser kept of it (`admit`).
+            onDeletedSinceOpened: () => readAfterRefusal(sync),
             onStatus: (status) => {
-              if (!failed) {
+              if (mounted && currentSync === sync && !failed) {
                 setConnection(status);
+              }
+              if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                setSyncGivenUp(true);
               }
             },
             onPending: (state) => {
@@ -1169,7 +1210,20 @@ export function ProofDocument({
                 pendingWaiter.report(artifact.id, state);
               }
             },
+            // Each row this page saves names the signed-in login, whose rows alone, with the rows
+            // of no login, it restores and counts, and the document, so the row can be named once
+            // the document is gone.
+            writer: {
+              document: {
+                issue: owner.kind === "issue" ? owner.key : null,
+                name: artifact.name,
+                slug: artifact.slug,
+              },
+              login: userRef.current.login,
+            },
             onSynced: () => {
+              if (!mounted || currentSync !== sync) return;
+              sync.synced = true;
               refusals = 0;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
@@ -1314,6 +1368,7 @@ export function ProofDocument({
     return () => {
       mounted = false;
       window.clearTimeout(refusalTimer);
+      window.clearTimeout(syncWait);
       readmitRef.current = undefined;
       teardown();
     };
@@ -1410,6 +1465,20 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {removedAdmission === undefined ? null : (
+        // The document is gone or deleted: no room takes what this browser kept of it, and the
+        // page keeps every such row and shows it here, where the editor was.
+        <div className="space-y-3" data-testid="removed-document">
+          <p className={failedText} role="alert">
+            {removedAdmission.message}
+          </p>
+          <KeptEditsPanel
+            answer={{ kind: removedAdmission.kind }}
+            artifactId={artifact.id}
+            login={user.login}
+          />
+        </div>
+      )}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
           <p className={failedText}>{repairError.message}</p>
@@ -1489,6 +1558,7 @@ export function ProofDocument({
               The question is an ask block of this document, so a `#id` in it names a question
               of this document. */}
           <PlainText
+            taskComments={WHOLE_TEXT}
             markdown={openDecision.question}
             source={textSource}
             surface="document-open-decision"
@@ -1576,30 +1646,42 @@ export function ProofDocument({
         ) : null}
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
-            (`DISPATCH_READING_SURFACES`). */}
-        <DocumentReferences editor={editorHandle} source={textSource} />
-        <DocumentRefPicker
-          editor={editorHandle}
-          enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
-          issueKey={owner.kind === "issue" ? owner.key : undefined}
-          project={owner.kind === "document" ? owner.project : undefined}
-        />
-        {askBlockHosts.map((host) => {
-          const blockId = String(host.node.attrs.blockId);
-          return (
-            <AskBlockCard
-              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-              host={host}
-              inBody={false}
-              key={host.key}
-              onAnswered={blockAnswered}
-              owner={owner.kind === "document" ? owner : undefined}
-              readOnly={blocksReadOnly}
-              rowResolution={isClosed}
-              served={servedAsks.get(blockId)}
-            />
-          );
-        })}
+            (`DISPATCH_READING_SURFACES`). The link titles and the ask blocks read their records
+            together, in reads of several records (`ReadTogether`), let go once every link title
+            has mounted (`DocumentReferences`), unless the page stops waiting for the first sync
+            that builds the editor they mount in (`FIRST_SYNC_WAIT_MS`). */}
+        <ReadTogether
+          waiting={
+            version === undefined &&
+            shownLoadError === undefined &&
+            !admissionHidesEditor &&
+            !syncGivenUp
+          }
+        >
+          <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentRefPicker
+            editor={editorHandle}
+            enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}
+            issueKey={owner.kind === "issue" ? owner.key : undefined}
+            project={owner.kind === "document" ? owner.project : undefined}
+          />
+          {askBlockHosts.map((host) => {
+            const blockId = String(host.node.attrs.blockId);
+            return (
+              <AskBlockCard
+                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+                host={host}
+                inBody={false}
+                key={host.key}
+                onAnswered={blockAnswered}
+                owner={owner.kind === "document" ? owner : undefined}
+                readOnly={blocksReadOnly}
+                rowResolution={isClosed}
+                served={servedAsks.get(blockId)}
+              />
+            );
+          })}
+        </ReadTogether>
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"

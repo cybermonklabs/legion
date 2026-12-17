@@ -363,43 +363,36 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			state.failures[key] = failures
 		}
 	}
-	artifacts := failures.Files
-	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(file []byte) bool { return file == nil }) {
+	artifacts := failures.Jobs
+	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(job FailedJob) bool { return job.TargetsFile == nil }) {
 		cause := FindCause(artifacts, nil)
 		cause.Cancelled = failures.Cancelled
 		return cause, err
 	}
-	changes := make([]MemberChange, 0, len(members))
-	if len(members) == 0 {
-		changes = append(changes, MemberChange{Truncated: true})
+	cache := causeCache{
+		failures: map[runKey]RunFailures{key: failures},
+		change: func(ctx context.Context, m QueueEntry) (MemberChange, error) {
+			head := headKey{m.Number, m.Head}
+			cached, held := state.changes[head]
+			if !held {
+				var err error
+				cached.change, err = readOutcome(ctx, state, func(readCtx context.Context) (MemberChange, error) {
+					return b.GitHub.Changes(readCtx, repo, m.Number, m.Head)
+				})
+				if err != nil {
+					return cached.change, err
+				}
+			}
+			cached.usedAt = b.now()
+			state.changes[head] = cached
+			return cached.change, nil
+		},
 	}
-	for _, m := range members {
-		if m.Number == 0 || m.Head == "" {
-			changes = append(changes, MemberChange{Number: m.Number, Truncated: true})
-			break
-		}
-		head := headKey{m.Number, m.Head}
-		cached, held := state.changes[head]
-		if !held {
-			cached.change, err = readOutcome(ctx, state, func(readCtx context.Context) (MemberChange, error) {
-				return b.GitHub.Changes(readCtx, repo, m.Number, m.Head)
-			})
-		}
-		if err != nil {
-			cause := FindCause(artifacts, changes)
-			cause.Cancelled = failures.Cancelled
-			return cause, err
-		}
-		cached.usedAt = b.now()
-		state.changes[head] = cached
-		changes = append(changes, cached.change)
-	}
-	cause := FindCause(artifacts, changes)
+	cause, err := causeOf(ctx, b.GitHub, repo, run, members, &cache)
 	if !cause.Complete && cause.Unknown == "" {
 		cause.Unknown = "the failed jobs do not explain their complete work"
 	}
-	cause.Cancelled = failures.Cancelled
-	return cause, nil
+	return cause, err
 }
 
 // FailedConclusion is whether a run's conclusion is a failure that removes its merge group's pull

@@ -124,7 +124,7 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}
@@ -405,6 +405,9 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root.Key)
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		// The re-admission writes the mid-phase child's start owing a slot (admit's
@@ -552,7 +555,7 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		if !record.KeepsSlot(root) {

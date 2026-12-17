@@ -13,7 +13,7 @@ type Holder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// ReadSet records the sequences read for visible issues and project settings.
+// ReadSet records a value keyed by each visible issue and project.
 type ReadSet struct {
 	Issues   map[string]int64 `json:"issues" nullable:"false"`
 	Projects map[string]int64 `json:"projects" nullable:"false"`
@@ -28,6 +28,7 @@ type Answer struct {
 	First        string
 	Holders      []Holder
 	ReadSet      ReadSet
+	Revisions    *ReadSet
 	HiddenInputs bool
 	Unread       *Unread
 }
@@ -45,6 +46,9 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		Project: project, Setting: setting, Bands: []BandEntries{},
 		Holders: make([]Holder, 0, len(holding)),
 		ReadSet: loaded.readSet, HiddenInputs: loaded.hiddenInputs,
+	}
+	if loaded.revisions.Issues != nil {
+		answer.Revisions = &loaded.revisions
 	}
 	var buckets [len(orderedBands)]struct {
 		returned []string

@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// countedCIRecords reads a CI bucket's records through a cistore.Reader and answers their stamps,
-// as cmd/dispatch's busCIRecords does, counting each read.
-type countedCIRecords struct {
+// countedCIStamps reads a CI bucket's records through a cistore.Reader and answers their stamps,
+// as cmd/dispatch's windowCIRecords does, counting each read.
+type countedCIStamps struct {
 	reader *cistore.Reader
 	calls  atomic.Int64
 }
 
-func (records *countedCIRecords) Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error) {
+func (records *countedCIStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error) {
 	records.calls.Add(1)
 	state, found, err := records.reader.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {
@@ -41,7 +41,7 @@ type ciVerificationRig struct {
 	*privateProjectRig
 	client *bus.Client
 	bucket bus.KeyValue
-	reader *countedCIRecords
+	reader *countedCIStamps
 	issue  string
 }
 
@@ -57,8 +57,8 @@ func newCIVerificationRig(t *testing.T, serving testServerOptions) *ciVerificati
 	if err != nil {
 		t.Fatalf("open the CI head reader: %v", err)
 	}
-	counted := &countedCIRecords{reader: reader}
-	serving.ciRecords = counted
+	counted := &countedCIStamps{reader: reader}
+	serving.ciStamps = counted
 	rig := &ciVerificationRig{
 		privateProjectRig: newPrivateProjectRig(t, serving), client: client, bucket: bucket, reader: counted,
 	}

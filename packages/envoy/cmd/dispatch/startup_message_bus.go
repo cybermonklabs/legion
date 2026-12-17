@@ -96,9 +96,6 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
-	if natsClient != nil {
-		state.ciRecords = &busCIRecords{client: natsClient}
-	}
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher

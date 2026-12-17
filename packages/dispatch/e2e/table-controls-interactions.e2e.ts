@@ -3706,7 +3706,10 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
       const where = `Inbox at ${size.width}x${size.height}, ${count} thread${count === 1 ? "" : "s"} dismissed`;
       await page.goto("/?group=none");
       await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(30);
-      // One read of the order: the poll above found the list drawn, and nothing moves it before the marks.
+      // The asks alone pass the poll above: the thread rows draw only once the thread read,
+      // which starts after the sign-in read, answers (`Inbox.tsx`).
+      await expect(page.locator('[data-inbox-row^="reply:"]').first()).toBeAttached();
+      // One read of the order: both reads are drawn, and nothing moves the list before the marks.
       const order = await rows.evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
       );
@@ -4475,7 +4478,7 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     await pressMenuItem(card, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await expect(dialog).toBeVisible();
-    // The dialog puts the focus in its note a frame after it opens.
+    // The dialog focuses its note in the commit that opens it.
     await expect(dialog.getByLabel("Note (optional)")).toBeFocused();
     await page.keyboard.type("Not ours to decide.");
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).focus();

@@ -40,9 +40,7 @@ const current = async () => parser;
 const historical = async () =>
   servedParser("36267ca7f326fe9dc622d65c27a76e24c028df27", servedDirectory);
 const fresh = temporaryDirectories("skill-scenarios-upload-refusals");
-const servedDirectory = temporaryDirectory("skill-scenarios-upload-refusals-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-upload-refusals-served");
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "owner" };

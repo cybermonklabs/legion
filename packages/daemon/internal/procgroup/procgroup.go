@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -122,7 +123,15 @@ const stopPoll = 20 * time.Millisecond
 // job's Ctty, for one): it replaces cmd.SysProcAttr whole, and the caller's own fields need to
 // land on the same struct afterward.
 func Configure(cmd *exec.Cmd) (killed func() bool) {
-	return configure(cmd, time.Now, time.Sleep)
+	return ConfigureOn(cmd, time.Now)
+}
+
+// ConfigureOn is Configure whose grace reads the time from now rather than the wall clock, while
+// its polls of the group stay real sleeps. A test that holds now leaves the grace to end at the
+// group's departure, however long a loaded machine takes to run the command's SIGTERM handler, and
+// ends it for a group that ignores SIGTERM by moving now past StopGrace.
+func ConfigureOn(cmd *exec.Cmd, now func() time.Time) (killed func() bool) {
+	return configure(cmd, now, time.Sleep)
 }
 
 func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {
@@ -130,7 +139,7 @@ func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (
 	cmd.Cancel = func() error {
 		group := -cmd.Process.Pid
 		err := syscall.Kill(group, syscall.SIGTERM)
-		if errors.Is(err, syscall.ESRCH) {
+		if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
 			// The group was already gone by the time the signal reached it — cmd's own process
 			// exited in the race window between ctx firing and this call, and no child of it is
 			// left either. Nothing more is sent. exec's watchCtx goroutine treats any other error
@@ -163,7 +172,7 @@ func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (
 // so the poll can only send fewer signals than the kill alone did.
 func groupOutlivedGrace(group int, now func() time.Time, sleep func(time.Duration)) bool {
 	for deadline := now().Add(StopGraceNow()); ; sleep(stopPoll) {
-		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
+		if f := fault.ProcKillError(syscall.Kill(group, 0)); f != nil && f.Class == fault.Gone {
 			return false
 		}
 		if !now().Before(deadline) {

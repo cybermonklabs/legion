@@ -50,13 +50,7 @@ type startupState struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	natsClient *bus.Client
-	// ciRecords is the one read of the listener's CI record bucket that the merge window and the
-	// API's CI verification read share; nil where the process has no NATS client.
-	ciRecords interface {
-		delivery.CIRecords
-		api.CIRecords
-	}
+	natsClient     *bus.Client
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
@@ -101,12 +95,14 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead githubreads.Recorder
-	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
-	reconcile        *delivery.Reconcile
+	recordGitHubRead    githubreads.Recorder
+	gitHubReadCopy      *githubreads.Copy
+	sweeper             *redeliver.Sweeper
+	ciReconcileInterval time.Duration
+	ciInstance          *registeredInstance
+	reconciler          *cireconcile.Reconciler
+	windowRecords       *windowCIRecords
+	reconcile           *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -142,8 +138,10 @@ type startupLeases struct {
 	maintenanceSweep        duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
+	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
+	checkStates             duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
@@ -153,7 +151,8 @@ type startupLeases struct {
 
 type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	excerpts, editNotices, events                     <-chan struct{}
+	gitHubAuthority                                   <-chan struct{}
+	excerpts, editNotices, events, checkStates        <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

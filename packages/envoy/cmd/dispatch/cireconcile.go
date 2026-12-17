@@ -141,19 +141,38 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-// busCIRecords reads one head's record from the listener's CI record bucket, for the merge
-// window (Head) and for the API's CI verification read (Stamp). It binds as ciReconciler's writer
-// does: through the client's own connection and JetStream context, so a read after a reconnect
-// binds the connection the client now holds. It binds once per connection rather than once per
-// read. A bus that is down answers the read an error and does not stop the boot.
-type busCIRecords struct {
+// windowCIRecords is a read of the listener's CI record bucket (delivery.CIRecords, and the API's
+// api.CIStamps through Stamp), bound as ciReconciler's writer is: through the client's own
+// connection and JetStream context, so a read after a reconnect binds the connection the client now
+// holds. It binds once per connection rather than once per read, with opts (cistore.OpenReader). A
+// bus that is down answers an error, which the merge window reads as the head's checks unread, the
+// check states settler as a failed read and the CI verification read as a failed read, and does not
+// stop the boot.
+type windowCIRecords struct {
 	client *bus.Client
+	opts   []cistore.ReaderOption
 	mu     sync.Mutex
 	conn   *nats.Conn
 	reader *cistore.Reader
 }
 
-func (r *busCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+// newCIRecords is a reader of the CI record bucket over client, opened with opts.
+func newCIRecords(client *bus.Client, opts ...cistore.ReaderOption) *windowCIRecords {
+	return &windowCIRecords{client: client, opts: opts}
+}
+
+// ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
+// one each, so neither's lookup reaches the other. window is the merge window reconcile's
+// (delivery.NewWindowReconcile) and the CI verification read's (api.Deps.CIStamps): it reads the
+// one key a head's identity builds, as it always has. settler is the check states settler's
+// (api.Deps.CIRecords): it reads every key of the head under any case of the repository's name
+// (cistore.WithSettlerLookup), since the listener keys a record by the name as each webhook
+// spells it.
+func ciRecordReaders(client *bus.Client) (window, settler *windowCIRecords) {
+	return newCIRecords(client), newCIRecords(client, cistore.WithSettlerLookup())
+}
+
+func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {
 		return cistore.State{}, false, err
@@ -163,7 +182,7 @@ func (r *busCIRecords) Head(ctx context.Context, owner, repo, number, sha string
 
 // Stamp is the verification stamp of Head's record: the API's own type, so Dispatch's API reaches
 // the listener's record through this composition alone.
-func (r *busCIRecords) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+func (r *windowCIRecords) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
 	state, found, err := r.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {
 		return api.CIStamp{}, false, err
@@ -172,7 +191,7 @@ func (r *busCIRecords) Stamp(ctx context.Context, owner, repo, number, sha strin
 }
 
 // bind is the reader of the client's current connection.
-func (r *busCIRecords) bind() (*cistore.Reader, error) {
+func (r *windowCIRecords) bind() (*cistore.Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
 	}
@@ -180,7 +199,7 @@ func (r *busCIRecords) bind() (*cistore.Reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.reader == nil || r.conn != conn {
-		reader, err := cistore.OpenReader(conn, js)
+		reader, err := cistore.OpenReader(conn, js, r.opts...)
 		if err != nil {
 			return nil, err
 		}

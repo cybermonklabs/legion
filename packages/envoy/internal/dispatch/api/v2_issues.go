@@ -342,7 +342,8 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
+		fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -551,7 +552,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -1166,10 +1167,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 // a project the caller sees (requireSeenIssue).
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireSeenIssue(w, r, key) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
+	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
@@ -1178,9 +1180,9 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 
 // unsubscribeIssueSessionV2 answers DELETE /api/v2/issues/{key}/subscribers/{session_id}: the
 // removal DELETE /api/v1/issues/{key}/subscribers/{session_id} makes (unsubscribeSession), the
-// issue held first to exist for a caller that removes as a person (removesAsPerson,
-// requireIssueV2), and to exist and be of a project the caller sees for every other caller
-// (requireSeenIssue), by the writer subscriptionRemover resolves from the body the decoder read, a
+// issue held first to exist for a caller that removes as a person (subscriberIssueProject), and
+// to exist and be of a project the caller sees for every other caller (requireSeenIssue), by the
+// writer subscriptionRemover resolves from the body the decoder read, a
 // body the request may leave out. The caller is resolved once, for each step.
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
@@ -1189,18 +1191,24 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	held := s.requireSeenIssue
+	var project string
 	if person {
-		held = s.requireIssueV2
+		project, ok = s.subscriberIssueProject(w, r, key)
+		if ok && project == "" {
+			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+			return
+		}
+	} else {
+		project, ok = s.requireSeenIssue(w, r, key)
 	}
-	if !held(w, r, key) {
+	if !ok {
 		return
 	}
 	actor, ok := s.subscriptionRemover(w, r, v2Body[actorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
 // requireResultV2 answers whether the check result id names exists, and where it does not writes

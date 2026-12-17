@@ -22,10 +22,10 @@ type CIStamp struct {
 	VerifiedStream int64
 }
 
-// CIRecords is the read of the listener's CI record bucket that the CI verification read asks
-// (Deps.CIRecords): one head's stamp, whether the bucket holds a record of the head, and an error
+// CIStamps is the read of the listener's CI record bucket that the CI verification read asks
+// (Deps.CIStamps): one head's stamp, whether the bucket holds a record of the head, and an error
 // for a read that failed. cmd/dispatch builds it on the process's NATS client.
-type CIRecords interface {
+type CIStamps interface {
 	Stamp(ctx context.Context, owner, repo, number, sha string) (CIStamp, bool, error)
 }
 
@@ -86,11 +86,11 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	if s.deps.CIRecords == nil {
+	if s.deps.CIStamps == nil {
 		s.writeHandlerError(w, r, errors.New("the CI record reader is unavailable"))
 		return
 	}
-	stamp, found, err := s.deps.CIRecords.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
+	stamp, found, err := s.deps.CIStamps.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read CI verification: %w", err))
 		return
