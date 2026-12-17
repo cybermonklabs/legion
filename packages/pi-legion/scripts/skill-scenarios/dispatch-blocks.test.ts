@@ -2106,24 +2106,33 @@ test("the fork-copy glue selects buildable forms and refuses another signature",
 });
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
-// refuses a plan task's size the held document stores and this build cannot write, so the anchor
-// answers that refusal where Dispatch marks the quote. Negative control: the fork-copy glue's
-// declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live)
-// in place of UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which
-// then reads the anchor's refusal.
+// refuses an element the held document stores and this build cannot write, here the task's issue,
+// so the anchor answers that refusal where Dispatch marks the quote. Negative control: the
+// fork-copy glue's declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling
+// Update(txn, fragment, live) in place of UpdateHolding(txn, fragment, live, live) fails this row at
+// its last assertion, which then reads the anchor's refusal.
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
   const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
-  const plan = (size: string) => `:::plan_task{#task${size}}\nRead the issue's open asks.\n:::\n`;
-  // This build reads a size and writes none, so a document holds one only as a version-16 build
-  // stored it: its count followed by `m`, which the held text keeps.
+  const plan = (attributes: string) =>
+    `:::plan_task{#task${attributes}}\nRead the issue's open asks.\n:::\n`;
+  // Until the raise that creates a size, this build writes one as a version-16 build does, its
+  // count followed by `m`, so a new document may hold one; it reads a task's issue and writes
+  // none, so a document holds one only as a later build stored it, which the held text keeps.
+  const held = ' size="90m" issue="dispatch://ACME-2"';
   expect(isRefusal(parser.seed(plan("")))).toBe(false);
-  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(true);
-  const document = parser.blocks(plan(' size="90m"'));
+  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(false);
+  expect(isRefusal(parser.seed(plan(' issue="dispatch://ACME-2"')))).toBe(true);
+  const document = parser.blocks(plan(held));
   if (isRefusal(document)) throw new Error(document.body.error);
-  expect(document.markdown).toContain('{#task size="90m"}');
+  expect(document.markdown).toContain(`{#task${held}}`);
   const [task, body] = document.blocks;
   expect([task?.type, body?.type]).toEqual(["plan_task", "paragraph"]);
   expect(task?.attributes).toContainEqual({ name: "size", value: 90, kind: "minutes" });
+  expect(task?.attributes).toContainEqual({
+    name: "issue",
+    value: "dispatch://ACME-2",
+    kind: "issue",
+  });
   // Dispatch's anchor names the innermost block that holds the quote (readAnchored,
   // pmdoc.BlockIDForRange): the paragraph of the task's text.
   expect(

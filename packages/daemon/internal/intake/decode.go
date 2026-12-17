@@ -1449,12 +1449,8 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt, Draft: draft}, nil
 	case "closed":
-		merged, _ := rawString(raw, "merged")
-		if merged == "true" {
-			mergeSHA, _ := rawString(raw, "merge_commit_sha")
-			// A merged_at that is absent or does not parse is left zero (rawTimestamp).
-			mergedAt, _ := rawTimestamp(raw, "merged_at")
-			return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}, nil
+		if merged, _ := rawString(raw, "merged"); merged == "true" {
+			return mergedFact(repo, number, sha, base, raw), nil
 		}
 		closedAt, _ := rawTimestamp(raw, "closed_at")
 		return PullRequestClosed{Repo: repo, Number: number, HeadSHA: sha, UpdatedAt: updatedAt, ClosedAt: closedAt}, nil
@@ -1464,7 +1460,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		if sha == "" {
 			return nil, nil
 		}
-		return PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha}, nil
+		reason, _ := rawString(raw, "reason")
+		dequeued := PullRequestDequeued{Repo: repo, Number: number, HeadSHA: sha, Reason: reason}
+		if merged, _ := rawString(raw, "merged"); merged == "true" {
+			merge := mergedFact(repo, number, sha, base, raw)
+			dequeued.Merge = &merge
+		}
+		return dequeued, nil
 	case "review_requested", "review_request_removed":
 		// A review request opened or withdrawn moves what a `blocked` head's round waits on, and
 		// the read it asks for counts the requests; one with no head names none to read for.
@@ -1477,6 +1479,15 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 	default:
 		return nil, nil
 	}
+}
+
+// mergedFact is the merge a pull_request event that says `merged` reports: the merge commit, the
+// head and base the event names, and GitHub's merged_at.
+func mergedFact(repo string, number int, sha, base string, raw map[string]json.RawMessage) PullRequestMerged {
+	mergeSHA, _ := rawString(raw, "merge_commit_sha")
+	// A merged_at that is absent or does not parse is left zero (rawTimestamp).
+	mergedAt, _ := rawTimestamp(raw, "merged_at")
+	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}
 }
 
 // linkName is the name a fact of pull request number of repository carries: the name the index

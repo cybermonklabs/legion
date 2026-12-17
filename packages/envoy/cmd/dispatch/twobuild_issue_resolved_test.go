@@ -211,6 +211,69 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		shortCommit(builds.build.commit), len(rolledBack), builds.currentName(), builds.currentName(), answered[0], answered[1], againID)
 }
 
+// A rollback from this build to the previous build finds nothing deleted and nothing restored.
+// With both builds serving one database, this build removes an untouched document, refuses the
+// delete of a written one and both restores of it, and an edit, a comment and an ask land on the
+// issue. Then no process of this build runs and the previous build restarts alone: the database
+// holds no row of artifact_deletions and no artifact.restored event; the previous build lists,
+// reads and writes the written document; it answers the removed document 404 ARTIFACT_NOT_FOUND
+// and lists it nowhere, so no deleted document comes back live. The row fails at a build whose
+// delete writes a mark (requireNoDeletionState), and at one that removes a written document.
+func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "RBDL")
+	current.createProject(t, project, "A rollback after this build's deletes")
+	issue, _ := createDocument(t, current, project, "Documents a rollback finds", "The spec.\n")
+	untouched := makeTypedDocument(t, current, builds.currentName(), issue, "Removed before the rollback.md")
+	written, _ := uploadVersionedDocument(t, current, issue, "Kept through the rollback.md", "# Kept\n\nWords somebody wrote.\n")
+
+	current.call(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.id, "", http.StatusNoContent)
+	if refused := current.send(t, http.MethodDelete, "/api/v1/artifacts/"+written, "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "ARTIFACT_NOT_UNTOUCHED" {
+		t.Fatalf("the %s answers the delete of the written document with %s, want 409 ARTIFACT_NOT_UNTOUCHED", builds.currentName(), refused)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		if refused := current.send(t, http.MethodPost, "/api/"+version+"/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "RESTORE_NOT_AVAILABLE" {
+			t.Fatalf("the %s answers the restore of the written document at /api/%s with %s, want 409 RESTORE_NOT_AVAILABLE", builds.currentName(), version, refused)
+		}
+	}
+	const paragraph = "A paragraph written before the rollback."
+	appendParagraph(t, current, written, paragraph)
+	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]string{"body": "A comment before the rollback."}), http.StatusCreated)
+	current.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", jsonBody(t, map[string]string{"question": "Asked before the rollback?"}), http.StatusCreated)
+	requireNoDeletionState(t, builds, "before the rollback")
+
+	// The rollback: no process of this build runs, and the previous build restarts alone.
+	stop(t, current)
+	stop(t, previous)
+	previous = builds.startPrevious(t, nil)
+	requireNoDeletionState(t, builds, "once the "+builds.previousName()+" runs alone")
+	var listed []struct {
+		ID string `json:"id"`
+	}
+	getJSON(t, previous, "/api/v1/issues/"+issue+"/artifacts", &listed)
+	ids := make([]string, 0, len(listed))
+	for _, document := range listed {
+		ids = append(ids, document.ID)
+	}
+	if !slices.Contains(ids, written) || slices.Contains(ids, untouched.id) {
+		t.Errorf("the %s alone lists the issue's documents %q, want the written document %s and not the removed one %s",
+			builds.previousName(), ids, written, untouched.id)
+	}
+	if text := previous.documentText(t, written); !strings.Contains(text, paragraph) {
+		t.Errorf("the %s alone reads the written document as %q, want it with the paragraph written before the rollback", builds.previousName(), text)
+	}
+	uploadVersionedDocument(t, previous, issue, "Kept through the rollback.md", "# Kept\n\nWritten by the earlier build after the rollback.\n")
+	if gone := previous.send(t, http.MethodGet, "/api/v1/artifacts/"+untouched.id, "", asUser(dispatchTestLogin)); gone.status != http.StatusNotFound || gone.code() != "ARTIFACT_NOT_FOUND" {
+		t.Errorf("the %s alone answers the removed document with %s, want 404 ARTIFACT_NOT_FOUND", builds.previousName(), gone)
+	}
+	t.Logf("c-rollback: the %s restarted alone over the database this build served; it found no delete mark and no restore, listed, read and wrote the written document, and answered the removed one 404",
+		builds.previousName())
+}
+
 // requireTheTwoTexts fails the test unless resolved reads issue_resolved and walking walks: a
 // priority written into issue's row of issue_resolved from source, which no source holds, moves
 // resolved's answer to path and not walking's. It then recomputes the row, which takes the value
