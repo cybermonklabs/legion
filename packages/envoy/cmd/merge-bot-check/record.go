@@ -36,33 +36,71 @@ type job struct {
 }
 
 type ruleset struct {
-	ID           int64             `json:"id"`
-	BypassActors []json.RawMessage `json:"bypass_actors"`
+	ID           int64         `json:"id"`
+	Enforcement  string        `json:"enforcement,omitempty"`
+	BypassActors []bypassActor `json:"bypass_actors"`
 	Rules        []struct {
 		Type       string `json:"type"`
 		Parameters struct {
-			RequiredChecks      []requiredStatusCheck `json:"required_status_checks"`
-			MaxBuild            *int                  `json:"max_entries_to_build"`
-			MaxMerge            *int                  `json:"max_entries_to_merge"`
-			GroupingStrategy    *string               `json:"grouping_strategy"`
-			MergeMethod         *string               `json:"merge_method"`
-			MinMerge            *int                  `json:"min_entries_to_merge"`
-			MinWaitMinutes      *int                  `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes *int                  `json:"check_response_timeout_minutes"`
+			RequiredChecks      []requiredCheck `json:"required_status_checks"`
+			MaxBuild            *int            `json:"max_entries_to_build"`
+			MaxMerge            *int            `json:"max_entries_to_merge"`
+			GroupingStrategy    *string         `json:"grouping_strategy"`
+			MergeMethod         *string         `json:"merge_method"`
+			MinMerge            *int            `json:"min_entries_to_merge"`
+			MinWaitMinutes      *int            `json:"min_entries_to_merge_wait_minutes"`
+			CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
 }
 
-// requiredStatusCheck is one check a ruleset requires. IntegrationID is the App the ruleset
-// accepts the check from; nil means any App's run of that name passes it.
-type requiredStatusCheck struct {
+type bypassActor struct {
+	ActorID    *int64 `json:"actor_id"`
+	ActorType  string `json:"actor_type"`
+	BypassMode string `json:"bypass_mode"`
+}
+
+type requiredCheck struct {
 	Context       string `json:"context"`
 	IntegrationID *int64 `json:"integration_id,omitempty"`
 }
 
+type branchRule struct {
+	Type       string `json:"type"`
+	RulesetID  int64  `json:"ruleset_id"`
+	Parameters struct {
+		RequiredChecks []requiredCheck `json:"required_status_checks,omitempty"`
+	} `json:"parameters"`
+}
+
 type requiredSetRecord struct {
-	Repo    string  `json:"repo"`
-	Ruleset ruleset `json:"ruleset"`
+	Repo           string            `json:"repo"`
+	Ruleset        ruleset           `json:"ruleset"`
+	MainRules      *[]branchRule     `json:"main_rules"`
+	MainProtection *branchProtection `json:"main_protection"`
+	CIWorkflow     workflowFile      `json:"ci_workflow"`
+}
+
+// branchProtection is GitHub's answer to GET /repos/{repo}/branches/main/protection: its HTTP
+// status, the message of an answer outside 2xx, and the status checks a protection requires.
+type branchProtection struct {
+	HTTPStatus           int    `json:"http_status"`
+	Message              string `json:"message,omitempty"`
+	Enabled              *bool  `json:"enabled,omitempty"`
+	RequiredStatusChecks *struct {
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+			AppID   *int64 `json:"app_id"`
+		} `json:"checks"`
+	} `json:"required_status_checks,omitempty"`
+}
+
+type workflowFile struct {
+	Path string `json:"path"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Text string `json:"text"`
 }
 
 // stagingRecord is the merge bot's staging push run of ci.yaml: its attempt-1 run and jobs, and the

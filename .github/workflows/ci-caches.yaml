@@ -269,15 +269,6 @@ jobs:
         run: go build -o /dev/null ./...
         working-directory: packages/envoy
 
-      # The import closure of the skill scenarios' parser of Dispatch's blocks, under the
-      # -trimpath that parser's build passes, which no other build of this family uses. Only
-      # x86_64: its one reader, pi-legion, runs on ubuntu-24.04.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
-      - name: Build the import closure of the skill scenarios' parser under -trimpath
-        if: runner.arch == 'X64'
-        run: go build -trimpath ./internal/dispatch/api ./internal/dispatch/docs ./internal/dispatch/model ./internal/dispatch/pmdoc ./internal/dispatch/routes
-        working-directory: packages/envoy
-
       - name: Delete the build cache's entries neither envoy build used, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-test-working-set"
 
