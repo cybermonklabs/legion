@@ -73,12 +73,13 @@ def GateRead (t : Task) : Prop :=
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
 /-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
-(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), `t`'s own head is current, its
-needs are done, its join is current, every attester of `t` and of each input they co-read covered its inputs, and its
-join holds the head at which each input was attested by an attester that does not read `t`; the last five are
-`AttestationComplete`. -/
+(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
+main (`onMainByOwnPullRequest`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
+and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
+current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
+each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ AttestationComplete s t
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMainByOwnPullRequest t = true ∨ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -423,19 +424,22 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((passedHeadCurrent t && inputsDone q.tasks t && joinedCurrent q.tasks t &&
-        taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t) = true ↔
-        AttestationComplete q t) := by
+    have hconj : ∀ q : State, ((onMainByOwnPullRequest t || (passedHeadCurrent t && inputsDone q.tasks t &&
+        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
+        (onMainByOwnPullRequest t = true ∨ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete
-      simp only [Bool.and_eq_true]
+      simp only [Bool.or_eq_true, Bool.and_eq_true]
       constructor
-      · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
-        exact ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro ⟨h2, h3, h4, h5, h6, h1⟩
-        exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
+      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
     rw [hconj]
-    have hQ : AttestationComplete (queueAttestationRead F F.s t).s t ↔ AttestationComplete F.s t := by
+    have hQ : (onMainByOwnPullRequest t = true ∨ AttestationComplete (queueAttestationRead F F.s t).s t) ↔
+        (onMainByOwnPullRequest t = true ∨ AttestationComplete F.s t) := by
       rcases queue_state F F.s t with h | h
       · rw [h]
       · rw [h, complete_lastEffect]

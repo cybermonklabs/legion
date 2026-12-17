@@ -14,9 +14,11 @@ request (`onMainByOwnPullRequest`) is main's: the report is refused (FAILED_INPU
 The theorems, each over every state the statement reads:
 
 - `revocable_iff`: the inputs the revoke sends back are exactly those whose steps passed and whose own pull request did
-  not merge. `Rows.returnInputs_spec` (`Rows/Inputs.lean`) states the return of exactly those inputs (`Goes`), each
-  returned with its start owed or held and every other task as it was; clause 23 of `valid_report_advances`
-  (`ReturnsInputs`, `InputReturn`) states it inside a report.
+  not merge to main: it did not merge, or merged into another issue's branch, which is no merge of the task's work (the
+  spec's R24 at v105, 2026-12-17 04:15Z). `Rows.returnInputs_spec` (`Rows/Inputs.lean`) states the return of exactly
+  those inputs (`Goes`), each returned with its start owed or held and every other task as it was; clause 23 of
+  `valid_report_advances` (`ReturnsInputs`, `InputReturn`) states it inside a report. `revoke_skips_merged`
+  (`MergedGate.lean`): a task that stands as on main is never returned by the revoke.
 - `returnAttested_claims`: wherever some input failed, `returnAttested` claims the failure, so `returnWork` never takes
   the `returnPlace` branch that ran the attester again at the same failing head.
 - `no_rerun_at_failing_head`: in a valid report's answer, such a failure leaves the attester waiting for attestation at
@@ -40,9 +42,11 @@ open Workflow SettleAttest
 
 theorem revocable_iff (X : Task) :
     revocable X = true ↔ (X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∧
-      X.pullState ≠ PullRequestMerged := by
+      (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) := by
   unfold revocable stepsPassed onMainByOwnPullRequest
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', beq_eq_false_iff_ne, ne_eq, or_assoc]
+  cases X.pullMergedIntoIssueBase <;>
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', beq_eq_false_iff_ne, ne_eq, or_assoc,
+      Bool.not_false, Bool.not_true, Bool.and_true, Bool.and_false, Bool.false_eq_true, or_false, or_true, and_true]
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)

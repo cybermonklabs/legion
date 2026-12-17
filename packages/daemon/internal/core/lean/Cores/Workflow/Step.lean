@@ -291,9 +291,9 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   return st
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
-work is not on main by its own pull request) and has an implementing place returns there (`returnInput`), its owed
-start carrying `base` with its id and passed head. It becomes done again only as any task does, through
-`finishAttested`. -/
+work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
+an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head. It
+becomes done again only as any task does, through `finishAttested`. -/
 def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
@@ -811,9 +811,10 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
-linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge (it would
-stand as on main, `standsOnMain`), and `t` passed, or `t` merges and waits for attestation at the merge's gate, which
-has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge to main
+(it would stand as on main, `standsOnMain`, or as merged at the merge's gate, `mergeAttested`; a merge into another
+issue's branch is no merge of its work, spec v105), and `t` passed, or `t` merges and waits for attestation at the
+merge's gate, which has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
@@ -827,7 +828,8 @@ def lackingWhy (t u : Task) : FailedInput :=
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
 failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
-read of its new head. A task whose own pull request merged stays: it stands as on main and holds no task. -/
+read of its new head. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
+stands as merged at the merge's gate. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
