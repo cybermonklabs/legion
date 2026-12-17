@@ -483,10 +483,6 @@ function splitBytesKept(
 ): boolean {
   const node = check.leafOf(block);
   if (node?.type !== "paragraph") return true;
-  let quotes = 0;
-  for (let holder = block.holder; holder !== undefined; holder = holder.holder) {
-    if (holder.kind === "blockquote") quotes++;
-  }
   const span = (each: ReadBlock | undefined) => {
     if (each === undefined) return undefined;
     const leaf = check.leafOf(each);
@@ -498,7 +494,6 @@ function splitBytesKept(
     cut,
     left: span(left),
     nodes: node.children,
-    quotes,
     rest: span(rest),
     text: check.text,
     words: [block.at, block.end],
@@ -783,11 +778,12 @@ function comparedBlocks(check: CheckOne, matched: Matched): BoxRead {
   return { compared: [...compared], gone: matched.gone, home, kind: "read", priors };
 }
 
-/** Whether a block of the form starts on a line that a removal of `item` writes, from the start of
- *  its marker's line to the start of the line after it, the blank lines it puts there included:
- *  the removal leaves those lines its holders' prefix and blanks alone, so the only blocks that
- *  start there are those that stood before its marker on its line, the items, quote and
- *  definition that hold it. */
+/** Whether a removal of `item` writes words or a block on a line it writes, from the start of its
+ *  marker's line to the start of the line after it, the blank lines it puts there included: the
+ *  removal leaves those lines its holders' prefix and blanks alone, so the only blocks that start
+ *  there are those that stood before its marker on its line, the items, quote and definition that
+ *  hold it, and no words that start above them go on there, as a lazy line or an underline that
+ *  joins the words above would. */
 function removalWritesBlock(
   { after, before, form, place, text, written }: CheckOne,
   item: ReadBlock
@@ -799,41 +795,40 @@ function removalWritesBlock(
   const holders = before.filter(
     (block) => block.at < item.at && lineStart(text, block.at) === start
   );
-  return after.some(
-    (block) =>
-      block.at >= from &&
-      block.at < to &&
-      !holders.some((holder) =>
-        holder.kind === "blockquote" ? block.kind === "blockquote" : form.startsAt(holder) === block
-      )
+  return after.some((block) =>
+    block.at < from
+      ? (block.kind === "paragraph" || block.kind === "heading") && block.end > from
+      : block.at < to &&
+        !holders.some((holder) =>
+          holder.kind === "blockquote"
+            ? block.kind === "blockquote"
+            : form.startsAt(holder) === block
+        )
   );
 }
 
 /** Check 1 on each block of `before` in order, as the intent places it (`placements`): a block the
- *  intent takes away stands nowhere in the form, and a removal writes no block on the lines it
- *  writes (`removalWritesBlock`), or the plan errs (`misplaced`), and any other block's holder has
- *  an image, which holds that block's image, as the item a split names (`matchSplitItem`), the
- *  paragraph it cuts (`matchSplitWords`) or any other block (`matchBlock`) has it. The first
- *  failure, or none. */
+ *  intent takes away stands nowhere in the form, and any other block's holder has an image, which
+ *  holds that block's image, as the item a split names (`matchSplitItem`), the paragraph it cuts
+ *  (`matchSplitWords`) or any other block (`matchBlock`) has it. A removal writes no words or
+ *  block on the lines it writes (`removalWritesBlock`), or the plan errs (`misplaced`), whatever
+ *  else fails: that is judged first, as such words can change the blocks before the item, and a
+ *  block they write can stand where the item stood. The first failure, or none. */
 function matchPlacements(
   check: CheckOne,
   matched: Matched,
   split: SplitIntent | undefined
 ): Failure | undefined {
-  const { into, item, moved, paragraph } = check.names;
+  const { intent, into, item, moved, paragraph } = check.names;
+  if (intent.kind === "remove" && removalWritesBlock(check, item)) {
+    const reason = "a block stands on a line the removal writes";
+    return { ...failure(item, reason, item), misplaced: true };
+  }
   for (const placed of placements(check.before, moved)) {
     const { block } = placed;
     if (placed.kind === "gone") {
       if (check.form.startsAt(block) !== undefined) {
         return failure(item, "a block the intent takes away stands", block);
-      }
-      if (
-        block === item &&
-        check.names.intent.kind === "remove" &&
-        removalWritesBlock(check, item)
-      ) {
-        const reason = "a block stands on a line the removal writes";
-        return { ...failure(item, reason, block), misplaced: true };
       }
       matched.gone.add(block);
       continue;

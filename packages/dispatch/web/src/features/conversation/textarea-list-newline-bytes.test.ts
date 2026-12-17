@@ -14,9 +14,10 @@ import { checkedNewline } from "./textarea-list-newline-intent";
 // A split keeps the bytes of the words it cuts but for what it writes at the cut and what GFM's
 // reading asks it to change there. A plan that respells a mark the reading needs no respelling
 // of, also beside a respelling it needs, puts a backslash before a character the split leaves
-// beside no delimiter it writes, writes another empty link, or joins two lines of words outside a
-// code span, writes bytes the key never writes, though both readings read it as the key's plan:
-// the contract throws.
+// beside no delimiter it writes, or before a lazy line's `>` four columns past its containers,
+// where no block opens, writes another empty link, or joins two lines of words outside a code
+// span, writes bytes the key never writes, though both readings read it as the key's plan: the
+// contract throws.
 for (const [name, text, at, caret, cut, edits] of [
   ["emphasis respelled", "- *x ** b*", 7, 13, 7, [{ end: 8, start: 2, text: "_x \\*\\*_\n-  *" }]],
   [
@@ -107,11 +108,67 @@ for (const [name, text, at, caret, cut, edits] of [
       { end: 15, start: 12, text: " " },
     ],
   ],
+  [
+    "a backslash before a lazy line's `>` four columns past its containers",
+    "- a b\n      > c d",
+    4,
+    7,
+    4,
+    [
+      { end: 4, start: 4, text: "\n- " },
+      { end: 12, start: 12, text: "\\" },
+    ],
+  ],
 ] as const) {
   test(`the newline contract throws on a split that writes bytes the key never writes: ${name}`, () => {
     expect(() => checkedNewline(text, splitPlan(0, 2, cut, edits, caret), at)).toThrow(
       "bytes are not kept"
     );
+  });
+}
+
+// The words' own quote markers stand at the content column of the items that hold the quote, four
+// or more columns into their line under an item that wide or under a nested item, and are no
+// words: the key's split there, which moves the words' later line a column, keeps their bytes,
+// and the contract writes it.
+for (const [text, at, plan, written] of [
+  [
+    "1.  x\n    > - a b\n    >     c d",
+    15,
+    splitPlan(
+      12,
+      14,
+      15,
+      [
+        { end: 16, start: 15, text: "\n    > -  " },
+        { end: 26, start: 24, text: "   " },
+      ],
+      24,
+      { lead: 6 }
+    ),
+    "1.  x\n    > - a\n    > -  b\n    >      c d",
+  ],
+  [
+    "> - z\n>   - > - a b\n>     >   c",
+    17,
+    splitPlan(
+      14,
+      16,
+      17,
+      [
+        { end: 18, start: 17, text: "\n>     > -  " },
+        { end: 30, start: 28, text: "   " },
+      ],
+      28,
+      { lead: 8 }
+    ),
+    "> - z\n>   - > - a\n>     > -  b\n>     >    c",
+  ],
+] as const) {
+  test(`the newline contract writes a split under a quote marker past an item's content column: ${JSON.stringify(text)}`, () => {
+    const edit = checkedNewline(text, plan, at);
+    expect(`${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`).toBe(written);
+    expect(edit.caret).toBe(plan.caret);
   });
 }
 

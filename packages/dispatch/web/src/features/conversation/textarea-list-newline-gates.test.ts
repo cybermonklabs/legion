@@ -430,6 +430,70 @@ test("the newline contract writes a box intent from a caret the key reads right 
   expect(() => checkedNewline(text, plan, 6)).toThrow("the caret stands");
 });
 
+// So does a caret at the start of the next line's words in such a link, in that line's indent or
+// quote markers, or right inside a mark that opens those words, where the link's words before the
+// soft line break are blanks: the editor holds that line break as a space of the words. The
+// contract writes the box intent from those carets, and the split at the box's end, the key's plan
+// for a caret right after the link's bracket, errs there.
+for (const [text, box, split, carets] of [
+  [
+    "- [x][ \n  a](u) b",
+    { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
+    splitPlan(
+      0,
+      2,
+      5,
+      [
+        { end: 4, start: 4, text: "\\" },
+        { end: 5, start: 5, text: "\n- " },
+      ],
+      10
+    ),
+    [8, 9, 10],
+  ],
+  [
+    "- [x][ \n  *a*](u) b",
+    { caret: 6, edits: [{ end: 5, start: 5, text: " " }], intent: { kind: "box", words: 2 } },
+    splitPlan(
+      0,
+      2,
+      5,
+      [
+        { end: 4, start: 4, text: "\\" },
+        { end: 5, start: 5, text: "\n- " },
+      ],
+      10
+    ),
+    [10, 11],
+  ],
+  [
+    "> - [x][ \n>   a](u) b",
+    { caret: 8, edits: [{ end: 7, start: 7, text: " " }], intent: { kind: "box", words: 4 } },
+    splitPlan(
+      2,
+      4,
+      7,
+      [
+        { end: 6, start: 6, text: "\\" },
+        { end: 7, start: 7, text: "\n> - " },
+      ],
+      14,
+      { lead: 2 }
+    ),
+    [10, 11, 12, 13, 14],
+  ],
+] as const) {
+  test(`the newline contract writes a box intent from a later line of a link glued to the box: ${JSON.stringify(text)}`, () => {
+    const [edit] = box.edits;
+    for (const caret of carets) {
+      expect(checkedNewline(text, box, caret)).toEqual({ ...edit, caret: box.caret });
+      expect(() => checkedNewline(text, split, caret)).toThrow(
+        "the key makes the task the box asks for"
+      );
+    }
+  });
+}
+
 // After an open HTML block of kinds 1 to 5 the key changes nothing on an empty item, and only for
 // a plan that the contract would write after the same block closed: a removal or a lift of an item
 // that holds words, or the key's own removal with its caret elsewhere, other edits or a blank line
@@ -568,7 +632,9 @@ for (const [name, text, caret, plan] of [
 // A removal writes only the blank lines it names, as the key writes them, and the line it empties,
 // which keeps its holders' prefix and blanks alone. A plan that writes words or other block syntax
 // on any of those lines, in one edit or in the key's three, errs, even where every form changes a
-// later block too: that is no reason to change nothing, and the contract throws.
+// later block too, where its words go on the words above as a lazy line, so a block before the
+// item reads otherwise first, and where the block it writes stands where the item's place goes:
+// that is no reason to change nothing, and the contract throws.
 const REMOVAL: NewlinePlan["intent"] = { blankLines: [4, 7], item: 4, kind: "remove" };
 for (const [name, text, at, plan] of [
   [
@@ -658,6 +724,34 @@ for (const [name, text, at, plan] of [
         { end: 11, start: 11, text: "> x\n" },
       ],
       intent: { blankLines: [6, 11], item: 8, kind: "remove" },
+    },
+  ],
+  [
+    "lazy words after the quote's words above, written before the emptied line",
+    "> - y\n> - \n> - x",
+    10,
+    {
+      caret: 10,
+      edits: [
+        { end: 6, start: 6, text: ">x\n\n" },
+        { end: 10, start: 8, text: "" },
+        { end: 11, start: 11, text: ">\n" },
+      ],
+      intent: { blankLines: [6, 11], item: 8, kind: "remove" },
+    },
+  ],
+  [
+    "a quote written where the emptied item's place goes",
+    "- y\n  - z\n  - \n  - w",
+    14,
+    {
+      caret: 13,
+      edits: [
+        { end: 10, start: 10, text: "\n" },
+        { end: 14, start: 10, text: " \n>  " },
+        { end: 15, start: 15, text: "\n" },
+      ],
+      intent: { blankLines: [10, 15], item: 12, kind: "remove" },
     },
   ],
 ] as const) {

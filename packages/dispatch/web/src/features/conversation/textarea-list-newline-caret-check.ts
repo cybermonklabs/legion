@@ -211,16 +211,20 @@ function caretCuts(text: string, located: NewlineItem): Set<number> {
 }
 
 /** Whether the newline key acts right after a task's box that ends at `boxEnd` for the caret
- *  `located` reads (`newlineItem`): where it stands there, or at the end of its line's words in a
- *  mark, from the mark's start where the editor's caret stands before it (`markStart`). */
+ *  `located` reads (`newlineItem`): where it stands there, or, from the mark's start where the
+ *  editor's caret stands before it (`markStart`), where it stands in a mark at the end of its
+ *  line's words, or at the start of a later line's words of a mark other than a code span, whose
+ *  words before that line's break are blanks: the editor holds that line break as a space of the
+ *  words, so the caret stands after blanks alone there too. */
 function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
   const { found, head, nodes, offset } = located;
   if (offset === boxEnd) return true;
   const { place } = wordsSplitPlace(text, found.item, head, nodes, offset);
   const inner = splitMarks(text, nodes, place).marks.at(-1);
-  if (inner === undefined || !/^[ \t]*$/.test(text.slice(place, lineEndAt(text, place)))) {
-    return false;
-  }
+  if (inner === undefined) return false;
+  const lineEnded = /^[ \t]*$/.test(text.slice(place, lineEndAt(text, place)));
+  const laterLine = !inner.code && lineStart(text, place) > inner.wordsStart;
+  if (!lineEnded && !laterLine) return false;
   const outer = markStart(text, place, inner);
   return outer !== undefined && afterBox(text, outer, boxEnd);
 }
