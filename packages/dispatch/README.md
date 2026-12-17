@@ -950,7 +950,7 @@ A later heartbeat gives no second mark.
 For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
 The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
 
-Dispatch exposes three histograms at `/metrics`.
+These histograms at `/metrics` measure request and delivery time.
 `envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
 `envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
 Neither of these two has labels.

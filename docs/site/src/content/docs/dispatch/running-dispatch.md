@@ -696,7 +696,9 @@ to the end of its answer's last write, or, for an answer that streams (a websock
 event stream, a file download), to its first byte. `method` is a method a route is mounted under,
 with `HEAD` beside `GET`, or `other` for any other method. `route` is the route pattern the request
 line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to `5xx`, where a
-request its client closed counts as `4xx` and one whose handler panicked as `5xx`. Its 26 buckets
+request its client closed counts as `4xx` and one whose handler panicked as `5xx`. Those two read
+the request as its handler left it, so they reach a reply; an answer that streams keeps the class
+it was counted under at its first byte. Its 26 buckets
 run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is judged by
 (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact. A series
 appears at the first request it counts. `/healthz`, `/livez` and `/metrics` are not timed.
