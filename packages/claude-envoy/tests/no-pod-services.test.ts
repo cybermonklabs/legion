@@ -1,9 +1,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { BUN_START_MS } from "@legion/test-fixtures/process-bounds"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("no-pod-services")
 const PACKAGE_ROOT = join(import.meta.dir, "..")
@@ -24,7 +25,7 @@ test("a run whose environment names a pod's secrets broker and Dispatch makes no
   try {
     const home = scratch("home")
     const machineToken = join(home, "machine-token")
-    await writeFile(machineToken, "a projected service-account token")
+    await writeFile(machineToken, fixtureSecret("sat"))
     const url = `http://127.0.0.1:${standIn.port}`
     const { PATH } = process.env
     // What a Legion pod sets for its own agent, with each service a stand-in that counts what
@@ -36,7 +37,7 @@ test("a run whose environment names a pod's secrets broker and Dispatch makes no
         PATH: PATH ?? "",
         HOME: home,
         TMPDIR: home,
-        ...bunCacheOff,
+        ...NO_TRANSPILER_CACHE,
         AGENT_SECRETS_URL: url,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: machineToken,
