@@ -4003,8 +4003,10 @@ def lost_fold(c, count=1):
     wire = behind_own_turn(c)
     wires = [wire] + [c.send(f) for f in frames[1:]]
     time.sleep(1)
-    c.fact(fold_setup=dict(queued=enqueued(c), handed=[f['uuid'] for f in frames if any(
-        r.get('kind') == 'handover' and r.get('uuid') == f['uuid'] for r in records(c.journal))]))
+    handed = [f['uuid'] for f in frames if any(r.get('kind') == 'handover' and r.get('uuid') == f['uuid'] for r in records(c.journal))]
+    c.fact(fold_setup=dict(queued=enqueued(c), handed=handed))
+    setup(len(handed) == count, f'{len(handed)} of {count} Sends were handed over before the turn they could fold into began: the released '
+          'bridge hands one queued frame at a turn\'s end and none while a turn runs (bridge.go startQueued, b.turn == "")')
     c.fold_tool = 1
     lost = lose_writes(c, 'shm')
     try:
@@ -4067,11 +4069,14 @@ def lost_plugin_prompt(c):
     words = 'CF_CARD_' + uuid.uuid4().hex
     lost = lose_writes(c, 'shm')
     try:
-        body = json.dumps(dict(target_session=c.sid, message=words, source='crash-fixture-peer')).encode()
+        body = json.dumps(dict(target_session=c.sid, message=words, source='crash-fixture-peer', idempotency_key=words)).encode()
         request = urllib.request.Request(c.args.envoy_url + '/v1/messages/send', data=body, method='POST', headers={
             'Authorization': 'Bearer ' + c.args.envoy_token_file.read_text().strip(), 'Content-Type': 'application/json'})
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            sent = dict(status=reply.status, body=reply.read().decode()[:500])
+        try:
+            with urllib.request.urlopen(request, timeout=30) as reply:
+                sent = dict(status=reply.status, body=reply.read().decode()[:500])
+        except urllib.error.HTTPError as error:
+            raise SetupError(f'the listener refused the send: {error.code} {error.read().decode(errors="replace")[:500]}')
         c.fact(card=dict(words=words, sent=sent))
         turn_ends(c, words)
     finally:
@@ -4125,6 +4130,9 @@ def row_kind(row, targets):
         return 'fold'
     if row.get('isSidechain') or row.get('isMeta') or row.get('type') not in ('user', 'assistant'):
         return None
+    # An answer Claude Code makes up itself as it resumes a cut turn, which it never shows.
+    if row.get('type') == 'assistant' and (row.get('message') or {}).get('model') == '<synthetic>':
+        return None
     results = results_of(row)
     if results and all('[Tool call interrupted' in json.dumps(b.get('content')) for b in results):
         return 'cut'
@@ -4140,7 +4148,8 @@ def found_rows(rows, want, targets):
                 and (r.get('attachment') or {}).get('source_uuid') == source]
     if kind == 'cut':
         calls = {b.get('tool_use_id') for b in results_of(want)}
-        return [r for r in rows if r.get('uuid') == want['uuid'] or any(b.get('tool_use_id') in calls for b in results_of(r))]
+        return [r for r in rows if r.get('uuid') and r.get('type') == 'user' and
+                (r['uuid'] == want['uuid'] or any(b.get('tool_use_id') in calls for b in results_of(r)))]
     return [r for r in rows if r.get('uuid') == want['uuid']]
 
 
