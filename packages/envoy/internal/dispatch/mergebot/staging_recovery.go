@@ -136,8 +136,9 @@ var stagingSetupSteps = [...]string{
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
 	"Install the prepush strace recorder",
-	// Images and the job's service.
+	// Images, the runner's Docker and the job's service.
 	"Pull the test container images",
+	"Check the test Docker's contract",
 	"Read the service's settings back",
 	"Check the service allows the tests' Dispatch processes",
 	// The queue-hold reads (group-held.sh): a staging push tests no queue group, so each exits 0, and

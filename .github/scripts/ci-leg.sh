@@ -8,9 +8,9 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache, env_inherit: [...]}; env_inherit is every
-#                          variable a test of the part, or a rule its data reaches, declares in
-#                          its env_inherit;
+#                          dispatch_build_cache, docker, env_inherit: [...]}; env_inherit is
+#                          every variable a test of the part, or a rule its data reaches,
+#                          declares in its env_inherit;
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -34,8 +34,12 @@
 #   restores  Validates the manifest and reads the part, after its download and before any
 #             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
 #             class that selected nothing (targets.py gives such a class one leg, since GitHub
-#             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
-#             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
+#             fails a job whose matrix has no row), and its entry says no docker, else empty=false,
+#             so an empty leg skips every restore, install and setup step and runs only this
+#             script's steps, while an empty part whose entry says docker (targets.py gives the
+#             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
+#             the class selects nothing else) sets up, runs the canary's step, and is then passed
+#             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
 #             where it holds one of that entry's two host-go readers,
 #             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
@@ -43,15 +47,17 @@
 #             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
 #             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
 #             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
-#             fact; and, for each tool an install step of ci.yaml puts at a path its tests read from
-#             a variable and puts on no PATH (so the runner's identity, LEGION_RUNNER_TOOLS, is the
-#             same with it or without it), <tool>=true where the entry's env_inherit (the variables
-#             the part's tests, and the rules their data reaches, declare) holds that variable,
-#             else <tool>=false: uv (LEGION_TEST_UV) and docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN),
-#             so a leg installs only what its tests read (Claude Code and Codex are declared tools
-#             of the tests that run them, bazel/tools/defs.bzl, which no leg installs). A leg number
-#             the manifest does not hold fails here, first, as validate says. It runs no Bazel
-#             command.
+#             fact; docker, the entry's fact that the part holds a requires-docker test or that
+#             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
+#             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
+#             path its tests read from a variable and puts on no PATH (so the runner's identity,
+#             LEGION_RUNNER_TOOLS, is the same with it or without it), <tool>=true where the entry's
+#             env_inherit (the variables the part's tests, and the rules their data reaches,
+#             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
+#             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
+#             (Claude Code and Codex are declared tools of the tests that run them,
+#             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
+#             fails here, first, as validate says. It runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -298,8 +304,8 @@ validate_selection() {
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
     and (.env_inherit | type == "array" and all(.[]; type == "string"))
-    and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels, the variable list env_inherit and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
+    and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache, .docker] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label list labels, the variable list env_inherit and the booleans bun_checkout, playwright, machine_watch, dispatch_build_cache and docker, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -314,6 +320,7 @@ validate_selection() {
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
   mapfile -t inherited < <(jq -r '.env_inherit[]' <<<"$entry")
+  docker=$(jq -r '.docker' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
@@ -918,7 +925,9 @@ VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
   local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
-  [ "${#labels[@]}" -gt 0 ] || empty=true
+  # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
+  # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
+  [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
@@ -937,10 +946,13 @@ cmd_restores() {
     echo "$tool=$wanted" >> "$GITHUB_OUTPUT"
     tools+=("$tool=$wanted")
   done
+  echo "docker=$docker" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
+  elif [ "${#labels[@]}" -eq 0 ]; then
+    echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

@@ -6,9 +6,12 @@ and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
-     wrappers, which only their wrapper runs, without the test executables a rig_binaries
-     collector (packages/daemon/rig_binaries.bzl) holds, which the skill-scenario rig runs with
-     its own -test.run selection, and without the tests tagged graph-audit, the graph
+     wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
+     as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
+     test Docker's contract"; the ci-step tests of the same universe are read apart, for step 5),
+     without the test executables a rig_binaries collector (packages/daemon/rig_binaries.bzl)
+     holds, which the skill-scenario rig runs with its own -test.run selection, and without the
+     tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
      last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
      targets on release and other named dispatches. This placement changes no test population.
@@ -35,7 +38,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
      x86_64 class, as the image is linux/amd64: one of another class refuses the selection. So
      does a test of the arm64 class that carries a leg-prepare:<preparation> tag, since only a
-     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh).
+     test-x86_64 or test-browser leg makes those preparations (dispatch-e2e-prepare.sh), and a
+     test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
+     test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
+     container image with no dockerd, and its job has no canary step.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out the
      tests tagged slow (placed in the merge group) and those tagged
@@ -45,7 +51,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included.
+     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
+     kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -60,7 +67,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      it, so only that leg builds the image and no other waits for it; a selection with no reader
      has no image leg. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
-     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
+     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true),
+     unless step 5 gives it a ci-step test's fact (docker): then it sets up, runs that step, and
+     passes its empty part (ci-leg.sh restores' empty=false).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data (a filegroup's srcs counting as its data); playwright, true where
      one reaches //packages/dispatch:e2e_data the same way, the data of every Dispatch
@@ -70,11 +79,17 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; and env_inherit, every variable its public tests, or a
-     rule their data reaches (a wrapper's inner, a timed service test's service), declare in
-     env_inherit, sorted, from which ci-leg.sh restores decides which tools the leg installs. The
-     leg's preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts,
-     never the labels, so a target gets a preparation by declaring it.
+     DISPATCH_BUILD_CACHE in env_inherit; docker, true where a test has the requires-docker tag
+     (the leg starts the test Docker and runs its canary first), and, for each ci-step test the
+     route keeps whose tags name it (requires-docker), on one leg of that test's class where no
+     leg of it has the fact already: the leg with the least estimated test work, which is the
+     class's one empty leg where it selected no test. The canary is such a test, in no part, so a
+     change to it alone, which reaches no requires-docker test, still runs it. And env_inherit,
+     every variable its public tests, or a rule their data reaches (a wrapper's inner, a timed
+     service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
+     decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
+     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
+     by declaring it.
   6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
      its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
      leg holds a test whose own deadline (its tag deadline:<seconds>) plus the family's setup is
@@ -133,6 +148,17 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
+# The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
+# (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
+# test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
+# has no canary step, so a browser test with this tag refuses the selection.
+DOCKER_TAG = "requires-docker"
+DOCKER_JOBS = ("test-arm64", "test-x86_64")
+# A test tagged ci-step runs as a step of a leg of its class, never in a part (population leaves it
+# out). Each of its tags here names the leg fact on which that step runs: the test Docker's canary,
+# tagged requires-docker, is ci.yaml's step "Check the test Docker's contract", which runs on a leg
+# whose entry says docker.
+STEP_FACTS = {DOCKER_TAG: "docker"}
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
 # pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
@@ -289,15 +315,28 @@ def one_line(text, limit=200):
 
 
 def population(universe):
-    """The tests of universe (a list of labels, or None for //...), without generated inners and
-    without the rig's test executables (a rig_binaries collector's binaries), which the
-    skill-scenario rig runs with its own selection, so no leg runs them whole."""
+    """The tests of universe (a list of labels, or None for //...), without generated inners,
+    without a test tagged ci-step, which a leg runs as a step of its own rather than in its
+    selection (step_tests reads those), and without the rig's test executables (a rig_binaries
+    collector's binaries), which the skill-scenario rig runs with its own selection, so no leg
+    runs them whole."""
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
     return query_xml(f'let t = tests({pattern}) in $t except attr(tags, "\\bci-inner\\b", $t) '
                      'except attr(tags, "\\bci-service-inner\\b", $t) '
+                     'except attr(tags, "\\bci-step\\b", $t) '
                      'except labels(binaries, kind("^rig_binaries rule$", //...))')
+
+
+def step_tests(universe):
+    """The tests of universe tagged ci-step, which population leaves out: each runs as a step of a
+    leg of its class (the test Docker's canary, .github/workflows/ci.yaml), on the leg fact its
+    tags name (STEP_FACTS), so the selection gives that fact to a leg wherever universe holds it."""
+    if universe is not None and not universe:
+        return {}
+    pattern = "//..." if universe is None else quoted_set(universe)
+    return query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))')
 
 
 def main_repository_label(label):
@@ -582,6 +621,7 @@ def select(args):
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
+    steps = step_tests(universe)
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -593,10 +633,12 @@ def select(args):
     table = read_table()
 
     chosen = {job: [] for job in JOBS}
+    stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
-    for label in sorted(tests):
-        tags = tests[label]["tags"]
+    rules = {**tests, **steps}
+    for label in sorted(rules):
+        tags = rules[label]["tags"]
         klass = class_of(tags)
         job = next(job for job, (name, _) in JOBS.items() if name == klass)
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
@@ -605,6 +647,12 @@ def select(args):
                           f"{' or '.join(LEG_PREPARE_JOBS)} leg makes a leg-prepare preparation "
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
+        if DOCKER_TAG in tags and job not in DOCKER_JOBS:
+            raise Refusal(f"{label} carries {DOCKER_TAG} and runs in the {klass} class, but only a "
+                          f"{' or '.join(DOCKER_JOBS)} leg starts the test Docker and checks its contract (a "
+                          f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
+                          f"step), so its leg would run it with no Docker: take the browser tag off, or the "
+                          f"{DOCKER_TAG} tag")
         if AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
@@ -619,6 +667,11 @@ def select(args):
                 raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
                               f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
         if args.route == "named" and job != args.job:
+            continue
+        if label in steps:
+            # A ci-step test the route keeps runs as a step of a leg of its class, never in a part:
+            # the legs below give one of them the fact its tags name.
+            stepped[job].append(label)
             continue
         read = [variable for variable in IMAGE_VARIABLES if variable in tests[label]["env_inherit"]]
         if read and job != IMAGE_JOB:
@@ -663,6 +716,7 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+                "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
@@ -673,6 +727,23 @@ def select(args):
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
             timeouts[f"{job}-{number}"] = minutes
+        # Each ci-step test the route keeps runs as a step of one leg of its class, on the fact its
+        # tags name: where no leg's part gives that fact already, the leg with the least estimated
+        # test work takes it (a class with a test has no empty leg; one with none has its one empty
+        # leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in no
+        # part, so a change to it alone would otherwise run it nowhere.
+        named = {}
+        for label in stepped[job]:
+            for tag in steps[label]["tags"]:
+                if tag in STEP_FACTS:
+                    named.setdefault(STEP_FACTS[tag], []).append(label)
+        for fact, labels in sorted(named.items()):
+            if any(entry[fact] for entry in legs[job].values()):
+                continue
+            number = min(legs[job], key=lambda n: (legs[job][n]["predicted_test_seconds"], int(n)))
+            legs[job][number][fact] = True
+            print(f"select: {job} leg {number} takes {fact} for {', '.join(labels)}, which runs as a step of its leg",
+                  file=sys.stderr)
 
     selection = {
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),
