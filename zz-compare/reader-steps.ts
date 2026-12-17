@@ -320,8 +320,10 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     source.seam(
       checked,
       `if (
-        (intent.kind === "lift" || intent.kind === "remove") &&
-        followsOpenHtml(text, before.raw, intent.item)
+        head?.empty === true &&
+        names.item.end <= head.end &&
+        keepsOtherLines(text, plan.edits, names, before.box) === undefined &&
+        plan.caret === emptiedLineEnd(plain, placeAfter(plan.edits), intent.item)
       ) {
         return { caret, end: caret, start: caret, text: "" };
       }`,
