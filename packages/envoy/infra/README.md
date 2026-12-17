@@ -5119,9 +5119,10 @@ envoy-infra topology list --json
 ```
 
 `list --json` prints the table as one JSON object without connecting: `version`, `inputsDigest`,
-`fileStore`, the bytes each hub member's JetStream file store needs for every store's byte limit
-with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`), and `stores`, each
-with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
+`fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
+stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
+an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
+`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
 Without `--json` it is a usage error.
 
 The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.

@@ -12,12 +12,13 @@ const RaftHeadroom = 0.10
 const raftHeadroomPercent = int64(RaftHeadroom * 100)
 
 // FileStore is the file store, in bytes, that each member of a hub holding rows needs: the sum of
-// every row's byte limit (the MaxBytes of topology.Store.Config), times 1 + RaftHeadroom, rounded up
-// to a whole byte, ⌈sum × (1 + RaftHeadroom)⌉. It is computed in integers, so no rounding of a
-// binary fraction adds a byte. A row with no byte limit adds nothing, since nats-server reserves
-// no room for it; every row of topology.Declared has one. nats-server places each copy of a
-// stream on a member with room for its whole byte limit, and a hub of three members holds a copy
-// of each store of three copies on every member, so each member needs the whole sum.
+// the byte limits of the rows that have one (the MaxBytes of topology.Store.Config), times
+// 1 + RaftHeadroom, rounded up to a whole byte, ⌈sum × (1 + RaftHeadroom)⌉. It is computed in
+// integers, so no rounding of a binary fraction adds a byte. A row with no byte limit, such as an
+// unbounded bucket of topology.Declared, adds nothing, since nats-server reserves no room for it.
+// nats-server places each copy of a stream on a member with room for its whole byte limit, and a
+// hub of three members holds a copy of each store of three copies on every member, so each member
+// needs the whole sum.
 func FileStore(rows []topology.Store) int64 {
 	var sum int64
 	for _, row := range rows {

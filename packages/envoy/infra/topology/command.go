@@ -29,9 +29,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key of each configuration; each difference is printed on its own line, named by its JSON
     key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
   list prints the declared table as one JSON object without connecting: the table's version, its
-    inputs' digest, fileStore (the bytes each hub member's file store needs for every byte limit
-    with a tenth more for Raft), and each store's name, kind, owner, byte and message limits, age,
-    copies and durables.
+    inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
+    stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
+    store's name, kind, owner, byte and message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
