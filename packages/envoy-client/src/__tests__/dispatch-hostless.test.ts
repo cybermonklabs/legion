@@ -4,14 +4,14 @@
 // variables, and no envoy.json a host's plugin chose. On a device sign-in
 // (`dispatch login --device`, then `AGENT_SECRETS_MACHINE_IDENTITY=device-login` with the login
 // in `~/.config/legion/device-login.json`) `dispatch read`, `search`, `artifact`, `doc-edit` and
-// `whoami` run there as `dispatch api` does (dispatch://INFRA-9211): each reads Dispatch from the
-// environment alone, trades the login at the broker, and keeps no session's state, and each keeps
-// its own checks, `artifact`'s refusal of a name its owner holds among them. Each row runs the
-// command whole, through runDispatchCli, against a stand-in broker (`stubDeviceLoginBroker`) and a
-// stand-in Dispatch that answers the routes this file names, and every other route Dispatch's
-// OpenAPI document declares with its least answer (`leastAnswerFor`). Each command runs under a
-// host too, as it did before, and prints there what it prints with no host. The control: with no
-// credential, each refuses with no host, naming the credential it lacks, not the host.
+// `whoami` run there as `dispatch api` does: each reads Dispatch from the environment alone,
+// trades the login at the broker, and keeps no session's state, and each keeps its own checks,
+// `artifact`'s refusal of a name its owner holds among them. Each row runs the command whole,
+// through runDispatchCli, against a stand-in broker (`stubDeviceLoginBroker`) and a stand-in
+// Dispatch that answers the routes this file names, and every other route Dispatch's OpenAPI
+// document declares with its least answer (`leastAnswerFor`). Each command runs under a host too,
+// and prints there what it prints with no host. The control: with no credential, each refuses
+// with no host, naming the credential it lacks, not the host.
 
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";

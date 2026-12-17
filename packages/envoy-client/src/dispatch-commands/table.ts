@@ -124,8 +124,8 @@ export type DispatchDryRunStep = (context: DryRunContext) => Promise<DryRunVerdi
  * `hostless: true` is a command `runDispatchCli` also runs where no host is found (`commandHost`),
  * as a GitHub Actions job or a program a systemd timer starts runs it: it reads Dispatch from the
  * environment alone (`unhostedDispatch`), acts as the session `DISPATCH_SESSION_ID` names, if
- * any, keeps no session's state, and runs every check of its own as it does under a host
- * (dispatch://INFRA-9211). Every other command refuses to run with no host.
+ * any, keeps no session's state, and runs every check of its own as it does under a host. Every
+ * other command refuses to run with no host.
  */
 export type DispatchCommand = (
   | {
