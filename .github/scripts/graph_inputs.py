@@ -12,8 +12,7 @@ runs it under the graph-input audit's ceiling, beside the Go name lists.
 Each case prints one PASS or FAIL line, and one ::error:: line for each problem it found:
   every-step-file-declared       each tracked file ExecutedByCI names (Files and Data; a test file
                                  is its own test target's input, not a step's) is a source file a
-                                 test target reads: a harness, or a retained native job's
-                                 //.github/ci/jobs:<job>_steps, checks it.
+                                 test target reads: the harness that checks it.
   step-directories-declared      a step that reads a directory whole is a test now, whose inputs
                                  hold every tracked file there: STEP_DIRECTORIES names each test and
                                  its directories (files under a directory REPO.bazel ignores are
@@ -53,6 +52,9 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
+# Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
+# runner, deadline.sh before it, or with-tools.sh.
+BUN_TAG = "bun-runner"
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -172,8 +174,7 @@ def every_step_file_declared(execution):
     for label in sorted(labels):
         if label not in read:
             problems.append(f"{labels[label]}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target "
-                            "reads it: put it in the data of the harness that checks it, or of the retained job's "
-                            "//.github/ci/jobs:<job>_steps")
+                            "reads it: put it in the data of the harness that checks it")
 
 
 def step_directories_declared():
@@ -235,11 +236,12 @@ def pin_inputs(execution):
     rules = graph()
     if rules is not None:
         tests = rules.tests()
-        bun = [name for name in tests if rules.listed(name, "srcs", re.escape(BUN_RUNNER))]
+        bun = [name for name in tests if rules.listed(name, "tags", rf"\b{BUN_TAG}\b")]
         if bun:
             held_by(rules, [".bun-version"], bun, "every Bun test target")
         else:
-            problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+            problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
+                            f"{BUN_RUNNER}, so no Bun test target exists")
         held_by(rules, [".bazelversion"], tests, "every test target")
         pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
         read = read_by_tests(rules)

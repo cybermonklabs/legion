@@ -4,11 +4,11 @@
 // traffic, against a real nats-server image; and the listener's refusal of a server that can skip
 // them. The module links nats-server v2.15.1 in process, whose scan of a consumer's stored
 // messages sees every filter, so only an image can run a server whose scan does not: nats-server
-// v2.10.29, the copy of nats:2.10 envoy's natslive step pulls (testnats.LegacyImage; natsversion
+// v2.10.29, the copy of nats:2.10 CI's test-arm64 job pulls (testnats.LegacyImage; natsversion
 // says why, and which servers).
 //
 // The file sits behind the natslive tag for the reason stream_max_consumers_live_test.go gives, and
-// the envoy-go CI job runs it in the same step.
+// //packages/envoy/internal/bus:bus_natslive_test runs it with that file's tests.
 
 package bus
 

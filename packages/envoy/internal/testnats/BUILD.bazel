@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "testnats",
@@ -192,11 +192,6 @@ go_test(
     deadline = 1800,  # keep
     embed = [":testnats"],
     race = "on",  # keep
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
@@ -331,14 +326,11 @@ go_tagged_test(
     ],
 )
 
-# The NATS image pin the envoy-go legs' pull-test-images step reads (its consts input), for their
-# step target (//.github/ci/jobs:envoy-go_steps).
 # keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
+go_test_part(
+    name = "testnats_plain_test",
+    of = "testnats_test",
+    args = [],
+    race = "off",
+    tags = [],
 )

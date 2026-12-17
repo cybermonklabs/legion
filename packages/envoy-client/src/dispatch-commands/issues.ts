@@ -68,7 +68,7 @@ import {
   routeText,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
-import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
 /** The change line after a components write: what the issue's own attachment became. */
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
@@ -355,6 +355,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
+  // A status change with an option is checked by its dry run before its reason is posted, so a
+  // close Dispatch refuses leaves no reason on the issue (`checkStatusChange`).
+  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
   let closingNote: ClosingNote | undefined;
   if (reason !== undefined) {
     try {

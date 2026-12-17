@@ -140,7 +140,7 @@ A failed transaction is retried, not acknowledged.
 The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
-The browser event is `github_repository.invalidated`.
+The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
 
 
 ## Development
@@ -166,14 +166,14 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
 `go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) fails a run on any
-skip.
+prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
-(`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
-the repository root show how CI runs each.
+(`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show
+how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
@@ -301,9 +301,12 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **Behind Google's load balancer**: the edge is reached through Google's global external Application Load Balancer, so every request comes from one of its proxies, in `35.191.0.0/16` or `130.211.0.0/22`, or `2600:2d00:1:1::/64` over IPv6 (Google's "GFE proxy ranges").
   That holds for container-native backends (zonal NEGs), which the edge's route uses: behind instance-group backends kube-proxy rewrites the source to a node's address, and every request would be keyed on the node.
-  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, and keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`); an IPv6 caller is keyed by its `/64`.
-  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: edge request without the address Google's load balancer forwards`.
-  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`edgeCallerAddress`, `cmd/listener/edge_forwarded.go`).
+  From those ranges the edge reads its caller's address from the second-to-last entry of the one `X-Forwarded-For` line the balancer writes, keys the broker token's introspection bucket on it (a burst of 20, then five a second, per address and process: `ciphertoken.DefaultAddressLimit`), and names it as the caller record's `peer`; an IPv6 caller is keyed by its `/64`.
+  This holds for every listener, the edge or not, from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, such as an internal Application Load Balancer's proxy-only subnet (`deploy/README.md`).
+  A listener serves a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES` on a verified broker token alone, since every machine that reaches the proxy reaches the listener through it: one with no credential, the shared `ENVOY_API_TOKEN` bearer, an identity token, or a broker token that does not verify gets `401`, is counted in `envoy_listener_proxy_refusals_total{path}` and is logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class of what it `presented` (`none`, `bearer`, `dpop` or `other`, never a byte of the header) and the `reason` (`no_broker_token`, or the broker token's own class, such as `not_active`) (`recordProxyRefusal`). A check the listener could not finish (a broker that did not answer, a rate limit) keeps its own `503` or `429` and is not counted. A peer outside the ranges is served as before.
+  A request from those ranges with no `X-Forwarded-For`, more than one line, a line of one entry, or an entry there that is no IP address gets `400` before the broker is asked anything, logged as `listener: request from a forwarding proxy without the address it forwards`; its caller record names the connection.
+  Every entry left of the second-to-last is the client's own text and chooses nothing.
+  A request from any other address is keyed on its connection, as on every other listener, and its `X-Forwarded-For` chooses nothing (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
   The `400` body is the listener's plain error (`listenerwire.APIError`), since no project rule refused the request.
   That trust rests on the deployment, not on the code: only Google's Application Load Balancer may front the edge port. Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
   Keying an IPv6 caller by its `/64` hands one host that holds a `/48` 65,536 buckets (read from the code, not measured); a `/56` or `/48` key, or one ceiling shared by every bucket, would bound that.
@@ -316,7 +319,7 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
-  On the edge alone, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
+  On the edge, and on any listener for a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
   The balancer's retry is then served, and a proof presented again after a request it served is still refused as a replay.
   A `503` says the listener cannot tell whether it acted, and the body-less routes are idempotent, so the retry has the outcome the client's own retry with a fresh proof would have.
   A proof signs the method, the path and the token, and not the query, the body or any other header.
@@ -327,13 +330,13 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   - a spent-proof store that did not answer while its write of the proof landed;
   - a release whose delete did not reach the bucket in its second (`proofReleaseBudget`), which a bus that did not answer the route makes likely, logged as `listener: a 503 could not give its request's DPoP proof back`;
   - a `502` or `504` the balancer wrote itself after the proof was recorded: a connection that ended before an answer (a killed pod, a handler that panicked, a shutdown that ended with the request in flight), or a request past the backend timeout;
-  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `streamMessageReads.Create`) and the retry reads as a replay, failing closed.
+  - a retry whose create meets the release's delete marker while its read of the key from the stream's leader gets no answer: the create cannot tell the marker from a live record, so it reports the key held (`nats.ErrKeyExists`, `bus`'s `createFromLeader`) and the retry reads as a replay, failing closed.
 
-  The retry's create reads the delete marker from the stream's leader, since the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), so `ENVOY_NATS_REPLICAS` changes none of this.
+  The retry's create reads the delete marker from the stream's leader, never from a copy of the bucket that has not applied the release, so `ENVOY_NATS_REPLICAS` changes none of this: the edge's bucket handles read with stream message gets (`bus.WithStreamMessageReads`), and a listener with `ENVOY_TRUSTED_PROXY_RANGES` set reads its spent-proof bucket that way (`spentProofHandle`, `bus.KeyValue.ReadingFromLeader`).
 
   The relay socket's client reads an upgrade refused `401` as a refused token and opens the socket again after a second with a fresh token and a fresh proof.
   A plain `/v1` call gets the generic `401` body every refused credential gets, which names nothing, and the client sends no request again on a `401`; the listener logs it as `listener: broker token rejected` with the reason `proof_invalid`, the class a replay is logged under.
-  Every other listener gives no proof back, since no such balancer stands in front of it.
+  A request from a peer that reaches the listener directly gets no proof back, since no such balancer stands in front of it.
 
 - **Topics**: a registration follows only the session's own agent subject, the topics of the token's projects, and the GitHub topics of one repository each that the repository answer of those projects names.
   The `403` of a refused registration lists each refused topic, with the reason `repository_not_in_project` when each is a GitHub topic and `topic_not_in_project` otherwise, and nothing of the registration is stored (`edgeTopicHold`).
@@ -447,7 +450,7 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
 - **Frames**: text frames of JSON. The listener sends a frame of more than 4 KiB as one text message in fragments of 4 KiB (`relaySocketWriteFragment`), which a WebSocket client joins again.
   `{"op":"sub","sid":<int>,"subject":<s>}` subscribes the session's own relay subject (`bus.DeliverSubject`) on the sockets' own NATS connection; any other subject gets `{"op":"err","sid":<int>,"code":"subject_not_granted"}`, and a second `sub` gets `subscription_limit`, since a socket has one subject to subscribe.
   `{"op":"unsub","sid":<int>}` ends a subscription.
-  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), else `publish_not_granted`.
+  `{"op":"pub","subject":<s>,"data":<base64>}` publishes a receipt, whose subject must be the `reply` of a frame the socket forwarded in the last 10 minutes and whose data one of the relay's reply words (`received`, `progress`, `done`, `nak`), a refusal's class the relay parses (`refused:<class>`, one of `busy`, `switch`, `shutdown`, `claim_release`, `startup_deferral` or `other`, sent before a `nak`) or a refusal summary the relay parses (`refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`, at most 128 bytes), else `publish_not_granted`.
   The server's `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}` is one relay frame; `headers` is always present, each name to every one of its values in order.
   A frame the socket cannot read gets `{"op":"err","code":"bad_frame"}` and a close `1008`; a frame over 1 MiB closes the socket `1009`, and a binary frame `1003 text_frames_only`.
 

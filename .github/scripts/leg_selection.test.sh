@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/leg_selection.py, the one reader of a run's leg inventory that
-# go_cpu_record.py coverage and coverage-list.py --from-bep share (test-times holds the same
-# contract in Go, tools/bazelci/cmd/test-times): the legs of the jobs `started` names and no other,
+# coverage-list.py --from-bep reads (test-times holds the same contract in Go,
+# tools/bazelci/cmd/test-times): the legs of the jobs `started` names and no other,
 # on a named dispatch (one job started, the other two each with an empty leg) and on the release
 # route (test-x86_64 alone); what each leg owes (its ordinary invocation where its part holds
 # targets, its empty-part record where it holds none); a manifest written before `started`, read

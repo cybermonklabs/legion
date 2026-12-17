@@ -3410,6 +3410,102 @@ func TestDispatchRegistersTheChatTokenSecretOnlyWithTheEndpointForm(t *testing.T
 // chatTokenAccessorURN is the endpoint answerer's accessor, which the app's Deployment waits for.
 const chatTokenAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-chat-token-accessor"
 
+// legionStateTokenSecret is the Secret Manager secret holding project key's Legion state reader
+// token, which a deployment makes for each project whose daemon Dispatch reads.
+func legionStateTokenSecret(key string) string {
+	return "projects/example-project/secrets/legion-state-token-" + strings.ToLower(key)
+}
+
+// legionStateToken is the legionStateTokens entry of project key, its daemon at stateURL.
+func legionStateToken(key, stateURL string) gcp.DispatchLegionStateTokenArgs {
+	return gcp.DispatchLegionStateTokenArgs{Project: key, StateURL: stateURL, Secret: pulumi.String(legionStateTokenSecret(key))}
+}
+
+// Daemon API contract entry 20261130025255: each project's Legion state reader token is read at
+// run time from Secret Manager, all of them through one SecretProviderClass that mounts each as
+// the file of its project's key in /var/run/secrets/legion-state-tokens, the directory
+// DISPATCH_LEGION_STATE_TOKEN_DIR names, with one per-secret accessor for the pods' principal on
+// each, which the app's Deployment waits for. Each token is bound to its entry's stateUrl, written
+// as Dispatch stores a Legion setting's URL, in DISPATCH_LEGION_STATE_TOKEN_URLS. A deployment
+// that names none renders none of it.
+func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{
+		legionStateToken("LEGION", " http://legion-legion.legion.svc:13370/ "),
+		legionStateToken("ACME", "https://acme-legion.example"),
+	}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-legion-state-tokens").Inputs.Mappable()
+	require.Equal(t, "- resourceName: "+legionStateTokenSecret("LEGION")+"/versions/latest\n  path: LEGION\n"+
+		"- resourceName: "+legionStateTokenSecret("ACME")+"/versions/latest\n  path: ACME\n",
+		class["spec"].(map[string]any)["parameters"].(map[string]any)["secrets"])
+	accessors := []string{"example-dispatch-legion-state-token-legion-accessor", "example-dispatch-legion-state-token-acme-accessor"}
+	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), accessors...),
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	for i, key := range []string{"LEGION", "ACME"} {
+		inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", accessors[i]).Inputs.Mappable()
+		require.Equal(t, legionStateTokenSecret(key), inputs["secretId"])
+		require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
+		require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(),
+			"urn:pulumi:s::p::"+dispatchType+"$gcp:secretmanager/secretIamMember:SecretIamMember::"+accessors[i])
+	}
+	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
+	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
+	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
+	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
+
+	m, err = runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, m), "DISPATCH_LEGION_STATE_TOKEN_DIR")
+	require.NotContains(t, appEnv(t, m), "DISPATCH_LEGION_STATE_TOKEN_URLS")
+	for _, r := range m.Registrations() {
+		require.NotEqual(t, "example-dispatch-legion-state-tokens", r.Name)
+	}
+}
+
+// A token's project is a whole Dispatch project key, named once: the key is the name of the file
+// Dispatch reads under the token directory, so a key that climbs out of it, names a subdirectory,
+// runs past ten characters, ends in a newline or is lower case is refused, and so is a second
+// entry for one key. Its stateUrl is the one URL Dispatch presents the token to, so a URL a Legion
+// setting cannot hold is refused, without printing it. An entry with no secret is refused. Each
+// refusal names the input and what is wrong.
+func TestDispatchRefusesALegionStateTokenOfNoProjectKey(t *testing.T) {
+	t.Parallel()
+	const daemon = "http://legion-legion.legion.svc:13370"
+	for name, row := range map[string]struct {
+		tokens []gcp.DispatchLegionStateTokenArgs
+		naming string
+	}{
+		"a lower-case key":            {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("legion", daemon)}, "is no Dispatch project key"},
+		"a key that climbs out":       {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("../LEGION", daemon)}, "is no Dispatch project key"},
+		"a key naming a subdirectory": {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION/X", daemon)}, "is no Dispatch project key"},
+		"an 11-character key":         {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGIONLEGIO", daemon)}, "is no Dispatch project key"},
+		"a key ending in a newline":   {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION\n", daemon)}, "is no Dispatch project key"},
+		"a one-character key":         {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("L", daemon)}, "is no Dispatch project key"},
+		"a key twice":                 {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon), legionStateToken("LEGION", daemon)}, "names project LEGION twice"},
+		"no stateUrl":                 {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "")}, "(LEGION).stateUrl is required"},
+		"a stateUrl with a path":      {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon+"/legion")}, "(LEGION).stateUrl must be an absolute http(s) URL"},
+		"a stateUrl carrying a user":  {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://reader-5a1c@legion.example")}, "(LEGION).stateUrl must carry no user"},
+		"a stateUrl whose host holds the binding's separators": {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://a,BB=x")}, "(LEGION).stateUrl must have a host with no ','"},
+		"no secret": {[]gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", StateURL: daemon}}, "names no secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.LegionStateTokens = row.tokens
+			_, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "legionStateTokens")
+			require.ErrorContains(t, err, row.naming)
+			require.NotContains(t, err.Error(), "reader-5a1c")
+		})
+	}
+	args := dispatchArgs()
+	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon)}
+	_, err := runDispatch(t, args, true)
+	require.NoError(t, err, "the control: a whole key with its daemon's URL and a secret")
+}
+
 // azureFederationVolume is the keyless form's projected volume in the app's pod template.
 func azureFederationVolume(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
