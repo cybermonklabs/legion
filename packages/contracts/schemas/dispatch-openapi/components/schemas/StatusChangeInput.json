@@ -22,9 +22,6 @@
     "include_children": {
       "type": "boolean"
     },
-    "include_parent": {
-      "type": "boolean"
-    },
     "status": {
       "type": "string"
     },

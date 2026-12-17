@@ -99,9 +99,6 @@
     "include_children": {
       "type": "boolean"
     },
-    "include_parent": {
-      "type": "boolean"
-    },
     "labels": {
       "items": {
         "type": "string"

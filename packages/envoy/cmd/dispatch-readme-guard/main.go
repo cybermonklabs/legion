@@ -1,5 +1,12 @@
-// Command dispatch-readme-guard refuses an edit to the Dispatch server README
-// when the same change also adds a setting, a route, or a mounted path.
+// Command dispatch-readme-guard refuses an edit to the Dispatch server README whose added lines
+// hold the literal name of a setting, the path of a route or the pattern of a mounted path that
+// the same change adds. Each of those is documented in one generated place - a setting's row in
+// cmd/dispatch/settings_<feature>.go, which `envoy-dispatch settings` prints and the configuration
+// reference is generated from, and a route in the OpenAPI document - so a README sentence about a
+// new one is a second copy that drifts. It reads names, not meaning: a sentence that speaks of an
+// added identity without its name passes, and keeping the README to the generated places is left
+// to its review. An edit whose added lines hold none of those names passes, a deletion of text
+// about an identity the change removes among them.
 //
 // On a run that checks a merged range, which the test leg marks with
 // REGISTRY_MODE=merged-range (a merge group, a dispatch of main, the merge bot's
@@ -157,6 +164,11 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		if !s.editsREADME || s.onlyREADME {
 			continue
 		}
+		// Only the lines the change adds to the README can document an identity it adds.
+		documented, err := readmeAdditions(root, command, s.before, s.after)
+		if err != nil {
+			return nil, err
+		}
 		beforeBin, err := binary(s.before)
 		if err != nil {
 			return nil, err
@@ -181,9 +193,10 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 			if id.kind == kindMountedPath && !compareMounted {
 				continue
 			}
-			if _, exists := before[id]; !exists {
-				added = append(added, id.String())
+			if _, exists := before[id]; exists || !strings.Contains(documented, id.token()) {
+				continue
 			}
+			added = append(added, id.String())
 		}
 		if len(added) > 0 {
 			sort.Strings(added)
@@ -199,6 +212,33 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 		}
 	}
 	return refused, nil
+}
+
+// readmeAdditions is every line the README gains from the revision from to the revision to, or to
+// the working tree where to is "".
+func readmeAdditions(root string, command commandRunner, from, to string) (string, error) {
+	args := []string{"-C", root, "diff", from}
+	if to != "" {
+		args = append(args, to)
+	}
+	patch, detail, code := command("", "git", append(args, "--", readme)...)
+	if code != 0 {
+		return "", commandError("git diff for "+readme, detail, code)
+	}
+	return addedREADMEText(string(patch)), nil
+}
+
+// addedREADMEText is every line the patch adds, joined: the lines that start with one `+` and are
+// not the `+++` header. A line the patch removes documents nothing, since it will not be in the
+// README the reader reads.
+func addedREADMEText(patch string) string {
+	var added strings.Builder
+	for line := range strings.Lines(patch) {
+		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			added.WriteString(line[1:])
+		}
+	}
+	return added.String()
 }
 
 // readmeDiffers reports whether the README differs between from and to, or
@@ -299,6 +339,12 @@ func (id identity) String() string {
 		return id.kind + " " + id.scope + " " + id.method + " " + id.path
 	}
 }
+
+// token is what a README sentence about this identity holds: a setting's name, and a route's or
+// a mounted path's pattern. A sentence that documents the identity cannot leave it out, and a
+// sentence that holds it is about it, so the guard reads an added line as documenting each
+// identity whose token it holds.
+func (id identity) token() string { return id.path }
 
 // ignoredJSON lets the decoder read operation names without copying their bodies.
 type ignoredJSON struct{}

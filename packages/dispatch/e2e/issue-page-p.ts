@@ -125,10 +125,10 @@ export interface HeaderSeed {
  * three children (one done, one in progress, one to do) and two questions an agent asked, which
  * wait on alice. No approval request is open: a row that needs one asks for it.
  *
- * The parent is in work, so the chain keeps Dispatch's parent-status rule (R24): a pick of the
- * issue's status into work is one the rule asks nothing of, and the page sends its PATCH after the
- * dry run, which Dispatch answers as the rule is on whatever its setting. A close is not: a row
- * that closes the issue closes its open children first (`closeOpenChildren`).
+ * Only a close can break Dispatch's parent-status rule (R24: a closed issue has no open issue below
+ * it), so a pick of the issue's status to In progress is one the page sends its PATCH for at once,
+ * with no dry run, and a close over an open child asks first: a row that closes the issue closes
+ * its open children first (`closeOpenChildren`).
  */
 export async function seedHeader(): Promise<HeaderSeed> {
   await createProject({ key: HEADER_PROJECT, name: "Header" });
@@ -176,11 +176,11 @@ export async function seedHeader(): Promise<HeaderSeed> {
   };
 }
 
-/** Closes each open child of the seeded issue through the API, so that a close of the issue keeps
- *  Dispatch's parent-status rule (a parent is done only when each child is done) and the page
- *  writes it with no question. A child already done is left as it is: Dispatch refuses a write of
- *  a closed issue's status (`ISSUE_CLOSED`). A row about what a close does to the page, not about
- *  the rule's question, calls it before it closes the issue. */
+/** Closes each open child of the seeded issue through the API, so that a close of the issue leaves
+ *  no open issue below it and the page writes it with no question. A child already done is left
+ *  as it is: Dispatch refuses a write of a closed issue's status (`ISSUE_CLOSED`). A row about
+ *  what a close does to the page, not about the rule's question, calls it before it closes the
+ *  issue. */
 export async function closeOpenChildren(seeded: HeaderSeed): Promise<void> {
   for (const child of seeded.childKeys) {
     if ((await getIssue(child)).status !== "done") await patchIssue(child, { status: "done" });

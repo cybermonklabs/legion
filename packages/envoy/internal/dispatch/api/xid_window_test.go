@@ -668,10 +668,10 @@ func xidWindowIssueCloseWithOpenAsks(t *testing.T, f *xidFixture) {
 	})
 }
 
-// TestXidWindowsUnderTheParentStatusRule measures, with DISPATCH_PARENT_STATUS_RULE on, the two
+// TestXidWindowsUnderTheParentStatusRule measures, with the rule in every project, the two
 // writes to which the rule adds a statement inside the xid window: a create under a parent,
-// whose write phase reads the parent's row `for share` just before its insert, and a close, whose
-// write phase reads the issue's open children again after its own update. With the rule off
+// whose write phase reads the parent's chain `for share` just before its insert, and a close,
+// whose write phase reads the open issues below it again after its own update. With the rule off
 // neither statement runs, and xidWindowIssueCreateWithSpec and xidWindowIssueCloseWithOpenAsks
 // hold those two writes to the windows they hold without it. The create goes first and files
 // its issue under a parent of its own, so the fixture's issue has no child when it closes. The

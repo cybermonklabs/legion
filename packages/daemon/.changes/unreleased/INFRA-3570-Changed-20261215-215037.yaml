@@ -1,0 +1,8 @@
+kind: Changed
+custom:
+  Issue: INFRA-3570
+body: |-
+  An acceptance write that Dispatch's parent-status rule refuses for an open issue below a closed
+  child (`409 PARENT_STATUS_CONFLICT` naming it with `relation` `descendant`) is read as refused
+  for that issue too, beside each open child, so a sign-off or a close of a root names every open
+  issue that holds it rather than none.
