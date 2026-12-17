@@ -645,11 +645,15 @@ type identifierEffectConfig struct {
 // group of their own, by count and content in their order. Pass names the other goroutine's calls
 // on the named paths, which go in its sequence. Mint, where set, is the call that mints the token
 // the log's other calls carry, which either goroutine can send, at most once each
-// (identifierPairMints). Launched applies the spec only to the calls of a window that launched
-// exactly one process (identifierRequestEffectDelta.Launched); elsewhere the log's calls keep their
-// one order. SameKinds applies the spec only where the two sides' logs hold the same calls by kind
-// and count (identifierSameCallKinds); elsewhere both logs keep their one order, so a call one
-// side lacks is named where it falls rather than the other calls being ordered around the gap.
+// (identifierPairMints). Grant, where set, is the read of an installation's grant a mint sends
+// first where its client holds no live grant, which a refused mint of either goroutine makes the
+// other's next mint send: a call of it leaves the log only where its side's own calls explain it
+// (identifierGrantReadOwn), and every other is of neither goroutine. Launched applies the spec only
+// to the calls of a window that launched exactly one process
+// (identifierRequestEffectDelta.Launched); elsewhere the log's calls keep their one order.
+// SameKinds applies the spec only where the two sides' logs hold the same calls by kind and count
+// (identifierSameCallKinds); elsewhere both logs keep their one order, so a call one side lacks is
+// named where it falls rather than the other calls being ordered around the gap.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
@@ -662,6 +666,7 @@ type identifierConcurrentCalls struct {
 	Shared     []identifierCallIdentity
 	Pass       []identifierCallIdentity
 	Mint       identifierCallIdentity
+	Grant      identifierCallIdentity
 	Launched   bool
 	SameKinds  bool
 	Source     string
@@ -703,7 +708,7 @@ func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
 	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && c.Query == o.Query &&
 		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.BesideRest == o.BesideRest &&
 		slices.Equal(c.Sequence, o.Sequence) && slices.Equal(c.Shared, o.Shared) && slices.Equal(c.Pass, o.Pass) &&
-		c.Mint == o.Mint && c.Launched == o.Launched && c.SameKinds == o.SameKinds && c.Source == o.Source
+		c.Mint == o.Mint && c.Grant == o.Grant && c.Launched == o.Launched && c.SameKinds == o.SameKinds && c.Source == o.Source
 }
 
 // identifierRankIn is the index in identities of the first identity call is of, -1 where it is of
@@ -7313,6 +7318,22 @@ func logR4ComparisonSummary(t *testing.T, caseID string, result r4TripleComparis
 	}
 	t.Logf("r4-compare case=%s b_to_h(equal=%t bindings=%d diffs=%d) w_to_b(%s)",
 		caseID, result.BToH.Equal, len(result.BToH.Bindings), len(result.BToH.Differences), wStatus)
+	logR4GrantReads(t, caseID, "b_to_h", result.BToH)
+	if result.WToB != nil {
+		logR4GrantReads(t, caseID, "w_to_b", *result.WToB)
+	}
+}
+
+// logR4GrantReads logs each grant read a comparison took out of a mint race
+// (identifierGrantReadKind), by its side's log and place there, so the run's log names every call
+// a comparison left out.
+func logR4GrantReads(t *testing.T, caseID, comparison string, res identifierComparisonResult) {
+	t.Helper()
+	for _, binding := range res.Bindings {
+		if binding.Kind == identifierGrantReadKind {
+			t.Logf("r4-compare case=%s %s grant read left out as the mint race's: %s, %s", caseID, comparison, binding.Path, binding.Source)
+		}
+	}
 }
 
 func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
@@ -15800,14 +15821,17 @@ func identifierCallKindUnder(spec identifierConcurrentCalls, call map[string]any
 // githubProxyCall.Answered) and the mints its side's front logged (minted). Every other call
 // carrying a token compares with that token written as one placeholder (identifierWithOwnToken),
 // and a mint's answered token leaves the call it orders: each side's tokens are judged on that side
-// alone, since the client's mints race (identifierPairMints) and the two sides' races differ.
-func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls, minted map[string][]identifierMintedToken) ([]map[string]any, []identifierStrayCall) {
+// alone, since the client's mints race (identifierPairMints) and the two sides' races differ. Where
+// the spec names a Grant, each grant read its side's own calls explain (identifierGrantReadOwn)
+// leaves the log and is answered among the taken grant reads (identifierTakenGrant); every other
+// grant read is a call the spec refuses.
+func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls, minted map[string][]identifierMintedToken) ([]map[string]any, []identifierStrayCall, []identifierTakenGrant) {
 	out := slices.Clone(calls)
 	rank := func(call map[string]any) int { return identifierRankIn(spec.Sequence, call) }
 	shared := func(call map[string]any) int { return identifierRankIn(spec.Shared, call) }
 	onPath := func(call map[string]any) bool {
 		if spec.Sequence != nil {
-			return slices.ContainsFunc(slices.Concat(spec.Sequence, spec.Shared, spec.Pass), func(identity identifierCallIdentity) bool { return identity.onPath(call) })
+			return slices.ContainsFunc(slices.Concat(spec.Sequence, spec.Shared, spec.Pass, []identifierCallIdentity{spec.Grant}), func(identity identifierCallIdentity) bool { return identity.onPath(call) })
 		}
 		path, _ := call["escaped_path"].(string)
 		return strings.HasPrefix(path, spec.PathPrefix)
@@ -15822,8 +15846,10 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 	}
 	if spec.Apart {
 		var stray []identifierStrayCall
+		var taken []identifierTakenGrant
 		last := -1
 		answered := map[string]map[string]any{}
+		refused := map[int64][]int{}
 		sharedSeen := make([]bool, len(spec.Shared))
 		for i, call := range calls {
 			path, _ := call["escaped_path"].(string)
@@ -15842,6 +15868,22 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				if token, _ := call["answered_token"].(string); token != "" {
 					answered[token] = call
 				}
+				if !identifierMintAnswered(call) {
+					installation := identifierMintInstallation(path)
+					refused[installation] = append(refused[installation], i)
+				}
+			case spec.Grant.matches(call):
+				installation := identifierMintInstallation(path)
+				next := slices.IndexFunc(calls[i+1:], func(later map[string]any) bool {
+					laterPath, _ := later["escaped_path"].(string)
+					return spec.Mint.matches(later) && identifierMintInstallation(laterPath) == installation
+				})
+				counted := len(slices.DeleteFunc(slices.Clone(taken), func(grant identifierTakenGrant) bool { return grant.Installation != installation }))
+				if detail := identifierGrantReadOwn(call, installation, len(refused[installation]), counted, next >= 0); detail != "" {
+					stray = append(stray, identifierStrayCall{i, detail})
+				} else {
+					taken = append(taken, identifierTakenGrant{Index: i, Installation: installation, Refused: refused[installation][counted], Mint: i + 1 + next})
+				}
 			case shared(call) >= 0:
 				sharedSeen[shared(call)] = true
 			case matches(call):
@@ -15856,9 +15898,12 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				stray = append(stray, identifierStrayCall{i, "call of no goroutine the request's code runs"})
 			}
 		}
-		pass := slices.DeleteFunc(slices.Clone(out), func(call map[string]any) bool {
-			return matches(call) || shared(call) >= 0 || spec.Mint.matches(call)
-		})
+		var pass []map[string]any
+		for i, call := range out {
+			if !slices.ContainsFunc(taken, func(grant identifierTakenGrant) bool { return grant.Index == i }) && !matches(call) && shared(call) < 0 && !spec.Mint.matches(call) {
+				pass = append(pass, call)
+			}
+		}
 		var sharedCalls, mints []map[string]any
 		for index := range spec.Shared {
 			for _, call := range out {
@@ -15880,7 +15925,7 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 			}
 		}
 		named := slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })
-		return slices.Concat(pass, sharedCalls, mints, named), stray
+		return slices.Concat(pass, sharedCalls, mints, named), stray, taken
 	}
 	key := func(call map[string]any) string {
 		raw, _ := json.Marshal(call)
@@ -15898,7 +15943,50 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 		slices.SortStableFunc(out[start:end], func(a, b map[string]any) int { return strings.Compare(key(a), key(b)) })
 		start = end
 	}
-	return out, nil
+	return out, nil, nil
+}
+
+// identifierTakenGrant is a grant read identifierOrderConcurrent took out of its side's log
+// (identifierConcurrentCalls.Grant): its index in that log, the installation its path names, the
+// index of the refused mint of that installation it is counted against, which came before it, and
+// the index of the mint of that installation that follows it.
+type identifierTakenGrant struct {
+	Index        int
+	Installation int64
+	Refused      int
+	Mint         int
+}
+
+// identifierGrantReadKind is the kind of the binding record a comparison writes for each grant read
+// it took out of a log (identifierTakenGrant), which the R4 comparisons' summaries log by name.
+const identifierGrantReadKind = "mint-race-grant-read"
+
+// identifierGrantReadOwn is "" where a grant read (identifierConcurrentCalls.Grant) of installation
+// is one its side's own calls explain, and otherwise why it is not. A mint reads its
+// installation's grant first where the client holds no live grant (githubapp/client.go:1165-1184
+// at B b8d58194 and H, :1149-1168 at W 6cece6d2), and each refused mint forgets the grant
+// (:1241-1243 at B and H, :1225-1227 at W), so a refused mint of one goroutine makes the other's
+// next mint of the installation read it. The read must be of the installation every stand-in names
+// (idRefGitHubInstallationID), answered 200 with that installation's grant (answered_grant,
+// githubProxyCall.Granted), one of no more than the refused mints of the installation before it
+// in its side's log (refused, of which counted are taken already), and followed by a mint of the
+// installation (mintFollows).
+func identifierGrantReadOwn(call map[string]any, installation int64, refused, counted int, mintFollows bool) string {
+	switch {
+	case installation != idRefGitHubInstallationID:
+		return "grant read of another installation than the one each stand-in names"
+	case fmt.Sprint(call["status"]) != strconv.Itoa(http.StatusOK):
+		return "grant read its side's stand-in did not answer with a grant"
+	case fmt.Sprint(call["answered_grant"]) != strconv.FormatInt(installation, 10):
+		return "grant read whose answer is no grant of the installation its path names"
+	case refused == 0:
+		return "grant read no refused mint of its installation came before on its side"
+	case counted >= refused:
+		return "grant read past the count of its side's refused mints of its installation before it"
+	case !mintFollows:
+		return "grant read no mint of its installation follows on its side"
+	}
+	return ""
 }
 
 // identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
@@ -15980,7 +16068,8 @@ type identifierMintedToken struct {
 }
 
 // identifierMintInstallation is the installation a mint's escaped path names
-// (identifierInstallationMint), 0 where its segment is no installation id.
+// (identifierInstallationMint), or a grant read's (identifierInstallationGrant), 0 where its
+// segment is no installation id.
 func identifierMintInstallation(path string) int64 {
 	id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/app/installations/"), "/access_tokens"), 10, 64)
 	return id
@@ -16272,15 +16361,16 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		for _, side := range []struct {
 			name     string
 			calls    map[string][]map[string]any
+			probes   map[string]int64
 			launched int
 			minted   map[string][]identifierMintedToken
-		}{{"left", leftCalls, left.Launched, left.Minted}, {"right", rightCalls, right.Launched, right.Minted}} {
+		}{{"left", leftCalls, leftProbes, left.Launched, left.Minted}, {"right", rightCalls, rightProbes, right.Launched, right.Minted}} {
 			calls, ok := side.calls[spec.Log]
 			if !ok || spec.Launched && side.launched != 1 {
 				continue
 			}
 			applied++
-			ordered, stray := identifierOrderConcurrent(calls, spec, side.minted)
+			ordered, stray, taken := identifierOrderConcurrent(calls, spec, side.minted)
 			side.calls[spec.Log] = ordered
 			for _, call := range stray {
 				at := fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, call.Index)
@@ -16289,6 +16379,18 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 					fact.Left, fact.Right = fact.Right, fact.Left
 				}
 				res.differ(at+" is a "+call.Detail, fact)
+			}
+			// Each grant read the race explains leaves the comparison recorded by its place in its
+			// side's log, and leaves the count of the requests its side's front took.
+			for _, grant := range taken {
+				read := calls[grant.Index]
+				res.Bindings = append(res.Bindings, identifierBindingRecord{
+					Path: fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, grant.Index), Kind: identifierGrantReadKind,
+					Source: fmt.Sprintf("%v %v counted against the refused mint at [%d], before the mint at [%d]", read["method"], read["escaped_path"], grant.Refused, grant.Mint),
+				})
+			}
+			if _, ok := side.probes[spec.Log+"_requests"]; ok {
+				side.probes[spec.Log+"_requests"] -= int64(len(taken))
 			}
 		}
 		if applied == 2 && spec.Mint.Path != "" {
@@ -16893,9 +16995,14 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 // are held as identifierPairMints holds them. Each call carrying an installation token must carry
 // one that a mint of its side answered before it, of the installation every stand-in names and
 // live at the call (identifierTokenOwn), and then compares with its token as one placeholder on both
-// sides (identifierWithOwnToken). A window that launched no process, or more than one, keeps its
-// calls in one order, so a periodic reading inside it differs by its place, beside the window's own
-// failure where it reaches a process's next reading (r4WindowReachesRateReading).
+// sides (identifierWithOwnToken). A refused mint forgets the installation's grant (client.go:1241-
+// 1243), so the other goroutine's next mint reads it first (client.go:1165-1184, GET
+// /app/installations/<id>) where the first did not read it again in between: whether a side sends
+// that read depends on how its two goroutines interleave, so each grant read the side's refused
+// mints explain leaves its log (identifierInstallationGrant, identifierGrantReadOwn). A window that
+// launched no process, or more than one, keeps its calls in one order, so a periodic reading
+// inside it differs by its place, beside the window's own failure where it reaches a process's
+// next reading (r4WindowReachesRateReading).
 var identifierStartReadingApart = identifierConcurrentCalls{
 	Log: "github", Apart: true, BesideRest: true, Launched: true,
 	Shared: []identifierCallIdentity{
@@ -16909,12 +17016,19 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	},
 	Pass:   []identifierCallIdentity{{http.MethodGet, "/installation/repositories", "per_page=100&page=1"}},
 	Mint:   identifierInstallationMint,
-	Source: "cmd/dispatch/startup_github_loops.go:202 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, which shares its installation list (delivery/github_prs.go:431, cireconcile/apps.go:49) and App read (prclose/records.go:214), at B b8d58194 and H",
+	Grant:  identifierInstallationGrant,
+	Source: "cmd/dispatch/startup_github_loops.go:202 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, which shares its installation list (delivery/github_prs.go:431, cireconcile/apps.go:49) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1241-1243, :1165-1184), at B b8d58194 and H",
 }
 
 // identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1233
 // at B b8d58194 and H), whose answer's token a GitHub front logs beside it (answered_token).
 var identifierInstallationMint = identifierCallIdentity{http.MethodPost, "/app/installations/*/access_tokens", ""}
+
+// identifierInstallationGrant is the read of an installation's grant a mint sends first where its
+// client holds no live grant (githubapp/client.go:1165-1184, GET at :1170, at B b8d58194 and H;
+// :1149-1168 at W 6cece6d2), whose answer's installation a GitHub front logs beside it
+// (answered_grant).
+var identifierInstallationGrant = identifierCallIdentity{http.MethodGet, "/app/installations/*", ""}
 
 // identifierPartialRow is a partial delivery_pull_requests row, by its repository and number, that
 // a reconcile pass completes beside the others it lists (identifierComparisonConfig.PartialCompletions).
@@ -18710,6 +18824,78 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		} {
 			if equal(allRefused, r, cfg) {
 				t.Errorf("%s: must fail", name)
+			}
+		}
+		// A refused mint forgets the installation's grant, so the other goroutine's next mint reads it
+		// first where the two interleave so. The logs are B's and H's of
+		// r4/github/response/all-contributions/repository-token-500-lone-cr at harness 9e6d705c,
+		// every mint refused: B read the grant twice, H never.
+		grantRead := func(method, path, query string, status int, granted any) map[string]any {
+			call := gh(method, path, query, jwt)
+			call["status"] = status
+			if granted != nil {
+				call["answered_grant"] = granted
+			}
+			return call
+		}
+		grant := func() map[string]any {
+			return grantRead(http.MethodGet, "/app/installations/1", "", http.StatusOK, int64(1))
+		}
+		passes := func(calls ...map[string]any) []map[string]any {
+			for range 4 {
+				calls = append(calls, install, refused())
+			}
+			return calls
+		}
+		bLog := func(first, second map[string]any) []map[string]any {
+			return passes(install, list, list, refused(), app, first, install, refused(), second, refused())
+		}
+		hLog := passes(list, app, install, refused(), list, refused(), install, refused())
+		grantRace := compared(reads(lWin, 1, bLog(grant(), grant())...), reads(rWin, 1, hLog...), cfg)
+		if !grantRace.Equal {
+			t.Errorf("two grant reads its side's refused mints explain must compare equal with a side that sent none: %v", grantRace.Differences)
+		}
+		var leftOut []string
+		for _, binding := range grantRace.Bindings {
+			if binding.Kind == identifierGrantReadKind {
+				leftOut = append(leftOut, binding.Path)
+			}
+		}
+		if want := []string{"effect:github-calls(left)[5]", "effect:github-calls(left)[8]"}; !slices.Equal(leftOut, want) {
+			t.Errorf("grant reads left out = %v, want each named by its place in its side's log: %v", leftOut, want)
+		}
+		withoutGrant := identifierStartReadingApart
+		withoutGrant.Grant = identifierCallIdentity{}
+		noGrant := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{withoutGrant}}}
+		if res := compared(reads(lWin, 1, bLog(grant(), grant())...), reads(rWin, 1, hLog...), noGrant); !failsAs(res, "effect:github_requests mismatch: left=18(true) right=16(true)") || !failsAs(res, "effect:github-calls[1]") {
+			t.Errorf("without the grant rule the two reads must differ as the run did, by the request count and at github-calls[1]: %v", res.Differences)
+		}
+		// Each control holds both sides alike, so only its side's own judgment of its grant reads
+		// fails it.
+		for name, tc := range map[string]struct {
+			calls  []map[string]any
+			detail string
+		}{
+			"a-grant-read-before-any-refused-mint": {passes(install, grant(), list, list, refused(), app, install, refused(), grant(), refused()),
+				"grant read no refused mint of its installation came before on its side"},
+			"a-grant-read-no-mint-follows": {append(bLog(grant(), grant()), grant()), "grant read no mint of its installation follows on its side"},
+			"more-grant-reads-than-refused-mints-before-them": {passes(install, list, list, refused(), app, grant(), grant(), install, refused(), refused()),
+				"grant read past the count of its side's refused mints of its installation before it"},
+			"a-grant-read-of-another-installation": {bLog(grantRead(http.MethodGet, "/app/installations/2", "", http.StatusOK, int64(2)), grant()),
+				"grant read of another installation than the one each stand-in names"},
+			"a-grant-read-the-stand-in-refused": {bLog(grantRead(http.MethodGet, "/app/installations/1", "", http.StatusNotFound, nil), grant()),
+				"grant read its side's stand-in did not answer with a grant"},
+			"a-grant-read-answered-with-another-installation's-grant": {bLog(grantRead(http.MethodGet, "/app/installations/1", "", http.StatusOK, int64(2)), grant()),
+				"grant read whose answer is no grant of the installation its path names"},
+			"a-grant-read-whose-answer-the-front-could-not-read": {bLog(grantRead(http.MethodGet, "/app/installations/1", "", http.StatusOK, nil), grant()),
+				"grant read whose answer is no grant of the installation its path names"},
+			"a-grant-read-with-a-query": {bLog(grantRead(http.MethodGet, "/app/installations/1", "page=1", http.StatusOK, int64(1)), grant()),
+				"call of no goroutine the request's code runs"},
+			"a-grant-read-with-another-method": {bLog(grantRead(http.MethodDelete, "/app/installations/1", "", http.StatusOK, int64(1)), grant()),
+				"call of no goroutine the request's code runs"},
+		} {
+			if res := compared(reads(lWin, 1, tc.calls...), reads(rWin, 1, tc.calls...), cfg); !failsAs(res, tc.detail) {
+				t.Errorf("%s: must fail as a %s: %v", name, tc.detail, res.Differences)
 			}
 		}
 		for launched, name := range map[int]string{0: "a-window-that-launched-no-process", 2: "a-window-that-launched-two-processes"} {
