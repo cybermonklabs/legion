@@ -387,10 +387,13 @@ const References = memo(function References({
  */
 function ArtifactRow({
   artifact,
+  firstScreen,
   isClosed,
   issueKey,
 }: {
   artifact: Artifact;
+  /** The list's first row, whose name's paint is the tab's first screen (`lib/first-load.ts`). */
+  firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
@@ -420,7 +423,12 @@ function ArtifactRow({
             className={`block max-w-full truncate font-medium underline ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
           >
-            <TruncatedText title={artifact.name}>{artifact.name}</TruncatedText>
+            <TruncatedText
+              elementTiming={firstScreen ? "issue-panel-content" : undefined}
+              title={artifact.name}
+            >
+              {artifact.name}
+            </TruncatedText>
           </Link>
           <p className={`text-xs ${textMutedOnSurface}`}>
             <span className="whitespace-nowrap">{artifact.kind}</span>
@@ -618,16 +626,20 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       )}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>
+          <p
+            className={`text-sm ${textMutedOnSurface}`}
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
             {orderedArtifacts.length === 0
               ? "No artifacts yet."
               : "No artifacts match this filter."}
           </p>
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
-            {visibleArtifacts.map((artifact) => (
+            {visibleArtifacts.map((artifact, index) => (
               <ArtifactRow
                 artifact={artifact}
+                firstScreen={index === 0}
                 isClosed={isClosed}
                 issueKey={issueKey}
                 key={artifact.id}

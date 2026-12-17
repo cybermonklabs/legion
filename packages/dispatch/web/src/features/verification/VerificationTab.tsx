@@ -367,7 +367,7 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
-function Check({ check }: { check: CheckBlock }): ReactNode {
+function Check({ check, first }: { check: CheckBlock; first: boolean }): ReactNode {
   const stands = check.pass_stands.answer;
   const [label, tone] =
     check.pass_stands.reason === "not_yet_due"
@@ -386,6 +386,8 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           <span
             className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
             data-testid="verification-check-pass-stands"
+            // The first check's standing is the tab's first screen (`lib/first-load.ts`).
+            {...{ elementtiming: first ? "issue-panel-content" : undefined }}
           >
             {label}
           </span>
@@ -505,6 +507,7 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
+          elementTiming="issue-panel-empty"
           label="Verification checks empty state"
           message="This Verification document marks no checks."
         />
@@ -514,8 +517,8 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
-        <Check check={check} key={check.block_id} />
+      {(results.data.checks ?? []).map((check, index) => (
+        <Check check={check} first={index === 0} key={check.block_id} />
       ))}
     </ul>
   );
@@ -540,6 +543,7 @@ export function VerificationTab({
     return (
       <div data-testid="verification-empty">
         <EmptyState
+          elementTiming="issue-panel-empty"
           action={
             <>
               <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>

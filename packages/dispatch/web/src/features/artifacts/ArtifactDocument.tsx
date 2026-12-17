@@ -77,6 +77,7 @@ export function ArtifactDocument({
   artifact,
   askId,
   commentId,
+  firstTextTiming,
   highlightTerm,
   isClosed,
   owner,
@@ -89,6 +90,7 @@ export function ArtifactDocument({
   artifact: Artifact;
   askId?: string;
   commentId?: string;
+  firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   highlightTerm?: string;
   isClosed: boolean;
   owner: MarginOwner;
@@ -175,6 +177,7 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        firstTextTiming={firstTextTiming}
         highlight={highlight}
         highlightTerm={highlightTerm}
         insertMenus
