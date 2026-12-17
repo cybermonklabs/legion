@@ -53,6 +53,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
         "//packages/envoy/internal/dispatch/duty:all_files",
+        "//packages/envoy/internal/dispatch/duty/dutytest:all_files",
         "//packages/envoy/internal/dispatch/embed:all_files",
         "//packages/envoy/internal/dispatch/embed/embedtest:all_files",
         "//packages/envoy/internal/dispatch/embedqueue:all_files",
