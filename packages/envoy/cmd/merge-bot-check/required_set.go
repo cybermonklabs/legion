@@ -51,7 +51,7 @@ func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *require
 	if file.Encoding != "base64" || file.Content == "" {
 		return fmt.Errorf("GitHub sent no content for %s on main (encoding %q)", ciWorkflowPath, file.Encoding)
 	}
-	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	text, err := base64.StdEncoding.DecodeString(file.Content)
 	if err != nil {
 		return fmt.Errorf("%s on main is not valid base64", ciWorkflowPath)
 	}
@@ -135,12 +135,8 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-// checkCutoverSet holds checks, one source's required checks, to exactly the cutover's set, each
-// from the App that posts it.
 func checkCutoverSet(out *result, source string, checks []requiredCheck) {
-	var names []string
 	for _, check := range checks {
-		names = append(names, check.Context)
 		app, known := cutoverChecks[check.Context]
 		switch {
 		case !known:
@@ -152,7 +148,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 		}
 	}
 	for _, want := range []string{"pr-title", "merge-bot"} {
-		if !slices.Contains(names, want) {
+		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == want }) {
 			out.fail("%s lacks required check %s", source, want)
 		}
 	}
