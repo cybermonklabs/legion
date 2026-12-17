@@ -5,11 +5,11 @@ import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
   legacyAgentSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameOwnsHandoff, STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
-import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/pi-shared/dispatch-user-turn"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"

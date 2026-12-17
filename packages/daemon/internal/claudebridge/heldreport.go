@@ -704,7 +704,7 @@ func (t heldThread) message(id string) *heldThreadMessage {
 }
 
 // movedAcceptedSendReply is the reply a closing relay of claude-envoy posts on an accepted Send it
-// never handed to Claude Code (MOVED_ACCEPTED_SEND_REPLY, packages/pi-shared/src/dispatch-user-turn.ts).
+// never handed to Claude Code (MOVED_ACCEPTED_SEND_REPLY, packages/contracts/src/agent-stream.ts).
 const movedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
 
 // unreached is whether t, Dispatch's record of message, shows a person's Send whose attempt of

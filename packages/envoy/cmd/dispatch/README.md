@@ -2736,6 +2736,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
 
+- **History capability probes across builds.**
+  Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (Routes, below).
+  The history support probe therefore keeps `before=probe` and sends `X-Dispatch-Agent-History-Probe: true` (`contracts.DispatchAgentHistoryProbeHeader`).
+  A process that understands the header returns `200` with `supported:false` when no valid history reply arrives.
+  An older process ignores that header and returns `409 AGENT_HISTORY_NO_ANSWER` in the same case.
+  The page reads both answers as unavailable history (`web/src/features/agent-view/useAgentStream.ts`).
+  Valid history pages keep their existing response.
+
 - **Socket frames.**
   A new member is additive: the delivery socket (`/ws/delivery`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
@@ -7392,6 +7400,8 @@ Once Define has called its model, a `5xx` it answers is its key's answer: a repe
 
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
 Any other failed call gives `the model gave no definition: ` and the reason a failed rewrite gives (`modelFailure`), such as `provider_error` for a provider failure that came with no error status: a transport error, or a stream that broke after the provider answered.
+A reply with any definition whose words or meaning is empty or holds only white space defines nothing, not even its other definitions.
+Define saves it as the failure `the model gave no definition: malformed`, with no definitions and its call's `malformed` fault, and does not call the model again for it.
 
 ### One pacer per deployment
 

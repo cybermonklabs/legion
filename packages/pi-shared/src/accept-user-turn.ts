@@ -2,6 +2,7 @@ import type { AcceptedMessageDelivery, MessageRead } from "@legion/contracts";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
+  MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
@@ -19,12 +20,7 @@ import {
 } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
-import {
-  type AcceptedUserTurn,
-  handledAttemptKey,
-  MOVED_ACCEPTED_SEND_REPLY,
-  parseAttemptKey,
-} from "./dispatch-user-turn";
+import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
 /**
  * The accept step every Envoy plugin takes before a frame becomes a person's own user turn,
