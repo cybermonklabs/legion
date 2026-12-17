@@ -7,7 +7,7 @@
  * the bounds of a view `PAGE_READ_BOUNDS_HELD` names; a view another task owns is printed and not
  * held until that task makes it pass. Off CI's runner the times print as advice.
  */
-import { type Browser, expect, type TestInfo, test } from "@playwright/test";
+import { type Browser, expect, type Page, type TestInfo, test } from "@playwright/test";
 
 import { ISSUE_TABS, type IssueTab } from "../web/src/features/refs/page-routes";
 import { baseUrl } from "./api";
@@ -96,6 +96,51 @@ function issueUrl(tab: IssueTab): string {
   return new URL(`/issues/${workload.key}/${tab}`, baseUrl).toString();
 }
 
+function planOf(browser: Browser, testInfo: TestInfo, tab: IssueTab): FirstLoadPlan {
+  return {
+    cpuRate: cpuRateOf(testInfo),
+    kind: "issue",
+    newContext: contextOf(browser, testInfo),
+    placeholders: [
+      [workload.key, "{key}"],
+      [shape.project, "{project}"],
+    ],
+    url: issueUrl(tab),
+    view: tab,
+    width: widthOf(testInfo),
+  };
+}
+
+/** A press on `tab`'s own control: its tab, or at 390 px the menu of the tabs where the tab is not
+ *  in view. */
+async function pressTab(page: Page, tab: IssueTab): Promise<void> {
+  const control = page.getByRole("tab", { exact: true, name: TAB_NAMES[tab] });
+  if (await control.isVisible()) {
+    await control.click();
+    return;
+  }
+  await page
+    .getByRole("button", { name: /more tabs|tabs/i })
+    .first()
+    .click();
+  await page.getByRole("menuitem", { exact: true, name: TAB_NAMES[tab] }).click();
+}
+
+/** Holds every answer whose path `held` matches `ms` before it lets it through. */
+function holding(held: RegExp, ms: number) {
+  return async (page: Page) => {
+    await page.route(
+      (url) => held.test(url.pathname),
+      async (route) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, ms);
+        await promise;
+        await route.continue();
+      }
+    );
+  };
+}
+
 test("Row 1: each view's first load receives at most 2,000,000 bytes and draws its first screen within 2.5 s", async ({
   browser,
 }, testInfo) => {
@@ -109,20 +154,14 @@ test("Row 1: each view's first load receives at most 2,000,000 bytes and draws i
     width: widthOf(testInfo),
   };
   for (const tab of ISSUE_TABS) {
-    const plan: FirstLoadPlan = {
-      ...common,
-      kind: "issue",
-      newContext: contextOf(browser, testInfo),
-      url: issueUrl(tab),
-      view: tab,
-    };
+    const plan = planOf(browser, testInfo, tab);
     report(await readFirstLoad(plan, testInfo.outputDir));
     if (tab === "dashboard") continue;
     report(
       await readFirstLoad(
         {
           ...plan,
-          press: (page) => page.getByRole("tab", { exact: true, name: TAB_NAMES[tab] }).click(),
+          press: (page) => pressTab(page, tab),
           url: issueUrl("dashboard"),
           view: `${tab}-press`,
         },
@@ -142,6 +181,67 @@ test("Row 1: each view's first load receives at most 2,000,000 bytes and draws i
           }),
           url: new URL(`/projects/${shape.project}/issues`, baseUrl).toString(),
           view: lanes ? "board-lanes" : "board",
+        },
+        testInfo.outputDir
+      )
+    );
+  }
+});
+
+test("Row 3: Dashboard and Conversation shift at most 0.1 with the typeface's file 3 s late", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(1_800_000);
+  for (const tab of ["dashboard", "conversation"] as const) {
+    report(
+      await readFirstLoad(
+        {
+          ...planOf(browser, testInfo, tab),
+          prepare: holding(/\.(woff2?|ttf|otf)$/, 3_000),
+          view: `${tab}-font-late`,
+        },
+        testInfo.outputDir
+      )
+    );
+  }
+});
+
+test("Row 4: a press on each tab during the load shows its result within 200 ms", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(3_600_000);
+  for (const tab of ISSUE_TABS) {
+    if (tab === "dashboard") continue;
+    report(
+      await readFirstLoad(
+        {
+          ...planOf(browser, testInfo, tab),
+          press: (page) => pressTab(page, tab),
+          pressDuringLoad: true,
+          url: issueUrl("dashboard"),
+          view: `${tab}-press-loading`,
+        },
+        testInfo.outputDir
+      )
+    );
+  }
+});
+
+test("Row 7: an answer that comes 3 s late moves no drawn box on any tab", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(3_600_000);
+  // The reads a tab draws below its first screen: each one's late answer is drawn into a page that
+  // has drawn already.
+  const late =
+    /\/api\/v1\/(issues\/[^/]+\/(results|coverage|decisions|references|events|messages)|reference-targets)/;
+  for (const tab of ISSUE_TABS) {
+    report(
+      await readFirstLoad(
+        {
+          ...planOf(browser, testInfo, tab),
+          prepare: holding(late, 3_000),
+          view: `${tab}-late-answer`,
         },
         testInfo.outputDir
       )

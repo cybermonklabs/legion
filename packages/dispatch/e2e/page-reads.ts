@@ -349,8 +349,10 @@ export interface FirstLoadPlan {
   /** A new context, signed in and holding any preference the view reads, for each cold load. */
   newContext: () => Promise<BrowserContext>;
   cpuRate: number;
-  /** For a view a press opens: the act on the settled page at `url`. */
+  /** For a view a press opens: the act on the page at `url`, once its load has ended, or, with
+   *  `pressDuringLoad`, as soon as its address has answered. */
   press?: (page: Page) => Promise<void>;
+  pressDuringLoad?: boolean;
   /** Routes the load installs on its page before it starts, such as a held answer. */
   prepare?: (page: Page) => Promise<void>;
   /** Literal values of the seed to write as placeholders in the request list. */
@@ -371,7 +373,10 @@ export async function readOneLoad(
     await page.goto(plan.url);
     let ledger = loading;
     let start = 0;
-    let side = await settle(page, loading, plan.kind, 0);
+    let side =
+      plan.press !== undefined && plan.pressDuringLoad === true
+        ? await pageSide(page)
+        : await settle(page, loading, plan.kind, 0);
     if (plan.press !== undefined) {
       const { ledger: pressed } = await recordPageReads(page);
       await plan.press(page);
