@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // check_states.go settles the state of each `before_merge` check of an issue at each open head of
@@ -144,7 +145,7 @@ func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-
 // later it holds no timer and sends the database nothing. The passes run on this goroutine, under
 // the issues' leases, so the loop needs one connection of the lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
 }
 

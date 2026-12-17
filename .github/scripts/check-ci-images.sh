@@ -103,6 +103,20 @@
 #      change, so a row nothing builds is refused where it is written rather than in the one job
 #      that reads the package. Another image this repository builds is another BUILT_IMAGES entry
 #      and another image-publish.yaml job that calls the shared workflow with its Dockerfile.
+#  11. a loader of //bazel/images that does not load its own row's image under that row's tag.
+#      MODULE.bazel's oci.pull calls are references in CI's reach, which rules 4 to 7 read as
+#      they read a FROM. bazel/images/defs.bzl makes the oci_load of each IMAGE_TAGS entry of
+#      bazel/images/tags.bzl from the oci.pull of the entry's name, under the entry's tag, and
+#      fails where that package declares an oci_load of its own, so the loader has no image or
+#      tag but these two; a requires-docker test starts the image by that tag. So each
+#      IMAGE_TAGS entry `//bazel/images:<name>`: `ghcr.io/cybermonklabs/legion/ci:<tag>` must
+#      have an oci.pull named `<name>`, its value must be a tag of ghcr.io/cybermonklabs/legion/ci, and `<tag>`
+#      must be the `tag:` of the row whose digest that oci.pull names, so that the tag a test
+#      starts names the bytes the loader loaded. An oci.pull no entry names is refused too: a
+#      loader is added with the first test that starts its image, so such a pull is an image no
+#      test can start. Without the oci.pull reading, a row could move to a new digest while
+#      Bazel kept fetching the old one. This rule is numbered after the package mode's two,
+#      because other files cite those by number.
 #
 # IN PACKAGE MODE:
 #
@@ -144,10 +158,11 @@
 #      the controller's decision, no such attack having been seen, and no by-hand reading stands
 #      in for it (one was written and withdrawn).
 #
-# CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
-# other file a CI job runs that names an image. The first two kinds come from those two globs;
-# REACH below is the explicit list of the other files, each entry a file and never a directory.
-# A REACH entry that is gone fails this check rather than silently checking nothing. A
+# CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
+# and each other file a CI job runs that names an image. The first two kinds come from those two
+# patterns over the files git tracks; REACH below is the explicit list of the other files, each
+# entry a file and never a directory. A REACH entry that is gone, or that git does not track,
+# fails this check rather than silently checking nothing. A
 # .github/workflows/*.yml, or a .github/actions/*/action.yaml, fails too: this check reads the
 # two spellings the repository uses, and a third would be in no list.
 #
@@ -169,25 +184,36 @@
 #     one IMAGE_FROM lists with where its value comes from and why that source is already checked.
 #     A command naming neither is refused, because an image this check cannot read is an image no
 #     row has to hold;
+#   * an `oci.pull` of MODULE.bazel, read as `<image>@<digest>`, the reference rules_oci fetches.
+#     MODULE.bazel is Starlark, which Python's own parser reads, as check-bun-version.sh reads
+#     the same file. An oci.pull is a `pull` call on a name bound to rules_oci's `oci`
+#     extension, and its `name`, `image` and `digest` (or `tag`, which rule 5 refuses) must be
+#     string literals. A problem names the line the call starts on;
 #   * a string of a Go or a TypeScript source, or a shell assignment, whose value reads as a
 #     reference. Every string, not only a `const`: reads_as_reference says which values are read
 #     as one and which written-alike things (a Go import path, a TypeScript module specifier, a
 #     host and port) are not.
 # A line this check cannot read is a refusal that names it, never a silent pass.
 #
-# THE EXCEPTION LIST. Besides the reach, this check sweeps every text file of the repository and
-# fails on any file that names mirror.gcr.io, the registry CI used before, unless EXCEPTIONS
-# names that file. Each entry carries exactly one ground: `no CI job runs it`, or `a CI job runs
-# it, and it fetches nothing`. An entry on a file that no longer names mirror.gcr.io fails too:
-# a ground that holds nothing any more is a ground nobody reads again. An entry naming a file
-# the tree does not hold admits nothing, and is left alone. The sweep walks the tree with
-# workflow_paths.walk, which skips .git, .jj, node_modules, .venv, vendor and .codegraph (the
-# launcher's CodeGraph index, which no check reads). This sweep skips two more things itself:
-# .legion (Legion's per-issue run data, which a working tree may still carry) and this check's
-# own two files, whose text names the registry to find it.
+# THE EXCEPTION LIST. Besides the reach, this check sweeps every text file git tracks and fails
+# on any file that names mirror.gcr.io, the registry CI used before, unless EXCEPTIONS names
+# that file. Each entry carries exactly one ground: `no CI job runs it`, or `a CI job runs it,
+# and it fetches nothing`. An entry on a file that no longer names mirror.gcr.io fails too: a
+# ground that holds nothing any more is a ground nobody reads again. An entry naming a file the
+# sweep does not read admits nothing, and is left alone. The sweep skips two things besides:
+# .legion (Legion's per-issue run data and its role files) and this check's own two files,
+# whose text names the registry to find it.
 #
-# Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
-# read green locally.
+# THE TREE MODE READS THE FILES GIT TRACKS (`git ls-files -z`), never a walk of the live
+# filesystem: the workflows and actions of CI's reach are the tracked files the two patterns
+# match, and the sweep reads the tracked files. A test of the same CI leg can write and delete
+# files in the checkout while this one runs: a walk listed a temporary file a Lean build was
+# writing under .lake, and crashed reading it (merge group run 49790643865). So a file not yet
+# added with `git add` is neither in CI's reach nor swept locally; CI's checkout holds every file
+# committed. A listed path that is no readable regular file when it is read (a tracked file the
+# checkout deleted, a gitlink, a link to a directory or to nothing) is skipped by the sweep, and
+# is a file that is gone where CI's reach names it. A `git ls-files` that fails, or lists no
+# file, is a refusal and never a clean pass.
 #
 # CHECKS 9 AND 10 AND THE NETWORK. The package mode's read of the package is one anonymous token
 # request (`GET https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull&service=ghcr.io`)
@@ -265,10 +291,11 @@ case "$#:${1:-}" in
 esac
 export CI_IMAGES_MODE="$1"
 
-# The sweep's walk is workflow_paths.py's and the reference grammar is ci_images.py's, both
-# beside this script in the repository it checks, which PYTHONPATH names.
+# The reference grammar is ci_images.py's, beside this script in the repository it checks,
+# which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+import ast
 import http.client
 import json
 import os
@@ -366,6 +393,12 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
+# MODULE.bazel's oci.pull calls fetch the images requires-docker tests load, each for the
+# oci_load of LOADERS that has the pull's name, and IMAGE_TAGS_FILE's IMAGE_TAGS gives each loader
+# the tag it loads its image under. Rule 11 holds the two to each other and to the rows.
+MODULE = Path("MODULE.bazel")
+IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
+LOADERS = "//bazel/images"
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
 # pin, and rule 7 holds every reference on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
@@ -373,9 +406,8 @@ WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 BUN_REPOSITORY = "oven/bun"
 GOLANG_REPOSITORY = "library/golang"
 MIRROR = "mirror.gcr.io"
-# The directories workflow_paths.walk skips (.git, .jj, node_modules, .venv, vendor and
-# .codegraph, the launcher's CodeGraph index, which no check reads) are every directory this
-# sweep skips but one, and this set holds that one.
+# `git ls-files` lists nothing of an untracked directory (.git, .jj, node_modules, .venv,
+# .codegraph), so this set holds the one directory the sweep skips by name.
 SWEEP_SKIP_DIRS = {".legion"}
 SELF = {".github/scripts/check-ci-images.sh", ".github/scripts/check-ci-images.test.sh"}
 ACCEPT = ",".join(
@@ -399,6 +431,8 @@ CRANE_TIMEOUT = 120
 # grow a file this check never read.
 REACH = (
     *BUILT_IMAGES,
+    # The oci.pull calls, which fetch the images a requires-docker test loads.
+    "MODULE.bazel",
     "packages/envoy/docker/Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
@@ -1145,21 +1179,57 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
         f"is two commits: this row first, then the ARG and every FROM."
     )
 
+# ---------------------------------------------------------------- the files git tracks
+# Every file the tree mode finds rather than names it finds here: the workflows and actions of
+# CI's reach and the files of the mirror.gcr.io sweep, as "THE TREE MODE READS THE FILES GIT
+# TRACKS" in the header says, and why.
+tracked: list[str] = []
+try:
+    listing = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=False)
+except OSError as error:
+    unlisted = f"`git ls-files -z` would not run ({type(error).__name__}: {one_line(error)})"
+else:
+    tracked = list(dict.fromkeys(os.fsdecode(name) for name in listing.stdout.split(b"\0") if name))
+    unlisted = ""
+    if listing.returncode:
+        unlisted = (
+            f"`git ls-files -z` exited {listing.returncode} "
+            f"({one_line(listing.stderr.decode(errors='replace')) or 'saying nothing on stderr'})"
+        )
+    elif not tracked:
+        unlisted = "`git ls-files -z` listed no file"
+if unlisted:
+    problems.append(
+        f".github/scripts/check-ci-images.sh:1: {unlisted}, so this check cannot tell which "
+        f"workflows, actions and files git tracks. Run it from a git checkout of this repository."
+    )
+tracked_set = set(tracked)
+
+
+def tracked_matching(pattern: str) -> list[Path]:
+    """The tracked files whose whole path matches pattern, sorted, as Paths."""
+    return sorted(Path(name) for name in tracked if re.fullmatch(pattern, name))
+
+
 # ---------------------------------------------------------------- CI's reach
-workflows = sorted(Path(".github/workflows").glob("*.yaml"))
-actions = sorted(Path(".github/actions").glob("*/action.yml"))
-for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
-    Path(".github/actions").glob("*/action.yaml")
+workflows = tracked_matching(r"\.github/workflows/[^/]+\.yaml")
+actions = tracked_matching(r"\.github/actions/[^/]+/action\.yml")
+for stray in tracked_matching(r"\.github/workflows/[^/]+\.yml") + tracked_matching(
+    r"\.github/actions/[^/]+/action\.yaml"
 ):
     problems.append(
         f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/*/action.yml, so "
         f"this file is in no list and its images are checked by nothing. Rename it, or widen the "
-        f"two globs in this check."
+        f"two patterns in this check."
     )
-reach: list[Path] = list(workflows) + list(actions)
+reach: list[Path] = []
+# A tracked workflow or action the checkout no longer holds is gone, as a file of REACH is.
+for path in workflows + actions:
+    if path.is_file():
+        reach.append(path)
 for name in REACH:
     path = Path(name)
-    if not path.is_file():
+    if name not in tracked_set or not path.is_file():
         problems.append(
             f"{name}:1: CI's reach names this file, and it is gone. Delete its line from REACH in "
             f"this check, or restore the file."
@@ -1498,6 +1568,78 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                 scan_shell(path, script, key_line(step, "run"), lines)
 
 
+class Pull(NamedTuple):
+    """One oci.pull of MODULE.bazel: the name its repositories and its loader of LOADERS share,
+    the line the call starts on, and the digest it fetches ("" where it names none)."""
+
+    name: str
+    line: int
+    digest: str
+
+
+def scan_module(path: Path, text: str) -> list[Pull] | None:
+    """Rules 4 to 7 over MODULE.bazel: every oci.pull, read as the reference rules_oci fetches,
+    `<image>@<digest>`. Returns the pulls it read, for rule 11, or None where the file is not
+    Starlark this check can parse, so that rule 11 does not report a loader's pull missing from
+    a file nobody could read."""
+    try:
+        module = ast.parse(text)
+    except SyntaxError as error:
+        problems.append(
+            f"{path}:{error.lineno or 1}: this file is not Starlark this check can read "
+            f"({one_line(error.msg)}), so no oci.pull of it is held to a row of {CI_IMAGES}."
+        )
+        return None
+    # The names `use_extension("@rules_oci//…", "oci")` is bound to: an oci.pull is a `pull`
+    # call on one of them.
+    extensions = {
+        target.id
+        for node in ast.walk(module)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", None) == "use_extension"
+        and [getattr(argument, "value", None) for argument in node.value.args][1:] == ["oci"]
+        and str(getattr(node.value.args[0], "value", "")).startswith("@rules_oci//")
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    calls = sorted(
+        (
+            node
+            for node in ast.walk(module)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "pull"
+            and getattr(node.func.value, "id", None) in extensions
+        ),
+        key=lambda node: node.lineno,
+    )
+    pulls = []
+    for call in calls:
+        given = {keyword.arg: keyword.value for keyword in call.keywords}
+        strings = {
+            key: value.value
+            for key, value in given.items()
+            if isinstance(value, ast.Constant) and isinstance(value.value, str)
+        }
+        unread = [key for key in ("name", "image") if not strings.get(key)] + [
+            key for key in ("digest", "tag") if key in given and key not in strings
+        ]
+        if unread:
+            problems.append(
+                f"{path}:{call.lineno}: this oci.pull gives no {' or '.join(unread)} as a string "
+                f"literal, so this check cannot read the image it fetches. Write its name, "
+                f'image = "{REGISTRY}" and the digest of a row of {CI_IMAGES}, each as a string.'
+            )
+            continue
+        name, image, digest, tag = (strings.get(key, "") for key in ("name", "image", "digest", "tag"))
+        reference = f"{image}@{digest}" if digest else f"{image}:{tag}" if tag else image
+        note(path, call.lineno, reference, f"the oci.pull {name}")
+        pulls.append(Pull(name, call.lineno, digest))
+    return pulls
+
+
+pulls: list[Pull] | None = None
 for path in reach:
     text = read_text(path)
     if text is None:
@@ -1512,6 +1654,8 @@ for path in reach:
         scan_source(path, lines)
     elif path.suffix == ".sh":
         scan_shell(path, text, 1, lines)
+    elif path == MODULE:
+        pulls = scan_module(path, text)
     else:
         problems.append(
             f"{path}:1: CI's reach names this file, and this check reads no references out of a "
@@ -1528,22 +1672,117 @@ for key, why in sorted(IMAGE_FROM.items()):
             f"step input uses it ({one_line(why)}). Delete the entry."
         )
 
-# ---------------------------------------------------------------- the mirror.gcr.io sweep
-# The walk is workflow_paths.walk, the one check-image-trigger-paths.sh reads the same tree
-# with. It is imported here rather than beside this check's other imports, because the package
-# mode ends above and this sweep is the one half that walks the tree.
-from workflow_paths import walk  # noqa: E402
+# ---------------------------------------------------------------- rule 11: the loaders
+# Each loader of LOADERS loads the image the oci.pull of its name fetches, under the tag
+# IMAGE_TAGS gives it, and a requires-docker test starts the image by that tag, so the tag is
+# held to the row of the pull's digest. IMAGE_TAGS_FILE is Starlark, read as MODULE.bazel is.
+loaders: dict[str, tuple[int, str]] = {}  # name: (line, tag)
+table = None
+tags_text = read_text(IMAGE_TAGS_FILE) if IMAGE_TAGS_FILE.is_file() else None
+if tags_text is None:
+    problems.append(
+        f"{IMAGE_TAGS_FILE}:1: this file is gone or is not readable as text, and its IMAGE_TAGS "
+        f"is the tag each loader of {LOADERS} loads the image of an oci.pull of {MODULE} under. "
+        f"Restore it."
+    )
+else:
+    try:
+        tags_module = ast.parse(tags_text)
+    except SyntaxError as error:
+        problems.append(
+            f"{IMAGE_TAGS_FILE}:{error.lineno or 1}: this file is not Starlark this check can "
+            f"read ({one_line(error.msg)}), so no loader of {LOADERS} is held to its oci.pull."
+        )
+    else:
+        for node in tags_module.body:
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Dict)
+                and any(getattr(target, "id", None) == "IMAGE_TAGS" for target in node.targets)
+            ):
+                table = node.value
+        if table is None:
+            problems.append(
+                f"{IMAGE_TAGS_FILE}:1: this file assigns IMAGE_TAGS no dictionary literal, so "
+                f"this check cannot read the tag of any loader of {LOADERS}. Write "
+                f'IMAGE_TAGS = {{"{LOADERS}:<name>": "{REGISTRY}:<tag>"}}, one entry a loader.'
+            )
+for key, value in zip(table.keys, table.values) if table else ():
+    label = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else ""
+    package, _, name = label.partition(":")
+    if package != LOADERS or not name or not (
+        isinstance(value, ast.Constant) and isinstance(value.value, str)
+    ):
+        problems.append(
+            f"{IMAGE_TAGS_FILE}:{(key or value).lineno}: this entry is not "
+            f'"{LOADERS}:<name>": "{REGISTRY}:<tag>" written as two strings, so this check '
+            f"cannot read which loader it tags. Write it so."
+        )
+        continue
+    loaders[name] = (key.lineno, value.value)
 
-swept = 0
+if pulls is not None:
+    pulled = {pull.name: pull for pull in pulls}
+    for name, (line, value) in loaders.items():
+        label = f"{LOADERS}:{name}"
+        pull = pulled.get(name)
+        if pull is None:
+            problems.append(
+                f"{IMAGE_TAGS_FILE}:{line}: {label} is tagged here, and {MODULE} has no oci.pull "
+                f"named {name}, so nothing says which image this loader loads. Add that oci.pull "
+                f"at the digest of the row it loads, or delete this entry with its loader."
+            )
+            continue
+        # A pull whose digest no row holds is refused above, on its own line of MODULE.bazel,
+        # and has no row tag to hold this entry to.
+        row = by_digest.get(pull.digest)
+        wanted = f"{REGISTRY}:{row.tag}" if row else f"{REGISTRY}:<the tag of its row>"
+        host, repository, tag, digest = split_reference(value) or ("", "", "", "")
+        named = f"{host}/{repository}" if host else repository
+        if named != REGISTRY or not tag or digest:
+            problems.append(
+                f"{IMAGE_TAGS_FILE}:{line}: {label} is tagged {one_line(value)}, and a loader's "
+                f"tag is {REGISTRY}:<tag>, with the tag of the row whose digest the oci.pull "
+                f"{name} names. Write {wanted}."
+            )
+            continue
+        if row is not None and tag != row.tag:
+            problems.append(
+                f"{IMAGE_TAGS_FILE}:{line}: {label} is tagged {tag}, and the oci.pull {name} on "
+                f"line {pull.line} of {MODULE} fetches {pull.digest}, whose row on line "
+                f"{row.line} of {CI_IMAGES} is tagged {row.tag}. A requires-docker test starts "
+                f"the image by this tag, so a tag that is not its row's names other bytes than "
+                f"the ones the loader loads. Write {wanted}."
+            )
+    for pull in pulls:
+        if pull.name not in loaders:
+            problems.append(
+                f"{MODULE}:{pull.line}: the oci.pull {pull.name} has no entry in "
+                f"{IMAGE_TAGS_FILE}'s IMAGE_TAGS, so no loader of {LOADERS} loads it and no test "
+                f"can start the image it fetches. A loader is added with the first test that "
+                f"starts its image: add the loader and its entry with that test, or delete this "
+                f"oci.pull."
+            )
+
+# ---------------------------------------------------------------- the mirror.gcr.io sweep
+# The files git tracks (the tracked list above).
+
+swept: set[str] = set()
 naming_mirror: set[str] = set()
-for name in walk():
+for name in tracked:
     path = Path(name)
     if SWEEP_SKIP_DIRS.intersection(path.parts[:-1]) or name in SELF:
         continue
-    text = read_text(path)
+    # A listed path that is no readable regular file now is skipped: a tracked file the
+    # checkout deleted, a gitlink, a link to a directory or to nothing, or a file another test
+    # deleted between this test and the read.
+    try:
+        text = read_text(path) if path.is_file() else None
+    except OSError:
+        text = None
     if text is None:
         continue
-    swept += 1
+    swept.add(name)
     if MIRROR not in text:
         continue
     naming_mirror.add(name)
@@ -1560,16 +1799,17 @@ for name in walk():
             f"this check under `{NO_CI_JOB}` or `{FETCHES_NOTHING}`."
         )
 
-# An entry admits mirror.gcr.io in one file. An entry naming a file the tree does not hold
-# admits nothing, so it is left alone; an entry on a file that no longer names mirror.gcr.io is
-# a ground nothing holds any more, and fails here.
+# An entry admits mirror.gcr.io in one file. An entry naming a file the sweep did not read (one
+# git does not track, or one the checkout holds no readable text file at) admits nothing, so it
+# is left alone; an entry on a file that no longer names mirror.gcr.io is a ground nothing holds
+# any more, and fails here.
 for name, ground in sorted(EXCEPTIONS.items()):
     if name in reach_names:
         problems.append(
             f"{name}:1: this file is in CI's reach and in the exception list, which admits "
             f"{MIRROR} in it. Delete one of the two entries."
         )
-    elif Path(name).is_file() and name not in naming_mirror:
+    elif name in swept and name not in naming_mirror:
         problems.append(
             f"{name}:1: the exception list admits {MIRROR} here on the ground that {ground}, and "
             f"the file does not name {MIRROR} any more. Delete its line from EXCEPTIONS."
@@ -1578,7 +1818,8 @@ for name, ground in sorted(EXCEPTIONS.items()):
 verdict(
     f"between {CI_IMAGES} and the images CI fetches",
     f"{CI_IMAGES} holds {len(readable)} row(s); {len(references)} reference(s) in {len(reach)} "
-    f"file(s) of CI's reach name one of those rows; of {swept} text file(s) swept, the "
-    f"{len(naming_mirror)} that name {MIRROR} are all in the exception list",
+    f"file(s) of CI's reach name one of those rows; {len(loaders)} loader(s) of {LOADERS} load "
+    f"the oci.pull of their name under its row's tag; of {len(swept)} tracked text file(s) "
+    f"swept, the {len(naming_mirror)} that name {MIRROR} are all in the exception list",
 )
 PY
