@@ -22,6 +22,12 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for clustered_hub: each CLUSTERED_HUB_<program> is a runfile; helm, nats-server and the
+#   exporter print the releases their row files (the second to fourth arguments) pin, and the
+#   reloader, which nack publishes no binary of, the release its go.mod (the fifth) pins;
+# - for model_tools: QUINT, QUINT_HOME, JAVA_HOME and the row variables name runfiles; Quint and
+#   Java print the releases their rows pin, and QUINT_HOME holds the evaluator and Apalache's jar at
+#   the versions their rows pin, where Quint and the models command look for them;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -216,6 +222,35 @@ case $tool in
       [ -z "$changed" ] || fail "the tree has changes its commit does not hold: $changed"
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
+    ;;
+  clustered_hub)
+    [ "$#" -ge 5 ] || fail "want the helm, nats-server and exporter row files and the reloader's go.mod"
+    for variable in CLUSTERED_HUB_HELM CLUSTERED_HUB_NATS_SERVER CLUSTERED_HUB_EXPORTER CLUSTERED_HUB_RELOADER; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    read -r _ nats_server _ <"$runfiles/$3" || fail "cannot read the row file $3"
+    read -r _ exporter _ <"$runfiles/$4" || fail "cannot read the row file $4"
+    reloader=$(sed -n 's|^[[:space:]]*github\.com/nats-io/nack v\([^[:space:]]*\).*|\1|p' "$runfiles/$5")
+    [ -n "$reloader" ] || fail "$5 pins no github.com/nats-io/nack"
+    prints "v$release" "$CLUSTERED_HUB_HELM" version --short
+    prints "v$nats_server" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
+    prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
+    ;;
+  model_tools)
+    [ "$#" -ge 5 ] || fail "want the quint, evaluator, Apalache and Temurin row files"
+    for variable in QUINT QUINT_HOME JAVA_HOME QUINT_ROW QUINT_EVALUATOR_ROW APALACHE_ROW; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    names QUINT quint
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row file $3"
+    read -r _ apalache _ <"$runfiles/$4" || fail "cannot read the Apalache row file $4"
+    read -r _ java _ <"$runfiles/$5" || fail "cannot read the Temurin row file $5"
+    prints "$release" quint --version
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "QUINT_HOME holds no apalache-dist-$apalache/apalache/lib/apalache.jar"
+    [ -x "$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc" ] || fail "QUINT_HOME holds no executable apalache-dist-$apalache/apalache/bin/apalache-mc"
+    prints "$java" "$JAVA_HOME/bin/java" -version
     ;;
   go)
     declared go >/dev/null
