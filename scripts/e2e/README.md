@@ -47,6 +47,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [held-in-flight-limit.sh](docs/held-in-flight-limit.md)
 
+## [claude-served-rows.sh](docs/claude-served-rows.md)
+
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
 ## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)

@@ -14,7 +14,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
 import { answerIdless } from "./lib/served-rows-answer";
-import { sendToHandoff } from "./lib/served-rows-durability";
+import { idleControls, sendToHandoff } from "./lib/served-rows-durability";
 import { heldUndecidedBehind } from "./lib/served-rows-held";
 import { goneNeverHanded, goneUndecided } from "./lib/served-rows-notlost";
 import { Provider } from "./lib/served-rows-provider";
@@ -45,6 +45,12 @@ const ROWS: Row[] = [
     check: "c-output-durability",
     procedure: "Send to handoff",
     run: sendToHandoff,
+  },
+  {
+    name: "idle-controls",
+    check: "c-output-durability",
+    procedure: "Idle controls",
+    run: idleControls,
   },
   {
     name: "held-undecided-behind",
@@ -94,6 +100,7 @@ const CONTROLS: Record<string, string[]> = {
   "no-handoff-record": ["gone-undecided"],
   "handoff-before-queue": ["gone-never-handed"],
   "idless-rejected": ["answer-idless"],
+  "idle-stop-offered": ["idle-controls"],
 };
 
 function flag(args: string[], name: string): string | undefined {

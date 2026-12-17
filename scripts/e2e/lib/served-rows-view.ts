@@ -122,6 +122,22 @@ export class Dispatch {
       (item) => field(item, "session_id") === session
     );
   }
+
+  /** A Stop of turn `turn` of `session`, as the person's page posts it, and Dispatch's answer. */
+  async interrupt(session: string, turn: string): Promise<{ status: number; body: unknown }> {
+    const answer = await fetch(`${this.stack.dispatch}/api/v1/agents/${session}/interrupts`, {
+      method: "POST",
+      headers: { "X-Dispatch-User": PERSON, "content-type": "application/json" },
+      body: JSON.stringify({ turn_id: turn }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await answer.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {}
+    return { status: answer.status, body };
+  }
 }
 
 export class LiveView {

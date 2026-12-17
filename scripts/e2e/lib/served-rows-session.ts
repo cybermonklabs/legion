@@ -425,6 +425,48 @@ export class Session {
     this.record.emit({ kind: "rpc", session: this.id, frame });
   }
 
+  /** Opens a turns watch on the bridge's inbox (LEGION_CLAUDE_INBOX, read from Claude Code's
+   *  environment), as the claude-envoy server does, and gives the reports it receives, each the
+   *  time it came, whether a turn runs and which. */
+  async watchTurns(): Promise<{ at: number; running: boolean; turn?: string }[]> {
+    const claude = this.claude();
+    if (!claude) throw new Error("no Claude Code of the session runs to watch");
+    const environ = readFileSync(`/proc/${claude.pid}/environ`, "utf8").split("\0");
+    const socket = environ
+      .find((entry) => entry.startsWith("LEGION_CLAUDE_INBOX="))
+      ?.slice("LEGION_CLAUDE_INBOX=".length);
+    if (!socket) throw new Error("Claude Code's environment names no LEGION_CLAUDE_INBOX");
+    const reports: { at: number; running: boolean; turn?: string }[] = [];
+    let pending = "";
+    const connection = await Bun.connect({
+      unix: socket,
+      socket: {
+        data: (_socket, chunk) => {
+          pending += chunk.toString();
+          let newline = pending.indexOf("\n");
+          while (newline >= 0) {
+            const line = pending.slice(0, newline);
+            pending = pending.slice(newline + 1);
+            try {
+              const report: unknown = JSON.parse(line);
+              const turn = field(report, "turn");
+              reports.push({
+                at: Date.now(),
+                running: field(report, "running") === true,
+                ...(typeof turn === "string" ? { turn } : {}),
+              });
+            } catch {}
+            newline = pending.indexOf("\n");
+          }
+        },
+      },
+    });
+    connection.write(
+      `${JSON.stringify({ id: `served-rows-turns-${this.id.slice(0, 8)}`, kind: "turns" })}\n`
+    );
+    return reports;
+  }
+
   /** Starts claude-served-rows/stdin-sampler.py on the running Claude Code's stdin, and gives
    *  the file of its readings: a rise in the bytes waiting there is a write of the bridge's. */
   sampleStdin(): string {
