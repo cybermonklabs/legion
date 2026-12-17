@@ -24,9 +24,9 @@ which the move into the merge reads, is `m`'s own pull request #7 in the state i
 - `merged_unread_moves`: `m`'s pull request merged to main and no read of `h`: `m` stands as merged at the gate whatever
   a read would find, so it moves as in `merged_lacking_moves`; the read of `h` is still asked first, as wherever the
   gate is read (LEGION 2026-12-15 22:33Z).
-- `merged_unloaded_owes_merger`: as `merged_lacking_moves`, but the state holds no pull request of the issue (what the
-  runner loads for a `Settle` where no task is held for its children): the gate lets `m` through and its merge is
-  entered as a merge not yet made: the merger is owed at place 2.
+- `merged_lacking_moves` meets the loader's contract (`MergedGate.GatePullLoaded`, LEGION 2026-12-17 05:01Z: a
+  `Settle` loads the own pull request of a task at its merge's gate). The same gate with no pull request loaded, the
+  contract broken, owes the merger instead: `Faults/MergedGateUnloaded.lean`'s `unloaded_owes_merger`.
 - `issue_base_passed_returns`: #9982's `c`, passed with its read lacking `a`, its pull request merged into another
   issue's branch: it does not stand as on main (v105), so the settle returns it, where `read_lacking_input_keeps_passed`
   leaves `c` whose pull request merged to main.
@@ -128,18 +128,6 @@ theorem merged_unread_moves :
     (mergedUnreadOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
   decide +kernel
 
-def mergedUnloadedOut : State × List Effect :=
-  step (atGate lackingRead PullRequestMerged false default) (NewSettle 100)
-
-theorem merged_unloaded_owes_merger :
-    (mergedUnloadedOut.1.tasks.getD 1 default).«at» = 2 ∧
-    (mergedUnloadedOut.1.tasks.getD 1 default).state = TaskRunning ∧
-    (mergedUnloadedOut.1.tasks.getD 1 default).wait = "" ∧
-    mergedUnloadedOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-    (mergedUnloadedOut.2.getD 0 default).owe.task = "m" ∧ (mergedUnloadedOut.2.getD 0 default).owe.place = 2 ∧
-    (mergedUnloadedOut.2.getD 0 default).owe.role = Merger := by
-  decide +kernel
-
 /-- #9982's `c`, passed with its read lacking `a`, its pull request merged into another issue's branch. -/
 def cIssueBase : State :=
   { withC lacking PullRequestMerged with
@@ -165,10 +153,6 @@ info: 'Workflow.Witnesses.MergedGate.issue_base_lacking_returns' depends on axio
 #guard_msgs in #print axioms issue_base_lacking_returns
 /-- info: 'Workflow.Witnesses.MergedGate.merged_unread_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_unread_moves
-/--
-info: 'Workflow.Witnesses.MergedGate.merged_unloaded_owes_merger' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merged_unloaded_owes_merger
 /--
 info: 'Workflow.Witnesses.MergedGate.issue_base_passed_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

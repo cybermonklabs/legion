@@ -616,6 +616,7 @@ var mergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedGate",
 	"Workflow.MergedGate.mergeAttested_stands",
 	"Workflow.MergedGate.gate_frame",
 	"Workflow.MergedGate.merged_never_waits",
+	"Workflow.MergedGate.merged_gate_takes_merge",
 	"Workflow.MergedGate.revocable_false_of_standsOnMain",
 	"Workflow.MergedGate.revoke_skips_merged")
 
@@ -629,6 +630,10 @@ func TestLean_MergedGate_gate_frame(t *testing.T) {
 
 func TestLean_MergedGate_merged_never_waits(t *testing.T) {
 	mergedGate.Check(t, "Workflow.MergedGate.merged_never_waits")
+}
+
+func TestLean_MergedGate_merged_gate_takes_merge(t *testing.T) {
+	mergedGate.Check(t, "Workflow.MergedGate.merged_gate_takes_merge")
 }
 
 func TestLean_MergedGate_revocable_false_of_standsOnMain(t *testing.T) {
@@ -645,7 +650,6 @@ var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wit
 	"Workflow.Witnesses.MergedGate.open_lacking_returns",
 	"Workflow.Witnesses.MergedGate.issue_base_lacking_returns",
 	"Workflow.Witnesses.MergedGate.merged_unread_moves",
-	"Workflow.Witnesses.MergedGate.merged_unloaded_owes_merger",
 	"Workflow.Witnesses.MergedGate.issue_base_passed_returns")
 
 func TestLean_Witnesses_MergedGate_merged_lacking_moves(t *testing.T) {
@@ -668,10 +672,6 @@ func TestLean_Witnesses_MergedGate_merged_unread_moves(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_unread_moves")
 }
 
-func TestLean_Witnesses_MergedGate_merged_unloaded_owes_merger(t *testing.T) {
-	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.merged_unloaded_owes_merger")
-}
-
 func TestLean_Witnesses_MergedGate_issue_base_passed_returns(t *testing.T) {
 	witnessesMergedGate.Check(t, "Workflow.Witnesses.MergedGate.issue_base_passed_returns")
 }
@@ -686,6 +686,23 @@ func TestLean_Faults_MergedGateWaits_control(t *testing.T) {
 
 func TestLean_Faults_MergedGateWaits_refutes(t *testing.T) {
 	faultsMergedGateWaits.Check(t, "Workflow.Faults.MergedGateWaits.refutes")
+}
+
+var faultsMergedGateUnloaded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedGateUnloaded",
+	"Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger",
+	"Workflow.Faults.MergedGateUnloaded.control",
+	"Workflow.Faults.MergedGateUnloaded.refutes")
+
+func TestLean_Faults_MergedGateUnloaded_unloaded_owes_merger(t *testing.T) {
+	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger")
+}
+
+func TestLean_Faults_MergedGateUnloaded_control(t *testing.T) {
+	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.control")
+}
+
+func TestLean_Faults_MergedGateUnloaded_refutes(t *testing.T) {
+	faultsMergedGateUnloaded.Check(t, "Workflow.Faults.MergedGateUnloaded.refutes")
 }
 
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",

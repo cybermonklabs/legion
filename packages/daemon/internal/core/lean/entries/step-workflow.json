@@ -769,6 +769,11 @@
       "test": "TestLean_MergedGate_merged_never_waits"
     },
     {
+      "name": "Workflow.MergedGate.merged_gate_takes_merge",
+      "module": "Cores.Workflow.MergedGate",
+      "test": "TestLean_MergedGate_merged_gate_takes_merge"
+    },
+    {
       "name": "Workflow.MergedGate.revocable_false_of_standsOnMain",
       "module": "Cores.Workflow.MergedGate",
       "test": "TestLean_MergedGate_revocable_false_of_standsOnMain"
@@ -804,9 +809,9 @@
       "test": "TestLean_Witnesses_MergedGate_merged_unread_moves"
     },
     {
-      "name": "Workflow.Witnesses.MergedGate.merged_unloaded_owes_merger",
-      "module": "Cores.Workflow.Witnesses.MergedGate",
-      "test": "TestLean_Witnesses_MergedGate_merged_unloaded_owes_merger"
+      "name": "Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger",
+      "module": "Cores.Workflow.Faults.MergedGateUnloaded",
+      "test": "TestLean_Faults_MergedGateUnloaded_unloaded_owes_merger"
     },
     {
       "name": "Workflow.Witnesses.MergedGate.issue_base_passed_returns",
@@ -5866,6 +5871,16 @@
       "test": "TestLean_Faults_MergedGateWaits_refutes",
       "valid": "Workflow.Faults.MergedGateWaits.control",
       "valid_test": "TestLean_Faults_MergedGateWaits_control"
+    },
+    {
+      "id": "merged-gate-unloaded",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedGateUnloaded",
+      "refutes": "Workflow.MergedGate.merged_gate_takes_merge",
+      "witness": "Workflow.Faults.MergedGateUnloaded.refutes",
+      "test": "TestLean_Faults_MergedGateUnloaded_refutes",
+      "valid": "Workflow.Faults.MergedGateUnloaded.control",
+      "valid_test": "TestLean_Faults_MergedGateUnloaded_control"
     },
     {
       "id": "mr-review-report-bad-input",
