@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The results read of an issue whose results sit at many commits no stored head names can need
-// longer than its caller waits: INFRA's daemon gives GET /api/v1/issues/INFRA-4333/results, with
-// 210 such commits, ten seconds, and asks again about every 74 seconds while the read never ends
-// in time (dispatch://INFRA-3663). These tests hold what a read cut short by its caller does: it
-// asks GitHub nothing more, and it keeps, for every process on the database, each answer GitHub
-// gave it before the cut, so the next ask, on any process, asks GitHub for the rest alone. The
-// daemon's ten seconds are an event here: the caller leaves once the read's fetches have reached
-// GitHub, so arrival order, not a wall clock, decides what was in hand.
-
 // cutShortCommits is how many results each test records, each at a commit of its own that no
 // stored head names: more than one read's worth of side-by-side fetches (resultsReadConcurrency)
 // beyond the answers a test lets through.

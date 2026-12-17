@@ -809,11 +809,11 @@ const keepFetchedBound = 30 * time.Second
 // answered for every process (delivery.RecordCommitPullAnswered), or, for an ask GitHub failed,
 // the claim failed. So the next read, on this process or another, asks GitHub about the rest of
 // the commits alone, and a read that needs longer than its caller waits finishes after a few asks
-// rather than asking GitHub again from the first commit at each (dispatch://INFRA-3663). It asks
-// GitHub nothing: a fetch the request's end reached before it returned (commitPullRead.whole) was
-// cut short rather than answered, and nothing is applied for it. It runs on the request's values
-// without its cancellation, bounded by keepFetchedBound, since the request that would have bounded
-// it has ended. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
+// rather than asking GitHub again from the first commit at each. It asks GitHub nothing: a fetch
+// the request's end reached before it returned (commitPullRead.whole) was cut short rather than
+// answered, and nothing is applied for it. It runs on the request's values without its
+// cancellation, bounded by keepFetchedBound, since the request that would have bounded it has
+// ended. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
 func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
 	if c.readOnly || len(reads) == 0 {
 		return
@@ -839,11 +839,9 @@ func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]
 		if !c.server.commitPulls.Claim(pair[0], pair[1], claimed) {
 			continue
 		}
-		discovered := c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read)
-		if discovered.cancelled {
+		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read).cancelled {
 			return
 		}
-		c.askedPulls[pair] = discovered.failed
 	}
 }
 
@@ -941,8 +939,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 // readAnsweredElsewhere reads which of the document's before_merge result commits a writer's read
 // of any process recorded as answered and still standing (answeredElsewhere). It runs before the
 // read reads any base, so every store such a record stands for is in those bases. A read of the
-// records that fails is logged and holds nothing off GitHub, as this process's own claims alone
-// did before the records.
+// records that fails is logged and holds nothing off GitHub.
 func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
 	var shas []string
 	for _, check := range checks {
@@ -965,9 +962,6 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	c.answeredElsewhere = answered
 }
 
-// answeredElsewhereHolds is whether a writer's read of any process recorded sha's pull requests
-// in repo as answered and still standing before this read read any bases (answeredElsewhere),
-// whatever case repo is spelled in.
 func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 	return c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
 }
@@ -1505,7 +1499,7 @@ const recordAnsweredBound = 5 * time.Second
 // (delivery.RecordCommitPullAnswered). The walk records on a fresh bound the request cannot
 // cancel; keepFetched gives recordOn its existing detached bound so the recovery's total bound
 // stands. A record that fails is logged: this process's own claim still holds the pair, and another
-// process asks GitHub about it as it did before the records.
+// process asks GitHub about it.
 func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
 	if recordOn == nil {
 		var cancel context.CancelFunc
