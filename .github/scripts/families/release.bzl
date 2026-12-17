@@ -4,7 +4,6 @@ third-party notices and the version paths of the legion release.
 Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."""
 
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
@@ -275,9 +274,16 @@ def release_targets():
     # to a Go package a release command links, a module file, a target list or the scripts reaches
     # it. The records of the binaries it is handed are runfiles, named as checkout.sh expands
     # ${TEST_SRCDIR}.
-    sh_binary(
-        name = "go_release_notices_command",
-        srcs = ["//bazel/sh:checkout.sh"],
+    with_tools_test(
+        name = "go_release_notices",
+        timeout = "long",
+        args = [
+            ".github/scripts/go-release-notices.sh",
+            "$${TEST_TMPDIR}/notices",
+        ] + [
+            "$${TEST_SRCDIR}/$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
+            for command, binary, target in _RELEASE_BINARIES
+        ],
         data = _RELEASE_PUSH + [
             "go-release-notices.sh",
             ":go_release_notices_go_srcs",
@@ -296,25 +302,12 @@ def release_targets():
             # commands built here.
             "//packages/envoy/infra:tree",
             "//scripts:go-third-party-notices.sh",
-        ],
-    )
-
-    with_tools_test(
-        name = "go_release_notices",
-        timeout = "long",
-        args = [
-            ".github/scripts/go-release-notices.sh",
-            "$${TEST_TMPDIR}/notices",
         ] + [
-            "$${TEST_SRCDIR}/$(rlocationpath :release-binaries/%s_%s)" % (command, target.replace("/", "_"))
-            for command, binary, target in _RELEASE_BINARIES
-        ],
-        data = [
             ":release-binaries/%s_%s" % (command, target.replace("/", "_"))
             for command, binary, target in _RELEASE_BINARIES
         ],
         env = {"LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()])},
-        test = ":go_release_notices_command",
+        test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
             "go_licenses",
@@ -330,9 +323,10 @@ def release_targets():
     # the sandbox, and Bazel reuses its result until an input changes. Its data are the files the
     # step reads, legion's Go among them; a source file legion links that they do not declare is
     # not in the tree, so go list fails rather than the check reading past it.
-    sh_binary(
-        name = "check_legion_release_paths_command",
-        srcs = ["//bazel/sh:checkout.sh"],
+    with_tools_test(
+        name = "check_legion_release_paths",
+        timeout = "long",
+        args = [".github/scripts/check-legion-release-paths.sh"],
         data = _RELEASE_PUSH + [
             "check-legion-release-paths.sh",
             "//:.github/workflows/release.yaml",
@@ -340,13 +334,7 @@ def release_targets():
             "//:go_work",
             "//packages/daemon:legion_go_srcs",
         ],
-    )
-
-    with_tools_test(
-        name = "check_legion_release_paths",
-        timeout = "long",
-        args = [".github/scripts/check-legion-release-paths.sh"],
-        test = ":check_legion_release_paths_command",
+        test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
             "source_tree_git",

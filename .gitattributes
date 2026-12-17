@@ -24,8 +24,8 @@ go.work.sum    quality-class=go-module
 # to read in them.
 bazel/tools/nats-server-modules/** quality-class=config
 bazel/tools/nats-server-config-reloader/** quality-class=config
-bazel/tools/go-licenses/** quality-class=config
-bazel/tools/golangci-lint/** quality-class=config
+bazel/tools/go-licenses-module/** quality-class=config
+bazel/tools/golangci-lint-module/** quality-class=config
 *.ts           quality-class=typescript
 *.tsx          quality-class=typescript
 *.mts          quality-class=typescript

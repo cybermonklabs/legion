@@ -284,8 +284,7 @@ go_test(
 # importer (table_test.go's sealed), whose go/build lookups run the declared go with its module
 # proxy in the tree of the files declared here (source_tree, testcheckout): the sources of this
 # package and of every package of this repository it imports (table_go_srcs), and the workspace and
-# module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs
-# in the sandbox and Bazel can reuse its result.
+# module files (the go tool's //:go_work).
 # keep
 go_test_part(
     name = "supervise_table_pins_test",

@@ -88,7 +88,6 @@ load(
     _go_test = "go_test",
 )
 load("@rules_itest//:itest.bzl", "service_test")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
@@ -663,16 +662,14 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
-    off the module's own build constraints, run by checkout.sh (`<name>_command`) with the declared
-    Go SDK and module proxy (the go tool of bazel/tools/defs.bzl) in the tree of the files that
-    command declares (source_tree): the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
-    (the root go.work and the module files it binds, which choose the toolchain and each module's
-    version) and the trees of the other modules this one imports through go.work. A file it does
-    not declare is not in the tree, so it runs in the sandbox, and Bazel reuses its result until
-    one of those files changes. Each vet runs cmd/vet through .github/scripts/go-vet-tool.sh, which
-    keeps the tag set out of the key go vet caches each package's vet under, so a package that two
-    sets build alike is vetted once in the go tool's build cache, the test's own under
-    $TEST_TMPDIR (that script says why).
+    off the module's own build constraints, run by checkout.sh with the declared Go SDK and module
+    proxy (the go tool of bazel/tools/defs.bzl) in the tree of the files the test declares
+    (source_tree): the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work (the root
+    go.work and the module files it binds, which choose the toolchain and each module's version)
+    and the trees of the other modules this one imports through go.work. Each vet runs cmd/vet
+    through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet caches
+    each package's vet under, so a package that two sets build alike is vetted once in the go
+    tool's build cache, the test's own under $TEST_TMPDIR (that script says why).
 
     Args:
       name: the target's name.
@@ -682,17 +679,6 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
-    sh_binary(
-        name = name + "_command",
-        srcs = ["//bazel/sh:checkout.sh"],
-        data = [
-            ":tree",
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
-            "//:bazel_pins",
-            "//:go_work",
-        ] + data,
-    )
     with_tools_test(
         name = name,
         timeout = "long",
@@ -715,8 +701,15 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
                 ".github/scripts/go-vet-tool.sh \"$$flag\" ./...; done <<< \"$$flags\"",
             ),
         ],
+        data = [
+            ":tree",
+            "//.github/scripts:go-vet-tool.sh",
+            "//.github/scripts:go_build_tags.py",
+            "//:bazel_pins",
+            "//:go_work",
+        ] + data,
         tags = tags,
-        test = ":" + name + "_command",
+        test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
             "source_tree",

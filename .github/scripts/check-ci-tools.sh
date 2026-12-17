@@ -79,9 +79,9 @@
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and
-#      .github/actions/install-helm installs this row's, so a row at another version installs a
-#      helm the render passes over for the one it builds with `go run`. That file is read only
+#      a helm on PATH only where that helm answers this version, and cluster_test's declared helm
+#      tool (bazel/tools/defs.bzl) is this row's, so a row at another version gives a helm the
+#      render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
@@ -1010,8 +1010,8 @@ for row in readable:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
             f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and "
-            f".github/actions/install-helm installs this row's, so the render passes this row's "
+            f"runs a helm on PATH only where it answers v{helm_version}, and cluster_test's "
+            f"declared helm tool is this row's, so the render passes this row's "
             f"helm over and builds its own with go run: move this row to the HELM= line's "
             f"version, or that line to the row's."
         )

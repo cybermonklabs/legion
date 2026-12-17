@@ -988,7 +988,7 @@ Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster 
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 `forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
-Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` (its BUILD.bazel entry), which bounds the whole target, compilation and listing included.
 Each target, the refusal harness among them, runs the script with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`) in the sandbox, in a copy of the files the target declares: go reads modules from the declared module tree alone (`@go_module_proxy`, which also holds the 2.15.3 and 2.10.29 releases through `bazel/tools/nats-server-modules`), and its module and build caches are the test's own, so a run reaches no network and compiles from an empty cache, and Bazel reuses the result until a declared file changes.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 

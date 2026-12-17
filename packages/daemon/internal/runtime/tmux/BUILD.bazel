@@ -109,8 +109,7 @@ go_test(
     # declared go and module proxy in the tree of the files declared here (source_tree,
     # testcheckout): legion's sources (legion_go_srcs), which hold every package the stand-in
     # imports, and the workspace and module files (the go tool's //:go_work). Its real-binary rows
-    # run the pinned Oh My Pi, the declared omp tool, which names it in LEGION_TEST_OMP. A file it
-    # does not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+    # run the pinned Oh My Pi, the declared omp tool, which names it in LEGION_TEST_OMP.
     tags = ["x86_64"],  # keep
     tools = [
         "go",

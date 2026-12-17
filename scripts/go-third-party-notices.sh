@@ -16,8 +16,8 @@
 # missing, so no section is written without its license; a NOTICE file beside one is optional.
 #
 # With GO_LICENSES set, it runs that go-licenses and installs none: a Bazel test's, the go_licenses
-# tool of bazel/tools/defs.bzl, built from bazel/tools/go-licenses/go.mod's pin. It refuses one
-# whose build information names another release than GO_LICENSES_VERSION.
+# tool of bazel/tools/defs.bzl, built from bazel/tools/go-licenses-module/go.mod's pin. It refuses
+# one whose build information names another release than GO_LICENSES_VERSION.
 #
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
@@ -63,7 +63,7 @@ if [ -n "${GO_LICENSES:-}" ]; then
   tool=$GO_LICENSES
   built="$("$go_cmd" version -m "$tool" | awk '($1 == "mod" || $1 == "dep") && $2 == "github.com/google/go-licenses/v2" { print $3 }')"
   if [ "$built" != "$GO_LICENSES_VERSION" ]; then
-    echo "go-third-party-notices: GO_LICENSES is $tool, whose build information names go-licenses ${built:-at no release}, not GO_LICENSES_VERSION $GO_LICENSES_VERSION: build it at that release (bazel/tools/go-licenses/go.mod)" >&2
+    echo "go-third-party-notices: GO_LICENSES is $tool, whose build information names go-licenses ${built:-at no release}, not GO_LICENSES_VERSION $GO_LICENSES_VERSION: build it at that release (bazel/tools/go-licenses-module/go.mod)" >&2
     exit 1
   fi
 else

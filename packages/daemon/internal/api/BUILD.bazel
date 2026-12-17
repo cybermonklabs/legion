@@ -539,9 +539,8 @@ go_test_part(
 # The census (PLAN_ROUTE_CENSUS), with the declared go and module proxy in the tree of the files
 # declared here (source_tree, testcheckout): the sources of this package, the workflow, intake and
 # every package of this repository they import (census_go_srcs), and the workspace and module files
-# (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs in the
-# sandbox and Bazel can reuse its result. The package's fixtures run jj (fixturegit): the declared
-# tool, first on PATH. Its own tags, not api_test's, which runs on the job's Postgres.
+# (the go tool's //:go_work). The package's fixtures run jj (fixturegit): the declared tool, first
+# on PATH. Its own tags, not api_test's, which runs on the job's Postgres.
 # keep
 go_test_part(
     name = "api_census_test",

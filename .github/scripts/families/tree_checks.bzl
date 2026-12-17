@@ -3,7 +3,6 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
@@ -385,9 +384,13 @@ def tree_checks_targets():
     # ci-leg.sh's prepare sets from dispatch-modules-mode.sh, the one reader of the change's history,
     # in the leg's checkout (check where it is unset). Its data are the files the check reads, so a
     # change to any of them reaches it.
-    sh_binary(
-        name = "dispatch_boundary_command",
-        srcs = ["//bazel/sh:checkout.sh"],
+    with_tools_test(
+        name = "dispatch_boundary",
+        timeout = "long",
+        args = [
+            ".github/scripts/dispatch-boundary.sh",
+            "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/cmd/dispatch-modules)",
+        ],
         data = [
             "dispatch-boundary.sh",
             # The module notes, which check and prove read and prove copies whole.
@@ -404,23 +407,14 @@ def tree_checks_targets():
             # denied import or a raw NATS handle would be written, and the list of the packages
             # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
             "//packages/envoy/cmd/dispatch:tree",
+            "//packages/envoy/cmd/dispatch-modules",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
             # The pin prove holds golangci-lint's release to (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-    )
-
-    with_tools_test(
-        name = "dispatch_boundary",
-        timeout = "long",
-        args = [
-            ".github/scripts/dispatch-boundary.sh",
-            "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/cmd/dispatch-modules)",
-        ],
-        data = ["//packages/envoy/cmd/dispatch-modules"],
         env_inherit = ["DISPATCH_MODULES_MODE"],
-        test = ":dispatch_boundary_command",
+        test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
             "golangci_lint",

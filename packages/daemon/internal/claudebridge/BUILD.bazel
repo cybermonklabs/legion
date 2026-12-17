@@ -56,8 +56,7 @@ go_test(
     # compiled (go list -deps -export, testtypes.CompiledDependencies) in the tree of the files
     # declared here (source_tree, testcheckout): the sources of this package and of every package
     # of this repository it imports (listed_go_srcs), and the workspace and module files (the go
-    # tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox
-    # and Bazel can reuse its result.
+    # tool's //:go_work).
     tags = ["x86_64"],  # keep
     tools = [
         "go",

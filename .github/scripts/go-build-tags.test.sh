@@ -271,7 +271,6 @@ scope = {
     "native": SimpleNamespace(package_name=lambda: "deep/module"),
     # @bazel_skylib//lib:shell.bzl's quote.
     "shell": SimpleNamespace(quote=lambda s: "'" + s.replace("'", "'\\''") + "'"),
-    "sh_binary": lambda **binary: None,
     "with_tools_test": lambda **test: tests.append(test),
 }
 exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)

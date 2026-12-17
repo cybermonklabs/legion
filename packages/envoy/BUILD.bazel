@@ -1303,28 +1303,12 @@ with_tools_test(
     ],
 )
 
-# keep
-sh_binary(
-    name = "pack_envoy_binaries_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":listener_go_srcs",
-        "//:.github/go-release-targets.json",
-        "//:bazel_pins",
-        "//:go_work",
-        "//packages/envoy/scripts:pack-envoy-binaries.sh",
-        "//scripts:go-third-party-notices.sh",
-    ],
-)
-
 # Job test-x86_64: scripts/pack-envoy-binaries.sh, run by checkout.sh from packages/envoy of the
-# tree of :pack_envoy_binaries_command's declared files (source_tree): for each envoy target of
+# tree of the files declared here (source_tree): for each envoy target of
 # .github/go-release-targets.json, the GOOS=linux build of ./cmd/listener with the declared Go SDK
 # and module proxy (the go tool), its THIRD_PARTY_NOTICES with the declared go-licenses (the
-# go_licenses tool), and the release's archive, which go to the test's outputs. A file it does not
-# declare is not in the tree, and it reads no network, so it runs in the sandbox and Bazel can reuse
-# its result. x86_64: only there does the build give the release's own pair
-# (.github/workflows/release-envoy-listener.yaml).
+# go_licenses tool), and the release's archive, which go to the test's outputs. x86_64: only there
+# does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
 # .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
@@ -1338,8 +1322,16 @@ with_tools_test(
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
     ],
+    data = [
+        ":listener_go_srcs",
+        "//:.github/go-release-targets.json",
+        "//:bazel_pins",
+        "//:go_work",
+        "//packages/envoy/scripts:pack-envoy-binaries.sh",
+        "//scripts:go-third-party-notices.sh",
+    ],
     tags = ["x86_64"],
-    test = ":pack_envoy_binaries_command",
+    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "go_licenses",
@@ -1347,25 +1339,11 @@ with_tools_test(
     ],
 )
 
-# keep
-sh_binary(
-    name = "operating_limits_linked_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//.github/scripts:check-operating-limits-linked.sh",
-        "//:go_work",
-    ],
-)
-
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit: .github/scripts/check-operating-limits-linked.sh, run by checkout.sh from the root of the
-# tree of :operating_limits_linked_command's declared files made a git repository of one commit
-# (source_tree_git). The script lists that commit's operating_limits.go files with git ls-files and
-# the packages ./cmd/dispatch links with go list -deps of the declared Go SDK and module proxy (the
-# go tool). A file it does not declare is not in the tree, so it runs in the sandbox and Bazel can
-# reuse its result.
+# tree of the files declared here made a git repository of one commit (source_tree_git). The script
+# lists that commit's operating_limits.go files with git ls-files and the packages ./cmd/dispatch
+# links with go list -deps of the declared Go SDK and module proxy (the go tool).
 # keep
 with_tools_test(
     name = "operating_limits_linked",
@@ -1374,8 +1352,14 @@ with_tools_test(
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
     ],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//.github/scripts:check-operating-limits-linked.sh",
+        "//:go_work",
+    ],
     tags = ["x86_64"],
-    test = ":operating_limits_linked_command",
+    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "source_tree_git",
@@ -1642,6 +1626,7 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test_held_windows",
         "//packages/envoy/cmd/listener:listener_test_plain",
         "//packages/envoy/cmd/listener:listener_test_prompt",
+        "//packages/envoy/cmd/listener:listener_test_relay_check",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
         "//packages/envoy/cmd/listener:listener_test_short_grant",
         "//packages/envoy/cmd/listener:listener_test_silent_cut",

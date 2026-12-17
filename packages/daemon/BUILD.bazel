@@ -1,4 +1,3 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -154,20 +153,7 @@ harness_test(
 # stands in for it, and no nogo, which would run in every Go compile of every job. The declared Go
 # SDK and module proxy read this module and, through the root go.work (//:go_work), the envoy module
 # it imports, run by checkout.sh in the tree of the files declared here (source_tree): both modules'
-# trees and the workspace files. A file it does not declare is not in the tree, so it runs in the
-# sandbox and Bazel can reuse its result.
-# keep
-sh_binary(
-    name = "go_vet_e2e_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-)
-
+# trees and the workspace files.
 # keep
 with_tools_test(
     name = "go_vet_e2e",
@@ -182,8 +168,14 @@ with_tools_test(
         "e2e",
         "./...",
     ],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
     deadline = 1800,
-    test = ":go_vet_e2e_command",
+    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "source_tree",

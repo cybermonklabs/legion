@@ -46,8 +46,8 @@ On an empty Go cache, in a four-CPU build Job, the four took 461, 458, 179 and 3
 The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Each target's go starts from an empty build cache of its own, so every run of a target compiles all of this.
-Bazel keeps a 900-second timeout for each complete target, including Go compilation, test listing and package execution inside that target.
-A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
+Each target's deadline (packages/envoy/scripts/BUILD.bazel) bounds the complete target, including Go compilation, test listing and package execution inside it.
+A target's package deadlines are not extra steps outside that bound: a build that takes most of it leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
 The six forced-order targets can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 

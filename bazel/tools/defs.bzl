@@ -72,11 +72,11 @@ TOOLS = {
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
-    # go-licenses at the release bazel/tools/go-licenses/go.mod pins, built from its module
+    # go-licenses at the release bazel/tools/go-licenses-module/go.mod pins, built from its module
     # (//bazel/tools:go-licenses), in GO_LICENSES, which scripts/go-third-party-notices.sh runs in
     # place of installing its own.
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
-    # golangci-lint at the release bazel/tools/golangci-lint/go.mod pins, built from its module
+    # golangci-lint at the release bazel/tools/golangci-lint-module/go.mod pins, built from its module
     # (//bazel/tools:golangci-lint), first on PATH.
     "golangci_lint": struct(path = ["//bazel/tools:golangci-lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
