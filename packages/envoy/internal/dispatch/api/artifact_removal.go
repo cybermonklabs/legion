@@ -47,8 +47,9 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 // the body's actor and the credential (correctionActor: no credential, a read-only token, a
 // session the body does not name), a token that does not cover a private project 403
 // PROJECT_SCOPE (the route's project scope), an id Dispatch does not hold 404 ARTIFACT_NOT_FOUND
-// (loadArtifactRowByID), and a file, an image and a file of an agent's conversation 400
-// ARTIFACT_KIND_MISMATCH (deletedNotDocumentRefusal).
+// (loadArtifactRowByID), a document of a project the caller does not read among them, so the
+// refusals of the caller before it are a missing id's too, and a file, an image and a file of an
+// agent's conversation 400 ARTIFACT_KIND_MISMATCH (deletedNotDocumentRefusal).
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor); !ok {
 		return
@@ -162,10 +163,12 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 //
 // Only a person removes a document: a credential without the person scope is refused 403
 // OAUTH_SCOPE_REQUIRED before anything is read (actingPerson), an id that names nothing among
-// them. A document a database already holds marked deleted, which no route of this build writes
-// and a database a build that wrote the mark served can hold, is answered 204 with nothing written:
-// its mark and its count stand. Then the refusals the release before the mark answered, in its
-// order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
+// them. A document of a project the caller does not read is answered as an id no document has,
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
+// read by id). A document a database already holds marked deleted, which no route of this build
+// writes and a database a build that wrote the mark served can hold, is answered 204 with nothing
+// written: its mark and its count stand. Then the refusals the release before the mark answered, in
+// its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 // (artifactRowIsUntouched); and what the document holds (artifactIsUntouched).
 //
 // It takes two locks: the owner's lock (beginRemovalWrite), as the title correction does

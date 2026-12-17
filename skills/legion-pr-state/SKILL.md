@@ -35,15 +35,15 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
 
    URL-encode each part of the base name between its slashes.
    Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
-2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
+2. **Read what the head has.** A CI settlement wake's task, and the CI message to a role not woken, list each check's newest run with its word and App, each failed or cancelled check's run id, and each commit status's last ended state the daemon recorded, never a pending one: read each required status from GitHub.
 
-   For `merge-window`, select the newest run in this order:
-   1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
-   2. Keep runs whose `.app.id` matches a required `merge-window` `integration_id` in the base's `required_status_checks` rules. Without a required App, keep all Apps.
-   3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`.
+   Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
+   - it names another head than `headRefOid`, or none reached you
+   - a required check or commit status is in neither list, or names an App (`integration_id`) its listed entry does not
+   - you need a run's log or `.output` (`merge-window`'s title)
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
-   While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
+   No list names a running check, so before a push of a base merge read the head's runs on GitHub, and push none while a required check with no pass runs.
 4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.

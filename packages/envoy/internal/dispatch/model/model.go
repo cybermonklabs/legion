@@ -737,9 +737,10 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
+// verified GitHub event ended the authority of one or more repositories. This release appends
+// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
+// is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -2232,9 +2233,10 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
-// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
-// changes.
+// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
+// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
+// release appends none and stores each state alone, since its rollback target does not know the
+// type (api's check states settler, publish).
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -4488,8 +4490,9 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, which the handoff's write stores (api.recordHandoff, handoffs.check_states_serial);
-// every other phase, and a handoff written before the column, holds none and omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
+// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
+// omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`

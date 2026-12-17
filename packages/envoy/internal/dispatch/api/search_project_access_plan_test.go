@@ -239,13 +239,22 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 }
 
 // planCorpusReads is what one natural plan read: the shared buffers each growing table's scans
-// read (a scan's own, less its children's), how many of those scans read the table whole, and the
-// shared buffers the whole statement read.
+// read (a scan's own, less its children's), how many of those scans read the table whole, the
+// shared buffers the whole statement read, and each node of the plan with the shared buffers it
+// read itself (nodes), which a failed bound logs (logPlanCorpusReads).
 type planCorpusReads struct {
 	table   map[string]int
 	whole   map[string]int
 	unkeyed map[string]int
 	buffers int
+	nodes   []planCorpusNodeRead
+}
+
+// planCorpusNodeRead is one node of a plan read: the line logPlanCorpusReads logs for it, the
+// relation it reads, if any, and the shared buffers it read itself, less its children's.
+type planCorpusNodeRead struct {
+	line, relation string
+	own            int
 }
 
 // readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
@@ -271,22 +280,21 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	var raw []byte
+	run, arguments := sql, statement.arguments
 	if statement.bm25Read {
 		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 			t.Fatalf("set BM25 read plan: %v", err)
-		}
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, statement.arguments...).Scan(&raw); err != nil {
-			t.Fatalf("explain %s: %v", name, err)
 		}
 	} else {
 		if _, err := tx.Exec(ctx, "prepare plan_corpus_read("+strings.Join(types, ", ")+") as "+sql); err != nil {
 			t.Fatalf("prepare %s: %v", name, err)
 		}
 		defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute plan_corpus_read("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
-			t.Fatalf("explain %s: %v", name, err)
-		}
+		run, arguments = "execute plan_corpus_read("+strings.Join(literals, ", ")+")", nil
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+run, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", name, err)
 	}
 	var plans []struct {
 		Plan planCorpusNode `json:"Plan"`
@@ -295,12 +303,24 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		t.Fatalf("decode the plan of %s: %v", name, err)
 	}
 	reads := planCorpusReads{table: map[string]int{}, whole: map[string]int{}, unkeyed: map[string]int{}, buffers: plans[0].Plan.SharedHit + plans[0].Plan.SharedRead}
-	var walk func(node planCorpusNode)
-	walk = func(node planCorpusNode) {
+	var walk func(node planCorpusNode, depth int)
+	walk = func(node planCorpusNode, depth int) {
 		own := node.SharedHit + node.SharedRead
 		for _, child := range node.Plans {
 			own -= child.SharedHit + child.SharedRead
-			walk(child)
+		}
+		on := ""
+		if node.Relation != "" {
+			on = " on " + node.Relation
+		}
+		if node.Index != "" {
+			on += " using " + node.Index
+		}
+		reads.nodes = append(reads.nodes, planCorpusNodeRead{relation: node.Relation, own: own,
+			line: fmt.Sprintf("%s%s%s: %d shared buffers of its own, %d with its children, %.0f loops, %.0f rows",
+				strings.Repeat("  ", depth), node.NodeType, on, own, node.SharedHit+node.SharedRead, node.Loops, node.Rows)})
+		for _, child := range node.Plans {
+			walk(child, depth+1)
 		}
 		for _, table := range planCorpusGrowingTables {
 			if node.Relation == table {
@@ -314,7 +334,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			}
 		}
 	}
-	walk(plans[0].Plan)
+	walk(plans[0].Plan, 0)
 	return reads
 }
 
@@ -323,9 +343,12 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 type planCorpusNode struct {
 	NodeType   string           `json:"Node Type"`
 	Relation   string           `json:"Relation Name"`
+	Index      string           `json:"Index Name"`
 	IndexCond  string           `json:"Index Cond"`
 	SharedHit  int              `json:"Shared Hit Blocks"`
 	SharedRead int              `json:"Shared Read Blocks"`
+	Loops      float64          `json:"Actual Loops"`
+	Rows       float64          `json:"Actual Rows"`
 	Plans      []planCorpusNode `json:"Plans"`
 }
 
@@ -348,6 +371,19 @@ type planCorpusNode struct {
 // keyword version's own (searchAsOfVersionThen), not a read of its issue. A walk whose limit the
 // readable rows do not fill still comes back short and sorts them exactly a second time
 // (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it.
+//
+// The counts are only the plans' while nothing else changes the server: the seed turns autovacuum
+// off on the corpus's tables and analyzes once the corpus is drained (seedPlanCorpus), and the test
+// runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
+// BUILD.bazel). While another database on the same server ran DDL, the statement with its access
+// tests read 817 shared buffers where it reads 606.
+//
+// Where a read fails a bound, the test logs each node of both reads' plans with the shared
+// buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
+// names the node and relation that took the buffers and whether a second run reads them too. Two
+// controls cover it: the whole statement's bound alone must fail at 817 shared buffers against 595,
+// and an unindexed lookup of issues planted in the one-project BM25 read must fail the bound, with
+// each run's log naming its node on issues that read most.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -394,13 +430,22 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)
 				restrictedReads := readPlanCorpusStatement(t, connection, statement.name+" for bob", bob, bob.sql, mode)
 				readableReads := readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
-				requirePlanCorpusAccessBound(t, statement.name, mode, with, bare)
+				if requirePlanCorpusAccessBound(t, statement.name, mode, with, bare) {
+					logPlanCorpusReads(t, statement.name+", "+mode+" plan, with its access tests", with,
+						readPlanCorpusStatement(t, connection, statement.name+" again", statement, statement.sql, mode))
+					logPlanCorpusReads(t, statement.name+", "+mode+" plan, without its access tests", bare,
+						readPlanCorpusStatement(t, connection, statement.name+" without its access tests again", statement, without, mode))
+				}
 				if statement.bm25Read {
 					requireBM25OwnerIndexes(t, statement.name, with)
 				}
 				if restrictedReads.buffers > readableReads.buffers*5/4+64 {
 					t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
 						statement.name, mode, restrictedReads.buffers, readableReads.buffers)
+					logPlanCorpusReads(t, statement.name+", "+mode+" plan, for bob", restrictedReads,
+						readPlanCorpusStatement(t, connection, statement.name+" for bob again", bob, bob.sql, mode))
+					logPlanCorpusReads(t, statement.name+", "+mode+" plan, narrowed to bob's projects", readableReads,
+						readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects again", readable, readable.sql, mode))
 				}
 				t.Logf("%s, %s plan: %d shared buffers, %d without its access tests, %d for bob, %d narrowed to bob's projects; whole scans %v, %v without",
 					statement.name, mode, with.buffers, bare.buffers, restrictedReads.buffers, readableReads.buffers, with.whole, bare.whole)
@@ -427,6 +472,122 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			requireBM25OwnerIndexes(tb, statement.name, control)
 		})
 	})
+	// The control of the whole statement's bound alone, with the reads run 49608349533 took of
+	// pastKeywordWhole's custom plan: 817 shared buffers against 595, with no growing table over
+	// its own bound. The bound must answer that it failed, which is what logs the reads' nodes.
+	t.Run("the whole statement's bound alone, as run 49608349533 read pastKeywordWhole", func(t *testing.T) {
+		log := &planCorpusLog{TB: t}
+		if !requirePlanCorpusAccessBound(log, "pastKeywordWhole", "custom", planCorpusReads{buffers: 817}, planCorpusReads{buffers: 595}) {
+			t.Errorf("the bound passed 817 shared buffers against 595 without the access tests, so such a read logs no node")
+		}
+		if len(log.lines) != 1 || !strings.Contains(log.lines[0], "reads 817 shared buffers, and 595 without its access tests") {
+			t.Errorf("the bound wrote %q, want the whole statement's failure alone", log.lines)
+		}
+	})
+	// The control of the bound's log: the same unindexed lookup, read against the one-project read
+	// without its access tests, must fail the bound, the plan's reads of issues must hold most of
+	// the buffers it reads beyond the read without it, and the log of the failure must name the node
+	// on issues that read most, in the run that failed and in the same read run again.
+	t.Run("the buffer bound with an unindexed lookup planted", func(t *testing.T) {
+		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
+		if err != nil {
+			t.Fatalf("read the BM25 query: %v", err)
+		}
+		statements := parameters.statements()
+		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)
+		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments,
+			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read, func(filter string) string {
+				return strings.Replace(filter, "i.key = s.id and ",
+					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
+			})}
+		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read, arguments: arguments, bm25Read: true}
+		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
+		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
+		log := &planCorpusLog{TB: t}
+		if !requirePlanCorpusAccessBound(log, planted.name, "custom", with, bare) {
+			t.Fatalf("the control passed the bound: %d shared buffers, %d without the access tests and the lookup", with.buffers, bare.buffers)
+		}
+		again := readPlanCorpusStatement(t, connection, planted.name+" again", planted, planted.sql, "custom")
+		logPlanCorpusReads(log, planted.name, with, again)
+		if extra, onIssues := with.buffers-bare.buffers, with.own("issues")-bare.own("issues"); onIssues < extra/2 {
+			t.Errorf("the plan's nodes on issues read %d of the %d shared buffers the planted lookup added", onIssues, extra)
+		}
+		for _, run := range []struct {
+			which string
+			reads planCorpusReads
+		}{{"the run that failed", with}, {"the same read again", again}} {
+			line := run.reads.most("issues")
+			entry := ""
+			for _, logged := range log.lines {
+				if strings.HasPrefix(logged, planted.name+", "+run.which+", ") {
+					entry = logged
+				}
+			}
+			if line == "" || !strings.Contains(entry, line) {
+				t.Errorf("the log of %s does not name its node on issues that read most (%q):\n%s", run.which, line, strings.Join(log.lines, "\n"))
+			}
+		}
+	})
+}
+
+// planCorpusLog is a testing.TB that keeps what the bound and its log write, for the control of
+// the log, in place of failing the test.
+type planCorpusLog struct {
+	testing.TB
+	lines []string
+}
+
+func (l *planCorpusLog) Helper() {}
+
+func (l *planCorpusLog) Errorf(format string, args ...any) {
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *planCorpusLog) Logf(format string, args ...any) {
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+// logPlanCorpusReads logs, for a read that failed a bound, each node of its plan with the shared
+// buffers it read itself (planCorpusReads.nodes), beside the same read run again at once (again).
+// A buffer the plan reads on every run shows in both, at the node that reads it; one that only the
+// failing run read shows only in the first.
+func logPlanCorpusReads(tb testing.TB, name string, failed, again planCorpusReads) {
+	tb.Helper()
+	for _, run := range []struct {
+		which string
+		reads planCorpusReads
+	}{{"the run that failed", failed}, {"the same read again", again}} {
+		lines := make([]string, len(run.reads.nodes))
+		for i, node := range run.reads.nodes {
+			lines[i] = node.line
+		}
+		tb.Logf("%s, %s, %d shared buffers:\n%s", name, run.which, run.reads.buffers, strings.Join(lines, "\n"))
+	}
+}
+
+// own is the shared buffers the plan's nodes on relation read themselves.
+func (r planCorpusReads) own(relation string) int {
+	total := 0
+	for _, node := range r.nodes {
+		if node.relation == relation {
+			total += node.own
+		}
+	}
+	return total
+}
+
+// most is the logged line of the plan's node on relation that read the most shared buffers
+// itself, or "" where no node reads relation.
+func (r planCorpusReads) most(relation string) string {
+	line, most := "", -1
+	for _, node := range r.nodes {
+		if node.relation == relation && node.own > most {
+			line, most = node.line, node.own
+		}
+	}
+	return line
 }
 
 // requireBM25OwnerIndexes fails tb where the BM25 read reads a growing table whole or through an
@@ -444,15 +605,22 @@ func requireBM25OwnerIndexes(tb testing.TB, name string, reads planCorpusReads) 
 	}
 }
 
-func requirePlanCorpusAccessBound(tb testing.TB, name, mode string, with, bare planCorpusReads) {
+// requirePlanCorpusAccessBound fails tb where with, the statement with its access tests, reads
+// more than a quarter more shared buffers than bare, without them, beside 64, of a growing table
+// or in all, and answers whether it failed.
+func requirePlanCorpusAccessBound(tb testing.TB, name, mode string, with, bare planCorpusReads) bool {
 	tb.Helper()
+	failed := false
 	for _, table := range planCorpusGrowingTables {
 		if with.table[table] > bare.table[table]*5/4+64 {
+			failed = true
 			tb.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
 				name, mode, with.table[table], table, with.whole[table], bare.table[table], bare.whole[table])
 		}
 	}
 	if with.buffers > bare.buffers*5/4+64 {
+		failed = true
 		tb.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", name, mode, with.buffers, bare.buffers)
 	}
+	return failed
 }

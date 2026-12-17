@@ -56,6 +56,7 @@ func stepStart() RequestDeliver {
 // reads the task this send carried. TaskText is asked with the plan task the start named, which
 // the store keeps with the delivery, so it reads the text of that task by its id.
 func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
+	t.Parallel()
 	answer := &taskTextAnswer{task: textTwoTask}
 	h := taskTextHarness(t, answer)
 	h.reach(StateReady)
@@ -79,6 +80,7 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 // behind the sentence of the interruption. The control is a TaskText that answers the text the
 // task was queued with: the relaunched agent is then sent version 1's text.
 func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, answers, want, not string
 	}{
@@ -153,6 +155,7 @@ func replacingStart() RequestDeliver {
 // The fault it catches is a start of another plan task refused behind the held task: the relaunch
 // then sends the removed task, and the replacing start waits until a turn has worked it.
 func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		hold      func(h *harness)
@@ -221,6 +224,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 // Ready can arrive after StartedBy but before the outbox hands over the start's task. The
 // replacing delivery, entry and handshake must already be stored before that ready can send.
 func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.must(removedTaskResume())
@@ -251,6 +255,7 @@ func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 // Only a higher entry's phase start of another named plan task in the same run replaces the
 // held task. In particular, changing a task's text alone gives it no replacement start.
 func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*Delivery, *RequestDeliver)
@@ -283,6 +288,7 @@ func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing
 // An acknowledged prompt can still start the next turn. Replacing its delivery would attribute
 // that old turn to the new task and retire the new task unsent.
 func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	held := removedTaskResume()
@@ -310,6 +316,7 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 // A delivery that names no phase or no run is no phase worker's start, and none is put to
 // TaskText: an operator's own delivery and a delivery of no phase.
 func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
+	t.Parallel()
 	for _, request := range []RequestDeliver{
 		{Claim: testToken, Task: textOneTask, ID: "operator:1", Generation: 7},
 		{Claim: testToken, Task: textOneTask, ID: "outbox:42", Row: 42, Phase: phase.Implementing},
@@ -333,6 +340,7 @@ func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
 // sentence alone. The fault is a relaunch delivery that carried a phase, which a test of its id
 // alone would have had to keep out.
 func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
+	t.Parallel()
 	answer := &taskTextAnswer{task: textTwoTask}
 	h := taskTextHarness(t, answer)
 	h.reach(StateIdle)
@@ -352,6 +360,7 @@ func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 // news rewritten, and the render's task and news are written together, under the same id. A
 // render that fails writes nothing, so the stored task keeps the news its text names.
 func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
+	t.Parallel()
 	const later = `{"task":"the start's own text with a later task text"}`
 	for _, tc := range []struct {
 		name  string
