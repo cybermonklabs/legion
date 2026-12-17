@@ -16,8 +16,10 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   switched from land, it first removes the previous in-flight landing's entries through journalled
   dequeues and discards that staging.
 - **Land** also posts the `merge-bot` check and enters a passed group's tested heads into GitHub's
-  merge queue. When the final tree needs its own test, it pushes that tree to its own branch, where
-  the same push trigger runs it.
+  merge queue. When a last merge group's tree differs from the tree its group's staging tested, it
+  pushes that merge group's head to the group's next staging ref, where the same push trigger runs
+  it. In land and drain mode the bot is the queue's one writer: it removes at once any queue entry
+  its journal did not write.
 
 The implemented mode surfaces are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
 and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/merge_bot.go).
@@ -261,6 +263,10 @@ Every other still-current staged head needs an admission and ordinary `Ready`, u
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
 results are reread using the member's own base. Still-current unreadiness ends the entire
 staging `not_ready` regardless of unit count, without splitting it or assigning failure blame.
+Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
+fact that held it, which is told on its issue; it is no exclusion, so the member rejoins a group
+once it is ready. A member the window holds, or that its tree made a draft again, leaves the same
+way when the bot ends its staging for that.
 
 ## Cancelled-group and setup recovery
 
@@ -357,7 +363,7 @@ queues the issue comment and its deduplication marker in one transaction, keyed 
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
 a duplicate comment. A pull request without an issue has a marker with a null comment ID. An
 `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
-test.
+test. A `not_ready` departure names the fact that held the member in place of a test.
 
 
 ## The tested-tree check
@@ -374,13 +380,16 @@ and starts no CI. A larger group that has ended applies only when its later memb
 queue after it passed. The landing staging stays in flight while the bot enters its members one
 at a time, so a queue read taken between two entries holds none of its later members; while it is
 in flight, a merge group whose members are a strict prefix of it is its earlier part without that
-evidence. A different or unproven final tree receives an in-progress check and its own CI run:
-the bot pushes the merge group's head, through the staging worker, to its own branch
-`automation/merge-bot/<check id>/<n>`, where `ci.yaml` runs as on a staging, routed as a merge group
-and measured from the group's merge base with main. This checks the histories of every queued entry
-the group can land. The bot starts and cancels no workflow run; GitHub starts the push run. Missing
-group membership can wait **10 minutes** before the decision. Only the bound push run's completed
-attempt-1 `ci-ok` success at the group's commit passes.
+evidence. A different or unproven final tree receives an in-progress check and its own CI run.
+Where an exact staging holds its members, the bot pushes the merge group's head, through the
+staging worker, to that group's next staging ref, `automation/merge-bot/<staging>/<n>` after the
+staging's own pushes, as an outside cancel's restart of the staging would; a merge group no tested
+group holds is pushed to `automation/merge-bot/<check id>/<n>`. `ci.yaml` runs there as on a
+staging, routed as a merge group and measured from the group's merge base with main. This checks
+the histories of every queued entry the group can land. The bot starts and cancels no workflow
+run; GitHub starts the push run. Missing group membership can wait **10 minutes** before the
+decision. Only the bound push run's completed attempt-1 `ci-ok` success at the group's commit
+passes.
 
 `treeCIRun` binds the lowest push run at the group's commit on the branch of the check's latest
 push, and keeps that binding: a run of another branch, the merge group's own run among them, is
@@ -408,7 +417,9 @@ The bot keeps a passed staging in flight while the group enters and lands. Under
 lease, it rereads the tested heads, readiness and linked issue gates before the first entry and
 again before each later entry. It records an enqueue intent before sending and records GitHub's
 answer afterward. A changed head, a refusal, or an unexpected queue position stops the staging;
-the bot records the reason and removes its confirmed entries through journalled dequeues.
+the bot records the reason and removes its confirmed entries through journalled dequeues. Where a
+member's own change stopped it (a moved, closed or merged head, or a member no longer ready), that
+member leaves with a `not_ready` departure told on its issue.
 Before waiting for the members' head checks, it also checks whether any member has moved, closed
 or merged; if so, it stops the staging even when a head check was never posted.
 If a member's unposted head check has been retired, the bot also stops the staging, even if the
@@ -429,6 +440,16 @@ The bot does not resend an entry shown as accepted. A recorded automatic removal
 GitHub's reason and event time.
 `GET /api/v2/merge-bot/journal?repo=owner/name&day=YYYY-MM-DD` reads the stored intents and
 confirmations for a UTC day; unconfirmed intents have a null confirmation time.
+
+In land and drain mode the bot is the queue's one writer. At each of its queue reads, at every
+staging step whether or not a landing is in flight, and at a landing's read before its entries, it
+removes each entry no enqueue of its journal wrote, or whose enqueue a confirmed removal followed:
+GitHub lets anyone who can merge enter the queue, and with one App per deployment its timeline
+cannot show who did. It journals the removal before sending it, settles one whose answer was lost
+once a read shows the entry gone, records GitHub's refusal and logs it, and writes on the pull
+request's issue why it removed the entry, once. The journal route lists each such removal as a
+`dequeue` whose reason is `not_journalled`. A landing goes on with the queue as read after the
+removals. Stage mode removes nothing, since the roles still enter the queue before the cutover.
 
 ## Stored records and reports
 

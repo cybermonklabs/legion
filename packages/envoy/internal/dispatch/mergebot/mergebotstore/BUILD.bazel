@@ -6,6 +6,7 @@ go_library(
         "design_gate.go",
         "discard.go",
         "doc.go",
+        "foreign_dequeues.go",
         "judgements.go",
         "outcome_claims.go",
         "person_orders.go",
