@@ -617,6 +617,7 @@ const legionTaskView = z.object({
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
+  stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
   waitsFor: z
     .object({
