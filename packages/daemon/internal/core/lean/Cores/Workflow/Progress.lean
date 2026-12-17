@@ -298,17 +298,13 @@ def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
 
-/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, the history of an idle
-task (`IdleCarried`) and of a task waiting for its agent (a held start, M2), and where a report the core took leaves
-an idle task at its step: only at a reviewing step (the round, M7), an implementing step (its pull request at another
-head, M7) or a merge (M8, or the engine's take): a planning, retro, testing or plan step's report always moves its task
-(`report`, `Step.lean:656-671`, the verdict being pass or fail by `EventOK`). -/
+/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, and the history of an
+idle task (`IdleCarried`) and of a task waiting for its agent (a held start, M2). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
     (Idle t → IdleCarried s t) ∧
-    (Idle t → ReportTaken s t → phaseAt t = Reviewing ∨ phaseAt t = Implementing ∨ phaseAt t = Merging) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
