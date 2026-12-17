@@ -64,11 +64,12 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
 
 /-- **M8** and **M7**'s acceptance: the engine's own move takes the task out of its case: to finished (the take of the
 merge), or to a step where it runs, its start given in the same fact (the sign-off). -/
-theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hid : t.id = (s.tasks.getD i default).id)
+theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
+    (hid : t.id = (s.tasks.getD i default).id)
     (hl : t.line = (s.tasks.getD i default).line) (hd : isDone t = true) (hw : t.wait = "") :
     EngineWrite s (withTask s i t) [] [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hf : Finished t = true := by simp [Finished, inputDone, hd]
-  have := EngineWrite.engineMove s i t hid hl (Or.inl ⟨hd, hw⟩)
+  have := EngineWrite.engineMove s i t hi hid hl (Or.inl ⟨hd, hw⟩)
   simpa [hf] using this
 
 end Progress

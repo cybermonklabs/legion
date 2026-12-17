@@ -469,8 +469,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The engine's own move of a task: to finished (the take of a merge into verifying, `workflow/pullrequest.go:1498-1535`
   `closeMerged`/`takeMerge`), which gives the start the merge left owed at its place (`mergeTakes`), or to a step where
   it runs, its start given in the same fact (the sign-off of an acceptance, `workflow/engine_acceptance.go:285-321`). Its
-  id and line stay, and the move ends its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`). -/
-  | engineMove (s : State) (i : Nat) (t : Task) :
+  id and line stay, and the move ends its step wait (`record.MoveTask`, `endsStepWait`, `record/plan.go:1655-1689`); it
+  moves a task the plan holds (`record/plan.go:1693-1694`). -/
+  | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
       EngineWrite s (withTask s i t) (if Finished t = true then [] else [(t.id, t.«at»)])
