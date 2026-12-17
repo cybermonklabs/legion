@@ -382,8 +382,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The engine's start of a task's step opens its run in the issue's generation (`record.StartRun`,
   `workflow/steps.go:369`, `record/step_starts.go:561-571`): in the transaction that applies the core's `owe_task`
   (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
-  (`taskJoined`'s `startWaited`). It gives the start of that task and place. -/
+  (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
+  running, waiting for nothing (the engine starts the step of a task that runs there, `workflow/steps.go:344-369`). -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
+      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place → t.state = TaskRunning → t.wait = "") →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
