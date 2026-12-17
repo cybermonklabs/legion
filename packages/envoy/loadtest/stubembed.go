@@ -216,7 +216,6 @@ func (s *stubEmbedder) arm(r *http.Request) stubEmbedAnswer {
 	if decoded, err := hex.DecodeString(request.SHA256); err != nil || len(decoded) != sha256.Size || strings.ToLower(request.SHA256) != request.SHA256 {
 		return stubEmbedRefuse(http.StatusBadRequest, "invalid_sha256")
 	}
-	s.armed++
 	one := &stubThrottleArm{id: fmt.Sprintf("arm-%d", s.armed), digest: request.SHA256, expires: s.clock().Add(stubThrottleArmLife), state: stubArmArmed}
 	s.arms = append(s.arms, one)
 	s.lg.Printf("throttle: armed %s %s for %s", one.id, one.digest, stubThrottleArmLife)
