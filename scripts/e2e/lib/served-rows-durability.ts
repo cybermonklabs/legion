@@ -1,7 +1,7 @@
 // c-output-durability's served rows.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { BEHIND_LINE } from "./served-rows-held";
+import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import {
   check,
@@ -13,7 +13,6 @@ import {
   token,
   waitFor,
 } from "./served-rows-stack";
-import type { OwnedProcess } from "./session-recovery-host";
 
 /** A Go duration as time.Duration.String prints it ("1.5s", "250ms", "1m2.5s"), in milliseconds. */
 export function goDurationMs(text: string): number | undefined {
@@ -203,73 +202,75 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
 }
 
 /**
- * Idle controls, for R4 of LINUX-2408, LINUX-2414 and LINUX-2415: with no turn, no Stop is
- * offered, also while a Send is held behind an undecided input; a Stop that names the ended turn
- * is answered nothing_to_stop, changes nothing and leaves the held Send held. Claude Code is
- * frozen with its transcript unreadable, so F, handed over, is undecided at its bound, its step
- * ends, and G waits held behind it with no turn running. The ended turn is F's, as the bridge's
- * turns watch named it.
+ * Idle controls, for R4 of LINUX-2408, LINUX-2414 and LINUX-2415: while no turn runs because a
+ * Send is held, no Stop is offered; a Stop that names the ended turn is answered nothing_to_stop,
+ * withdraws nothing and leaves the held Send held. The session store is down at the bridge's
+ * start; a turn of the daemon's own prompt, which needs no record, runs and ends, with the
+ * bridge's turns watch naming it; then a person's Send G is refused unrecorded and held.
  */
 export async function idleControls(ctx: RowContext): Promise<void> {
-  const { session, view } = await ctx.anchored();
+  const { session, view } = await storeDownAtStart(ctx);
   const turns = await session.watchTurns();
-  const readable = session.unreadableTranscript();
-  let claude: OwnedProcess | undefined;
-  try {
-    claude = session.freeze();
-    const [f, g] = [token("F"), token("G")];
-    const sentF = await view.send(`Idle row F: reply with ${f}.`);
-    const running = await waitFor(
-      "the turns watch to report F's turn running",
-      () => turns.find((report) => report.running && report.at >= sentF.clickedAt && report.turn),
-      30_000
-    );
-    await sleep(1000);
-    const sentG = await view.send(`Idle row G: reply with ${g}.`);
-    await view.until(
-      "G's row to show that it waits behind the unconfirmed F",
-      async () =>
-        ((await view.rowOf(sentG.id))?.notices ?? []).some((n) => n.includes(BEHIND_LINE)),
-      60_000
-    );
-    const ended = await waitFor(
-      "the turns watch to report F's turn over",
-      () => turns.find((report) => !report.running && report.at > running.at),
-      30_000
-    );
-    await sleep(3000);
-    const offered = await view.stopOffered();
-    await view.shot("idle-held");
-    const stop = await ctx.dispatch.interrupt(session.id, running.turn as string);
-    await sleep(5000);
-    const after = { attempt: await ctx.dispatch.latest(sentG.id), row: await view.rowOf(sentG.id) };
-    const withdrawn = session
-      .journalFile()
-      .filter((record) => record.kind === "withdrawn" || record.kind === "stop_target");
-    await view.shot("after-stop");
-    ctx.facts.turns = turns;
-    ctx.facts.ended = ended;
-    ctx.facts.offered = offered;
-    ctx.facts.stop = stop;
-    ctx.facts.after = after;
-    ctx.facts.withdrawn = withdrawn;
-    check(!offered, "with no turn running, no Stop is offered while a Send is held", { offered });
-    check(
-      stop.status === 200 && field(stop.body, "outcome") === "nothing_to_stop",
-      "a Stop that names the ended turn is answered nothing_to_stop",
-      stop
-    );
-    check(
-      withdrawn.length === 0 &&
-        after.attempt?.withdrawn_at == null &&
-        (after.row?.notices ?? []).some((n) => n.includes(BEHIND_LINE)),
-      "that Stop changes nothing and leaves the held Send held",
-      { withdrawn, after }
-    );
-  } finally {
-    readable();
-    if (claude) session.thaw(claude);
-  }
+  const p = token("P");
+  const promptAt = Date.now();
+  session.rpc({
+    type: "prompt",
+    id: `served-rows-${p}`,
+    message: `Idle row turn: reply with ${p}.`,
+  });
+  const running = await waitFor(
+    "the turns watch to report the prompt's turn running",
+    () => turns.find((report) => report.running && report.at >= promptAt && report.turn),
+    60_000
+  );
+  const ended = await waitFor(
+    "the turns watch to report the prompt's turn over",
+    () => turns.find((report) => !report.running && report.at > running.at),
+    60_000
+  );
+  const g = token("G");
+  const sentG = await view.send(`Idle row G: reply with ${g}.`);
+  await view.until(
+    "G's row to show that its record cannot be saved yet",
+    async () => ((await view.rowOf(sentG.id))?.notices ?? []).some((n) => n.includes(RECORD_LINE)),
+    60_000
+  );
+  await sleep(3000);
+  const idle = turns.filter((report) => report.at > ended.at);
+  const offered = await view.stopOffered();
+  await view.shot("idle-held");
+  const stop = await ctx.dispatch.interrupt(session.id, running.turn as string);
+  await sleep(5000);
+  const after = { attempt: await ctx.dispatch.latest(sentG.id), row: await view.rowOf(sentG.id) };
+  await view.shot("after-stop");
+  // A Send the Stop did not withdraw reaches Claude Code once the store returns.
+  ctx.store.set("pass");
+  const ran = await ctx.answeredAndDrawn(view, g, 120_000).catch(() => undefined);
+  ctx.facts.turns = turns;
+  ctx.facts.ended = ended;
+  ctx.facts.idle = idle;
+  ctx.facts.offered = offered;
+  ctx.facts.stop = stop;
+  ctx.facts.after = after;
+  ctx.facts.ran = ran;
+  check(
+    idle.every((report) => !report.running),
+    "no turn runs while G is held",
+    { idle }
+  );
+  check(!offered, "with no turn running, no Stop is offered while a Send is held", { offered });
+  check(
+    stop.status === 200 && field(stop.body, "outcome") === "nothing_to_stop",
+    "a Stop that names the ended turn is answered nothing_to_stop",
+    stop
+  );
+  check(
+    after.attempt?.withdrawn_at == null &&
+      (after.row?.notices ?? []).some((n) => n.includes(RECORD_LINE)) &&
+      ran !== undefined,
+    "that Stop withdraws nothing and leaves the held Send held, and G runs once the store returns",
+    { after, ran }
+  );
 }
 
 interface ClockCohort {

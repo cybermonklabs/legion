@@ -7,11 +7,13 @@ import type { LiveView } from "./served-rows-view";
 
 export const RECORD_LINE = "Held: the session's record of this message cannot be saved yet";
 
-const REFUSED = /Envoy delivery \S+ is refused unwritten/;
+export const REFUSED = /Envoy delivery \S+ is refused unwritten/;
 
 /** A session whose store is down at its bridge's start: an anchor answered first, then the store
  *  stopped and the bridge restarted on the same session, whose journal cannot be opened. */
-async function storeDownAtStart(ctx: RowContext): Promise<{ session: Session; view: LiveView }> {
+export async function storeDownAtStart(
+  ctx: RowContext
+): Promise<{ session: Session; view: LiveView }> {
   const { session, view } = await ctx.anchored();
   ctx.store.set("down");
   await session.killBridge();

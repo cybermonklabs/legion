@@ -113,6 +113,7 @@ const CONTROLS: Record<string, string[]> = {
   "handoff-before-queue": ["gone-never-handed"],
   "idless-rejected": ["answer-idless"],
   "idle-stop-offered": ["idle-controls"],
+  "ended-turn-press-stops": ["idle-controls"],
   "capture-delay": ["clock"],
   "capture-never-holds": ["holds"],
   "capture-holds-later": ["holds"],
