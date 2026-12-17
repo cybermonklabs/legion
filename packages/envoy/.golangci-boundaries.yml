@@ -1225,6 +1225,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/safedeletehooks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/webcaps$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/benchtime$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
@@ -1420,6 +1422,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - github.com/sjawhar/envoy/internal/dispatch/testlimits$
+            - github.com/sjawhar/envoy/internal/dispatch/safedeletehooks$
+            - github.com/sjawhar/envoy/internal/dispatch/webcaps$
             - github.com/sjawhar/envoy/internal/dispatch/benchtime$
             - github.com/sjawhar/envoy/internal/dispatch/specgraph$
             - github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
@@ -1579,6 +1583,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/safedeletehooks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/webcaps$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/benchtime$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
@@ -1783,6 +1789,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/safedeletehooks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/webcaps$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/benchtime$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
@@ -1832,6 +1840,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'
+            - '**/packages/envoy/internal/dispatch/safedeletehooks/**.go'
+            - '**/packages/envoy/internal/dispatch/webcaps/**.go'
             - '**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
@@ -2346,6 +2356,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'
+            - '**/packages/envoy/internal/dispatch/safedeletehooks/**.go'
+            - '**/packages/envoy/internal/dispatch/webcaps/**.go'
             - '**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
@@ -2502,6 +2514,8 @@ linters:
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'
+            - '**/packages/envoy/internal/dispatch/safedeletehooks/**.go'
+            - '**/packages/envoy/internal/dispatch/webcaps/**.go'
             - '**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'

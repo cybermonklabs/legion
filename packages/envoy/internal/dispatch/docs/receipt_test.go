@@ -114,6 +114,42 @@ func (w *answerWatch) end() error {
 	return w.ended
 }
 
+// within waits at most a minute, as testwait.Eventually does, until read holds, and returns what
+// it read. Where it gives up, the test fails with the last value read: a wait that cannot end
+// fails the row rather than holding the package until the binary's deadline, as testwait.Until
+// would.
+func within[T any](t *testing.T, what string, read func() (T, bool)) T {
+	t.Helper()
+	var last T
+	held := false
+	defer func() {
+		if !held {
+			t.Logf("%s: last read: %+v", what, last)
+		}
+	}()
+	testwait.Eventually(t, what, func() bool {
+		var ok bool
+		last, ok = read()
+		return ok
+	})
+	held = true
+	return last
+}
+
+// receiveWithin is within for one receive from ch: a value, or the close of ch.
+func receiveWithin[T any](t *testing.T, what string, ch <-chan T) T {
+	t.Helper()
+	return within(t, what, func() (T, bool) {
+		select {
+		case value := <-ch:
+			return value, true
+		default:
+			var none T
+			return none, false
+		}
+	})
+}
+
 // pingAnsweredFirst sends a Ping on connection, waits for the room's Pong, and fails the test
 // with fault when a SyncStatus of 1 reached the socket before that Pong. ygo lets a Pong pass the
 // messages a socket holds, so the Pong comes while a held SyncStatus still waits, and it comes only
@@ -125,17 +161,15 @@ func (w *answerWatch) pingAnsweredFirst(t *testing.T, connection *gws.Conn, arti
 	before := len(w.events)
 	w.mu.Unlock()
 	writeHocuspocusFrame(t, connection, artifactID, hocuspocusPing, nil)
-	var pongAt int
-	testwait.Eventually(t, what, func() bool {
+	pongAt := within(t, what, func() (int, bool) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		for index := before; index < len(w.events); index++ {
 			if w.events[index].pong {
-				pongAt = index
-				return true
+				return index, true
 			}
 		}
-		return w.ended != nil
+		return len(w.events), w.ended != nil
 	})
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -153,7 +187,7 @@ func (w *answerWatch) pingAnsweredFirst(t *testing.T, connection *gws.Conn, arti
 // flag. It fails the test where the socket ends first.
 func (w *answerWatch) awaitStatus(t *testing.T, n int, what string) uint64 {
 	t.Helper()
-	statuses := testwait.Until(t, what, func() ([]answerEvent, bool) {
+	statuses := within(t, what, func() ([]answerEvent, bool) {
 		statuses := w.statuses()
 		if len(statuses) < n {
 			if ended := w.end(); ended != nil {
@@ -169,7 +203,7 @@ func (w *answerWatch) awaitStatus(t *testing.T, n int, what string) uint64 {
 // closed it with code having sent it no SyncStatus of 1.
 func (w *answerWatch) requireClosedWithNoReceipt(t *testing.T, who string, code int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the server to close %s", who), func() (string, bool) {
+	within(t, fmt.Sprintf("the server to close %s", who), func() (string, bool) {
 		ended := w.end()
 		return fmt.Sprintf("%v", ended), ended != nil
 	})
@@ -228,7 +262,7 @@ func (r *storeHoldRig) requireParked(t *testing.T) {
 // the appender holds them, which parked_append_pause keeps it doing.
 func (r *storeHoldRig) awaitParkedTaken(t *testing.T, entries uint64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the room's appender to take %d entries of parked bytes and hold them", entries), func() (string, bool) {
+	within(t, fmt.Sprintf("the room's appender to take %d entries of parked bytes and hold them", entries), func() (string, bool) {
 		queued := 0
 		if state := r.service.lockExistingState(r.artifactID); state != nil {
 			queued = len(state.parked)
@@ -277,6 +311,20 @@ func (r *storeHoldRig) readOnlySocket(t *testing.T) *gws.Conn {
 	return connection
 }
 
+// awaitHeldVerdict waits until the hold holds a SyncStatus it was offered for the room's sockets
+// (Service.HoldVerdicts), the frame's a row is about to fail: a failure armed before ygo offers
+// that SyncStatus would leave the hold nothing to drop, and the row nothing to read.
+func (r *storeHoldRig) awaitHeldVerdict(t *testing.T) {
+	t.Helper()
+	within(t, "the hold to hold the frame's SyncStatus", func() ([]HoldVerdict, bool) {
+		verdicts, err := r.service.HoldVerdicts(r.artifactID)
+		if err != nil {
+			t.Fatalf("read the hold's verdicts: %v", err)
+		}
+		return verdicts, slices.ContainsFunc(verdicts, func(verdict HoldVerdict) bool { return verdict.Verdict == HoldVerdictHeld })
+	})
+}
+
 // requireDroppedByClose waits until the hold has decided every SyncStatus it was offered for the
 // room's sockets (Service.HoldVerdicts, none still held), and fails the test unless it decided the
 // last one, the answer to the row's failed frame, dropped by its socket's close. Where the hold
@@ -284,7 +332,7 @@ func (r *storeHoldRig) readOnlySocket(t *testing.T) *gws.Conn {
 // close to the client.
 func (r *storeHoldRig) requireDroppedByClose(t *testing.T) {
 	t.Helper()
-	verdicts := testwait.Until(t, "the hold to decide every SyncStatus of the room's sockets", func() ([]HoldVerdict, bool) {
+	verdicts := within(t, "the hold to decide every SyncStatus of the room's sockets", func() ([]HoldVerdict, bool) {
 		verdicts, err := r.service.HoldVerdicts(r.artifactID)
 		if err != nil {
 			t.Fatalf("read the hold's verdicts: %v", err)
@@ -415,7 +463,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			}
 			rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID})
 			sendUpdate(t, pageA, rig.artifactID, parkedOnlyEdit(8, receiptParked))
-			testwait.Receive(t, "page A's hook to hold between its apply and its hand-off", paused)
+			receiveWithin(t, "page A's hook to hold between its apply and its hand-off", paused)
 			rig.requireParked(t)
 			sendUpdate(t, pageB, rig.artifactID, parkedOnlyEdit(9, receiptOtherParked))
 			rig.awaitParkedTaken(t, 2)
@@ -429,6 +477,90 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 				t.Fatalf("page A was answered %d once its parked bytes were stored, want 1", status)
 			}
 			rig.requireStored(t, receiptParked, "A gets no 1 before its parked bytes are stored: page A was answered 1")
+		})
+	}
+
+	// Another drain of the room's log - a settlement's or a text read's exact read (readPoint) -
+	// can take a frame's commit off the log between the frame's unlock and the room's observers.
+	// The frame's own drain then finds the log empty and its hand-off finds nothing queued, so ygo
+	// offers the frame's SyncStatus before the frame's parked entry is numbered. That SyncStatus
+	// still waits until doc_updates holds the parked bytes, and an appender stores them.
+	for _, mode := range receiptAnswerModes {
+		t.Run("a frame whose commit another drain classifies gets 1 only once its parked bytes are in doc_updates, "+mode.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true }, mode.serve)
+			writer := rig.writerSocket(t)
+			answers := watchAnswers(writer)
+			live := rig.service.srv.GetDoc(rig.artifactID)
+			if live == nil {
+				t.Fatal("the room is not resident")
+			}
+			// The frame's apply waits once it has committed, before the room's observers run.
+			var mu sync.Mutex
+			armed := false
+			inApply, leaveApply := make(chan struct{}), make(chan struct{})
+			var applyGone sync.Once
+			letApplyGo := func() { applyGone.Do(func() { close(leaveApply) }) }
+			testcleanup.Add(t, letApplyGo)
+			live.SetApplyBudget(func(any) crdt.ApplyBudget {
+				return crdt.ApplyBudget{
+					Decoded: -1, Structs: -1, Bytes: -1, Split: -1,
+					MayParkDeletes: func(crdt.ClientID) bool { return true },
+					Integrated: func() {
+						mu.Lock()
+						hold := armed
+						armed = false
+						mu.Unlock()
+						if hold {
+							close(inApply)
+							<-leaveApply
+						}
+					},
+				}
+			})
+			// readPoint's drain waits once it has taken the frame's commit off the log, before it
+			// classifies it.
+			inDrain, leaveDrain := make(chan struct{}), make(chan struct{})
+			var drainHeld, drainGone sync.Once
+			letDrainGo := func() { drainGone.Do(func() { close(leaveDrain) }) }
+			testcleanup.Add(t, letDrainGo)
+			delivered := func(room string, _ *roomCursor, _ uint64, logged crdt.LoggedUpdate, _ *commitNote) {
+				if room == rig.artifactID && len(logged.Parked) > 0 {
+					drainHeld.Do(func() { close(inDrain); <-leaveDrain })
+				}
+			}
+			rig.service.commitHooks.afterClassDelivered.Store(&delivered)
+			testcleanup.Add(t, func() { rig.service.commitHooks.afterClassDelivered.Store(nil) })
+			mu.Lock()
+			armed = true
+			mu.Unlock()
+
+			sendUpdate(t, writer, rig.artifactID, parkedOnlyEdit(8, receiptParked))
+			receiveWithin(t, "the frame's apply to commit and wait before the room's observers", inApply)
+			read := make(chan struct{})
+			go func() {
+				defer close(read)
+				_, _, _, _ = rig.service.readPoint(rig.artifactID, live)
+			}()
+			receiveWithin(t, "readPoint's drain to take the frame's commit and wait before classifying it", inDrain)
+			letApplyGo()
+			// ygo has offered the frame's SyncStatus, which the hold holds until the commit is
+			// classified.
+			rig.awaitHeldVerdict(t)
+			letDrainGo()
+			receiveWithin(t, "readPoint to return", read)
+			if status := answers.awaitStatus(t, 1, "the frame's receipt"); status != 1 {
+				t.Fatalf("the frame was answered %d once its parked bytes were stored, want 1", status)
+			}
+			rig.requireStored(t, receiptParked, "no 1 before the parked bytes are in doc_updates: the frame whose commit another drain classified was answered 1")
+			within(t, "the room's queue of parked bytes to empty", func() (int, bool) {
+				state := rig.service.lockExistingState(rig.artifactID)
+				if state == nil {
+					return 0, true
+				}
+				defer rig.service.unlockState(rig.artifactID, state)
+				return len(state.parked), len(state.parked) == 0
+			})
 		})
 	}
 
@@ -453,11 +585,11 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			shutDown <- err
 			outcome <- "returned"
 		}()
-		if reached := testwait.Receive(t, "Shutdown to wait for the room's parked appends, or to return", outcome); reached == "returned" {
+		if reached := receiveWithin(t, "Shutdown to wait for the room's parked appends, or to return", outcome); reached == "returned" {
 			rig.requireStored(t, receiptParked, "doc_updates holds the parked bytes after Shutdown")
 		}
 		rig.switches.Set(safedeletehooks.Settings{})
-		if err := testwait.Receive(t, "Shutdown to return once the appender is let go", shutDown); err != nil {
+		if err := receiveWithin(t, "Shutdown to return once the appender is let go", shutDown); err != nil {
 			t.Fatalf("shut the document service down: %v", err)
 		}
 		rig.requireStored(t, receiptParked, "doc_updates holds the parked bytes after Shutdown")
@@ -466,14 +598,19 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// A frame that only parks, whose append fails: the hold keeps its SyncStatus back, and the
 	// room's close, with 4412, drops it unsent. With ygo answering at once, ygo offers that
 	// SyncStatus as 1 as soon as the room applied the frame, so the hold alone keeps the 1 back.
+	// The appender waits until the hold holds that SyncStatus, so the failure comes after the offer.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame that only parks, whose append fails, gets no 1 and its socket is closed with 4412, "+mode.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true }, mode.serve)
 			writer := rig.writerSocket(t)
 			answers := watchAnswers(writer)
-			rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
+			rig.switches.Set(safedeletehooks.Settings{ParkedAppendPause: rig.artifactID, FailNextAppend: rig.artifactID})
 			sendUpdate(t, writer, rig.artifactID, parkedOnlyEdit(8, receiptParked))
+			rig.awaitParkedTaken(t, 1)
+			rig.awaitHeldVerdict(t)
+			// One setting lets the appender go and keeps its append failing.
+			rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
 			answers.requireClosedWithNoReceipt(t, "the writing socket", contracts.DocumentAdmissionRevokedCloseCode)
 			rig.requireDroppedByClose(t)
 			rig.requireNotStored(t, receiptParked, "after their append failed")
@@ -510,6 +647,9 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		sendUpdate(t, writer, rig.artifactID, rig.integratedAndParkedEdit(t, receiptParagraph, receiptParked))
 		waitForPersistedProofTextHolding(t, rig.database, rig.artifactID, receiptParagraph)
 		rig.awaitParkedTaken(t, 1)
+		// ygo offers the frame's SyncStatus only once it has the paragraph's store report, which
+		// can come after doc_updates holds the paragraph: the failure waits until the hold holds it.
+		rig.awaitHeldVerdict(t)
 		// One setting lets the appender go and fails its append: the room's next append, its
 		// paragraph's being stored already.
 		rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
@@ -541,7 +681,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			defer close(settled)
 			settleNow(rig.service, rig.artifactID)
 		}()
-		testwait.Receive(t, "the settlement to hold the document's lock before its commit", reached)
+		receiveWithin(t, "the settlement to hold the document's lock before its commit", reached)
 
 		sendUpdate(t, writer, rig.artifactID, rig.integratedAndParkedEdit(t, receiptParagraph, receiptParked))
 		answers.pingAnsweredFirst(t, writer, rig.artifactID, "the writer's Ping is answered while a settlement holds the document's lock",
@@ -549,7 +689,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireNotStored(t, receiptParagraph, "while the settlement holds the document's lock")
 		rig.requireNotStored(t, receiptParked, "while the settlement holds the document's lock")
 		rig.switches.Set(safedeletehooks.Settings{})
-		testwait.Receive(t, "the settlement to commit", settled)
+		receiveWithin(t, "the settlement to commit", settled)
 		if status := answers.awaitStatus(t, 1, "the frame's receipt once the settlement committed"); status != 1 {
 			t.Fatalf("the frame was answered %d once the settlement let both its appends go, want 1", status)
 		}
@@ -571,7 +711,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.switches.Set(safedeletehooks.Settings{FailNextAppend: rig.artifactID})
 		edit := typedParagraph(t, heldEdit)
 		sendUpdate(t, writer, rig.artifactID, edit)
-		testwait.Until(t, "the room instance to fail on its failed store", func() (string, bool) {
+		within(t, "the room instance to fail on its failed store", func() (string, bool) {
 			failure := instance.deliveryFailure()
 			return fmt.Sprintf("%v", failure), failure != nil
 		})
@@ -631,7 +771,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			rig.switches.Set(safedeletehooks.Settings{ObserverDelayMS: 3000})
 			edit := typedParagraph(t, heldEdit)
 			sendUpdate(t, writer, rig.artifactID, edit)
-			testwait.Until(t, fmt.Sprintf("the room to hold %q before its observer lists it", heldEdit), func() (string, bool) {
+			within(t, fmt.Sprintf("the room to hold %q before its observer lists it", heldEdit), func() (string, bool) {
 				live := rig.service.srv.GetDoc(rig.artifactID)
 				if live == nil {
 					return "the room is not resident", false

@@ -510,6 +510,14 @@ func (s *Service) failOnWait(room string, instance *roomInstance, err error, mes
 // answers for (awaitStored, awaitParked), then closes its wait and that of every later one that may
 // go too, until none is held. A wait past the oldest's delivery limit, or on a store that never
 // will be, fails the instance and its room (failOnWait), whose close drops the held answers.
+//
+// The parked entries an answer waits for are read again once every commit through its position
+// is classified, since only then is each entry those commits parked numbered: another drain of
+// the room's log (a readPoint) can take the frame's own commit off the log before the frame's
+// observers run, and queue its entry after the answer was offered, past a hand-off that found
+// nothing queued. So the answer waits for every entry queued by then, and starts the room's
+// appender where one of them is not stored yet (handOffParked starts one only where entries wait
+// and none runs).
 func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 	delivery := &instance.delivery
 	for {
@@ -524,7 +532,14 @@ func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 		ctx, cancel := s.clock.WithDeadline(context.Background(), oldest.offered.Add(s.storeDelivery))
 		_, err := s.awaitStored(ctx, instance, oldest.position)
 		if err == nil {
-			err = awaitParked(ctx, instance, oldest.parked)
+			instance.unstoredMu.Lock()
+			parked := max(oldest.parked, delivery.parkedQueued)
+			unstored := delivery.parkedStored < parked
+			instance.unstoredMu.Unlock()
+			if unstored {
+				s.handOffParked(room)
+			}
+			err = awaitParked(ctx, instance, parked)
 		}
 		cancel()
 		if err != nil {
@@ -538,13 +553,15 @@ func (s *Service) releaseAnswers(room string, instance *roomInstance) {
 }
 
 // releaseAnswersLocked lets go the oldest held SyncStatus, whose wait the store has met, and with
-// it each later one that may go now and whose own limit has not passed by now. The instance's
-// unstoredMu is held.
+// it each later one that may go now and whose own limit has not passed by now. A later one waits
+// for every parked entry queued by now as well as those it was offered after: the entries of its
+// own commits may have been queued after its offer (releaseAnswers). The instance's unstoredMu is
+// held.
 func (instance *roomInstance) releaseAnswersLocked(oldest *heldAnswer, now time.Time, limit time.Duration) {
 	delivery := &instance.delivery
 	released := 0
 	for _, held := range delivery.answers {
-		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.answerableLocked(held.position, held.parked)) {
+		if held != oldest && (now.After(held.offered.Add(limit)) || !instance.answerableLocked(held.position, max(held.parked, delivery.parkedQueued))) {
 			break
 		}
 		close(held.release)
