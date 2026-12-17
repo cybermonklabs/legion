@@ -311,7 +311,9 @@ harness_test(
 # install, database or network). Its shell cases run short-transactions.sh's own functions, one
 # runs the whole script's drive up to its argument refusals, which sources the loopback-DSN guard
 # and the baseline library first, one reads R3 lines of the longtx export, and one validates the
-# meaning catalog generator's real output (fixtures/).
+# meaning catalog generator's real output (fixtures/). Others read files of other packages by
+# relative path, each in its data: the server's Go sources that spell the writer names the recipe
+# reads (api and docs), and loadtest's README and stub embedder for the lines they match.
 # The command's guard, --timeout, is 20 s. Bun's default of 5 s ended nine rows in CI, with three
 # other tests running beside this one on the runner (run 48955840994, job 150578038378), so their
 # CI times are unknown. Their dev-box readings are 1.0 s to 3.4 s ("a head requires its base run
@@ -335,8 +337,11 @@ bun_test(
         "short-transactions.sh",
         "short-transactions.ts",
         "//packages/dispatch:reads_envoy_scripts",
+        "//packages/envoy/internal/dispatch/api:reads_envoy_scripts",
         "//packages/envoy/internal/dispatch/causepaths:paths.json",
+        "//packages/envoy/internal/dispatch/docs:testhooks.go",
         "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
+        "//packages/envoy/loadtest:reads_envoy_scripts",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     directory = "packages/envoy",

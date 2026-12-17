@@ -769,6 +769,14 @@ go_test_part(
     tags = ["cpu:4"],
 )
 
+# The source that spells the settlement's writer name, which the transaction recipe's Bun test
+# (//packages/envoy/scripts:bun_test) reads by relative path beside the API's.
+# keep
+exports_files(
+    ["testhooks.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
 # under this directory.
