@@ -1293,6 +1293,61 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 }
 
+// D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
+// its gate. X, another task of the plan, still runs: D's gate stays shut until X is done, so the
+// merge does not move the issue on while work of its plan runs.
+//
+// The fault it catches is a gate that opens for a merged D before it checks the other tasks.
+func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
+			return err
+		}
+		since := stepClock
+		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
+	})
+	pr := f.pulls["d"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
+	})
+	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.Place != stepPlace(2) || d.StepWait != record.StepWaitAttestation {
+		t.Fatalf("D, merged, while X runs = %+v, want it waiting at the merge's gate", d)
+	}
+	if at := issueAt(t, f.pool, f.issue.Key); at == phase.Verifying {
+		t.Fatalf("%s stands in verifying while X runs", f.issue.Key)
+	}
+}
+
+// C implements, and its own pull request merged into the issue's base. C's own tester fails C: the
+// failure names only merged work, which no return can take back, so it is refused as the failure
+// of main (FAILED_INPUTS_ON_MAIN), unspent, and C is not returned.
+//
+// The fault it catches is the refusal reaching only a task with no implementation step, so the
+// own tester of merged work sends that work back.
+func TestAnOwnTestersFailureOfMergedWorkIsTheFailureOfMain(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "c", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-c", "test-c"}, state: record.TaskRunning, place: stepPlace(2)})
+	pr := f.pulls["c"]
+	pr.State = record.PullRequestMerged
+	seedPR(t, f.pool, pr)
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
+	result := f.complete("c", claim.RoleTester, "test-c", "fail", "c-failed")
+	if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
+		t.Fatalf("C's own tester's failure of merged C = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
+	}
+	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.Place != stepPlace(2) || c.Counts.Pass != 0 {
+		t.Fatalf("C after its own tester's refused failure = %+v, want it at its tester step, not returned", c)
+	}
+}
+
 // C's pull request merged, but into another issue's branch (record.PullRequest.MergedIntoIssueBase),
 // so C's work is not merged as its own (record.IssueMerged): C does not stand as merged, and a read
 // of its head that lacks A sends it back to its implementation step.
