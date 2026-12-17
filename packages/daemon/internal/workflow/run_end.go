@@ -309,6 +309,11 @@ func (runs *factRuns) handsOff(issue string) bool {
 	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue })
 }
 
+// handsOffTask says whether runs holds a start of task of issue for the workflow core.
+func (runs *factRuns) handsOffTask(issue, task string) bool {
+	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
+}
+
 // giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
 // order the fact made them (CoreEvents.Start): the core decides each, owing it at once where its
 // agent is free, else holding its one wait for that agent, whose carrier keeps the start whole on

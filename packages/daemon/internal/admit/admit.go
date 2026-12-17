@@ -4754,15 +4754,16 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			continue
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above began its run already, and accepting's (whose agent is the
-		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
-		// at that architect's launch tells the acceptance), held's (whose hold starts none) and a role workflow.StartFor
-		// finds already started begin it here. The store's run mark decides (workflow's
-		// StartStepRecord): a run still open goes on and gets no second start — the one a start
-		// above began, and the merge step of a member held from merging, which the linger left
-		// open and the hold's retry goes on with. No step starts for a member R9 moved to
-		// awaiting_children above, which never reaches here, nor there for a member its plan
-		// holds, a stopped task or a parent held for its children.
+		// phase worker's start above is handed to the workflow core, whose entry opens its run at
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here
+		// (INFRA-3570 S2); accepting's (whose agent is the owner of the member's acceptance, its own
+		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
+		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
+		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run
+		// still open goes on and gets no second start — the merge step of a member held from
+		// merging, which the linger left open and the hold's retry goes on with. No step starts for
+		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
+		// member its plan holds, a stopped task or a parent held for its children.
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}
