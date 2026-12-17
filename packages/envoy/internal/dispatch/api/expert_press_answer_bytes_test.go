@@ -135,14 +135,14 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	// kept, and answers the baseline's bytes, which the whole build answers.
 	t.Run(expertPressKeptComments, func(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
-		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
+		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey, specID)...)
 	})
 }
 
 // expertPressListFields is the generated fields of issueKey's comment list, row by row in the
-// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, and its
-// creation time.
-func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
+// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, its
+// creation time, and its question_document, the issue's spec (specID).
+func expertPressListFields(t *testing.T, database *store.Store, issueKey, specID string) []expertPressGenerated {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id::text, ask_id::text, created_at from comments where issue_key = $1 order by created_at, id
@@ -164,7 +164,7 @@ func expertPressListFields(t *testing.T, database *store.Store, issueKey string)
 		if askID != nil {
 			fields = append(fields, expertPressUUID(t, prefix+"ask_id", *askID))
 		}
-		fields = append(fields, expertPressTime(t, prefix+"created_at", created))
+		fields = append(fields, expertPressTime(t, prefix+"created_at", created), expertPressUUID(t, prefix+"question_document", specID))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the list's comments: %v", err)
