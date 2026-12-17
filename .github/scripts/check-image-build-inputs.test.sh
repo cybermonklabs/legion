@@ -102,9 +102,6 @@ run_check "$root"
 check "a file copied into a directory passes" "$(is "$status" 0)"
 
 echo "case: a bind mount of the RUN puts its source at its target, in each spelling Docker reads"
-# The check and check-image-trigger-paths.sh read a mount by one grammar (workflow_paths.py):
-# the type is bind when it names none, the source is source= or src=, the target target=, dst= or
-# destination=.
 for spelling in "type=bind,source=data,target=/repo/data" "src=data,target=/repo/data" "source=data,dst=/repo/data"; do
   root=$(fixture "mount-${spelling//[=,\/]/-}")
   write_dockerfile "$root"

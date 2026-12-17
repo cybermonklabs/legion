@@ -14,9 +14,6 @@
 # show that jq, where the test runs, prints a part of a value in its error for a value it cannot
 # iterate and for one whose type it cannot test, which is what the cases that plant a value would
 # see if the script let jq fail. The values are placeholders, never a deployment's.
-#
-# Run from anywhere: .github/scripts/ci-results-private-forms.test.sh
-# CI runs it as //.github/scripts:ci_results_private_forms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -30,7 +27,6 @@ forms_script="$script_dir/ci-results-private-forms.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# planted: a planted text, `planted-` and 16 random hex digits.
 planted() { printf 'planted-%s' "$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"; }
 # The planted number: 1 and 15 random digits, 16 digits and below 2^53, so each jq holds it exactly
 # and a cut error prints its first 8 digits as written.
@@ -38,11 +34,8 @@ read -r low high < <(od -An -tu4 -N8 /dev/urandom)
 number=$(printf '1%06d%09d' "$((low % 1000000))" "$((high % 1000000000))")
 number_mark=${number:0:8}
 
-# The object of placeholders the plan names, with its two members tailnet_schedule_client_id and
-# tailnet_schedule_audience.
 placeholder='{"tailnet_client_id":"example-client","tailnet_audience":"example.com/tailnet/ci","tailnet_tag":"tag:example","broker_audience":"example.com/agent-secrets/ci","dispatch_url":"https://dispatch.example-tailnet.ts.net/","broker_url":"https://secrets.example-tailnet.ts.net","project":"ACME","tailnet_schedule_client_id":"example-schedule-client","tailnet_schedule_audience":"example.com/tailnet/ci-schedule"}'
 
-# What --forms prints for it.
 forms=(
   "broker_audience domain example.com"
   "broker_audience encoded example.com%2Fagent-secrets%2Fci"
@@ -66,7 +59,6 @@ forms=(
   "tailnet_tag value tag:example"
 )
 
-# What --masks prints for it: the form of each line above, in the same order, each % as %25.
 masks=(
   "::add-mask::example.com"
   "::add-mask::example.com%252Fagent-secrets%252Fci"
@@ -90,7 +82,6 @@ masks=(
   "::add-mask::tag:example"
 )
 
-# What --outputs prints for it.
 outputs=(
   "tailnet_client_id=example-client"
   "tailnet_audience=example.com/tailnet/ci"
@@ -107,10 +98,8 @@ usage="usage: ci-results-private-forms.sh --check|--forms|--masks|--outputs"
 empty="CI_RESULTS_CONFIG is empty"
 not_object="CI_RESULTS_CONFIG is not one JSON object"
 
-# variant <jq argument>...: the placeholder object with jq's program applied, as one JSON text.
 variant() { jq -c "$@" <<< "$placeholder"; }
 
-# but <member>...: the lines of --forms above but those of the members named.
 but() {
   local line member keep
   for line in "${forms[@]}"; do
@@ -122,8 +111,6 @@ but() {
   done
 }
 
-# on <subject> [<text>]: the cases below run on that text of CI_RESULTS_CONFIG, or with it unset
-# when no text is given; <subject> names the text in each case's line.
 on() {
   subject=$1
   if [ "$#" -ge 2 ]; then
@@ -135,8 +122,6 @@ on() {
   fi
 }
 
-# run <mode>: the script in <mode> ("" for no argument) on the text of `on`: its stdout in
-# $work/out, its stderr in $work/err and its exit status in status.
 run() {
   local args=()
   if [ -n "$1" ]; then args=("$1"); fi
@@ -150,9 +135,6 @@ run() {
   set -e
 }
 
-# compare <line>...: sets missing, the lines the last run's stdout lacks of those, and extra, the
-# lines it holds beyond them; both are empty when stdout is exactly those lines, each ending in a
-# line feed.
 compare() {
   local line
   missing=()
@@ -170,9 +152,6 @@ compare() {
   fi
 }
 
-# expect <mode> <exit status> [<line>...]: one case: the script in <mode> on the text of `on` exits
-# with that status, prints exactly those lines on stdout, writes nothing on stderr, and shows on
-# neither stream `planted-` or the planted number's first 8 digits.
 expect() {
   local mode=$1 want=$2 line said faults=()
   shift 2
@@ -194,9 +173,6 @@ expect() {
   if [ "${#faults[@]}" -gt 0 ]; then printf '    %s\n' "${faults[@]}"; fi
 }
 
-# refuses <line> [<form line>...]: the four cases on the text of `on`: --check, --masks and
-# --outputs each exit 1 and print only <line>, and --forms exits 0 and prints exactly the form
-# lines given (nothing for none).
 refuses() {
   local line=$1 mode
   shift
@@ -204,16 +180,12 @@ refuses() {
   expect --forms 0 "$@"
 }
 
-# refuses_member <member> <why>: refuses, for a text that only that member's value spoils: the
-# line names it, and --forms prints the lines above but that member's.
 refuses_member() {
   local -a kept
   mapfile -t kept < <(but "$1")
   refuses "CI_RESULTS_CONFIG has no usable value for $1 ($2)" "${kept[@]}"
 }
 
-# control <what jq printed> <words for a miss> <words for a hit>: a control's check, which passes
-# when jq printed `planted-`.
 control() {
   if [[ $1 == *planted-* ]]; then
     check "control: $3" true
@@ -222,7 +194,6 @@ control() {
   fi
 }
 
-# lacks_line <what> <extended regex>: a check that no line of the last run's stdout matches it.
 lacks_line() {
   check "$subject: $1" "$(grep -qE -- "$2" "$work/out" && echo false || echo true)"
 }

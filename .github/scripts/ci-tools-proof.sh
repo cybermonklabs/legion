@@ -1,47 +1,10 @@
 #!/usr/bin/env bash
-# The rig of `.github/workflows/tool-fallback.yaml#tool-fallback` and `.github/workflows/tool-fallback.yaml#tool-fallback-arm` jobs, the live
-# proof that every tool install of this repository reads the second source .github/ci-tools.yaml
-# names when the first source does not serve the bytes, and that no unverified byte is ever
-# installed (dispatch://INFRA-1873).
-# Those jobs, and tool-fallback-arm-bazel beside them, are this script's only callers, and it is
-# this script's own exercise: every verb below either prints a reading a job is judged on or
-# refuses the job itself, so a rig that misbehaves is a job that fails. The workflow runs on a
-# daily schedule at main's tip and on a dispatch of any branch, so a change to what they prove is
-# proven by its next scheduled run or by a dispatch of the change's branch.
 # A second source nothing exercises rots, and this repository's own principle is that testing
 # means booting and running it, so the rig is part of the proof rather than a test beside it.
 #
-# THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
-# `installed-bun` and `version-answers` before the fault, then `start-fault`, `probe`,
-# `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals` per
-# faulted install, then `stop-fault`; its second job, `tool-fallback-arm-bazel`, runs
-# `version-answers` before the fault, then `start-fault`, `probe`, `shorten-ladder`, `probe`,
-# `version-answers`, `refusals` and `stop-fault`.
-#
-#   origin-start
-#       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on
-#       127.0.0.1 at a port the kernel picks, and writes `github=`, `ghcr=`, `npm=` and `url=` to
-#       $GITHUB_OUTPUT, the four base URLs a case hands .github/scripts/ci-tools.sh through its
-#       CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE, CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE seams.
-#       The origin serves the four routes those seams reach — a release asset, a ghcr blob with
-#       the pull token before it, an npm tarball, and the address a `pypi`, `pulumi-releases` or
-#       `helm-releases` side of a row writes, whose scheme and host that last seam replaces —
-#       from the payload `stage` wrote, and it decides for every request, from the control file
-#       `corrupt` writes, whether to serve the row whole or with one byte changed.
-#       It logs every path it serves, the row it belongs to and whether it corrupted it.
-#
 #   stage
-#       Fetches the correct bytes of every row a case serves, through
-#       .github/scripts/ci-tools.sh itself, into $RUNNER_TEMP/ci-tools-proof/payload/, under
-#       every name the origin serves that row under: a row's own bytes reach one name as they
-#       are, an npm tarball and a PyPI wheel are packed around them, and for a row whose own
-#       `digest` is of a member — uv's and jj's are — the name the row's primary URL serves is
-#       staged with ci_tools_fetch_primary and the member is taken out of that one staged
-#       archive, because the primary serves the archive and not that member.
 #       It runs before the fault starts, while the network is whole, because these are the bytes
 #       the origin stands in with once no real source answers.
-#       It prints each file with its size and its sha256, and refuses the job naming the row
-#       when a fetch, a digest or a repack does not come out right.
 #
 #   shorten-ladder
 #       Writes a stand-in curl to $RUNNER_TEMP/ci-tools-proof/bin/curl and puts that directory
@@ -71,16 +34,9 @@
 #       `ladder-report` below is the reading of it.
 #
 #   start-fault
-#       Starts .github/scripts/ci-fault-proxy.py --mode fail over FAULT_HOSTS below, the release
-#       hosts both jobs fault, which is written there and in no step of either job, waits for its
-#       port, and writes the four spellings of the two proxy variables and the two emptied bypass
-#       lists to $GITHUB_ENV, printing each line as it wrote it, so a job routes its later steps
-#       through the fault by running this verb and nothing else.
-#       It takes no argument, as `stop-fault` does.
 #       The proxy's own address goes to $RUNNER_TEMP/ci-tools-proof/fault.state, which is where
 #       `probe` and `installed-bun --expect-refused` read it from; neither job gives this step an
 #       id, so a step output would have no reader.
-#       Its log is $RUNNER_TEMP/ci-tools-proof/fault.log.
 #
 #   stop-fault
 #       The same four proxy variables, emptied in $GITHUB_ENV and printed. The steps after it
@@ -90,12 +46,6 @@
 #       nothing reads them.
 #
 #   probe <faulted host>
-#       The pair that reads the fault before any install meets it: one request through the proxy
-#       to that host, which the proxy must refuse with HTTP 504, and one to that same name under
-#       the reserved `.invalid` suffix (RFC 2606), which the proxy must answer itself with HTTP
-#       502, having failed to resolve a name nobody owns and no resolver answers for.
-#       Both are printed as they were read, each with the proxy's own log line for it, and the
-#       verb fails naming which of the two was wrong.
 #       The second reading is what catches a bypass: a request that never reached the proxy
 #       leaves no line in its log, whatever carried it past.
 #       It also marks where the proxy's log stands when it ends, which is where this job's own
@@ -103,29 +53,14 @@
 #       it reads an install's 504 and never this probe's.
 #
 #   version-answers <row> <printed>
-#       Reads what one installed tool printed as its version against the row that pins it.
 #       Prints the reading and returns non-zero where the two do not agree, so the step that
 #       runs it keeps its own list of the tools that answered wrongly.
 #
 #   refusals <host>
-#       How many requests to that host the fault proxy refused since the probe marked its log,
-#       and the lines themselves, printed beside the readings of the installs that succeeded:
-#       the 504s that sent each of those installs to its second source.
 #       It refuses the job where there were none, because a job whose installs all passed with
 #       the fault refusing nothing is a job that reached its primaries after all.
-#       `installed-bun --expect-refused` takes that same reading of that same log, and both go
-#       through the one function that makes it, so neither can count a refusal the other does
-#       not.
 #
 #   installed-bun <row> [--expect-refused <host>]
-#       The bun on this job's PATH, read against that row: the machine, what `bun --version`
-#       answers, the path `command -v bun` gives, the row's own version, and the digest check
-#       ci_tools_verify makes of that file against that row, which is the one digest reader of
-#       this repository, so the rig holds a binary to a row the way every action does.
-#       It refuses the job where the version is not the one .bun-version pins or the binary is
-#       not that row's bytes, and it is what the arm64 job's two halves are read by.
-#       It takes the bunx reading `installed-bunx` makes after the digest and before
-#       `--expect-refused`, since every call of it is taken after an install.
 #       `--expect-refused <host>` adds the reading that says which source served those bytes:
 #       the fault proxy must have refused a request to that host, after the probe marked its
 #       log, with the 504 that sent the install to its second source. Neither the version nor
@@ -134,33 +69,20 @@
 #       install wrote, since a composite action writes it to the job's log.
 #
 #   installed-bunx
-#       The bunx on this job's PATH, read beside the bun on it: that a bunx is there at all,
-#       that `bunx --version` answers the version .bun-version pins, and that it runs the same
-#       bytes as that bun, which an install already held to its row's digest.
 #       Bun's npm package holds the binary alone, so a Bun that second source served leaves no
 #       bunx behind and .github/actions/setup-bun links one again; an install that left none
 #       answers every version reading of `bun` and fails at the first `bunx` of a later job,
 #       which is the test legs of ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and
 #       .github/workflows/dispatch-browser.yaml.
-#       `installed-bun` takes the same reading, so the arm64 job takes it from there; the x64
-#       job, which reads its faulted head installs tool by tool with `version-answers`,
-#       runs this verb.
 #
 #   corrupt [row…]
-#       Writes the control file the origin reads, with those rows or with none, and prints what
-#       it wrote.
 #       It also marks where both logs stand, so the `report` after it prints the lines of its own
 #       case and of no other, and the second it ran in, so that `report` reads how long the
 #       install between the two took.
 #       Every case calls it, the cases that corrupt nothing included: the control file is one
 #       file for the whole job, and a case that did not empty it would read the case before it.
 #
-#   flip-last-byte <file>
-#       Changes the last byte of that file and prints its sha256 afterwards, for the cases whose
-#       corrupted payload is a binary on the runner rather than something the origin serves.
-#
 #   install-bound
-#       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
 #       job's control over its nine installs with nowhere to go reads it through this verb, so
 #       the bound the rig holds the twenty corrupted cases to and the bound that step holds
@@ -168,8 +90,6 @@
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-untried <name>]
-#       Prints the case, the outcome the install step reached, the lines the origin logged for
-#       this case and the lines the fault proxy logged for it, and then decides the case.
 #       It is this verb, and not the install step, that passes or fails the job: every install
 #       step of a case carries `continue-on-error: true`, so the job reads each case rather than
 #       stopping at the first install that refuses.
@@ -182,15 +102,6 @@
 #       `--expect-untried` names a source the origin served for this case's row after all.
 #
 #   ladder-report
-#       Every fetch the stand-in above measured, printed as the host, the decision, curl's
-#       exit, the seconds it took and the name that fetch carried, and then the reading that
-#       holds the one measurement this job keeps.
-#       Every run that reads the log through, whether that reading passes or refuses, also
-#       prints the count of the fetches that carried CI_TOOLS_PROOF_FULL_LADDER, beside the
-#       LADDER_RECORDS below that bounds it. Three refusals stop before the count is taken:
-#       an argument handed to the verb, an absent or empty log, and a line of another shape,
-#       each of which ends the verb where it stands.
-#       It takes no argument, as `shorten-ladder` does.
 #       It refuses the job where the log is absent or empty, which is what a stand-in that
 #       never reached PATH leaves behind, so that refusal is also the reading that says the
 #       appended bound applied on the runner at all; where no fetch carried
@@ -211,10 +122,6 @@
 # HOW `--expect-source` IS READ.
 # A composite action writes its refusal to the job's log, and no later step can read that log, so
 # the source a refusal named is read from what the origin served instead.
-# Each route is one source: /github/ is `github-release`, /ghcr/ is `ghcr-mirror`, /npm/ is
-# `npm`, and /url/ is `pypi`, `pulumi-releases` and `helm-releases` alike — one seam for all
-# three, and the row says which of the three words its own address is written in — and the
-# origin's log says which route served this case's row.
 # So `--expect-source` holds the case to the origin having served this case's row on that
 # source's route: a case whose install failed before it read a byte, from any source, is refused
 # rather than read as the refusal of bytes nobody served.
@@ -223,11 +130,6 @@
 # The bun-primary case refuses a Bun already on the runner, which no route of the origin served
 # and which setup-bun names `existing-install`, so that case names no `--expect-source`. It reads
 # `--expect-untried npm` instead: the bytes the step refused did not come from the second source.
-#
-# Everything this script writes lives under $RUNNER_TEMP/ci-tools-proof/ (under $TMPDIR off a
-# runner), so one directory holds the whole rig and the job's own temporary files are elsewhere.
-#
-# Run from anywhere; the repository root is derived from this script's own path.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -244,7 +146,6 @@ curl_log="$work/curl.log"
 stand_in_bin="$work/bin"
 stand_in="$stand_in_bin/curl"
 
-# The rows a case installs, which are the rows `stage` fetches the correct bytes of.
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
@@ -268,32 +169,17 @@ STAGED_ROWS="crane changie gotestsum jj bun-linux-x64 elan uv pulumi-docker pulu
 # row, which is what a primary that answered after all leaves behind.
 FAULT_HOSTS="github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh"
 
-# The address `.github/workflows/tool-fallback.yaml#tool-fallback` job writes at every seam and every
-# dead proxy that stands for a second source that cannot be reached: the CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE of its controls, and the http_proxy and https_proxy
-# of its base-pulumi control, each of them `http://127.0.0.1:1`.
 # The rig holds a copy of the address the job writes, so a fetch the job meant to fail is
 # recognised here whichever of those seams carried it. Where the two copies drift apart, the
 # fetch keeps the pinned ladder and fails, and `ladder-report` refuses the job for it.
 DEAD_ADDRESS="127.0.0.1:1"
 
-# The window in seconds the one case that keeps the pinned ladder must measure inside.
 # The pinned flags are `--retry 7 --retry-all-errors --retry-max-time 60` against a source that
 # refuses at once, whose back-off is 1+2+4+8+16+32 = 63 s; job 129874475871, whose stand-in
 # measured every fetch of the job, read that case at 63 s. The floor is those 63 s less the
 # headroom a slow runner needs, and the ceiling is the worst the bound allows: a minute in
 # which a new attempt may still start, and one last attempt of the row's own `max_time` of
 # 60 s, with headroom on top.
-# Job 129743677408 ran without the stand-in, so it measured no fetch at all and can say
-# nothing about how long a fetch takes. Job 129874475871 did measure them: of its 36 fetches
-# that kept the pinned ladder, the npm fetch of the 107 MB Bun tarball reads 0 s, the PyPI
-# wheel 0 s and the package blobs 0 s or 1 s, and the only one above 1 s is the kept case at
-# 63 s. A reading of about 30 s for that tarball is a step duration and no fetch: setup-bun
-# measured 38 s, 40 s and 34 s in that job, and that step is the Node action and the unpack
-# around the fetch.
-# So the floor stands about 44 s above the largest honest fetch measured, and not about 15 s.
-# A fetch that merely rode out a flap of its source reads as the warning `ladder-report` prints
-# below and not as a refusal.
 LADDER_FLOOR=45
 LADDER_CEILING=150
 
@@ -307,9 +193,6 @@ LADDER_CEILING=150
 # one after the other (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`). ghcr.io answers a blob's GET
 # with a 307 to pkg-containers.githubusercontent.com (measured 2026-11-17), and a request that
 # carries the bearer follows no redirect, so that store is read in a curl call of its own.
-# Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
-# three, as records 18 to 20 of its listing at 63 s, 0 s and 1 s, when the blob request still
-# followed that redirect inside its own call.
 # A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
 # stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
 # followed inside that same process, so it adds none either. Of the six second-source words only
@@ -379,9 +262,6 @@ wait_for_file() {
   done
 }
 
-# ---------------------------------------------------------------- origin-start
-
-# write_origin: the origin program, in the directory the whole rig writes to.
 # It reads .github/ci-tools.yaml once, at startup, to learn which row each route is about: the
 # manifest cannot change while the job runs, and the one thing that does change between cases —
 # which rows are served corrupted — is the control file, read on every request.
@@ -643,11 +523,6 @@ origin_start() {
   note "the origin serves $base/github, $base/ghcr, $base/npm and $base/url, and logs to $origin_log"
 }
 
-# payload_names <row>: every file name the origin serves this row's bytes under, one per line.
-# A row writes a source word on each of its two sides, and the word says where those bytes are
-# served and so under what name: a release asset and a service's own address under the file name
-# at the end of that address, a ghcr blob under the digest its URL names, and an npm package
-# under the tarball name the registry serves it as.
 # The second source's word is read here and the primary's is not, because a row's `primary` is
 # one URL whichever of the words it is written in, and the name is the end of it either way.
 payload_names() {
@@ -660,9 +535,6 @@ payload_names() {
   # subshell alone, and `stage` reads these names into a variable for the same reason.
   second=$(ci_tools_source_name "$row" second) ||
     die "$row: the helper reads no second source for this row, so the origin cannot serve one"
-  # Which fields the names come from is a property of the route and not of the word, and
-  # route_of below answers that for this shell: /github/ and /url/ alike mean the address the
-  # row writes out in `second_url`.
   route=$(route_of "$second" "payload_names")
   {
     [ -z "$primary" ] || printf '%s\n' "${primary##*/}"
@@ -696,9 +568,6 @@ describe() {
   printf '  %s: %s bytes, sha256 %s\n' "${file##*/}" "$size" "${read_back%% *}"
 }
 
-# pack_npm <row> <binary> <tarball>: the binary as the npm registry serves it, a gzipped tar whose
-# one member is the row's `npm_member`, so the helper's own `tar -xzO` of it reads the same bytes
-# it reads from the registry.
 # The member is a hard link and the compression is gzip's fastest level: both files are under
 # this rig's own directory, and the tarball is served over 127.0.0.1 to a reader that takes any
 # level. Measured here on the 107 MB Bun binary: 0.3 s to copy it and 9.6 s to compress it at
@@ -744,9 +613,6 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as held:
 # would have come from: ci_tools_extract reads the shape off that name, and the names this rig
 # packs under are the names the origin serves, so a `.tgz` goes to `tar -xzO` and a `.whl` to
 # python3's zipfile exactly as an install's would.
-# What comes out is held to the row's digest with ci_tools_verify, as stage_member below holds
-# the member it takes out: ci_tools__hold behind that call is this repository's one digest
-# comparison, so this rig writes no second reading of what a match is.
 packed_back() {
   local row=$1 archive=$2 member=$3 what=$4 back report status=0
   back="$work/round-trip-$row"
@@ -763,12 +629,6 @@ packed_back() {
     die "$row: the $what this rig packed does not give the bytes this row pins back"
 }
 
-# stage_member <row> <archive> <member> <file>: the row's own pinned bytes out of the archive
-# its primary served, which ci_tools_fetch_primary has already staged and held to the row's
-# `primary_digest`.
-# The member is taken out with the helper's own ci_tools_extract, so this rig reads an archive
-# the one way an install does, and it is held to the row's `digest` with ci_tools_verify, which
-# is the check ci_tools_fetch makes of the member it fetches.
 # Prints what happened and returns non-zero where either refuses, so `stage` appends the row to
 # its failures and goes on.
 stage_member() {
@@ -804,9 +664,6 @@ stage() {
       # reads exactly these bytes. Fetching the row's bytes with ci_tools_fetch and then the
       # archive with ci_tools_fetch_primary downloaded uv's 16682639-byte archive twice, and
       # uv and jj are the rows that name a `primary_member`.
-      # Both digests are still read: ci_tools_fetch_primary holds the archive to
-      # `primary_digest` before it places it, and stage_member holds the member to the row's
-      # own `digest`.
       ci_tools_fetch_primary "$row" "$payload/$primary_name" &&
         stage_member "$row" "$payload/$primary_name" "$member" "$file" ||
         {
@@ -848,9 +705,6 @@ stage() {
   note "the payload the origin serves is $payload"
 }
 
-# ---------------------------------------------------------------- shorten-ladder
-
-# write_stand_in <the real curl>: the stand-in curl, in the directory the whole rig writes to.
 # The real curl is resolved by the caller and written in here as an absolute path, because the
 # stand-in is first on PATH and a `command -v curl` of its own would find itself.
 # The four values this rig decides are written in at the top of it for the same reason: the
@@ -993,8 +847,6 @@ shorten_ladder() {
   mkdir -p "$stand_in_bin"
   : > "$curl_log"
   write_stand_in "$real_curl"
-  # Off a runner there is no $GITHUB_PATH, and the line is printed and written nowhere, which
-  # is what fault_env does with the proxy variables.
   [ -z "${GITHUB_PATH:-}" ] || printf '%s\n' "$stand_in_bin" >> "$GITHUB_PATH"
   version=$("$real_curl" --version)
   note "the stand-in curl every step after this one runs, which shortens only a fetch this job arranged to fail"
@@ -1005,14 +857,11 @@ shorten_ladder() {
   echo "  what it measures goes to $curl_log, which the ladder-report verb reads"
 }
 
-# fault_env <proxy>: every variable a client reads before it decides where to send a request,
-# written to $GITHUB_ENV and printed as it was written.
 # The four spellings are the whole of what a client reads, and the two bypass lists are emptied
 # with a proxy set because either one holding a star sends every host past it. A cleared proxy
 # leaves those two alone: with nothing to go around, nothing reads them.
 # It goes through $GITHUB_ENV rather than a step `env:` map because GitHub refuses a map that
 # holds two spellings of one name, and the workflow would then not start at all.
-# Off a runner there is no $GITHUB_ENV, and the lines are printed and written nowhere.
 fault_env() {
   local proxy=$1 line
   local -a lines=(
@@ -1025,10 +874,6 @@ fault_env() {
   done
 }
 
-# start_fault: the proxy over FAULT_HOSTS, and every variable that routes this job's later steps
-# through it. The address it bound goes to the fault state file, the one thing the verbs after it
-# need of it: `probe` makes its two requests through that proxy and `installed-bun
-# --expect-refused` reads the log of the same one.
 start_fault() {
   [ "$#" -eq 0 ] || die "start-fault takes no argument, and this call gave $#"
   mkdir -p "$work"
@@ -1056,8 +901,6 @@ stop_fault() {
   fault_env ""
 }
 
-# through_proxy <url>: one request made the way an install makes its own, over https and with
-# the proxy variables and nothing else, printed as `<status> <seconds>`.
 # The status is the proxy's own answer, read from whichever field of curl carries it: a refused
 # CONNECT leaves `%{http_code}` at 000 and puts the proxy's status in `%{http_connect}`
 # (measured with curl 8.14.1: `--proxy <this proxy> https://github.com/` reads http_code 000 and
@@ -1078,8 +921,6 @@ through_proxy() {
   printf '%s %s\n' "${code:-000}" "${seconds:-0}"
 }
 
-# proxy_line_after <line count>: the line the proxy wrote for the request just made, or nothing
-# where it wrote none.
 # The line lands a moment after the answer it belongs to, so it is waited for rather than missed;
 # a request that never reached the proxy leaves none however long this waits.
 proxy_line_after() {
@@ -1092,7 +933,6 @@ proxy_line_after() {
   printf '%s\n' "$line"
 }
 
-# what_it_read <status> <seconds>: one reading, in the words a person reading the run counts it in.
 what_it_read() {
   if [ "$1" = 000 ]; then
     printf 'no answer at all, after %ss' "$2"
@@ -1149,9 +989,6 @@ probe() {
   echo "  the pair reads as it must, so every install below meets the fault rather than the host"
 }
 
-# version_answers <row> <printed>: what one tool printed as its version, read against the row
-# that pins it. The job runs it once per installed tool, before the corrupted cases and again
-# after them.
 # A fork's binary prints the version upstream released, where the row's version is the fork's
 # own tag with a suffix on it (`docs/solutions/daemon/omp-pin-bump-behavioral-proof.md#the -sami suffix is the tag` measures that for the Oh My Pi fork this repository pins the same way), so a reading is held
 # to the row's version or to the part of it before that suffix.
@@ -1167,8 +1004,6 @@ version_answers() {
   return 1
 }
 
-# proxy_refusals <host>: the fault proxy's own lines refusing a request to that host since the
-# probe marked its log, one per line and none at all where it refused nothing.
 # The proxy writes `ci-fault-proxy: 504 <verb> <target>`, where the target is `<host>:<port>`
 # for the CONNECT an https request makes and the whole URL for a plain one, so the host is read
 # off the target and compared rather than searched for in the line.
@@ -1190,8 +1025,6 @@ proxy_refusals() {
     }' "$fault_log"
 }
 
-# refusals_read <host>: that reading printed — how many there were and which lines they are —
-# and non-zero where there were none.
 # It is the one implementation of the reading: the `refusals` verb is this and nothing else, and
 # `installed-bun --expect-refused` takes the same reading of the same log, so the two cannot
 # count a refusal differently or print it in two shapes.
@@ -1217,12 +1050,6 @@ refusals() {
     die "the fault proxy refused no request to $1 after the probe, so no install read above met the fault at all: each of them would read exactly as it does on a runner where $1 answered, and that it did not is the whole statement of this job"
 }
 
-# installed_bun <row> [--expect-refused <host>]: the bun on this job's PATH read against that
-# row, which is how a job on a runner architecture this repository proves nothing else on says
-# which Bun it got.
-# It prints the machine, what `bun --version` answers, the path `command -v bun` gives, the
-# row's own version and digest, and what ci_tools_verify reads that file as, and it refuses the
-# job where the version is not the one .bun-version pins or the binary is not that row's bytes.
 # The digest reading is ci_tools_verify's and not one of this rig's own: that function is this
 # repository's one digest check, it writes the `ci-tools:` line that names what was held to the
 # row, and a second comparison here is a second rule that can disagree with it.
@@ -1294,9 +1121,6 @@ installed_bun() {
   echo "  the bun on this runner is the $row row's pinned binary"
 }
 
-# bunx_reading <bun> <pinned>: the bunx on this job's PATH, read beside that bun and against the
-# version .bun-version pins, which is the reading an install of Bun is held to after the digest
-# one.
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
 # left none is a job whose every reading of bun passes and whose first bunx fails, which is the
@@ -1346,11 +1170,6 @@ bunx_reading() {
   echo "  the bunx beside that bun runs its bytes and answers the version it is pinned to"
 }
 
-# installed_bunx: the reading above for a job that names no row here. The `tool-fallback` job
-# reads its four head installs under the fault tool by tool with `version-answers`, each one's
-# digest having been held by the action that installed it, so the reading left for the Bun of
-# that list is the name beside it; `installed-bun`, which the arm64 job reads its two halves
-# with, takes the same reading between its digest reading and `--expect-refused`.
 installed_bunx() {
   [ "$#" -eq 0 ] || die "installed-bunx takes no argument, and this call gave $#"
   local bun pinned
@@ -1385,13 +1204,10 @@ corrupt() {
   fi
 }
 
-# flip_last_byte <file>: that file with its last byte changed, and the sha256 it has afterwards.
 # It is the origin's own corruption rule for a file nothing takes a member out of (write_origin
 # above), applied to a file that stays on the runner rather than to one the origin serves: the
 # smallest edit that moves the sha256 of the whole file, and the one that leaves an archive's own
 # framing alone until the digest is read.
-# The cases whose corrupted bytes are a binary on the runner rather than a body the origin
-# serves use it.
 flip_last_byte() {
   [ "$#" -eq 1 ] || die "flip-last-byte takes a file, and this call gave $#"
   python3 - "$1" <<'PY'
@@ -1406,9 +1222,6 @@ PY
   sha256sum "$1"
 }
 
-# install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the step of the `tool-fallback` job that holds the nine installs with nowhere to go
-# to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
 }
@@ -1420,8 +1233,6 @@ case_lines() {
   awk -v skip="${skip:-0}" 'NR > skip' "$log"
 }
 
-# origin_served <route> <row>: whether the origin served that row's bytes on that route for this
-# case, which is what says a source answered.
 # The lines are read into a variable first: `grep -q` ends at its first match, and a pipeline
 # into it under pipefail can answer with the writer's broken pipe rather than with grep's match.
 origin_served() {
@@ -1430,16 +1241,6 @@ origin_served() {
   grep -qE "^GET $1[^ ]* row=$2 corrupt=(yes|no) status=200" <<<"$lines"
 }
 
-# route_of <source> <the caller a refusal names>: the origin route one source serves, read from
-# the one word that source has — the name a refusal of .github/scripts/ci-tools.sh carries,
-# which is also the manifest's own `second_source` word.
-# It is the one place in this shell that turns a source word into a route: `payload_names`
-# above decides which fields a row's second-source names come from by the route this answers,
-# so nothing in this shell holds a second mapping of them.
-# The places of this tree that decide a source word are listed at ci_tools__source_fetch in
-# .github/scripts/ci-tools.sh — this function and the origin's own GITHUB_WORDS and URL_WORDS
-# among them, the origin being a program of its own, started with the manifest and no word of
-# this shell. That comment is where a new word is read off; this one keeps no count.
 route_of() {
   case $1 in
     github-release) printf '/github/\n' ;;

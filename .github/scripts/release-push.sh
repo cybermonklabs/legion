@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Release source-state publisher, shared by the release workflows.
-#
 # The workflows split each release into a build job, which runs the
 # dependencies' code and holds no credential, and a publish job, which holds
 # the credentials and runs no dependency code. `version`, `check-built`,
@@ -10,42 +8,6 @@
 # `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's.
 #
-# version:   the one version step every build job calls: print the release
-#            this checkout gets, as the three lines `version=`, `tag=` and
-#            `skip=` the caller appends to $GITHUB_OUTPUT (on skip, version
-#            and tag are empty). A tag an earlier attempt pushed for this
-#            checkout (`tagged`, below) is released again. Otherwise the
-#            newest <tag-prefix> tag is the previous release, and
-#            release-bump.sh, beside this script, computes the next version
-#            from the commits since it that touch the <paths> after --, with
-#            every --patch-path passed through. Without such a tag the release
-#            line has not started, which is an error, unless --first-npm names
-#            the npm package whose published version stands in for the tag,
-#            over the whole history: 0.0.0 when the error code of npm's JSON
-#            answer (`npm view --json`) is E404, that it has no such package,
-#            and an ::error:: when npm fails any other way, or when no jq is
-#            on PATH to read that answer, which npm is then not asked for.
-#            `.github/scripts/release-bump.sh#empty` (no commit in the paths) and `none` (no version-bumping
-#            commit: a ::notice and a job-summary line) both give skip=true.
-#            --expect <X.Y.Z> is for a publish job checking what its build job
-#            handed it. When the tags now give another version, or nothing to
-#            release, another run took the tag first: a ::notice says so, and
-#            the command exits 3 when nothing of this checkout is left to
-#            release (the tags give nothing to release, or another run tagged
-#            this checkout itself) or 4 when the tags give a version for
-#            commits no release holds yet, which a new run must build. No other
-#            outcome exits 3 or 4. Every log line, notice and error goes to
-#            stderr, so stdout holds the three lines on exit 0 and nothing
-#            otherwise.
-# version-paths: print the <paths> of `version`'s own arguments, the words
-#            after its --, each ended by a NUL, and nothing else. It runs
-#            `version`'s one parse of them, so a word `version` reads as an
-#            option or an option's value is not printed, and what `version`
-#            refuses before it reads a tag is refused here, with the same
-#            ::error:: and exit 2. It reads no repository, tag or npm.
-#            .github/scripts/check-legion-release-paths.sh runs it over
-#            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
-#            as the release's paths.
 # restart:   what a publish job runs when `version --expect` exited 4: see to
 #            it that a run of <workflow-file> on this run's branch
 #            ($GITHUB_REF_NAME, which is main for every publish job) releases
@@ -119,26 +81,6 @@
 #            release it just made, and falling through would link the previous
 #            plugin with no word said. Nothing printed is a release that did
 #            not publish, which both callers refuse.
-# plugin-pair: print the plugin pair npm carries for this run, which
-#            release.yaml's publish job checks before legion is released and
-#            the worker image attested: for @sjawhar/pi-envoy and
-#            @sjawhar/pi-legion each, the version it carries once the run is
-#            through, or nothing when its release in this run did not publish.
-#            It takes no argument and reads four variables of the step's env
-#            for each plugin, PI_ENVOY_* and PI_LEGION_*: _RESULT, its build
-#            job's result; _SKIP, that job's skip output; _RELEASED, the
-#            outcome of the publish job's "Create GitHub release" step for it;
-#            and _VERSION, the version its build job handed over. A build that
-#            did not succeed gives nothing, and so does one that released
-#            whose release step did not succeed; one that released gives its
-#            version and one that skipped the version of its newest tag, each
-#            through `pair-version`. Each plugin with nothing is a ::warning::
-#            on stderr. Stdout holds the three lines `ok=` (true only when
-#            both plugins have a version), `pi_envoy_version=` and
-#            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
-#            on exit 0, and nothing otherwise: a released version that is not
-#            X.Y.Z is `pair-version`'s ::error:: and exit 1.
-# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -294,21 +236,6 @@
 #            them. It reads the list beside this script, at
 #            ../go-release-targets.json, so the checkout whose copy runs is
 #            the one whose list it reads.
-# legion-assets: the first step of legion's publish in release.yaml's publish
-#            job: put the checkout back on $GITHUB_SHA as `hand-over` does,
-#            name the archives legion-<os>-<arch>.tar.gz after the targets
-#            `legion-targets` prints from that commit's list, run `handed`'s
-#            check of legion-v, <version> and <dir>, holding exactly those
-#            archives, and write <dir>/SHA256SUMS over them. Stdout holds what
-#            the caller appends to $GITHUB_OUTPUT, on exit 0, and nothing
-#            otherwise: `tag=`, then the two multiline outputs `subjects`,
-#            each archive's path, between `subjects<<SUBJECTS` and `SUBJECTS`,
-#            and `files`, those paths and then SHA256SUMS's, between
-#            `files<<FILES` and `FILES`. A <version> that is not X.Y.Z is
-#            refused before the checkout moves; a list `legion-targets`
-#            refuses, and archives `handed` refuses, are their ::error:: and
-#            exit 1, with no SHA256SUMS written.
-# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
@@ -401,9 +328,6 @@
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
 #            and refuses naming it where it is not on PATH.
-#            //.github/scripts:release_push_fold_check runs it over
-#            .github/changelog-packages in a test leg of ci.yaml, with the
-#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
@@ -651,8 +575,6 @@ newest_tag() {
   git for-each-ref --count=1 --sort=-v:refname --format='%(refname:strip=2)' "refs/tags/$1*"
 }
 
-# pair_version <tag-prefix> <released version>: the `pair-version` command,
-# which `plugin-pair` runs for each plugin too.
 pair_version() {
   local prefix=$1 released=$2 tag version
   if [ -n "$released" ]; then
@@ -676,11 +598,6 @@ pair_version() {
   fi
 }
 
-# pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
-# the version npm carries for the package, or nothing when its release did not publish.
-# plugin-pair's own dispatch is which of the three a run is in; pair_version turns that
-# answer into a version, reading the newest tag for a package that released nothing in
-# this run.
 pair_member() {
   local released=''
   [ "$1" = success ] || return 0
@@ -691,9 +608,6 @@ pair_member() {
   pair_version "$5" "$released"
 }
 
-# pushed_tag <tag-prefix>: print the release tag an earlier attempt pushed for
-# this checkout, or nothing (the header's `tagged` paragraph). A tag that is
-# not <tag-prefix>X.Y.Z fails with an ::error::.
 pushed_tag() {
   local prefix=$1 head tags candidate commit shown
   head=$(git rev-parse HEAD) || fail_error "reading HEAD failed"
@@ -720,7 +634,6 @@ pushed_tag() {
 
 # Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
 # one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
-# No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
 # skill_scripts: the scripts of a superpowers skill that a skill runs by their path, by skill; and
@@ -807,8 +720,6 @@ check_built() {
     if [ -z "${role_agents[$role]:-}" ]; then
       fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
-    # The scripts a skill of the row runs by their path: executable wherever that skill is, and
-    # beside each sibling skill whose scripts it runs.
     for skill in "${!skill_scripts[@]}"; do
       [ -n "${regular[legion/roles/$role/superpowers/skills/$skill/SKILL.md]:-}" ] || continue
       for sibling in ${skill_siblings[$skill]:-}; do
@@ -936,8 +847,6 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# run_commit_sha: refuse a $GITHUB_SHA that is not 40 lower-case hex: `tag`
-# and checkout_run_commit name the commit the run releases by it.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
@@ -1122,9 +1031,6 @@ unlisted_files() {
   fi
 }
 
-# unlisted_message <package-dir>...: what fold-orphans' ::error:: says about the
-# paths unlisted_files left in unlisted: every one of them, the directories the
-# command was given, and what to do with the file.
 unlisted_message() {
   printf '%s at HEAD: each is under the .changes/ of a package this command was not given, here %s, and it reads the fragments of the packages it is given alone, so no release renders it and it stays where it is; remove it, or give its package a .changie.yaml and a CHANGELOG.md and add it to .github/changelog-packages' "$(quote_all "${unlisted[@]}")" "$(quote_all "$@")"
 }
@@ -1409,7 +1315,6 @@ case "$command" in
     # This `gh workflow run` is deliberately outside the leak guard, and stays
     # there: its whole payload is lost_races, the count of 0 to 99 checked
     # above, and nothing of this checkout reaches the run it starts.
-    # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
     started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
       -f "lost_races=$next")
     echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, ${started:-the newest run of $workflow}, releases this commit (lost_races $next)" >&2
@@ -1710,8 +1615,6 @@ case "$command" in
     changie_config_at_head "$dir" ||
       fail_error "$dir holds no .changie.yaml at HEAD to render its fragments with"
     group_commits "$prefix" "$version"
-    # The release's own entries: the fragments the commits of this release
-    # first added, which is what its tag will hold and no tag before it does.
     group=()
     for fragment in "${fragments[@]}"; do
       if added_in_group "$fragment"; then group+=("$fragment"); fi

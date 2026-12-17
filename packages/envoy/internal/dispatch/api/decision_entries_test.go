@@ -1012,9 +1012,6 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	// The command in this package's tree (testcheckout): under Bazel the declared files the target
-	// copies into a tree of real files, with the install bun_checkout publishes there; under go test
-	// the checkout.
 	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)

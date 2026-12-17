@@ -1,21 +1,9 @@
 #!/usr/bin/env bash
-# Tests for `check-legion-release-paths.sh`: every tracked file each package of this repository
-# the `legion` binary links compiles or embeds, for each target .github/go-release-targets.json
-# lists for it, the go.mod and go.sum of its module, and the go.work its build reads with its
-# go.work.sum, is covered by release.yaml's LEGION_VERSION_ARGS, read as the release reads it:
-# expanded by bash at the root, parsed by release-push.sh, matched by git. The case that matters
-# is the one the check exists for: a package the binary links that the list does not cover, on the
-# runner's own target or on another one.
-#
 # Each case builds a miniature repository under a temporary directory, a git repository whose
 # every file is added to the index before the check runs, with a daemon module whose `replace`
 # reaches an envoy module as the real one does. It symlinks the real script, release-push.sh and
 # release-build-legion.sh into it, so the scripts under test are the files CI and the release run
 # and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
-#
-# Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml,
-# after the leg's setup-go.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -29,9 +17,6 @@ source "$script_dir/test-lib.sh"
 
 covering='packages/daemon/ packages/envoy/used/ packages/envoy/deep/ packages/envoy/go.mod packages/envoy/go.sum'
 
-# fixture <name>: a tree that passes. Its legion command links the daemon's own helper package and
-# the envoy module's used, which links deep; envoy's unused is linked by nothing. Its target list
-# names a linux and a darwin target for legion, as the real one does. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -75,8 +60,6 @@ release() {
     "$2" "$version_job" > "$1/.github/workflows/release.yaml"
 }
 
-# step_job <run line>...: the job of release.yaml that runs legion's version step, with <run
-# line>s as that step's `run:`, so a case can change the step's commands and nothing else.
 step_job() {
   local line body=''
   for line in "$@"; do
@@ -84,7 +67,6 @@ step_job() {
   done
   printf 'jobs:\n  legion_build:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Determine next version\n        id: version\n        run: |\n%s' "$body"
 }
-# The version step's one command, and its job, as the real ones run it.
 # shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
 step_command='.github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"'
 version_job="$(step_job "$step_command")"$'\n'
@@ -348,8 +330,6 @@ echo "case: the test of main alone may come before the version step"
 # working-directory, and neither its job's nor the workflow's default shell takes it out of bash.
 # shellcheck disable=SC2016 # the step's text, which bash expands in the step and not here
 main_test='[ "$GITHUB_REF" = refs/heads/main ]'
-# main_job <run line>...: the version job with a step named Main only before the version step,
-# with <run line>s as that step's `run:`, so a case can change its commands and nothing else.
 main_job() {
   local line body=''
   for line in "$@"; do
@@ -359,14 +339,12 @@ main_job() {
       - name: Main only
         run: |$body}"
 }
-# main_key <key lines>: main_job with the test alone, and <key lines> as keys of that step.
 main_key() {
   local job
   job=$(main_job "$main_test")
   printf '%s' "${job/      - name: Main only/      - name: Main only
         $1}"
 }
-# sh_default <job> <where>: <job>, with sh as the default shell of its job or of the workflow.
 sh_default() {
   case $2 in
     job) printf '%s' "${1/    runs-on: ubuntu-latest/    runs-on: ubuntu-latest

@@ -40,8 +40,6 @@ go_test(
         "s3_test.go",
     ],
     embed = [":files"],
-    # Its tests use the Postgres and SeaweedFS servers its services start (DISPATCH_TEST_DATABASE_URL,
-    # TESTS3_ENDPOINT), not a container.
     services = [
         "postgres",
         "seaweedfs",

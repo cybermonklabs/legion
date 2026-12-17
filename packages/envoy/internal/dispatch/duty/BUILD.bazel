@@ -54,7 +54,6 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":duty"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -83,6 +82,5 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server duty_test's services name.
     tags = ["exclusive"],
 )

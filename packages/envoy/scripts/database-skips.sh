@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/database-skips.sh
-#
 # The skip reader of the envoy module's database-backed packages. go test counts a skipped test
 # as a pass and, without -v, prints nothing for it, so a package run with its database variable
 # unset, or with a t.Skip left in one of its tests, reads as green. This script reads one
 # package's `go test -json` report (test2json's events) and fails on any skip in it but those
 # EXPECTED_SKIPS below names. It runs no go command, and writes nothing but a temporary directory
 # it removes on exit.
-#
-#   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] --package IMPORT_PATH
-#
-# Its callers: database-skips-check.sh, the `check` of the Go targets that
-# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests names, converts the
-# target's own test.log with the Go SDK's test2json (//bazel/go:test2json) and runs this script
-# over those events in the target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this
-# file's text.
 #
 # `--report FILE` is the report to read. `--package IMPORT_PATH` names its package by the import
 # path the report names it with; events of any other package are not read.
@@ -94,12 +84,6 @@ by_run='def by_run: foreach .[] as $e ({};
   if $e.Test != null and $e.Action == "run" then .["\($e.Package) \($e.Test)"] += 1 else . end;
   if $e.Test == null then $e else $e + {_run: "\($e.Package) \($e.Test) \(.["\($e.Package) \($e.Test)"] // 0)"} end);'
 
-# failures prints, on stderr, what a failed run left in the report: each failed test, each run of a
-# test a failed package started and never ended (the one a timed-out binary was running), every
-# output line of a failed package but those of the runs of its tests that passed or skipped, every
-# line filed under a run of a test after that run's own `--- PASS` or `--- SKIP` line, and every
-# line from the package's first `panic: ` on (so the goroutine dump of a timeout, a data race and
-# the package's own FAIL line), and the build output.
 failures() {
   jq -rs "$by_run"' [by_run] as $events
     | (reduce ($events[] | select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip"))) as $e ({}; .[$e._run] = true)) as $ended
@@ -204,8 +188,6 @@ done
 
 [ -e "$report" ] || unknown "the report $report does not exist"
 [ -s "$report" ] || unknown "the report $report is empty"
-# One line per test or package that ended: `ACTION PACKAGE TEST`, or `ACTION PACKAGE` for the
-# package's own result.
 jq -r --arg pkg "$package" 'select(.Package == $pkg and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | "\(.Action) \(.Package) \(.Test // "")"' "$report" >"$work/ended" 2>"$work/jq" ||
   unknown "the report $report is not a go test -json stream ($(head -c 200 "$work/jq"))"
 
@@ -218,7 +200,6 @@ awk 'NF == 3 && $1 != "skip"' "$work/ended" >"$work/evidenced"
 awk 'NF == 3 && $1 == "skip" { print $3 }' "$work/ended" | sort -u >"$work/skipped"
 awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
 printf '%s\n' "$EXPECTED_SKIPS" | awk -v pkg="$package" '$1 == pkg { print $2 }' | sort -u >"$work/expected"
-# -run= and -skip= (the header).
 if [ -n "$selected" ]; then
   awk 'FILENAME == ARGV[1] { selected[$0]; next } ($0 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
@@ -238,7 +219,6 @@ echo "database_skips=$database_skips"
 status=0
 [ "$database_skips" -eq 0 ] || status=1
 
-# A failed test or package fails the count too.
 awk '$1 == "fail"' "$work/ended" >"$work/failed"
 if [ -s "$work/failed" ]; then
   status=1

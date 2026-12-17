@@ -140,9 +140,6 @@ func TestClassifyBuildAcceptsOnlyExternalTagsOnTestRules(t *testing.T) {
 	}
 }
 
-// TestOtherReasonReadsOnlyModifiedRegularBuildFiles checks the reason a measurement commit's
-// changed file is other before its contents are read: every file but a modified, regular,
-// non-executable BUILD.bazel or BUILD file, a workflow among them, has one.
 func TestOtherReasonReadsOnlyModifiedRegularBuildFiles(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

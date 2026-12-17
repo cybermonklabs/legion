@@ -10,10 +10,6 @@ _PACKAGE = glob(
     ],
 )
 
-# What the plugin's pack reads beside the package: the prepack script, which bundles legion.ts,
-# writes the notices and stages the skills; the daemon API contract the pack writes into the
-# manifest (scripts/daemon-contract.sh, over contracts' daemon-api fixtures); the sources it
-# bundles.
 _PACK_DATA = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
@@ -25,17 +21,11 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
 ]
 
-# What the typecheck and the suite compile beside the package: pi-envoy's extensions
-# (extensions/legion.test.ts imports them), the test
-# helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
-# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
-# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
@@ -46,16 +36,6 @@ _COMPILED = [
     "//scripts/sessions:archive_reader",
 ]
 
-# The Go the suite runs with the host go, declared by the
-# go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
-# (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
-# of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
-# label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
-# (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
-# through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
-# packages/dispatch/e2e/run-server.sh, also built by the controller-start open-records cases;
-# dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
-# (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon:legion_go_srcs",
@@ -94,11 +74,8 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//:reads_pi_legion",
     "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/contracts:reads_pi_legion",
-    # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
-    # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
-    # pi-envoy bundles it.
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
@@ -198,11 +175,6 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
-# reports it writes: a report whose four rows all ran passes, and one where a row skipped (in CI),
-# is to do, failed, is absent or is written twice fails, naming it; and through
-# //bazel/bun:runner.sh --check with a stand-in command, a passing command whose check fails fails
-# with the check's status, a failing command runs no check, and a run with no check is unchanged.
 harness_test(
     name = "dispatch_stack_rows_check_test",
     src = "scripts/dispatch-stack-rows-check.test.sh",
@@ -212,18 +184,14 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
-        # replay-writes.test.ts imports this schema during the typecheck.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
 )
 
-# Job test-arm64: the skills' guard (`bun test src/skills-guard.test.ts`, under Bun's own per-test
-# guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
     srcs = ["src/skills-guard.test.ts"],
@@ -243,8 +211,6 @@ bun_script_test(
     data = _PACK_DATA,
 )
 
-# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
-# fields a read in them names.
 filegroup(
     name = "reads_pi_shared",
     srcs = glob([
@@ -254,9 +220,6 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# The skill-scenario files //scripts/e2e/lib reads: the modules its typecheck compiles
-# (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts and
-# go-overlay.ts), and the rig whose process functions unread-proc.test.ts reads out of it.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
@@ -269,14 +232,12 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The agents the Claude Code plugin's build (//packages/claude-envoy) reads into its Legion plugin.
 filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
-# The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.
 filegroup(
     name = "reads_pi_shared_community",
     srcs = ["package.json"] + glob(
@@ -289,14 +250,11 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
@@ -306,8 +264,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The changelog configuration the release harness copies into the packages of its fixtures
-# (//.github/scripts:release_push_test).
 exports_files(
     [".changie.yaml"],
     visibility = ["//.github/scripts:__pkg__"],
@@ -331,7 +287,6 @@ harness_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
@@ -358,7 +313,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The guides' layout target reads this package's architecture.
 exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//:__pkg__"],

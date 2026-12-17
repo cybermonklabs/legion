@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# One `-alone` leg of the Dispatch browser suite: the Playwright run of one unsharded project one
-# row at a time, the row count the merge job reads, and the memory and
-# CPU sampler this leg starts and reads back.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/dispatch-browser-alone-suite.sh <project>
-#
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
 # blob report this leg writes, the row count file beside it and the title of the sampler's
@@ -20,17 +12,6 @@
 # stack starts (packages/dispatch/e2e/harness-bus.ts) and the connections the stack's Postgres
 # must allow. These projects select no row of broker-approval.e2e.ts, so this leg starts no
 # run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
-#
-# The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
-# is the root the Playwright config path and the reporter path below are read from.
-#
-# A target without RUNNER_TEMP writes under a short private directory and keeps its report
-# and record in Bazel's undeclared outputs. With RUNNER_TEMP, the workflow uploads them.
-#
-# Run from packages/dispatch with the built-input variables set:
-#   ../../.github/scripts/dispatch-browser-alone-suite.sh webkit-alone
-# CI runs it in dispatch-browser.yaml's alone job, at the step "Browser-test dispatch dashboard
-# (${{ matrix.project }})".
 set -euo pipefail
 
 usage() {
@@ -69,10 +50,6 @@ export TMPDIR="$work"
 # below, as the shard job sorts its own and for the same reason: only the first line
 # of a multi-line `path:` is translated into the container's own filesystem.
 mkdir -p "$report/rows" "$record"
-# The sampler, started as a background process of this step's own shell and killed by
-# the trap below, as the shard job starts and kills it. It writes memory-samples.txt
-# and cpu-samples.txt into the directory it is given, which the record below is, and
-# the reading at the end of this step takes them from there.
 "$root/.github/scripts/dispatch-browser-samples.sh" sample "$record" &
 sampler=$!
 trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
@@ -84,13 +61,6 @@ export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
-# `--project` and `--workers=1` are the whole selection, and the first of them selects
-# this leg's rows and nothing else. Until dispatch://INFRA-1280 it did not: each
-# `-alone` project named every parallel project in its `dependencies`, so this command
-# carried `--no-deps`, without which Playwright would have run the whole suite here
-# before this leg's own rows, and the shard jobs had run it already. Those
-# `dependencies` are gone, and that flag with them.
-#
 # `--workers=1` says the thing the measurement rests on instead of leaning on a
 # default. The configuration's own default is the same one worker (the top-level
 # `packages/dispatch/e2e/playwright.config.ts#workers: 1`), so this leg is green with or without the
@@ -126,9 +96,6 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.
 # machine each is from. After the suite and before the exit below, so this step still
 # ends on the suite's own status.
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$record" "$project"
-# A target with directories of its own collects what its run left behind itself, as the alone
-# job's step after this one does, and keeps the record beside its report. Neither changes how
-# the leg ends.
 if [ -z "${RUNNER_TEMP:-}" ]; then
   "$root/.github/scripts/dispatch-browser-alone-record.sh" "$work" ||
     echo "dispatch-browser-alone-suite: the record of what the run left behind is incomplete"

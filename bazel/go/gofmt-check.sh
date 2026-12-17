@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# gofmt-check.sh <module directory>: `gofmt -l` of one Go module, run by its gofmt target
-# (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt) under with-tools.sh, with the
-# gofmt tool (the SDK's gofmt) and source_tree: it lists the files gofmt would change in the tree of
-# the target's declared files (LEGION_TEST_CHECKOUT), and fails naming them.
 set -euo pipefail
 
 module=${1:?usage: gofmt-check.sh <module directory>}

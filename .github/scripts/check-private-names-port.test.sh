@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The port of this repository's four private-name rules, proved by comparison rather than by
-# assertion: both engines exist at this head, so every case below runs through
-# .github/scripts/check-private-names.sh — the frozen shell script, which this test never edits —
-# and through the rule file .github/private-names.toml as the `legion` binary runs it, and the two
-# are held to one verdict and one class.
-#
 # The engine's two doors, both of them the guard's own (no gitleaks binary, no install action):
 #
 #   * `legion leak-check text`, which reads a text on standard input. It is the door a publisher
@@ -29,36 +23,19 @@
 # is handed, but with the tree run's reading: the bare reading is CI's alone on purpose, since
 # porting it would refuse agents' own writes, and that is not asked for. Its term-list cases
 # belong to a rule with no port (below).
-# Beyond the corpus the five rules are driven over a file's content and over a file's path, the
-# conditional allow-list with each half holding alone, and the frozen script's own selection rules
-# one by one.
 #
 # A class the mapping table does not hold fails its case rather than passing it silently: a port
 # that grew a sixth class, or renamed one, is a port nobody has compared.
-#
-# Every difference the comparison finds is either a FAIL or a NOTE: a NOTE is a difference this
-# change makes on purpose, named and explained where it is found and listed again at the end, and
-# anything else is a failure of the port.
 #
 # The `legion` binary embeds no rule: it runs the file LEGION_PRIVATE_NAME_RULES_FILE names, as a
 # deployment names its own, and with no file named it runs no private-name rule at all. So every
 # engine run below has .github/private-names.toml named (below the engine), and a run that lost
 # the name would clear every write and fail at the first case the frozen script refuses.
 #
-# The engine is the `legion` binary of this head. The suite's Bazel target holds the binary Bazel
-# builds (//packages/daemon/cmd/legion) in its data and names it in PRIVATE_NAMES_PORT_LEGION, so
-# a run there builds nothing and runs in the sandbox, and an unchanged tree is served from the
-# cache. With PRIVATE_NAMES_PORT_LEGION unset, as in a run by hand, the suite builds ./cmd/legion
-# out of packages/daemon with the host go, once for the whole run.
-#
 # This suite's output is a public CI log, and the engine's report shows what matched and the line
 # it stands on. So no case prints the engine's output: each reads the class out of a report line,
 # the colon-free description before the first ": matched ", and drops the rest of the line, and
 # an assertion on what the report shows is a pattern it matches, never the text itself.
-#
-# Run from anywhere: .github/scripts/check-private-names-port.test.sh, or with
-# PRIVATE_NAMES_PORT_LEGION=<a legion binary of this head> to take that binary rather than build one.
-# CI runs it as //.github/scripts:check_private_names_port_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -167,21 +144,6 @@ tailnet_label="quiet-harbor"
 tailnet_machine="mossy-lantern"
 tailnet_example="example-tailnet"
 
-# ---------------------------------------------------------------------------------------------
-# The mapping table: each class the frozen script labels a finding with, and the rule of
-# private-names.toml that carries it. The rule file was written with the script's labels as its
-# descriptions, so the classes are equal word for word and the table's work is the other
-# direction: a label it does not hold fails the case that produced it (`agree`), and a rule id it
-# names that the rule file does not hold, or holds under another description, fails the run here.
-#
-#   frozen script's label                                               | where   | rule of the port
-#   --------------------------------------------------------------------+---------+-----------------
-#   names the private deployment repository or its Dispatch project key | content | repository_rule
-#   names the company                                                   | content | company_rule, proper_noun_rule
-#   names a private internal host                                       | content | private_host_rule
-#   names a Tailscale MagicDNS host                                     | content | tailnet_host_rule
-#   ... or its Dispatch project key in its path                         | path    | repository_rule_path
-#   names the company in its path                                       | path    | company_rule_path, proper_noun_rule_path
 rules_of() {
   case $1 in
     'names the private deployment repository or its Dispatch project key') echo "repository_rule" ;;
@@ -243,9 +205,6 @@ push_door() {
   door_classes=$(printf '%s\n' "$door_out" | sed -n -E 's/^  [^ :]+: ([^:]*): matched .*/\1/p' | sort -u)
 }
 
-# read_frozen <output> <status>: the frozen script's answer, as a verdict and a set of classes.
-# Its two report shapes are a line hit (`::error file=…,line=N::path:N: class`) and a path hit
-# (`::error::path: class in its path`).
 read_frozen() {
   frozen_out=$1
   frozen_status=$2
@@ -253,7 +212,6 @@ read_frozen() {
     sed -n -E -e 's/^::error file=[^ ]+::[^ ]+ //p' -e 's/^::error::[^ ]+ //p' | sort -u)
 }
 
-# The corpus repository the content cases are scanned in: one tracked file, rewritten per case.
 # The frozen script resolves its root from its own path, so the symlink puts that root here.
 corpus="$work/corpus"
 mkdir -p "$corpus/.github/scripts" "$corpus/docs"
@@ -398,8 +356,6 @@ hosts=(
   "https://${host_label^^}.${internal^^}.${host_suffix^^}"
   "https://$host_label.$internal.${host_suffix^}.net"
   "$host_label.$internal.$host_suffix"
-  # On a later line of a record: the text door reads the first line as the title, so the host
-  # stands on the body's second line, and on the frozen script's third.
   $'line one\nline two\n'"$host_label.$internal.$host_suffix"
   "see _$host_label.$internal.${host_suffix}_ in italics"
   "NATS_URLS=a.$internal.$example_host_suffix,b.$internal.$host_suffix"
@@ -442,15 +398,9 @@ for index in "${!namespaces[@]}"; do
   compare "namespace-$index" "${namespaces[index]}"
   check "namespace-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 done
-# A host that ends in `.internal` passes on both sides: the frozen script's tree run reads no such
-# ending, and neither does the engine, by the decision in this file's header; only check-pr-text.sh
-# turns that reading on, over a pull request's own text.
 compare bare-host "$(printf 'Point it at %s.%s:4000 now.\nSee https://%s.%s/x for it.\nIt answers at %s.%s' \
   "$host_label" "$internal" "$host_label" "$internal" "$host_label" "$internal")"
 check "bare-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-# The other half of that case — the vendored NATS client's own property, which the frozen script
-# allows in the one bundle that vendors it — is the conditional allow-list, driven below where
-# both of its halves can be driven.
 
 echo "rule case 6: a Tailscale MagicDNS host, whatever its case"
 # shellcheck disable=SC2034 # read by name through compare_each's nameref
@@ -529,8 +479,6 @@ check "the engine passes it too, having never been handed it" "$(is "$(verdicts 
 # commit holds a file of its own, because git's diff of a root commit against no parent lists no
 # file at all and the guard's push records are that diff.
 
-# push_fixture <name>: a repository with a root commit, the frozen script symlinked in, and a remote
-# at a host, so that the push door's push from it is one the hook's command guards (remote_url).
 push_fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -624,13 +572,6 @@ git -C "$root" commit -q -m "chore: add a binary"
 push_door "$root"
 frozen_tree "$root"
 agree skipped-binary
-
-# ---------------------------------------------------------------------------------------------
-# The 13 argument-handling cases of check-private-names.test.sh. They are the frozen script's own
-# way of being told what to scan — a path argument, resolved from the caller's directory — and the
-# engine has no such input: a text comes on its standard input, a push comes from the repository
-# the hook runs in, and neither is named by a path argument. Each case is run on both sides and
-# the difference recorded.
 
 arg_fixture() {
   local root="$work/$1"

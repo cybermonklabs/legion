@@ -103,7 +103,6 @@ test("prints where a shallow checkout's head leaves main, not main's tip", () =>
   const { home, checkout, work, m2, topic } = fixture();
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
   expect(mergeBase(home, checkout, topic, work)).toEqual({ code: 0, out: `${m2}\n`, err: "" });
-  // The checkout is left as it was: still shallow, and still without the merge base.
   expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
   expect(() => git(home, ["-C", checkout, "cat-file", "-e", `${m2}^{commit}`])).toThrow();
 });

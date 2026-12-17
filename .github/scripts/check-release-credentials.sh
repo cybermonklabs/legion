@@ -146,10 +146,6 @@
 # steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
 # names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
 # workflow.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -192,7 +188,6 @@ LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
-# The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
 # What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
@@ -216,7 +211,6 @@ TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 # The one release-push.sh command a step holding the deploy key may run: a release pushes its
 # tag, and nothing else pushes.
 PUSH_COMMAND = "release-push.sh push-tag"
-# The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
@@ -272,7 +266,6 @@ DEPENDENCY_USES = (
     "docker/setup-qemu-action",
 )
 DEPENDENCY_PATH = re.compile(r"(^|/)(scripts|out)/")
-# What a word sheds to become a path relative to the checkout: $GITHUB_WORKSPACE/, ./ and ../.
 PATH_PREFIX = re.compile(r"^(\$\{?GITHUB_WORKSPACE\}?/)?(\.\.?/)*")
 
 # The only actions a credentialed job may use, compared before the `@` and lower-cased (GitHub

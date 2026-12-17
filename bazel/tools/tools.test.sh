@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# tools.test.sh <tool> [<row file>...]: the control of one tool of bazel/tools/defs.bzl, run by
-# //bazel/tools:tool_<tool>_test under with-tools.sh (tool_harness_test), from the harness's copy
-# of the runfiles' main tree.
-#
-# It fails unless:
-# - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
-#   this test: a program of that name first on the PATH the test was given (a host go, a planted
-#   one that exits 1) answers nothing;
-# - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
-#   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
-#   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
-#   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
-#   18.18.6-sami.<date>);
-# - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
-#   download, so no network source stands behind it; its caches are this test's own;
-# - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
-#   one unlisted;
-# - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
-# - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}

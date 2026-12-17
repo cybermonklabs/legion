@@ -51,11 +51,6 @@ type moduleSource struct {
 // moduleRoot is the envoy module's root, from this package.
 const moduleRoot = "../../.."
 
-// sharedModuleSources is the module's parsed source, walked once per test binary: six of this
-// package's ten guards and one_expression_guard_test.go read the same files, and
-// api_source_guards_test runs all seven in one go test. In the race build its one caller is the
-// item-writer census, which carries no tag. A failed walk's error is kept and reported by each
-// test that asks for the sources, as the copy-lock guard's graph is.
 var sharedModuleSources = sync.OnceValues(func() ([]moduleSource, error) { return scanModuleSources(moduleRoot) })
 
 // moduleSources reads and parses every non-test Go file of the envoy module, not just the

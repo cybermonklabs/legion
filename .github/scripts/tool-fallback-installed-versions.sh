@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# What the head's own installs under the fault left on this runner: every tool is held to the
-# version its row pins, the docker provider plugin's tarball to its row's digest, the Bun install
-# to the bunx beside it, and the fault proxy is asked how many requests to github.com and to
-# get.helm.sh it refused since the probe, which is the half a version and a digest cannot say.
-#
 # Who runs it: the step "Check every tool is the version its row pins" of
 # .github/workflows/tool-fallback.yaml's tool-fallback job; the comments below say what each of
 # those readings answers for. Its one argument is the docker provider plugin's tarball, which the
@@ -12,13 +7,10 @@
 # repository out in its first step, above every step below it, so this script, the helper it
 # sources and the rig it runs are all in the checkout when the step runs.
 #
-# Run from the repository root: LEGION_TEST_UV=<uv binary> .github/scripts/tool-fallback-installed-versions.sh <tarball>
 # LEGION_TEST_UV is the uv binary the install-uv action fetched, which that action writes to
 # GITHUB_ENV; the script runs it for uv's version. It reads it only inside a command
 # substitution, so an unset one ends that subshell alone (`set -u`): uv's reading is empty, and
 # the script ends naming uv among the tools that answered a version their rows do not pin.
-# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check every tool is
-# the version its row pins".
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh

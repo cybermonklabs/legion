@@ -2,20 +2,6 @@
 # The negative control's own reading: all nine installs with nowhere to go must have failed, and
 # each must have failed in its own time rather than being ended by the runner at its
 # `timeout-minutes`, which leaves the same outcome behind.
-#
-# Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job;
-# .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
-# why the clock is read here at all. It takes no argument and reads the eighteen variables the
-# step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN, ELAN, UV, PULUMI_DOCKER and
-# PULUMI_CLI, the `outcome` of each install with nowhere to go, and the same names with `_AT`
-# appended, the whole number of seconds each mark step wrote. The job checks out this repository
-# in its first step, so this script and the rig it reads the bound from are
-# both in the checkout when the step runs.
-#
-# Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
-# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Check all nine
-# installs with nowhere to go failed, and failed in their own time".
 set -euo pipefail
 
 echo "a merge base from before this change reads none of the CI_TOOLS_* seams, so each of these installs has the one source it always had: the release asset this fault holds for crane, changie, jj, bun, elan and uv, and get.pulumi.com, which this job does not fault, behind the dead proxy the pulumi step carries for that reason"

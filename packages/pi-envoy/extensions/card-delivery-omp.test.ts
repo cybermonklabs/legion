@@ -85,14 +85,6 @@ import {
 } from "../test/answers-list-stages";
 import { readCardLines } from "../test/card-entries";
 
-// How an Envoy card and a person's Send reach the real Oh My Pi (extensions/envoy.ts's card send,
-// and src/card-wake.ts's delivery choice and its wake for a card the host folds): both come over a
-// real NATS server on the one path a session receives on, its own consumer's relay subject
-// (`notifications.envoy.deliver.<session id>`, INFRA-771), each frame carrying the subject the
-// stream stored the message on — a role lane the listener forwarded to the session's agent
-// subject, and Dispatch's delivery frame, which the session accepts through the stand-in. What
-// reached the model is read off the requests the binary sends the stand-in gateway, each held
-// until the test answers it.
 // LEGION_TEST_OMP names the binary, as in dispatch-first-omp.test.ts, and LEGION_TEST_NATS_URL a
 // NATS server for the frames: core NATS alone, a server started without JetStream, since the
 // stand-in listener relays every frame itself (`sendRelayFrame`) and no case reads a stream. A run

@@ -574,8 +574,6 @@ func noAWSEnv(t *testing.T) []string {
 	}
 }
 
-// buildBroker builds cmd/cipherd into a temporary directory and returns its path. Under Bazel,
-// cmdtest takes the declared :cipherd instead (ENVOY_TEST_BINARIES).
 func buildBroker(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})

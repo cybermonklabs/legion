@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# The packed tarball of an Oh My Pi plugin, read back before the publish job is handed it: its
-# package/package.json must name the publishing repository as repository.url.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/release-check-packed-repository.sh <package-dir>
-#
-# <package-dir> is the package's directory from the repository root, where the step "Pack
-# extension" left the one tarball, <package-dir>/*.tgz. It asks .github/scripts/repo-paths.sh for
-# this repository's url, which that script derives from $GITHUB_REPOSITORY, and names it by its
-# path from the repository root, so that is the working directory. jq -e prints whether the url
-# matches, and the script fails when it does not or the tarball cannot be read.
-#
-# Run from the repository root: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
-# CI runs it in release.yaml's pi_envoy_build job over packages/pi-envoy and its pi_legion_build
-# job over packages/pi-legion, each at the step "Check the packed tarball names the publishing
-# repository".
 set -euo pipefail
 
 if [ $# -ne 1 ]; then

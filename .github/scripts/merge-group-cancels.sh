@@ -36,10 +36,6 @@
 # no event, so this rule changes nothing such a listing decides.
 #
 # Its inputs, from the step's env. The started mode:
-#   RUN_ID       the asking run's databaseId.
-#   HEAD_BRANCH  the asking run's head branch, a gh-readonly-queue name:
-#                `gh-readonly-queue/<base>/pr-<pull request number>-<parent sha>`, which is where
-#                the pull request this group tests is read from.
 #   RUNS         a JSON array of this repository's ci.yaml runs, each
 #                {"databaseId": <n>, "headBranch": "…", "status":
 #                "queued|in_progress|completed", "createdAt": "<RFC3339>"}, in any order. Only
@@ -53,9 +49,6 @@
 #                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
 #                    --json databaseId,headBranch,status,createdAt
 # The removal mode:
-#   REMOVED_REF  the deleted branch as the delete event names it, with no refs/heads/: a
-#                gh-readonly-queue/<base>/pr-<n>-<parent sha> name. Set beside RUN_ID or
-#                HEAD_BRANCH it is refused, naming both: the two modes are one or the other.
 #   RUNS         as above, each run also carrying "headSha": "<sha>". From:
 #                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
 #                    --branch "$REMOVED_REF" --json databaseId,headBranch,headSha,status,createdAt
@@ -63,7 +56,6 @@
 #                two outputs of `git ls-remote <remote> refs/heads/<REMOVED_REF> refs/heads/<base>`,
 #                taken seconds apart: `<sha>\t<ref>` lines. Each must be set; an empty one is a read
 #                that listed nothing.
-#   MERGED       optional: the head SHAs of RUNS that <base> contains, space-separated.
 #   REMOVED_HEAD optional: the removed group's head, a commit sha of 40 hex digits, refused as
 #                anything else. The destroyed event of GitHub's merge_group webhook names it; the
 #                delete event does not.
@@ -102,24 +94,10 @@
 # empty REASON and any other word are judged by the rules above alone; another word is named on
 # stderr.
 #
-# It prints one line per run to force-cancel on stdout, in the order the caller must act on
-# them: `cancel <run id>`. The reasoning — which run, and why — goes to stderr, so the job log
-# holds the decision beside the act. It exits 0 whenever it could decide, 3 for the removal mode's
-# UNKNOWN read, and 1 on a bad input, which it names.
-#
-# Run from anywhere:
-#   RUN_ID=... HEAD_BRANCH=... RUNS=... .github/scripts/merge-group-cancels.sh
-#   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] [REMOVED_HEAD=...] \
-#     [REASON=...] .github/scripts/merge-group-cancels.sh
-#   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
-#   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
 # `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
 # the commit READ_SECOND names for that base branch, or nothing. A removal needs both before its
 # decision, and takes them from here, so a caller and the decision read a branch name and a ref
 # line one way.
-# Its harness is //.github/scripts:merge_group_cancels_test; find the label in ordinary/bep.json
-# across bazel-bep-* artifacts, then its retained test.log and test.xml. It runs every case of
-# .github/merge-group-cancels.cases.json and the cases of its environment.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -173,8 +151,6 @@ emit() {
   done <<<"$1"
 }
 
-# The definitions both programs share: which runs are merge-group runs, and which workflow_dispatch
-# runs are replacements of them, by the header's four rules.
 read -r -d '' runs_program <<'JQ' || true
 def merge_group: (.event // "merge_group") == "merge_group";
 # `\z` and not `$`, which jq also matches before a newline that ends the title.

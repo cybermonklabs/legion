@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# squawk-migrations lints each migration a change adds under a migrations directory of
-# packages/envoy. The repository root's .squawk.toml holds its configuration.
-# It skips migrations the base already holds. The edited-migrations check separately checks
-# their identities and requires -- replaces: lines for edits (internal/pgmigrate's Reconcile).
-#
 # The files it lints are the `<version>_<name>.up.sql` files that `git diff -z --diff-filter=A
 # <base> HEAD` lists under `packages/envoy/**/migrations/`, read NUL-delimited so that git quotes
 # no name (a non-ASCII one among them). It lints no `.down.sql`, a rollback script an operator runs
@@ -22,19 +17,6 @@
 # Such a file runs outside a transaction (pgmigrate.ExecNonTransactional) and is linted with
 # --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
 # (pgmigrate.Exec) and is linted with --assume-in-transaction.
-#
-# Usage, in the checkout: BASE=<commit> .github/scripts/squawk-migrations.sh
-#   BASE     the commit the change lands onto, as the edited-migrations check takes it
-#            (.github/scripts/edited-migrations-base.sh).
-#   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI runs the image of
-#            .github/ci-images.yaml's squawk row through `docker run`, with no network and the
-#            checkout mounted read-only at /data.
-# Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
-# Squawk's own report, which names each rule, or an added migration whose name holds a control
-# character. Exit 2: the script could not run (no BASE, no repository, or git could not list the
-# change).
-#
-# .github/scripts/squawk-migrations.test.sh is its test.
 set -uo pipefail
 
 if [[ -z ${BASE:-} ]]; then

@@ -1,38 +1,4 @@
 #!/usr/bin/env bash
-# The cases of .github/scripts/ci-targets/targets.py and impacted.sh, run through the real
-# programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
-# bazel-diff over a real git repository), so no Bazel runs here.
-#
-# select: each route's population (a merge group or the train selects every required test, whatever
-# the change reaches; a change to a file a run of ci.yaml executes, or to an option line of
-# .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
-# graph-audit; the scheduled full run places every other test but the inners in
-# exactly one class population; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
-# main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
-# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
-# release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
-# leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
-# repository, and a change whose impacted targets hold no test, where an empty change passes; a
-# failed bazel query, the CI tools' dependency query among them, run with --keep_going so Bazel names
-# every missing label and its partial result is refused, which carries every ERROR line of Bazel's
-# but the closers that name nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>"
-# failed: <fault>`, kept), continuation lines and a Starlark traceback's closing `Error in` line
-# joined, and on the data walk `<rule> lists <label> in its data`, replayed on targets job
-# 153098762465's own stderr), the
-# legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
-# never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
-# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags, the
-# time limits, the `legs` output every test job builds its matrix from, and the manifest and part
-# files every leg validates. Every selected test that inherits ENVOY_SMOKE_IMAGE or
-# ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
-# exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
-# before it; with no such test there is no image leg; every selected label is in exactly one leg; and
-# a reader outside the x86_64 class refuses.
-# The slow tag alone keeps a test off pull requests: the table places no test.
-# impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
-# whole graph where the commits name different Bazel versions, and the head job's actual home rc
-# when the base predates its options, with an undefined-config refusal as a negative control.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -231,10 +197,6 @@ def git(*args, cwd):
     return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
-# The fixture's CI files. A run of its ci.yaml executes the called workflow, the local action and
-# the script beside it, targets.py, ci-leg.sh and the script it runs beside it, and lister.py and
-# the module it imports. It executes none of the rest: a script named only in a comment or a
-# message, a test of a script, and another workflow with its own script.
 EXECUTED = [".github/workflows/ci.yaml", ".github/workflows/ci-job-leg.yaml", ".github/actions/setup/action.yml",
             ".github/actions/setup/helper.sh", ".github/scripts/ci-targets/targets.py", ".github/scripts/ci-leg.sh",
             ".github/scripts/leg-evidence.sh", ".github/scripts/lister.py", ".github/scripts/lister_groups.py"]
@@ -553,8 +515,6 @@ class Routes(unittest.TestCase):
                 self.assertEqual(control in selected, expect_control)
 
     def test_every_test_is_in_exactly_one_class_population(self):
-        # Every test that is neither ci-inner nor graph-audit is in exactly one class population,
-        # never two or none: the scheduled full run keeps every placement.
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = [label for job in JOBS for label in graph.labels(job)]
@@ -1128,7 +1088,6 @@ class Legs(unittest.TestCase):
         # It names none for test-x86_64: each leg's, the image leg's too, comes from its estimated work.
         for n, leg in graph.selection()["legs"]["test-x86_64"].items():
             self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
-        # The scheduled run of main takes the same limits.
         scheduled = Graph(table=table)
         self.assertEqual(scheduled.select("full", event="schedule", ref="refs/heads/main").returncode, 0, scheduled.stderr)
         self.assertEqual({n: scheduled.timeouts()[f"test-arm64-{n}"] for n in scheduled.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
@@ -1415,8 +1374,6 @@ class LegCounts(unittest.TestCase):
 
 class SlowTag(unittest.TestCase):
     def test_the_table_does_not_place_a_test(self):
-        # select reads the tags alone: a fast row tagged slow is still left off a pull request, and
-        # a slow untagged row still runs on one.
         table = {"targets": {"//a:arm_test": {"uncached_seconds": 900}, "//a:slow_test": {"uncached_seconds": 1}}}
         graph = Graph(table=table)
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"]).returncode, 0,
@@ -1424,7 +1381,6 @@ class SlowTag(unittest.TestCase):
         selected = {label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]}
         self.assertIn("//a:arm_test", selected)
         self.assertNotIn("//a:slow_test", selected)
-        # The group keeps it.
         group = Graph(table=table)
         self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
         self.assertIn("//a:slow_test", group.labels("test-arm64"))

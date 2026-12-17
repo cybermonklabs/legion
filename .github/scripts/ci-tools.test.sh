@@ -1,44 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `ci-tools.sh`: the primary serves the bytes and the line names it, a primary that does
-# not serve sends the fetch to the second source, a primary that serves other bytes than the row
-# pins stops the fetch there and the second source is never read, a second source that serves
-# other bytes is refused the same way, a refusal of both names both sources, and no refusal of any
-# kind leaves a file at the destination. A fetch that could not write the file this run gave it
-# — curl's exit 23, which is what a runner with no room left answers with — is refused for that
-# on either side, in a sentence that names this run and no service, and no second source is read
-# after one, while a primary that merely does not answer falls through to the second source as
-# it always has. A file curl cannot open at all and one it opens and cannot fill are that same
-# exit of curl's and that same refusal, and ci_tools_fetch_primary answers for it as well.
-# A row whose second source writes an address of its own is
-# served whole or by the member it names, a zip that holds no such member and one that holds it
-# and cannot give it back are refused in different words while the tar arm, which can tell
-# those two apart no better than tar can, names no cause at all and leaves tar's own words to
-# say why, a zip damaged in a way python3 raises no BadZipFile for is refused without a word
-# that clears the bytes, a destination this run cannot write is refused by the one pre-check
-# both arms share before either reads the archive and no failure of either leaves anything at
-# the destination it was given, a row whose primary carries a `primary_digest` is held to it
-# before its `primary_member` is taken out, and
-# ci_tools_fetch_primary leaves the archive the primary served rather than that member. It also
-# runs the repository's own .github/ci-tools.yaml through the helper, so a row this file cannot
-# parse fails here rather than in a job.
-#
-# NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
-# the kernel picks, serving a directory this file builds: `github/…` for the release asset,
-# `ghcr/token` and `ghcr/v2/…/blobs/sha256:…` for the package copy, `npm/@scope/…tgz` for the npm
-# package, and `url/…` for a second source the row writes a whole address for. The case points
-# the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
-# a ghcr-mirror row with a primary, a ghcr-mirror row without one, whose primary bytes a third
-# party fetches, an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
-# a row whose `second_source` is a word this repository does not write, a row whose
-# `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
-# with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
-# (the docker provider plugin's shape), a pulumi-releases row whose second source serves a
-# .tar.gz the row names a member of, and a row whose primary is a pulumi-releases address and
-# whose second source is that same tarball's release asset (the pulumi CLI's shape).
-# The origin writes every path it is asked for to a log, which is how a case says where a run
-# went and, for the mismatch case, where it did not go.
-#
 # Every run of the helper is `bash -euo pipefail -c 'source …'`, the shell a GitHub `run:` step
 # has, because the file under test is sourced into such a shell and carries no `set` of its own.
 #
@@ -65,9 +25,6 @@
 # ci_tools__tempfile writes for it — with a symlink to that path: to a directory, which curl
 # cannot open, or to /dev/full, which curl opens and cannot fill. Every other call it is handed,
 # in that case and in every other, is the real mktemp.
-#
-# Run from anywhere: .github/scripts/ci-tools.test.sh
-# CI runs it as //.github/scripts:ci_tools_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Each digest and each payload below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a value that failed to build would be written
@@ -96,9 +53,6 @@ mkdir -p "$runner_temp" "$work/payloads" "$work/dest" "$work/bin"
 # of the call that ran last.
 curl_arguments="$work/curl-arguments"
 
-# The curl the cases run, first on their PATH: the record of what it was handed, then the real
-# one with `--retry-max-time 1` after the arguments the helper wrote, which is the bound the
-# header above explains.
 # While the file $forwarding_curl exists, the stand-in is a curl whose redirects keep every
 # header: a call that follows redirects (`-L`, alone or in a cluster such as `-fsSL`) gets
 # `--location-trusted` too, which makes curl 8.5.0 send an `Authorization` header and a `-u`
@@ -616,8 +570,6 @@ run_with_mktemp() {
   rm -f -- "$mktemp_control"
 }
 
-# run_real <function> <argument…>: the same, against the repository's own manifest with
-# CI_TOOLS_MANIFEST unset, so the default resolved from ${BASH_SOURCE[0]} is what answers.
 run_real() {
   set +e
   out=$(env -u CI_TOOLS_MANIFEST RUNNER_TEMP="$runner_temp" \
@@ -652,15 +604,10 @@ recorded_ladder() {
   done < "$curl_arguments"
 }
 
-# pinned_ladder <max_time>: the nine words ci_tools_curl pins before the file it writes, with
-# that row's own bound in place.
 pinned_ladder() {
   printf -- '%s\n' -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$1" -o
 }
 
-# whole_record <max_time> <url>: the eleven words ci_tools_curl hands curl for a row whose fetch
-# carries no argument of its own — those nine, then the temporary file the placeholder above
-# stands in for, then the URL the seam built.
 whole_record() {
   pinned_ladder "$1"
   printf '%s\n' "$RECORDED_TEMPORARY_FILE" "$2"
@@ -1271,8 +1218,6 @@ check "and read no release asset, this row having no primary" \
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: github-release — the primary carries a digest of its own and a member"
-# uv's shape: the archive is held to `primary_digest`, the row's own `digest` is of the member
-# inside it, and the member is what reaches the destination.
 origin primary-member
 dest="$work/dest/primary-member"
 run ci_tools_fetch wheeled "$dest"
@@ -1464,7 +1409,6 @@ check "and nothing is at that destination" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: a pulumi-releases primary and a github-release second source"
-# The pulumi CLI's shape: each side is a word and a URL of its own, read through its own seam.
 origin two-sided
 dest="$work/dest/two-sided"
 run ci_tools_fetch clitool "$dest"

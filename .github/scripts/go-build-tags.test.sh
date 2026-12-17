@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Tests for go_build_tags.py's cross-platform tag sets and the Darwin vet command of
-# bazel/go/defs.bzl's go_vet_darwin, which runs a vet for each tag set the helper prints.
-#
-# Each case builds a miniature module under a temporary directory and runs the real helper, or
-# the macro's real command, over it.
-#
-# Run from anywhere: .github/scripts/go-build-tags.test.sh
-# CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -250,8 +242,6 @@ PY
 check "six required sets need no more listings than the 32 possible tag choices" \
   "$(is "$cost" '6 True')"
 
-# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
-# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
 vet_fixture() {
   local root=$1
   mkdir -p "$root/.github/scripts" "$root/deep/module"

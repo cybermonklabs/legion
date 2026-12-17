@@ -312,7 +312,6 @@ go_test(
     }),
 )
 
-# The tests of testnats_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "testnats_natslive_test",

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run from the repository root. Pass the time limit in seconds for each attempt.
-# Retry only a timeout or a transient registry error. Each attempt has a 5 s kill grace.
 set -euo pipefail
 
 if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then

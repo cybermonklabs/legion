@@ -307,9 +307,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the action file and line" "$(contains "$out" ".github/actions/local/action.yml:5: 'actions/setup-go@$SHA' lacks go-download-base-url")"
 
-# A setup-go step spelled with the case GitHub ignores, on line 7, with no inputs: GitHub resolves
-# `Actions/setup-go@<sha>` and `actions/Setup-Go@<sha>` to the same action, so the rule holds
-# either spelling to the two inputs.
 for spelling in Actions/setup-go actions/Setup-Go; do
   echo "case: '$spelling', a spelling GitHub resolves to actions/setup-go, is held to the rule"
   root=$(fixture "setup-go-case-${spelling//\//-}")
@@ -365,9 +362,6 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "reads no file there" "$(contains "$out" 'every remote action across 0 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
-# buildx_workflow <root> <inputs>: .github/workflows/ci.yaml with one job, build, whose one step
-# uses docker/setup-buildx-action, in the file's seventh line, with <inputs> under with: (and no
-# with: when empty).
 buildx_workflow() {
   local root=$1 inputs=$2
   {
@@ -427,10 +421,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file, the line, the step and the job" \
   "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 
-# buildx_alias_workflow <root> <inputs>: .github/workflows/ci.yaml whose job build holds the
-# buildx step as the anchor &image_buildx, its uses: in the file's eighth line, with <inputs>
-# under with:, and whose job merge-window runs it again as the alias *image_buildx, as
-# .github/workflows/release-envoy-listener.yaml does.
 buildx_alias_workflow() {
   local root=$1 inputs=$2
   {
@@ -458,8 +448,6 @@ run_check "$root"
 check "with cleanup: false on the anchor it passes" "$(is "$status" 0)"
 check "  counting both steps" "$(contains "$out" 'all 2 docker/setup-buildx-action steps set cleanup: false')"
 
-# buildx_action <root> <inputs>: the composite action .github/actions/buildx/action.yml, whose one
-# step uses docker/setup-buildx-action, in the file's fifth line, with <inputs> under with:.
 buildx_action() {
   local root=$1 inputs=$2
   mkdir -p "$root/.github/actions/buildx"

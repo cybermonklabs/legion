@@ -1,8 +1,5 @@
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer.
 _MANIFEST_READS = [
     ":tree",
     "//.github/actions/install-model-tools:all_files",
@@ -27,9 +24,6 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
-# run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
     command = [
@@ -37,16 +31,13 @@ step_test(
         "tests/models/matrix-leg.sh",
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
-        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -57,7 +48,6 @@ exports_files(
     ],
 )
 
-# The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
@@ -66,7 +56,6 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),

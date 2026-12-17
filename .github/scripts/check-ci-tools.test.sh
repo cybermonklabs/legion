@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-tools.sh`: one red case per refusal it makes and one green case beside it,
-# so each rule is shown to refuse what it should and to pass what it should.
-#
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script into its .github/scripts/, so the code under test is the code CI runs, not a copy that
 # can drift: the script resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
-# A fixture holds the whole green tree — the manifest, the two pins the rows agree with, a
-# workflow and an action — and a red case changes one thing in it.
 #
 # NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
 # reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
@@ -16,9 +11,6 @@
 # No case runs the gate over this repository's own tree: the Bazel test
 # //.github/scripts:check_ci_tools does, on every change, so a case here would only reach that
 # same verdict a second time in the same CI run.
-#
-# Run from anywhere: .github/scripts/check-ci-tools.test.sh
-# CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -56,9 +48,6 @@ UV_WHEEL=https://files.pythonhosted.org/packages/py3/u/uv/uv-6.6.6-py3-none-any.
 PLUGIN_URL=https://github.com/example/pulumi-docker/releases/download/v4.4.4/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 PLUGIN_VENDOR=https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.4.4-linux-amd64.tar.gz
 
-# pins <root> [bun] [ARG JJ_TOOL] [ARG UV_VERSION] [ARG UV_SHA256] [DockerPluginVersion]
-#   [ARG BAZELISK_VERSION] [ARG BAZELISK_SHA256] [ARG BAZEL_VERSION] [ARG BAZEL_SHA256]
-#   [ARG JJ_SHA256]: writes the pins the rows answer to.
 #   The four Bazel ARGs default to the version and digest of the fixture's self-pinned row, so a
 #   fixture that names that row bazelisk or bazel agrees with them. ARG JJ_SHA256 is written only
 #   where one is given, as the gate reads it only where the Dockerfile declares it.
@@ -206,8 +195,6 @@ YAML
   echo "$root"
 }
 
-# run_gate <root>: the check under test against that tree. Sets `out` to the combined output and
-# `status` to the exit code. Not a subshell, so both survive the call.
 run_gate() {
   set +e
   out=$("$1/.github/scripts/check-ci-tools.sh" 2>&1)
@@ -391,9 +378,6 @@ pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOO
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
-# shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
-# else in them.
 arm64_row() {
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
@@ -605,9 +589,6 @@ helm_row() {
 YAML
 }
 
-# render_nats <root> [line]: writes packages/envoy/loadtest/cluster/render-nats.sh holding that
-# line, by default the HELM= line a helm row at 3.3.3 agrees with. The green fixture writes no
-# such file and holds no helm row, which is the tree in which the gate does not read it.
 render_nats() {
   mkdir -p "$1/packages/envoy/loadtest/cluster"
   printf '#!/usr/bin/env bash\n%s\n' "${2:-HELM=helm.sh/helm/v3/cmd/helm@v3.3.3}" \
@@ -741,7 +722,6 @@ python=$(python3 -I -c 'import sys; print(sys.executable)')
   exit 1
 }
 
-# installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
 installer_fixture() {
   local root="$work/$1"
   mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
@@ -772,8 +752,6 @@ check "exits 1" "$(is "$status" 1)"
 check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
 check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
-# Use the real pairing helper, but fail without reaching the network if the
-# installer attempts a fetch.
 quint_installer_fixture() {
   local root
   root=$(quint_fixture "$@")
@@ -1302,9 +1280,6 @@ check "and refuses those two alone, leaving the upper-case path github.com answe
   "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 
 echo "case: rule 3 — the host written with a trailing dot and with an explicit port"
-# Two more spellings of the same host, measured against github.com on 2026-11-09:
-# https://github.com./<o>/<r>/releases/download/… answered 301 to the canonical form,
-# https://github.com:443/… answered 302 with the asset, and http://github.com:80/… answered 301.
 # A host is the same host written these ways, so the rule reads all three.
 root=$(fixture reach-host-dot-port)
 cat > "$root/.github/workflows/host-forms.yaml" <<'YAML'

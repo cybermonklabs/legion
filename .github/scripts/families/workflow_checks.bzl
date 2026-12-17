@@ -25,7 +25,6 @@ _WORKFLOW_CHECK_MODULES = [
 
 def workflow_checks_targets():
     """Declares the targets."""
-    # Job test-arm64: the shared YAML loader.
     harness_test(
         name = "workflow_paths_test",
         src = "workflow_paths.test.sh",
@@ -35,8 +34,6 @@ def workflow_checks_targets():
         ],
     )
 
-    # Job test-arm64: the workflow boundary harness, with the size and call limits' boundary
-    # controls.
     harness_test(
         name = "check_workflow_files_test",
         src = "check-workflow-files.test.sh",
@@ -46,8 +43,6 @@ def workflow_checks_targets():
         ],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14, 18 and 19, ci_workflow_rules.py's,
-    # over fixtures of its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",
         src = "ci-workflow-rules.test.sh",
@@ -57,8 +52,6 @@ def workflow_checks_targets():
         ],
     )
 
-    # Job test-arm64: the workflow file check's bun test reports rule. A case reads the upload
-    # action.
     harness_test(
         name = "bun_test_steps_test",
         src = "bun_test_steps.test.sh",
@@ -69,14 +62,6 @@ def workflow_checks_targets():
         ],
     )
 
-    # Job test-arm64: every workflow file GitHub can read and its size. It reads every workflow,
-    # every action file and every non-test .github/scripts/*.sh (rule 6's helper_reachers search for
-    # scripts reaching gh-read.sh), runs postgres-service-settings.sh --command for its rule 7 and
-    # bazel/cache-fill.sh platforms for its rule 14, reads each spec file for rule 19 (m)'s program
-    # checks (ci_workflow_rules.py, program_checks), and imports the modules beside it, each
-    # declared, so its copy of the runfiles holds every file it reads; a workflow added later is in
-    # //:github_workflows' glob, an action in //.github/actions:tree, a script in :all_files, and a
-    # spec file in //:dispatch_spec.
     harness_test(
         name = "check_workflow_files",
         src = "check-workflow-files.sh",

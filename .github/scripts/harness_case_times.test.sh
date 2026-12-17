@@ -11,11 +11,6 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# entry <artifact dir> <NNN> <harness> <started> <exit> <wall> [<time> <line>]...: a harness's
-# complete record. Its command returned <wall> seconds after it started, so its .ended is the
-# sum; its .seconds holds <wall> too, as the recorder writes it, though the reader reads only
-# .ended. The stamper read the whole log, so .lines.end and .logbytes both hold the bytes its
-# lines stand for, each line's bytes and the newline after it.
 entry() {
   local d=$1 n=$2 bytes
   mkdir -p "$d"
@@ -44,7 +39,6 @@ sizes() {
   printf '%s\n' "$4" > "$1/$2.logbytes"
 }
 
-# judged <artifact dir> <text>: the pool's judged file, the number of entries its wait found.
 judged() {
   mkdir -p "$1"
   printf '%s\n' "$2" > "$1/judged"
@@ -122,8 +116,6 @@ print("ok")
 ' <<< "$out"
 }
 
-# A run whose every record is complete. Its jobs payload is a list of two pages, as a reader of
-# the API saves one.
 m="$work/complete"
 a="$m/artifacts"
 mkdir -p "$a"
@@ -133,8 +125,6 @@ printf '[{"total_count":5,"jobs":[%s,%s]},{"total_count":5,"jobs":[%s,%s,%s]}]\n
   "$(job 105 'test (no harness reached)' "$wait_step" success)" \
   "$(job 103 'test (cancelled)' "$wait_step" skipped "$cancel_step" null)" \
   "$(job 104 docs "$wait_step" skipped)" > "$m/jobs.json"
-# The indented PASS and FAIL lines are test-lib.sh's, the third with the carriage return of a
-# CRLF line.
 entry "$a/harness-times-101" 000 .github/scripts/plain.test.sh 1764000000.250000000 1 4.0 \
   1764000001.000000 '  PASS: the first check' \
   1764000001.500000 'some output that is no case' \
@@ -232,8 +222,6 @@ printf '{"total_count":9,"jobs":[%s,%s,%s,%s,%s,%s,%s,%s,%s]}\n' \
 d="$a/harness-times-202"
 entry "$d" 000 .github/scripts/before.test.sh 1764000100.000000000 0 1.0 \
   1764000100.500000 '  PASS: before the short read'
-# Its records stand for 32 bytes of the log; the stamper says it read 60, the recorder that the
-# log held 90.
 entry "$d" 001 .github/scripts/short-read.test.sh 1764000100.000000000 1 5.0 \
   1764000100.500000 '  PASS: a line the stamper kept'
 sizes "$d" 001 60 90

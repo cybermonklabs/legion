@@ -1,10 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The directory of Dispatch's packages, a package only for the aggregates of its packages below,
-# which the tests that read the whole Dispatch tree's source, and the step that type-checks its
-# packages, hold (bazel/tree-aggregates.sh).
-
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

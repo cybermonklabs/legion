@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-gitleaks-version.sh`: the gitleaks the release lane fetches is the gitleaks the
-# daemon's module requires. The case that matters is the one the check exists for — a pin edited
-# alone, in either file — so both directions are here.
-#
-# Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into it, so the script under test is the file CI runs.
-#
-# Run from anywhere: .github/scripts/check-gitleaks-version.test.sh
-# CI runs it as //.github/scripts:check_gitleaks_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

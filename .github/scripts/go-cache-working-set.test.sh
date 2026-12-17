@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `go-cache-working-set.sh`: after a fill's build, Go's build cache holds the entries
-# that build used and no others, and a build on what is left compiles only what changed.
-#
 # The first cases run the real go over a scratch module, with a GOCACHE of their own: they are the
 # check that the Go this repository pins still marks the cache entries a build uses
 # (cmd/go/internal/cache/cache.go's markUsed), which is what the script reads; a Go that stopped
@@ -10,9 +7,6 @@
 # build reaches: an output another action wrote before, the second family of a job, the files that
 # are not entries, a build that reads none of the restored entries, relative state directories,
 # and the module zips `end` and `zips` delete.
-#
-# Run from anywhere: .github/scripts/go-cache-working-set.test.sh
-# CI runs it as //.github/scripts:go_cache_working_set_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -64,11 +58,9 @@ if [[ $(go env GOMODCACHE) != "$work"/* ]]; then
   echo "FAIL: go env GOMODCACHE is $(go env GOMODCACHE), outside this run's $work, so a real-go end would delete its zips"
   exit 1
 fi
-# build: the stand-in fill's build, with the commands it ran on stderr in $work/x.log (-x).
 build() {
   (cd "$module" && go build -x ./... 2>"$work/x.log")
 }
-# compiled: the packages the last build compiled, by import path.
 compiled() {
   grep -o -- '-p example.com/m/[a-z]*' "$work/x.log" | sed 's/^-p //' | sort -u | tr '\n' ' ' || true
 }
@@ -140,9 +132,6 @@ echo "case: no real-go end touched the caller's own module cache"
 check "the zip in the exported GOMODCACHE the run replaced is still there" "$( [ -f "$caller_zip" ] && echo true || echo false)"
 unset GOCACHE GOFLAGS GOENV GOTOOLCHAIN GOPATH GOMODCACHE
 
-# --- a stand-in go over cache files written here -------------------------------------------------
-# fake_cache <dir>: a cache directory with a stand-in `go` beside it on PATH, which answers
-# `go env GOCACHE` with <dir>/cache, `go env GOMODCACHE` with <dir>/mod and nothing else.
 fake_cache() {
   local dir=$1
   mkdir -p "$dir/cache/00" "$dir/cache/ab" "$dir/cache/cd" "$dir/cache/fuzz/x" "$dir/bin"
@@ -151,7 +140,6 @@ fake_cache() {
   chmod +x "$dir/bin/go"
 }
 hexid() { printf '%064d' "$1"; }
-# action <cache> <dir> <id> <output id>: an action file naming that output, as Go writes one.
 action() {
   printf 'v1 %s %s %20d %20d\n' "$3" "$4" 10 1 >"$1/$2/$3-a"
 }

@@ -24,7 +24,6 @@ work=''
 # fail names the step and its refusal before the trap writes the final verdict.
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
-# finish removes the builds and keeps the test logs and the merge base's history on a failure.
 finish() {
   local status=$1
   trap - EXIT

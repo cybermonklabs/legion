@@ -199,14 +199,6 @@ func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
 	}
 }
 
-// Where no role's shim reads it, an issue pod's launcher reads the issue workspace for
-// the daemon, with the count a role's shim makes (workspace.ReadWork). The launcher's hello says it
-// answers the read, and it answers on the connection the daemon asked through: a clean workspace
-// reads as no work, and a change in the working copy reads as work, the changed working-copy commit
-// counted. The read runs as the pod runs it, in its own namespace (useContainedWorkspaceRead), so
-// this case needs a role's namespaces (requireRoleNamespaces), which the leg that runs
-// launcher_test has.
-//
 // The repository's and the workspace's configuration are a role's to write, and the launcher holds
 // every role's launcher token, so the read runs no program that any configuration names, whichever
 // jj the image carries: it runs jj with no user, repository or workspace configuration at all

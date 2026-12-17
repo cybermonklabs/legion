@@ -696,8 +696,6 @@ type cutReadsCorpus struct {
 	issues   int
 }
 
-// newCutReadsCorpus answers a database of its own that holds the corpus buildCutReadsCorpus builds
-// at counts and ties, cloned from a template of that corpus (cutReadsCorpusFilled).
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
@@ -741,20 +739,6 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-// buildCutReadsCorpus builds, in database, the corpus the tests of this file and of
-// search_as_of_oracle_test.go read: the synthetic corpus (newAsOfSyntheticCorpus) at counts, its
-// present tables derived from its event log, and every window of it embedded before the cut, an
-// hour after the corpus's newest event, so that no item changed after the cut, under the stand-in
-// embedder's identity (fakeEmbedder) and at a cosine of 0.3 to 0.95 with the query's vector
-// (loadCutReadsWindows). With ties, forty windows of each kind of the project with the most issues
-// take one vector, nearer the query's than any other, before the vector indexes are built, and the
-// creating event of the comment of that project's first comment window becomes an edit's before
-// the keyword table's fill. The windows are written with the triggers that copy them into
-// meaning_vectors turned off (cutReadsMirrorTriggers says why). It then fills the keyword table
-// past the cut (fillTextVersionsPast), builds the vector indexes again (asOfSyntheticFinish),
-// records the embeddings project_key fill done, turns autovacuum off for every table of its
-// database outside the system catalogs, then vacuums and analyzes every table so later vacuums
-// cannot change index-only scans' reads.
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()

@@ -4,7 +4,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
 # The current checkout's three label executables; historical labels compile their own trees. The
@@ -73,12 +72,9 @@ step_test(
     ],
     data = [
         "docker/worker.Dockerfile",
-        # packages/daemon, its docker/ directory among it.
         ":context_tree",
         "//:.dockerignore",
         "//:.omp-pin",
-        # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
-        # workspace manifest the install stage copies.
         "//:bun_install_inputs",
         "//:go.work",
         "//:go.work.sum",
@@ -127,8 +123,6 @@ step_test(
     deps = [":worker_image_build"],
 )
 
-# The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments
-# and runs its build, and the merge-order script the wrapper runs.
 # keep
 sh_library(
     name = "worker_image_build",
@@ -136,8 +130,6 @@ sh_library(
     data = ["//scripts:daemon-contract-order.sh"],
 )
 
-# Job test-arm64: the wrapper's harness (bash packages/daemon/worker-image.test.sh), over a stand-in
-# docker and scratch git clones of its own, with the real merge-order script.
 # keep
 harness_test(
     name = "worker_image_test",
@@ -203,8 +195,6 @@ harness_test(
     ],
 )
 
-# The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
-# copies into each of its fixtures.
 # keep
 exports_files(
     [
@@ -214,7 +204,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -226,7 +215,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -244,7 +232,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -256,7 +243,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -268,8 +254,6 @@ exports_files(
     ],
 )
 
-# The worker image's forbidden-text plugin, which scripts/e2e/codegraph-text.ts imports, for the
-# typecheck of that driver (//scripts/e2e/lib:typecheck).
 # keep
 exports_files(
     [
@@ -280,7 +264,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -291,8 +274,6 @@ exports_files(
     ],
 )
 
-# The image's wrappers and installs, which the leak guard's tests read beside its own copies of
-# them (internal/leakguard/wrappers_test.go).
 # keep
 filegroup(
     name = "files_docker_all",
@@ -300,8 +281,6 @@ filegroup(
     visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
 )
 
-# The Claude Code install the image pins, which the capability and sandbox tests hold the image
-# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
 # keep
 filegroup(
     name = "files_docker_claude_code_all",
@@ -312,8 +291,6 @@ filegroup(
     ],
 )
 
-# The image's tar patch applier, its added patches and tar-check.sh, which the worker tar test of
-# //scripts/e2e/lib runs (scripts/e2e/lib/worker-tar.test.ts, bun_test_worker_tar).
 # keep
 filegroup(
     name = "reads_scripts_e2e_lib",
@@ -604,8 +581,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
-# harnesses that run the Go a test leg installs from it (.github/scripts, scripts).
 # keep
 exports_files(
     ["go.mod"],
@@ -616,7 +591,6 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
@@ -644,8 +618,6 @@ go_srcs(
     deps = ["//packages/daemon/cmd/legion"],
 )
 
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 # keep
 filegroup(
     name = "changelog",
@@ -681,7 +653,6 @@ go_srcs(
     ],
 )
 
-# The guides' layout target reads this package's architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],

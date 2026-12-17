@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The last step of test-arm64 leg 1 in .github/workflows/ci.yaml runs it on pull_request,
-# group and full routes, plus dispatches naming test-arm64, after that leg's tests and beside the
-# other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
-# command instead. Every admitted route runs it exactly once; refused routes never run it.
-# Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs three checks, each under its own ceiling and to its end however the others end:
-#   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
-#   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
-#                            wrapper's inner, and the lock inputs of the Bun tests;
-#   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
-#                            (.github/scripts/go_name_lists.py), 600 s for both.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
@@ -20,11 +8,6 @@
 # --rules option, the first of them to read the graph asks Bazel and writes its answer there, and
 # the others read it, so one run enumerates the graph once. A check whose query fails writes
 # nothing, and the next asks Bazel itself. Run by itself, a check asks Bazel.
-#
-# --execution FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` printed for this
-# checkout, which the targets job wrote before its selection and keeps in the ci-targets artifact
-# the legs download; without it the command runs that tool itself. BAZEL names the Bazel command (default: bazel). It exits 1 when any check failed or ran
-# past its ceiling, 2 on a usage error.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -50,7 +33,6 @@ if [ -z "$execution" ]; then
 fi
 
 failed=0
-# check <name> <seconds> <command>...: runs the command under its ceiling and says how it ended.
 check() {
   local name=$1 seconds=$2 start=$SECONDS status=0
   shift 2

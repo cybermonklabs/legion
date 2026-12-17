@@ -1,22 +1,7 @@
 #!/usr/bin/env bash
-# Tests for the fifth rule of `check-private-names.sh`, the deployment's own term list
-# (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
-# refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
-# a path, a named target and another command's message masked so the log never prints a term or a
-# fragment of one, overlapping terms and a traced run included; several files a mask prints alike
-# counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and a pull request's text through
-# check-pr-text.sh, a stranger's login never printed.
-#
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
 # the last case runs the guard over that captured log.
-#
-# Run from anywhere: .github/scripts/check-private-names-terms.test.sh
-# CI runs it as //.github/scripts:check_private_names_terms_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print every term the cases below expand.
@@ -255,8 +240,6 @@ check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, a host under the reserved example
-# tailnet, and the NATS client's property in the bundle that vendors it.
 root=$(fixture term-allowed-hosts)
 allowed_example="flax.$internal.$example_host_suffix"
 allowed_tailnet="mill.$tailnet_example.$tailnet_suffix"
@@ -274,8 +257,6 @@ check "the example tailnet host is named" "$(contains "$out" "docs/notes.md:2: n
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
-# That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
-# check over that path from the checkout's root with the list, on a push, as this case does.
 root=$(fixture term-site)
 mkdir -p "$root/docs/site/dist/reference"
 printf '<p>clean</p>\n' > "$root/docs/site/dist/index.html"
@@ -289,15 +270,8 @@ check "names the page and its line" \
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
-# The action lays the tarball's two directories out at packages/claude-envoy below a directory of
-# its own, which is no git repository, and runs the checkout's script from that directory with
-# PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
-# case names them): so the vendored NATS client's exception, a path, holds for that client's
-# bundle there as in the repository, and for no other file.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
-# run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT
-# naming it, over the <path>s, on a merge group with the planted terms.
 run_tree() {
   local tree=$1
   shift
@@ -332,11 +306,6 @@ check "names the file and its line" \
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: the packed Codex plugin's whole package, scanned as the private-names-packed-plugin action scans it"
-# The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
-# a directory of its own, which is no git repository, and runs the checkout's script from that
-# directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
-# package ships is read, its dot directory included, and the vendored NATS client's exception holds
-# for that client's bundle there, the Claude plugin's same file, and for no other file.
 codex_tree="$work/term-codex-tree"
 codex_root="$codex_tree/packages/claude-envoy"
 codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
@@ -369,9 +338,6 @@ for file in "${codex_files[@]}"; do
 done
 
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
-# The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to
-# $RUNNER_TEMP/private-names-release-notes, outside the checkout, and runs the check over that one
-# file from the checkout's root, on a push or a dispatched run; the publish job posts that file.
 root=$(fixture term-release-notes)
 notes_dir="$work/term-release-notes-runner-temp/private-names-release-notes"
 mkdir -p "$notes_dir"
@@ -450,8 +416,6 @@ run_check_as merge_group - "$root"
 check "merge_group, unset, over a tree with a hit: still exits 2" "$(is "$status" 2)"
 check "and reports no finding, having scanned nothing" "$(is "$(contains "$out" 'finding(s)')" false)"
 
-# run_public_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_PUBLIC_ONLY=yes,
-# as CI's jobs that run a pull request's own workflow files run the check.
 run_public_only() {
   export PRIVATE_NAME_PUBLIC_ONLY=yes
   run_check_as "$@"
@@ -460,12 +424,6 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
-# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
-# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
-# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
-# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -505,7 +463,6 @@ echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's scrip
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
 # files are read as data, and its own copy of the script, here one that passes everything, never
 # runs.
-# run_scan_root <terms> <script root> <scan root>: the script of <script root> over <scan root>.
 run_scan_root() {
   set +e
   out=$(

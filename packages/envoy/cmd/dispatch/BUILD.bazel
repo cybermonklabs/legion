@@ -14,33 +14,18 @@ ALONE = [
     "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
 ]
 
-# The rows that build envoy-dispatch with the declared go in the tree of the files their part
-# declares (source_tree_git, testcheckout), which no declared binary stands for: one -overlay build
-# of a block schema a version ahead (older_build_test.go), and one stamped with the commit the
-# tree's HEAD names, whose answers it holds to the OpenAPI entries in the tree
-# (legion_observations_process_test.go). dispatch_checkout_builds_test runs them, in the sandbox.
 # keep
 CHECKOUT_BUILDS = [
     "TestAnOlderBuildServesOverANewerStoreSchema",
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process staging proof (merge_bot_runtime_test.go): it builds the server and the merge
-# window worker with -overlay in the checkout, stamps the server with the checkout's HEAD, and runs
-# the checkout's dispatch command under bun and its merge-group script; its next-poll recovery case
-# runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs both.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
 ]
 
-# The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
-# its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
-# the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
-# native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
@@ -51,10 +36,6 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
-# flags. The unstamped envoy-dispatch is cmdtest.Build's, with no flags, and github-native-cost is
-# the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped build's
-# flags are cmdtest.StampedCommand's.
 # keep
 _TEST_BINARIES = [
     {
@@ -85,11 +66,6 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the two-build scenarios read beyond their inner test's data, which is dispatch_test's: the
-# sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
-# broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
-# dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
-# imports.
 # keep
 _TWO_BUILD_DATA = [
     ":commands_go_srcs",
@@ -290,23 +266,16 @@ go_test(
         ":dispatch_test_merge_group_cancel",  # keep
         ":dispatch_test_nats_down",  # keep
         ":dispatch_test_plain",  # keep
-        # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
-        # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
-        # (merge_bot_runtime_control_anchors_test.go).
         "//:.github/workflows/ci.yaml",  # keep
         "//packages/envoy/cmd/github-native-cost",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
-        # document_gone_test.go's apiFunctions parses every non-test Go file of
-        # internal/dispatch/api, whatever its build constraint, and
-        # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
-        # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
         "//packages/envoy/internal/dispatch/mergebot:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",  # keep
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",  # keep
@@ -319,16 +288,9 @@ go_test(
     ],
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
-    # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
-    # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
-    # Its tests that name a source path or the build's commit read them from the tree of the
-    # declared files made a git repository of one commit (source_tree_git, testcheckout), not from
-    # the live checkout.
     tools = ["source_tree_git"],  # keep
-    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
-    # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/githubrate",
@@ -472,9 +434,6 @@ go_tagged_test(
     tags = ["exclusive"],
 )
 
-# The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
-# dispatch_test's declared binaries (its env), the fleet's and the Legion facts' stamped builds
-# among them, and the Postgres its services start, in the sandbox.
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
@@ -483,8 +442,6 @@ go_tagged_test(
     tag = "multiprocess",
 )
 
-# ALONE, with nothing else running beside its bounds (exclusive). It takes dispatch_test's
-# declared binaries and the Postgres its services start, in the sandbox.
 # keep
 go_test_part(
     name = "dispatch_alone_test",
@@ -499,10 +456,6 @@ go_test_part(
     tools = ["source_tree_git"],
 )
 
-# CHECKOUT_BUILDS: its tests build envoy-dispatch with the declared go and module proxy and stamp
-# it with `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one
-# commit (source_tree_git), so it takes no declared binary (its env is empty); it runs on
-# dispatch_test's Postgres, in the sandbox.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -513,8 +466,6 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
-        # TestLegionObservationsProcess holds the server's answers to the committed OpenAPI
-        # entries.
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     env = {},
@@ -525,14 +476,6 @@ go_test_part(
     ],
 )
 
-# MERGE_BOT_RUNTIME: it builds the server and the merge window worker with the declared go and
-# module proxy, runs the tree's dispatch command (packages/envoy-client/bin/dispatch.ts) with the
-# declared bun over the install bun_checkout publishes into the tree, and stamps the server with
-# `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
-# (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
-# Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it, and the scripts the staging check runs: merge-group-entries.sh, and the
-# edited-migrations-base.sh and fetch-depth-if-shallow.sh it calls.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -563,7 +506,6 @@ go_test_part(
     ],
 )
 
-# The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",
@@ -601,10 +543,6 @@ go_tagged_inner(
     tag = "basebuild",
 )
 
-# The previous release: every test the twobuild tag adds, this tree beside the newest
-# legion-envoy-v* release in main's history (or the commit a release dispatch names), with the
-# first-rollout build for the one row that reads it and the keyed-write rollback build
-# (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -648,9 +586,6 @@ dispatch_build_test(
     test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
 )
 
-# The decisions document against the base release at BASE_COMMIT
-# (packages/envoy/scripts/dispatch-build-pins.txt), linked as $TMPDIR/base-dispatch; the target
-# fails unless that one test passed.
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
@@ -690,7 +625,6 @@ dispatch_build_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -701,7 +635,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -712,7 +645,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
@@ -728,7 +660,6 @@ filegroup(
     ],
 )
 
-# The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
 # keep
 filegroup(
     name = "reads_scripts_guides",
@@ -736,11 +667,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
-# binaries, as sources (bazel/go:srcs.bzl): the server the checkout builds and the merge bot's
-# staging proof build with the declared go in their tree (source_tree_git), and the two-build
-# scenarios with the host go in the checkout; the broker the two-build forward repair builds; and
-# the merge window worker and checker the staging proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -752,12 +678,6 @@ go_srcs(
     ],
 )
 
-# Job test-x86_64: "Check the OpenAPI document is generated from the route table", as the step runs
-# it: this binary's `openapi --check`, which renders both documents from the route table and
-# compares each with its committed entries, writing nothing, and exits 1 naming each entry that is
-# stale, missing or no longer emitted. harness.sh runs the binary from the root of a copy of the
-# runfiles, which hold the committed entries, and the subcommand finds them by walking up from
-# there, as it finds them from the root of the checkout in the step.
 # keep
 harness_test(
     name = "openapi_check",

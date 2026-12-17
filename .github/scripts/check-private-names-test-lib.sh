@@ -107,9 +107,6 @@ run_check() {
   set -e
 }
 
-# run_check_as <event> <terms> <root> [path...]: run_check under that GITHUB_EVENT_NAME and
-# PRIVATE_NAME_TERMS, where `-` leaves the variable unset (a run outside Actions, a job that maps
-# no secret).
 run_check_as() {
   local event=$1 list=$2 root=$3
   shift 3
@@ -158,11 +155,6 @@ GREP
   chmod +x "$1"
 }
 
-# failing_git <dir> <word>...: writes <dir>/git, a git that fails as a read that breaks does when
-# its arguments hold every <word>, and runs the git that PATH named when failing_git ran otherwise.
-# short_git <dir>: writes <dir>/git, a git whose `log -z` exits 0 with its first record alone, as a
-# read that comes back short does, and that runs that git otherwise. A case puts <dir> first on
-# PATH for one run.
 failing_git() {
   local dir=$1
   shift
@@ -229,14 +221,10 @@ pr_start() {
   pr_git checkout -q -f -B pr main
   pr_git clean -q -f -d -x
 }
-# pr_git_commit <message>: commits what is staged, or nothing, with that message, at the date
-# pr_many writes too.
 pr_git_commit() {
   GIT_AUTHOR_DATE=2026-11-01T00:00:00Z GIT_COMMITTER_DATE=2026-11-01T00:00:00Z \
     pr_git commit -q --allow-empty -m "$1"
 }
-# pr_many <n> <message>: n more commits on the branch, each changing nothing, with that message,
-# written by one git fast-import; the first names the branch's tip as its parent.
 pr_many() {
   local n=$1 message=$2 i bytes when parent
   bytes=$(printf '%s\n' "$message" | LC_ALL=C wc -c)
@@ -508,16 +496,12 @@ case "$1 $2" in
 esac
 GH
 chmod +x "$work/bin/gh"
-# pr_commit <message> [author email] [committer email]: one commit as both routes list it.
 pr_commit() {
   jq -nc --arg msg "$1" --arg author_email "${2:-dev@example.com}" \
     --arg committer_email "${3:-dev@example.com}" \
     '{commit: {message: $msg, author: {name: "Dev", email: $author_email},
                committer: {name: "Dev", email: $committer_email}}}'
 }
-# write_pr_event <title> <body> [branch]: the event payload and the pull request as GitHub has it
-# now, with the placeholder head event-head-sha until pr_push names a commit, and no list, cut or
-# failure a case wrote before.
 write_pr_event() {
   local title=$1 body=$2 branch=${3:-fix/keep-the-order}
   printf '%s' "$body" > "$work/pr-body"

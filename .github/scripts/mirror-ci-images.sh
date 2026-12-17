@@ -51,19 +51,6 @@
 # packages/daemon/docker/worker.Dockerfile, whose build script refuses any Bun but the one that
 # file pins, and the web stage of packages/envoy/docker/Dockerfile, which refuses a
 # `bun --version` that is not that file's content.
-#
-# It prints one line for each row the package already holds, two for each row it copies (the
-# copy it starts, then the digest that copy landed at), one for each row this repository builds
-# rather than copies, one more before either copy line for each library/golang row (the
-# reference it read and the Go those bytes carry), and one summary line at the end, which
-# accounts for every row. It copies with `crane` from PATH (.github/actions/install-crane
-# installs it) under a login that may write the package.
-#
-# Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, on each push to main
-# and on a dispatch of any branch: that job is the one copy path. The package mode of
-# .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
-# reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -128,8 +115,6 @@ if [ -z "$rows" ]; then
   exit 1
 fi
 
-# image_go <reference>: the GOLANG_VERSION of that image's config, which library/golang's own
-# build writes there. Prints nothing where the config carries no such entry.
 image_go() {
   crane config --platform linux/amd64 "$1" | PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json

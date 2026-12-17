@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/leg_selection.py, the one reader of a run's leg inventory that
-# coverage-list.py --from-bep reads (test-times holds the same contract in Go,
-# tools/bazelci/cmd/test-times): the legs of the jobs `started` names and no other,
-# on a named dispatch (one job started, the other two each with an empty leg) and on the release
-# route (test-x86_64 alone); what each leg owes (its ordinary invocation where its part holds
-# targets, its empty-part record where it holds none); a manifest written before `started`, read
-# through the jobs that kept an artifact and said so; and each refusal, by its reason: a missing
-# manifest (with the download that writes it), one that is not JSON or not one object, one of
-# another run, one that does not say it is complete, one with no legs, a started job with no leg,
-# and a leg with no labels. The manifests are written here as targets.py writes them.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'

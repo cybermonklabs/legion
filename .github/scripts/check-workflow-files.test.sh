@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
-# Run from anywhere: .github/scripts/check-workflow-files.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -95,8 +93,6 @@ check "names the limit and GitHub's cap" \
   "$(contains "$out" 'is 64,001 bytes, above this check.s limit of 64,000 bytes. GitHub starts no run at all for a workflow file above its own cap of 500,000 bytes')"
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
-# calls_fixture <name> <count>: a workflow, calls.yaml, with one job for each of <count> reusable
-# workflows of this repository, r1.yaml to r<count>.yaml, which it calls. Echoes the fixture root.
 calls_fixture() {
   local root n
   root=$(fixture "$1")
@@ -251,7 +247,6 @@ check "names the alias's own line and the plain key's, not the anchor's" \
 check "reports it once" "$(is "$(errors "$out")" 1)"
 
 echo "case: a key written as an alias that repeats no key"
-# Rule 4 refuses this key-position alias even though it repeats no key.
 root=$(fixture aliased-key-once)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
@@ -507,7 +502,6 @@ check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everyth
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
-# The private-name guard's check must not be supplied by a job with different conditions.
 # The file holds no job named `targets`, which would make it the CI router.
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
@@ -549,7 +543,6 @@ merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
 run_check "$root"
 check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
 check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
-# Widening the if: admits a pull request; narrowing it drops the scheduled check.
 for drift in widened merge-group-only; do
   case $drift in
     widened) drift_if="$merge_group_job_if || github.event_name == 'pull_request'" label="an if: that admits a pull request too" ;;
@@ -605,8 +598,6 @@ for drift in three-arm-if other-order; do
     "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and private-names (dispatch) where \`$dispatch_if\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$four_arm_if\`")"
   check "$label: refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
-# A required check's name in an arm between the first and the last is still a form the rule
-# cannot read.
 root=$(fixture merge-group-check-middle-arm)
 four_arm_file "$root" "$dispatch_if" "$four_arm_if"
 replace_text() { local file=$1 text; text=$(<"$file"); printf '%s\n' "${text/"$2"/"$3"}" > "$file"; }
@@ -654,7 +645,6 @@ printf 'name: Called\non: workflow_call\njobs:\n  private-names:\n    runs-on: u
 run_check "$root"
 check "a job of a workflow that runs only when called, whose check carries the caller's prefix: exits 0" "$(is "$status" 0)"
 
-# Rule 11's refused expression and its valid, literal replacement.
 old_text='  The calling step runs after the job'"'"'s go test step with `if: ${{ !cancelled() }}`: under a
   step'"'"'s default `if: success()`, a go test step whose test failed skips this one.'
 new_text='  The calling step runs after the job'"'"'s go test step with an `if:` whose expression is

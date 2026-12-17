@@ -1,26 +1,8 @@
 #!/usr/bin/env bash
-# The check "Dispatch reaches Envoy through public packages", as a script its Bazel target runs
-# (//.github/scripts:dispatch_boundary, in a test leg of ci.yaml), in packages/envoy.
-#
-# Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
-# package imports only what its module note allows: golangci-lint, at the version
-# `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-# packages/envoy/.golangci-boundaries.yml, over the packages of
-# packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
-# under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new import
-# that the module order refuses. Before that lint, dispatch-modules holds the committed rules, list
-# and baseline to the module notes (`check`, or `check --exact` where
-# .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
-# same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the version read, the install and the mode script fail it at once.
-#
 # The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request
 # fetches the commit the run checked out with its first parent. It runs under the lock
 # .github/scripts/with-legion-base.sh holds for its fetch of the change base, since Bazel runs
 # both beside each other in one checkout and two fetches with a depth into one .git at once fail.
-# golangci-lint is installed into this run's own scratch directory.
-#
-# Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"

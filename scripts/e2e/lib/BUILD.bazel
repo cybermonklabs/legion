@@ -35,7 +35,6 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
-        # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
@@ -54,12 +53,6 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
-# scripts/e2e/lib/worker-tar.test.ts` from the root). The test runs apply-patches.sh's header check
-# and its application of Ubuntu's series over this directory's testdata/worker-tar, and
-# tar-check.sh's ELF and jail checks over stand-ins and the host's tar, readelf and nm. It reads
-# those sources (//packages/daemon:reads_scripts_e2e_lib) and script-functions.ts, and imports
-# @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
     srcs = ["worker-tar.test.ts"],
@@ -73,8 +66,6 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p
-# scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
     before = GEN_API,
@@ -86,10 +77,6 @@ bun_script_test(
         "-p",
         "scripts/e2e/lib",
     ],
-    # The drivers' imports outside these packages: scripts/e2e/codegraph-text.ts imports the
-    # worker image's forbidden-text plugin and pi-shared's OMP harness and natives, the live
-    # stop drivers import claude-envoy's mod protocol and Claude rows, and
-    # scripts/e2e/typed-block-parity.ts imports the proof editor's strict reader.
     data = glob(["**"]) + [
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -118,8 +105,6 @@ harness_test(
     data = glob(["*.go"]) + ["//:go_work"],
 )
 
-# The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
-# sources process-tree.sh, and run-server.sh holds its port through held-port.py).
 filegroup(
     name = "reads_dispatch",
     srcs = [
@@ -129,22 +114,18 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
-# that script holds (//packages/envoy/scripts:dev_stack_test).
 filegroup(
     name = "reads_envoy_scripts",
     srcs = ["held-port.py"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
-# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test).
 filegroup(
     name = "reads_envoy_loadtest",
     srcs = ["proof-wait.sh"],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "dispatch-read.sh",
@@ -157,15 +138,12 @@ exports_files(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
 
-# The port holder the browser legs of //packages/dispatch and the docs site's build
-# (//docs/site:build) start.
 # keep
 exports_files(
     [
@@ -177,8 +155,6 @@ exports_files(
     ],
 )
 
-# PID-bound process-tree helpers sourced by the Dispatch browser shard wrapper, its readiness
-# script and its lifecycle harness.
 # keep
 exports_files(
     ["process-tree.sh"],

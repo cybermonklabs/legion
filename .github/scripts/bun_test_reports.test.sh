@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
-# that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
-#
-# The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
-# way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
-# line naming that clause, and, where bun exited 0, fails the step. Every record is written by the
-# real wrapper running the real bun (the one setup-bun installed) on scratch test files, but for
-# the shapes of the rule's clauses bun does not give on demand, which a stand-in bun writes; the
-# job list and the artifacts are a store directory read with --offline, or a stand-in gh for the
-# reader's own REST reads.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
@@ -175,9 +165,6 @@ check "one pass row and no unknown line" "$(is "$(grep -c '"status": "pass"' <<<
 package slow slow.test.ts "$imports
 test(\"slow\", async () => { await Bun.sleep(1500); });"
 until_file() { for _ in $(seq 300); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
-# start_slow <runner temp> [setsid|step]: the wrapper on the slow file in the background: as is, in
-# a session of its own (setsid), or as the last command of a step script bash runs, as the runner
-# runs a step's `run:`; sets launched, and checks the run's marker is there while bun runs.
 start_slow() {
   local temp=$1 seen=false
   printf 'cd %q\n%q %q test bun test\n' "$ws/packages/slow" "$python" "$wrapper" > "$temp.step.sh"

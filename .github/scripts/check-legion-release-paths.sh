@@ -59,11 +59,6 @@
 # as this script does (above), when release-push.sh refuses its words, when git cannot list the
 # files, and when go list printed no package of this repository: a check that compared nothing
 # would read the same as one that found nothing missing.
-#
-# Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
-# //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
-# release credential.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -82,10 +77,6 @@ if ! .github/scripts/release-push.sh legion-targets >"$work/targets" 2>"$work/er
 fi
 mapfile -t targets <"$work/targets"
 
-# One line for each package go list prints that is not of the standard library: its directory,
-# its module's go.mod, and each file it compiles or embeds, separated by tabs. Every target's
-# listing goes to the one file, and the go.work each target's build reads (a path, or empty for
-# none found, or off for GOWORK=off) to another.
 format='{{if not .Standard}}{{.Dir}}{{"\t"}}{{with .Module}}{{.GoMod}}{{end}}'
 for field in GoFiles CgoFiles CFiles CXXFiles MFiles HFiles FFiles SFiles SwigFiles SwigCXXFiles SysoFiles EmbedFiles; do
   format+="{{range .$field}}{{\"\\t\"}}{{.}}{{end}}"
@@ -164,7 +155,6 @@ def label(step: dict, at: int) -> str:
     return str(step.get("name") or step.get("id") or step.get("uses") or f"number {at + 1}")
 
 
-# The shell a step with no shell of its own runs in.
 default_shell = run_default(job, "shell") or run_default(document, "shell")
 
 
@@ -258,8 +248,6 @@ def file_of(path: str):
     return None if directory is None else PurePosixPath(directory, path.name).as_posix()
 
 
-# Each package of this repository, with the files of it the build reads, and the go.mod of each
-# module they belong to.
 packages, modules = {}, set()
 for line in text(LISTED).splitlines():
     if not line.strip():
@@ -272,7 +260,6 @@ for line in text(LISTED).splitlines():
         modules.add(module)
 if not packages:
     fatal("go list -deps ./cmd/legion in packages/daemon printed no package of this repository, so this check compared nothing")
-# The go.mod of each module the build's go.work uses, a package of it linked or not.
 for gomod in sorted(set(text(MODULES).splitlines()) - {""}):
     if (module := file_of(gomod)) is None:
         fatal(f"the module {gomod} the legion build's go.work uses is outside the repository, so no path of "

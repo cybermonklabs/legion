@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check-go-work-sum.sh over fixture workspaces. A file proxy serves their requirements,
-# so no case reaches the network. Each download uses GOTOOLCHAIN=local and a cold module cache.
-#
-# With every hash committed and each go.mod at the workspace's resolution, the check passes. It
-# names a missing content hash, a missing go.mod hash of an unselected version, a hash held only
-# outside the workspace, and a go.mod that requires a version below the one the workspace
-# resolves, with the diff go work sync makes to it, also where the caller's GOCACHE is read-only.
-# A used module that commits a go.sum passes when that go.sum is tidy with no workspace, and is
-# named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
-# Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
-# with SIGKILL while a stand-in Go is writing to the copy.
-#
-# Run from anywhere: .github/scripts/check-go-work-sum.test.sh
-# CI runs it as //.github/scripts:check_go_work_sum_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -50,8 +36,6 @@ for name, version, directives in (
         z.writestr(f"{module}@{version}/{name}.go", f"package {name}\n")
 PY
 
-# tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
-# checkout does.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a"
@@ -83,14 +67,11 @@ if ((FAIL > 0)); then
   summary "fixture seed"
 fi
 
-# stage_fixture <root>: track what the case wrote, as a checkout tracks it, and keep a copy of
-# its go.work.sum to compare with after the check.
 stage_fixture() {
   git -C "$1" add -A
   cp -- "$1/go.work.sum" "$1.committed"
 }
 
-# run_check <root>: stage the tree and run the check on a cold cache, recording output and status.
 run_check() {
   stage_fixture "$1"
   status=0
@@ -184,8 +165,6 @@ wait "$pid" 2> /dev/null || status=$?
 check "the check ends on SIGKILL" "$(is "$status" 137)"
 assert_unchanged "$root"
 
-# behind_tree <name>: a workspace using ./a and ./b, whose b requires dep v1.0.0, below the v1.1.0
-# a requires and the workspace resolves, and imports it. Echoes its root.
 behind_tree() {
   local root
   root=$(tree "$1")
@@ -228,9 +207,6 @@ check "shows the requirement the sync raised" \
   "$(grep -Fxq -- '  +require example.com/dep v1.1.0' <<< "$out" && echo true || echo false)"
 assert_unchanged "$root"
 
-# standalone_tree <name>: a workspace using ./a and ./b, whose b requires the dep version the
-# workspace resolves, imports it, and commits the go.sum that go mod tidy with no workspace
-# writes. Echoes its root.
 standalone_tree() {
   local root
   root=$(tree "$1")

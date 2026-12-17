@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
-# These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
 # gazelle:exclude inbox_prefix_test.go
 
@@ -131,7 +130,6 @@ go_binary(
     ],
 )
 
-# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -648,7 +646,6 @@ go_test(
         "webhook_frozen_bus_test.go",
         "write_routes_frozen_bus_test.go",
     ],
-    # The race legs' second group and ungrouped tests in these cached sources (test_groups.bzl).
     args = [
         "-test.skip",
         anchored(GROUPS[0]),
@@ -686,8 +683,6 @@ go_test(
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
     # Bazel reserves that much of the runner's memory while it runs.
     tags = ["resources:memory:5000"],  # keep
-    # forced-order.sh's run of this package compiles its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
@@ -799,7 +794,6 @@ go_tagged_test(
     tags = [],
 )
 
-# The first race group; listener_test runs the rest except the separate go list guards.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -813,12 +807,6 @@ go_test_part(
     services = ["postgres"],
 )
 
-# These guards read the listener's dependency graph with go list -deps, which they run with the
-# declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout): the listener's sources (guards_go_srcs) and the workspace and module files (the go
-# tool's //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and
-# Bazel can reuse its result. They run apart from listener_test, under race as main's race unit ran
-# them (#9561).
 # keep
 go_test(
     name = "listener_source_guards_test",
@@ -836,8 +824,6 @@ go_test(
     deps = ["//packages/envoy/testcheckout"],
 )
 
-# The listener's sources and those of every package of this repository it imports, which
-# listener_source_guards_test's go list -deps reads (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "guards_go_srcs",

@@ -1,29 +1,4 @@
 #!/usr/bin/env bash
-# Holds .github/scripts/ci-route.sh and the job conditions of .github/workflows/ci.yaml to each
-# other. One case per route and per refusal, each an event fixture (event, ref, actor, inputs):
-# the case runs the real ci-route.sh, and evaluates every job's `if:` in the real ci.yaml over the
-# same fixture with the shared evaluator, .github/scripts/workflow_expressions.py, following each
-# job's needs (a job that needs `targets` starts only where `targets` succeeded, unless its `if:`
-# says otherwise). It asserts that the jobs the conditions
-# start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
-# The fixture's context holds the event fields and the run attempt alone, so a job condition that
-# read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
-# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
-# fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
-# leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
-# jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
-# (its `legs` output, read by strategy.matrix alone), and the jobs each route starts with every test
-# job at its most legs (ci-targets/targets.py's JOBS) are held to recorded numbers, so a change that
-# starts more jobs is seen. A leg whose part is empty (ci-leg.sh restores' empty=true) runs only
-# the leg's own steps, and leg 1 of test-arm64 the graph checks' setup and the checks too. The merge
-# bot's dispatch, on its two refs, takes the group route, posts private-names (dispatch) on its
-# first attempt, carries its intent in the run's title, and is never cancelled. On every route that
-# writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
-# (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
-# Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
-# pr-title, independently of the text check's draft eligibility and verdict.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -64,14 +39,11 @@ def targets_module():
     return module
 
 
-# Each test job's most legs, read from targets.py, the one place they are written.
 MOST = {job: most for job, (_, most) in targets_module().JOBS.items()}
 MERGE_BOT_PREFIXES = ("refs/heads/automation/merge-bot/", "refs/heads/gh-readonly-queue/main/")
 INTENT = "0193b6c4-1111-7000-8000-000000000001"
 RUN_ID = "46000000001"
 GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"'
-# ALL's clauses for the train and for the merge bot's dispatch, as each job of ci.yaml writes them,
-# and private-names' arm for the bot's first attempt, which the broken copies take out.
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
                 "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
 BOT_CLAUSE = ("((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
@@ -240,15 +212,11 @@ CASES = [
     Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
          refusal="which is not refs/heads/main"),
     Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
-    # The merge bot's dispatch (#9216): merge-bot-staging true, migration-base and the intent, a
-    # UUID, on its staging ref and on a merge group's ref, naming no job.
     *[Case(f"merge bot staging on {where}", "workflow_dispatch", ref, actor="merge-bot[bot]",
            inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
            route="group")
       for where, ref in (("its staging ref", f"refs/heads/automation/merge-bot/{INTENT}/1"),
                          ("a merge group's ref", f"refs/heads/gh-readonly-queue/main/pr-42-{'4' * 40}"))],
-    # #9216's contract: the intent only beside merge-bot-staging true, and a UUID; a staging only
-    # with migration-base, the main commit it was built on.
     Case("merge bot intent without staging", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
          actor="merge-bot[bot]", inputs={"migration-base": "3" * 40, "merge-bot-intent": INTENT},
          refusal="merge-bot-intent needs merge-bot-staging true"),
@@ -308,8 +276,6 @@ def mismatches(document, case):
     # report; its text check has its own step condition.
     if case.event != "workflow_dispatch":
         want.add("pr-title")
-    # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
-    # and the merge bot's dispatch's first attempt.
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
             (case.bot and case.attempt == "1"):
         want.add("private-names")
@@ -331,9 +297,6 @@ class Routes(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
 
     def test_ci_route_admits_only_the_jobs_the_cases_name(self):
-        # The jobs ci-route.sh lets a dispatch name, read from its own refusal of one that names
-        # none: exactly the jobs the named cases above run through ci.yaml, so a job ci.yaml no
-        # longer has is refused, not admitted.
         case = next(case for case in CASES if case.name == "dispatch off main naming nothing")
         ran = case.run_route(load(CI_TEXT))
         named = re.search(r"must name a job \(one of ([^)]*)\)", ran.stderr)
@@ -363,14 +326,11 @@ class Routes(unittest.TestCase):
     def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
         module = targets_module()
         cases = {case.name: case for case in CASES}
-        # The controls: the real file and the real started_jobs agree on each case planted here.
         for name in ("named test-browser on a branch", "release at a tag"):
             self.assertEqual(self.manifest_faults(load(CI_TEXT), cases[name], module.started_jobs), [], name)
-        # test-browser's condition forgets its named dispatch: the manifest still says it started.
         document = mutate(("|| inputs.job == 'test-browser' }}", "}}"))
         self.assertEqual(self.manifest_faults(document, cases["named test-browser on a branch"], module.started_jobs),
                          ["the conditions start [], the manifest says ['test-browser']"])
-        # started_jobs forgets that the release route starts test-x86_64 alone.
         self.assertEqual(self.manifest_faults(load(CI_TEXT), cases["release at a tag"],
                                               lambda route, named: sorted(module.JOBS)),
                          ["the conditions start ['test-x86_64'], the manifest says "
@@ -382,7 +342,6 @@ class Routes(unittest.TestCase):
         Other steps succeed; only the validator runs, so the proof invokes no graph check.
         """
         results = started(document, case, case.refusal is not None)
-        # Each test job's matrix is the legs targets wrote; by default every job at its most legs.
         context = {**case.context(document), "needs": legs_needs(counts)}
         validator = next(step for step in document["jobs"]["targets"]["steps"]
                          if "ci-route.sh" in str(step.get("run", "")))
@@ -393,8 +352,6 @@ class Routes(unittest.TestCase):
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", validator["run"]],
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
-        # The run's checks that the queue still holds its group succeed, as every step but the
-        # validator does here.
         held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test")}
         steps = {validator["id"]: {"outputs": outputs}, "held": held["held"]}
         invocations = []
@@ -531,8 +488,6 @@ class Routes(unittest.TestCase):
                 self.assertNotEqual(faults, [], label)
 
     def test_the_graph_checks_run_on_a_leg_every_selection_starts(self):
-        # A pull request whose arm64 class takes one leg still runs the graph checks, on leg 1; a
-        # gate on leg 3, as when every run took twelve legs, would run them nowhere.
         case = next(case for case in CASES if case.name == "pull request")
         tiny = {job: 1 for job in TEST_JOBS}
         self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
@@ -588,7 +543,6 @@ def quality_kind(job, step):
         return "provenance"
     if action == "actions/upload-artifact" and (step.get("with") or {}).get("name") == "quality-report":
         return "upload"
-    # The report's own native Go cache; the test legs restore go-envoy-test for their host-go tests.
     if job in {"targets", "pr-title"} and action == "actions/cache/restore" and \
             str((step.get("with") or {}).get("key", "")).startswith("go-envoy-"):
         return "restore"
@@ -855,7 +809,6 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.image_faults(document), set())
         for name in ("test-arm64", "test-x86_64", "test-browser"):
             self.assertEqual(needs_of(document["jobs"][name]), ["targets"], name)
-        # The controls: the layout this replaced, its job, a need on it and its download, each named.
         document["jobs"]["smoke-image"] = {"needs": "targets", "runs-on": "ubuntu-24.04",
                                            "steps": [{"run": "bash .github/scripts/ci-smoke-image.sh produce"}]}
         document["jobs"]["test-browser"]["needs"] = ["targets", "smoke-image"]
@@ -865,7 +818,6 @@ class Shape(unittest.TestCase):
             "a smoke-image job", "test-browser needs smoke-image",
             "a step of smoke-image builds or ships the listener image",
             "a step of test-x86_64 builds or ships the listener image"})
-        # A step of a test job that runs the image target, outside ci-leg.sh's prepare, is named too.
         document = load(CI_TEXT)
         document["jobs"]["test-arm64"]["steps"].append(
             {"run": "bazel test --config=ci --nocache_test_results //packages/envoy:smoke_image"})
@@ -891,15 +843,12 @@ class Shape(unittest.TestCase):
         for case in admitted:
             with self.subTest(case=case.name):
                 self.assertEqual(started_jobs(document, case, MOST), self.STARTED[case.name])
-        # The controls: a job added beside pr-title, and a test job's maximum raised by one, each
-        # start one more job on a pull request.
         case = next(case for case in CASES if case.name == "pull request")
         added = load(CI_TEXT)
         added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
         self.assertEqual(started_jobs(added, case, MOST), self.STARTED["pull request"] + 1)
         self.assertEqual(started_jobs(document, case, {**MOST, "test-x86_64": MOST["test-x86_64"] + 1}),
                          self.STARTED["pull request"] + 1)
-        # A tiny pull request: one leg a class, two of them empty.
         self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 6)
 
     def test_browser_container_allows_sandbox_namespaces(self):
@@ -964,7 +913,6 @@ class Shape(unittest.TestCase):
 
     def test_every_job_is_in_ci_ok_needs_or_exempt(self):
         self.assertEqual(self.verdict_faults(load(CI_TEXT)), [])
-        # A job added to ci.yaml outside ci-ok's needs is named.
         added = load(CI_TEXT)
         added["jobs"]["extra"] = {"runs-on": "ubuntu-24.04-arm", "steps": [{"run": "true"}]}
         self.assertEqual(self.verdict_faults(added), ["extra is neither in ci-ok's needs nor exempt"])
@@ -1068,8 +1016,6 @@ class MergeBotDispatch(unittest.TestCase):
                     self.assertEqual((group, cancel), (f"ci-merge-bot-{RUN_ID}", False))
                 else:
                     self.assertNotIn("merge-bot", group)
-        # The controls: without its group, or with the cancel the branch dispatches have, a later
-        # dispatch of the same ref would cancel the bot's run.
         case = next(case for case in CASES if case.name == "merge bot staging on its staging ref")
         self.assertEqual(self.concurrency(mutate(
             ("(inputs.merge-bot-staging || inputs.merge-bot-intent) && format('merge-bot-{0}', github.run_id) || ", "")),
@@ -1097,12 +1043,10 @@ class Verdict(unittest.TestCase):
                 self.assertEqual(ran.returncode, 1)
                 self.assertIn(f"private-names ended {result}; a merge-bot staging dispatch requires its public scan",
                               ran.stdout)
-                # Off the staging dispatch the verdict reads none of it, whatever it ended.
                 for event, staging in (("merge_group", ""), ("pull_request", ""), ("workflow_dispatch", "false"),
                                        ("schedule", "")):
                     self.assertEqual(self.verdict({**every, "private-names": result}, event=event,
                                                   staging=staging).returncode, 0, (event, staging))
-        # The control: a copy whose step drops the staging rule passes a staging run whose scan failed.
         broken = load(CI_TEXT)
         step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Judge every job of this run")
@@ -1161,7 +1105,6 @@ class Verdict(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
-        # The control: the condition without the bot's dispatch lets the bot's re-run pass.
         bot = next(case for case in CASES if case.name == "merge bot staging re-run")
         broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
                          "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'",

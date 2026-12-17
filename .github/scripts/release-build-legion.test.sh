@@ -36,7 +36,6 @@ SH
   echo "$root"
 }
 
-# The stamp the build cases give, in the form scripts/daemon-contract-order.sh --stamp prints.
 stamp='v1:entry-one,entry-two'
 
 run_build() {

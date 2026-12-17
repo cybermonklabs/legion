@@ -11,10 +11,6 @@
 # A leg chooses no base of its own: main can move between the targets job and a leg, and on a
 # merge group whose group ahead merged in between, main's merge base with HEAD is that group's
 # head, newer than the base the targets job chose and selected with.
-# On a merge group, .github/scripts/merge-group-entries.sh runs it to list the pull requests from
-# the base to the group's head for find-pr-payload.sh, through which the pr-title job checks each
-# one's text. The clone gate (//packages/dispatch:check_clones, which runs
-# packages/dispatch/web/scripts/clone-gate.ts) reads the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -54,16 +50,6 @@
 #     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always
 #     names its event, never has none: in Actions a missing event fails.
 #
-# Its inputs, from the step's env and the runner's:
-#   GITHUB_ACTIONS     true in Actions, as the runner sets it.
-#   GITHUB_EVENT_NAME  the event, as Actions sets it.
-#   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
-#                      fetches the history of.
-#   HEAD               of the repository it runs in: that same commit, whose parents and merge
-#                      base with main it reads, as a checkout's HEAD is.
-#   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
-#   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
-#
 # Stdout holds the base's sha, or the no-base fact CI_COMPARISON_KIND=none, and nothing else.
 # Every message goes to stderr: the line that names the base and why, a refusal as an ::error::
 # line, and git's own output. Any other command that
@@ -89,16 +75,11 @@
 # a check that reads the checkout's objects through objects/info/alternates, without its remote
 # (packages/dispatch/scripts/check-clones-ci.sh), reads the base's files with no fetch.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor | --hold <sha>].
-# On a dispatch with migration-base, --require-ancestor requires that commit to be an
-# ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
-# until the registry's first-parent range has no shallow boundary.
 # --hold <sha> chooses nothing, whatever the event: it fetches that commit, requires it to be an
 # ancestor of the checked commit, deepens the checked commit as --require-ancestor does, and
 # prints it. ci-leg.sh hands it the base the targets job wrote to base.txt. Its deeper fetches keep
 # the files: a leg's tests read the checkout's objects inside Bazel's sandbox, which cannot fetch a
 # file a filtered fetch left out, and before --hold a leg's checkout was no partial clone either.
-# A test leg of ci.yaml runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -110,8 +91,6 @@ case "$#:${1:-}" in
   *) echo "usage: edited-migrations-base.sh [--require-ancestor | --hold <sha>]" >&2; exit 2 ;;
 esac
 
-# Retry only while the predicate says more history could answer the question. files is
-# with-files, or without-files for a fetch that leaves the files out (the header says which).
 deepen_until() {
   local predicate=$1 depth=$2 files=$3 status
   local -a filter=()
@@ -144,10 +123,6 @@ no_shallow_commit_in() {
   [ "$all" -eq "$uncut" ]
 }
 
-# ancestor_ready: whether $held, a commit the checkout holds, is an ancestor of $sha with every
-# commit of the first-parent range between them fetched with its parents; 1 while more history
-# could still answer, and 2, naming it, when $sha's whole history is fetched and does not hold it.
-# $held_name says what $held is in that refusal.
 ancestor_ready() {
   local status
   if git merge-base --is-ancestor "$held" "$sha"; then
@@ -203,8 +178,6 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# Merge groups, dispatches of merge-group refs, and branch dispatches without migration-base take
-# the merge base of HEAD with main below; run, why and remedy name the run in its messages.
 queue_dispatch=false
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
@@ -268,7 +241,6 @@ main=refs/remotes/origin/main
 depth=64
 "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$sha" "+refs/heads/main:$main" >&2
 main_sha=$(git rev-parse "$main")
-# On success, branch_base_ready sets base to the complete merge base.
 branch_base_ready() {
   local found shallow_repo
   if base=$(git merge-base HEAD "$main_sha"); then

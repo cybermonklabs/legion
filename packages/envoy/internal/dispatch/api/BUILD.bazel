@@ -939,10 +939,6 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -1979,14 +1975,10 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks, module-wide source guards, tests that need no database, the dispatch
-    # command's test and the access-plan check, each a part of its own below.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
     ],  # keep
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -2011,9 +2003,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
-        # check_states_publish_test.go imports src/index.ts under Bun; srcs also holds the
-        # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
-        # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
         "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
@@ -2026,13 +2015,11 @@ go_test(
         # and own_dismiss_test.go every non-test Go file under .. and ../../../cmd/dispatch-seed.
         # Hold the module's go_tree so none of those directories needs a hand-kept list.
         "//packages/envoy:go_tree",  # keep
-        # readBrokerReference runs this cipher-refgen (CIPHER_REFGEN, in env below).
         "//packages/envoy/cmd/cipher-refgen",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
@@ -2065,8 +2052,6 @@ go_test(
         "resources:memory:7500",
         "slow",
     ],  # keep
-    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
     tools = [
         "bun",
         "bun_checkout",
@@ -2398,9 +2383,6 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
-# (bazel/postgres:server_pg_stat, whose URL its service gives as DISPATCH_PG_STAT_DATABASE_URL).
-# The target's env names that variable as its server's (storetest's DatabaseURLFromEnv).
 # keep
 go_test_part(
     name = "api_pg_stat_test",
@@ -2542,10 +2524,6 @@ go_test_part(
     ],
 )
 
-# The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
-# inventory of the issue tree's members at a stored version) and the Bun tests of
-# //packages/contracts read by relative path (scripts/gen-go.test.ts's historicalTreeShapesOutput),
-# named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -2553,13 +2531,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual
-# row's page may read (e2e/visual-guard.ts), the answers of a status change the fake Dispatch
-# answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
-# refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
-# the cases of the Inbox count reads that web/src/features/inbox/inbox-counts.test.ts holds the
-# web app's count rules to, and the search-origin cases the task-comment drawing rows read
-# (e2e/task-drawing/fixtures.ts).
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -2574,8 +2545,6 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The tables the Bun tests of //packages/envoy-client read by relative path (the text refusals
-# dispatch-cli.test.ts reads, and the status-change answers dispatch-status-rule.test.ts reads).
 # keep
 filegroup(
     name = "reads_envoy_client",
@@ -2583,7 +2552,6 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-# Search's pinned PostgreSQL sources and records are shared by the pmdoc origin invariant.
 # keep
 filegroup(
     name = "search_origin_baselines",

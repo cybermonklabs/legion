@@ -4,10 +4,6 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# Job test-x86_64: the verdict test for operator-token-minters.sh (fakes kubectl, gcloud and
-# agent-secrets; no cluster or cloud), each part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh
-# runs each part --parts prints, spread over eight shards. The harness holds this directory's files:
-# the script, its row files and fakes, and its fixture report.
 harness_test(
     name = "operator_token_minters_test",
     timeout = "long",
@@ -26,7 +22,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The infra module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads.
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
@@ -36,9 +31,6 @@ sh_binary(
     ],
 )
 
-# Job test-arm64: `gofmt -l` of packages/envoy/infra, which fails naming each file gofmt would
-# change, with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects),
-# in the tree of :gofmt_command's declared files (source_tree), in the sandbox.
 with_tools_test(
     name = "gofmt",
     args = ["packages/envoy/infra"],
@@ -65,14 +57,12 @@ required_cases_check(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
 
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
 filegroup(
     name = "context_files",
     srcs = glob(

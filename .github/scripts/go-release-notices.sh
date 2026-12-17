@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Writes the THIRD_PARTY_NOTICES of every Go release archive this repository ships into the
-# directory it is given, after it checks that the release binaries Bazel cross-built for the test are
-# the ones the target lists and release-build-legion.sh name; it prints the SHA-256 of each binary
-# and the line count of each file it wrote.
-#
-# //.github/scripts:go_release_notices runs it, with the record of each binary it built
-# (families/release.bzl there): a file named <command>_<os>_<arch> that holds the binary's SHA-256.
-#
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
 # (release-envoy-listener.yaml), over the envoy list of .github/go-release-targets.json; the
@@ -28,9 +20,6 @@
 # release-build-legion.sh's link mode runs is not the one legion was built as: CGO_ENABLED=0, the
 # target's GOOS and GOARCH, and the -X list LEGION_RELEASE_LDFLAGS holds, which the target sets from
 # the x_defs it links legion with.
-#
-# Run from anywhere:
-#   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -66,7 +55,6 @@ if [ -n "$infra_targets" ]; then
   infra_commands=$(go -C packages/envoy/infra list ./cmd/...)
 fi
 
-# The binaries the lists name, against the ones Bazel built.
 expected=()
 for target in "${legion[@]}"; do expected+=("legion_${target/\//_}"); done
 for target in $client_targets; do expected+=("cipher_${target/\//_}"); done
@@ -94,9 +82,6 @@ if [ -n "$missing$unlisted" ]; then
   exit 1
 fi
 
-# The go command release-build-legion.sh's link mode runs for each legion target, read by running
-# the mode with a go of this script's own first on PATH, which records its environment and words, one
-# a line, and builds nothing. Each must be the build of the binary Bazel linked for that target.
 [ -n "${LEGION_RELEASE_LDFLAGS:-}" ] ||
   fail "LEGION_RELEASE_LDFLAGS is unset or empty: set it to the -X list legion's release binaries are linked with"
 recorder=$(mktemp -d)

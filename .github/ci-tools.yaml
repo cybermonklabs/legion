@@ -1,6 +1,3 @@
-# The tool assets a CI job of this repository installs, one row per asset.
-# Each row names the one pinned digest both of that tool's sources are checked against, where its
-# second source is, and how that source is filled.
 # An hour of 504s on GitHub's release assets holds every merge of this repository, because each of
 # these installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
 # A second source ends that hour; the pinned digest keeps it from widening what a job will run.
@@ -291,9 +288,6 @@ tools:
     mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
-  # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
-  # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
-  # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
     version: 0.46.0-sami.20261209-063922
     digest: 3b3a645726f1dcc2129a922c3f462f104b54403cc07dc89719d501dd98b9e03c

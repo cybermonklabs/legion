@@ -36,7 +36,6 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "job_service_urls", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls")
 
-# How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 def test_tags(tags, cacheable = False):

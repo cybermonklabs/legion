@@ -251,9 +251,6 @@ jobs:
               ./cmd/envoy-infra)
             tar czf "assets/$cli.tar.gz" -C out "$cli/envoy-infra" "$cli/THIRD_PARTY_NOTICES"
           done
-      # The Pulumi CLI that the infra module's live tests run in ci.yaml's test-x86_64 legs
-      # (//packages/envoy/infra/host:host_pulumilive_test), checked against its SHA-256 before it
-      # is unpacked (.github/actions/install-pulumi).
       - name: Install the Pulumi CLI
         if: steps.version.outputs.skip != 'true'
         uses: ./.github/actions/install-pulumi

@@ -228,8 +228,6 @@ func parseWithContractsSchema(t *testing.T, payloads ...model.CheckStateChangedE
 	if err := os.WriteFile(file, encoded, 0o600); err != nil {
 		t.Fatalf("write the payloads: %v", err)
 	}
-	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
-	// target copies into a tree of real files, with the install bun_checkout publishes there.
 	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
 	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());

@@ -1,5 +1,3 @@
-// packages/envoy/scripts/approve/dispatch-env.ts
-//
 // The Dispatch that approve-check.sh's session (session.ts) and its scan (scan.ts) both reach, and
 // the settings and the reading of an answer they share, kept once so a change to which Dispatch
 // the harness talks to reaches the session's steps and the scan's diagnostic alike.

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Prepare the checkout and host inputs for the Playwright targets of a test leg's part.
-#
-#   .github/scripts/dispatch-e2e-prepare.sh <selection.json> <job> <leg>
-#
 # It reads the leg's entry in the targets job's manifest (.github/scripts/ci-targets/targets.py),
 # never its labels, so a target gets a preparation by declaring it in the graph:
 #   playwright     a test of the part reaches //packages/dispatch:e2e_data, as every Dispatch
@@ -18,10 +14,6 @@
 #                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
 #                  contracts from Bazel runfiles and its database from the leg's own Postgres
 #                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
-# A part with none of them needs none of these inputs. Each shard owns its store. Each target
-# receives the web dist and Go binaries through its Bazel runfiles, via
-# dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.
-# Exit codes: 0 done, 1 a failure (a missing or malformed entry, named, or a failed step), 2 usage.
 set -euo pipefail
 
 if (($# != 3)); then

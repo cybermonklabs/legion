@@ -95,9 +95,6 @@ func TestPrebuiltCommandManifestNamesTheCommand(t *testing.T) {
 	}
 }
 
-// TestPrebuiltCommandManifestOfSeveralCommands: ENVOY_TEST_BINARIES may be an array of entries,
-// one per command, and each command's binaries are found by its name. A command the array does
-// not name is refused, as is an array that names a command twice or has an entry with no command.
 func TestPrebuiltCommandManifestOfSeveralCommands(t *testing.T) {
 	// Not parallel: it uses t.Setenv to change process-wide build settings.
 	root := t.TempDir()

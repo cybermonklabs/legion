@@ -188,12 +188,6 @@
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
-#
-# Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it through .github/scripts/graph-checks.sh, once in each run that selects tests (the last
-# step of test-arm64 leg 1, or the targets job on a release or another named dispatch), after
-# Bazel is set up for its queries, and its tests as
-# //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -447,7 +441,6 @@ NEUTRAL = re.compile(
     rf"|{DRAFT.pattern}|github\.event\.action\s*!=\s*'closed'|github\.run_attempt\s*==\s*'1'",
     re.I,
 )
-# The activity types a `pull_request` or `pull_request_target` trigger without `types` runs on.
 DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
@@ -614,8 +607,6 @@ class Unreadable(ValueError):
 # `--load` build. The step is excused only while its commands are exactly those, so a step
 # whose own text grows a build is refused rather than riding its entry. An entry matching no
 # step, or more than one, fails.
-#
-# Empty: this repository has no false positive today. Adding an entry is a reviewed edit here.
 NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
     # (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing)
 ]
@@ -982,8 +973,6 @@ BUILD_ACTION_INPUTS = {
     "target",  # which stage to stop at; narrows what is read, never widens
 }
 
-# A context this check can resolve to a repository path: no expression, no URL, no named
-# context.
 PLAIN_CONTEXT = re.compile(r"[\w.][\w./-]*\Z")
 
 @functools.cache
@@ -1229,8 +1218,6 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
-# The one job-level call that names this repository's own workflow by the repository rather
-# than by its local path, as the header says, and the local call it is read as.
 MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
 MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
 MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
@@ -1385,8 +1372,6 @@ def build_paths(values: dict[str, str]) -> tuple[str, str]:
     return context, posixpath.normpath(file)
 
 
-# The two spellings of this repository a checkout may name: the context that resolves to the
-# repository the run is of, and the slug itself (.github/scripts/repo-paths.sh's own default).
 THIS_REPOSITORY = re.compile(r"\$\{\{\s*github\.repository\s*\}\}|cybermonklabs/legion", re.I)
 
 
@@ -1431,8 +1416,6 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
     uses = str(step.get("uses", ""))
     action = uses.split("@", 1)[0]
     where = step.get("name") or "an unnamed step"
-    # A step is addressed by its `id:`, joined under the calling step's id when it came out of
-    # a local composite action. A step without one cannot be listed, and its refusal says so.
     own = str(step.get("id", "")).strip()
     # `prefix` is None at job level (depth 0) and the CALLING step's key inside a composite -
     # "" when that caller has no id of its own, which leaves the inner step unlistable rather
@@ -1576,9 +1559,6 @@ def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: s
         problems.append(f"::error file={workflow}::{place} nests local actions too deeply to read; flatten the "
         f"chain to five levels or fewer")
         return
-    # The path as written, then the same path with a checkout directory of this job taken off
-    # its front: `./base/.github/actions/x` under a checkout at `base` is this tree's
-    # `.github/actions/x`.
     relative = posixpath.normpath(action[2:])
     candidates = [relative] + [
         relative[len(checkout) + 1 :] for checkout in sorted(checkouts) if relative.startswith(checkout + "/")
@@ -1674,8 +1654,6 @@ def docker_inputs(dockerfile: str, context: str) -> tuple[list[tuple[str, list[s
     return inputs, copy_dirs
 
 
-# Per pull request trigger path that starts a build, its filters, the workflow whose trigger it
-# is and every file the builds it starts read: the reverse check below reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 started: dict[str, tuple[list, Path, set[str]]] = {}
 for workflow, job_name, step, context, dockerfile, selected_call in builds:
@@ -1685,8 +1663,6 @@ for workflow, job_name, step, context, dockerfile, selected_call in builds:
         continue
     inputs, _ = docker_inputs(dockerfile, context)
     inputs.insert(1, (str(workflow), [str(workflow)]))
-    # The files a reviewer wrote down as computed into this build's own inputs, read like the
-    # context's: the trigger owes them coverage, and they are not paths "no image build reads".
     for entry in COMPUTED_BUILD_INPUTS:
         if entry[0] != str(workflow) or entry[1] != job_name:
             continue
@@ -1923,8 +1899,6 @@ for label, (filters, origin, read) in started.items():
         f"pattern that matches it excludes)"
     )
 
-# Each image target holds in its data every file its build reads, and nothing more (the IMAGE
-# TARGET paragraph of the header).
 images, image_refusals = image_targets()
 problems += image_refusals
 if not images and not image_refusals:

@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
-# holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' groups' row lists held against each
-# other, so a row of a selection that no group ran, or that two ran, fails by name.
-#
-# Who runs it, and what it takes:
-#
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh <download conclusion> \
-#     <selection conclusion> <job>
-#
-# <download conclusion> is what the step "Download every leg's blob report" concluded, the merge
-# job's `${{ steps.download-blobs.conclusion }}`. <selection conclusion> is what the step "Take
-# the newest attempt of each leg's blob report" concluded, `${{ steps.select-blobs.conclusion }}`.
-# That second step writes the directory this reading reads; why this reading takes both is said
-# where it reads them, below. <job> is the id of the job that calls the workflow, the merge job's
-# `${{ inputs.job }}`, which the read of this run's jobs keeps to the jobs named under it.
 # GH_TOKEN is the run's own `${{ github.token }}`, which the step's `env:` gives this script for
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
@@ -23,26 +7,8 @@
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
-# It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
-# the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
-# one identity (<lane>-shard-<n>) a line, and each group has a blob report, a row count and its
-# two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
-# report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
-# $GITHUB_STEP_SUMMARY.
-# The step keeps its own `timeout-minutes`, which
-# .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
-# the ladder the read goes through.
-#
 # The step runs it from the repository root and carries no working directory of its own: the
 # call to .github/scripts/dispatch-browser-run-reads.sh below is relative to that root.
-#
-# The runner sets five variables it needs for every step: $RUNNER_TEMP and $GITHUB_STEP_SUMMARY,
-# and $GITHUB_REPOSITORY, $GITHUB_RUN_ID and $GITHUB_RUN_ATTEMPT, which that call of
-# dispatch-browser-run-reads.sh reads for this run's jobs.
-#
-# Run from the repository root, with those five set:
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-reading-rows.sh success success dispatch-browser
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows".
 set -euo pipefail
 
 usage() {
@@ -76,8 +42,6 @@ jobs="$RUNNER_TEMP/jobs.json"
 # uploaded.
 downloaded=$1
 selected=$2
-# The id of the job that calls dispatch-browser.yaml: the jobs of this lane are the ones named
-# under it.
 caller=$3
 if [ "$downloaded" = success ] && [ "$selected" = success ]; then
   input="read"
@@ -99,7 +63,6 @@ how_ended() {
 # The run's own token is GH_TOKEN, a key of the step's `env:` and never an argument, for the
 # reason this script's head gives. `actions: read` is the caller's, and ci.yaml's job that calls
 # this workflow already holds it.
-# This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
@@ -121,25 +84,12 @@ how_ended() {
 # legs of attempt N+1, which it never joined, where the attempt endpoint is pinned to the
 # attempt whose blobs this job merged.
 #
-# There is no grouping left. One attempt's snapshot holds one job per name, so the
-# `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and
-# it is gone. The leg derivation and the name filter are the script's now, and its
-# head carries why `visual` is in that filter: a run whose only red job is that one
-# must not read "every leg of this workflow concluded success".
-#
 # The attempt any message names is this run's own GITHUB_RUN_ATTEMPT and never a job's
 # `run_attempt` field: the attempt endpoint re-labels a leg carried forward from an
 # earlier attempt with a new job id and a `run_attempt` equal to the attempt asked
 # for. Measured on run 42468236584 at attempt 6, `dispatch-browser / shard (1)`
 # appears there with job id 128737742824, `run_attempt: 6` and `started_at
 # 2026-11-08T09:41:30Z`, which is attempt 1's time.
-#
-# The script retries the read through .github/scripts/gh-read.sh's ladder and, when
-# that is spent, names the endpoint, the status and the attempt and says it is a
-# failed read rather than a failed row, which is why this step no longer carries a
-# `|| { echo …; exit 1; }` block of its own. It still reads with `--paginate --slurp`
-# and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
-# script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this run owed, read from those jobs rather than written out a second time
 # here. No job of this workflow but the merge job, which runs this script, carries an
@@ -270,14 +220,6 @@ while IFS= read -r leg; do
   line="$line$leg $cell, "
   echo "| $leg | $cell | $held |" >> "$GITHUB_STEP_SUMMARY"
 done <<< "$legs"
-# What this job holds of the merged report, as `report_state`:
-# - `none`: there is no report. The merge step did not run or failed, and this reading still
-#   names the legs that owed a blob, which is what says why.
-# - `unsummed`: jq could not sum its stats - not JSON, or JSON of another shape such as `[]` or a
-#   count that is a string. jq's own message, above this step's lines, says why.
-# - `not_whole`: its stats sum to something that is not a whole number of rows - nothing, `null`
-#   or a fraction - which no count can be held against.
-# - `read`: its stats sum to a whole number of rows, $merged.
 merged=""
 report_state=none
 sum='.stats.expected + .stats.unexpected + .stats.flaky + .stats.skipped'
@@ -409,7 +351,6 @@ if [ -n "$unread_legs" ]; then
     "the log of each leg named here shows whether it printed one."
   exit 1
 fi
-# Every owed blob arrived.
 case "$report_state" in
   # No merged report after both steps that feed the merge succeeded: the merge step failed, or
   # the job's limit or its cancellation stopped it, in which case that step was skipped and

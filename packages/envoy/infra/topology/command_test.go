@@ -53,8 +53,6 @@ type commandHub struct {
 	admin                                        nats.JetStreamContext
 }
 
-// calloutBinary is calloutd: the build Bazel declares (cmdtest's ENVOY_TEST_BINARIES), else a go
-// build from the Envoy module's root, which cmdtest names from the test's own package (Dir).
 func calloutBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})

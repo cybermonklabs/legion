@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Keeps in Go's build cache only the entries one fill's build used, and in its module cache no
-# module zip, so the entry .github/workflows/ci-caches.yaml saves holds that build's working set
-# and does not grow.
-#
-#   go-cache-working-set.sh begin <state-dir>
-#   go-cache-working-set.sh end <state-dir>
-#   go-cache-working-set.sh zips
-#
 # Run `begin` after the restore and before the build, `end` after the build and before the save,
 # each with the GOCACHE the build uses (the script asks `go env GOCACHE`). <state-dir> is the
 # script's own scratch directory for that pair; it must not exist before `begin`. A relative
@@ -83,8 +75,6 @@ mb() {
   echo $((($1 + 524288) / 1048576))
 }
 
-# zips: deletes the module zips of `go env GOMODCACHE` and says how many and how large; the
-# header says why. A module cache with no download directory holds no zip, and says so.
 zips() {
   local modcache download deleted
   modcache=$(go env GOMODCACHE)

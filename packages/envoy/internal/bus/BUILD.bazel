@@ -312,18 +312,12 @@ go_test(
         "write_deadline_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
-    # (the natslive tag); this build starts no container and runs in the sandbox.
-    # forced-order.sh's runs of this package compile its tests (go_srcs of
-    # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/consumernames",
@@ -366,7 +360,6 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
@@ -380,7 +373,6 @@ go_tagged_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
@@ -393,7 +385,6 @@ go_test_part(
     tags = [],
 )
 
-# The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
 # keep
 filegroup(
     name = "reads_envoy_client",

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/daemon-release-gate.test.sh
-#
 # Proves daemon-release-gate.sh's verdicts with no network: a fake `gh` answers the stack files, the
 # deployment's head and archive, the release tags, the marketplace and the compare calls from files
 # this test writes; a fake `docker` answers `buildx imagetools inspect` the way the real one answers
@@ -12,15 +10,6 @@
 # carry the project name its own Pulumi.yaml declares; the fake gh answers that repository alone,
 # so a gate that read any other would fail every row. Each run's HOME is the case's own, so no row
 # reads the machine's dotfiles.
-#
-# Run one group alone: bash scripts/daemon-release-gate.test.sh <group>
-# List the groups: bash scripts/daemon-release-gate.test.sh --groups
-# Print npm's node and CLI paths for all groups to share: bash scripts/daemon-release-gate.test.sh --real-npm
-# Run every group, one at a time:
-#   failed=0; for g in $(bash scripts/daemon-release-gate.test.sh --groups); do bash scripts/daemon-release-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]
-# CI runs each group as a part of //packages/envoy/scripts:daemon_release_gate_test, in a process of
-# its own (bazel/sh/harness.sh). The group runner gives each run its own temporary directory,
-# fakes and case roots.
 set -euo pipefail
 
 if [ "$#" -eq 1 ] && [ "$1" = --real-npm ]; then

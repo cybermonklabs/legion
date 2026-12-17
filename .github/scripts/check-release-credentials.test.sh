@@ -14,13 +14,6 @@
 # from a dispatch. The check is a tripwire over named patterns (the commands,
 # actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
 # those patterns, on each side of each line.
-#
-# Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
-# workflows written green, and mutates one file.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -32,8 +25,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
-# written. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -754,11 +745,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the value" "$(contains "$out" "must set 'persist-credentials: false', the boolean.*(found true)")"
 
-# Rule 6, on each side of its line: the same step before and after its job's checkout, at each of
-# the three paths that name the one script (the checkout's own path behind $GITHUB_WORKSPACE, the
-# only form of it that is no dependency code, and two that are no scripts/ path), and twice in one
-# job. The script it runs is in the checkout, so before it the step exits 127, which is what left
-# every legion release's "## Worker image" section unwritten.
 # shellcheck disable=SC2016 # the step's own shell expands $GITHUB_WORKSPACE, not this one
 for cmd in '$GITHUB_WORKSPACE/.github/scripts/release-push.sh' './release-push.sh' 'release-push.sh'; do
   echo "case: a step runs $cmd before its job's checkout"
@@ -1041,8 +1027,6 @@ mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
-# quoted_candidate_if <root> <open> <close>: the promoter's if: as one double-quoted YAML scalar,
-# <open> before its terms and <close> after them, its lines folded into spaces.
 quoted_candidate_if() {
   mutate "$1/$CANDIDATE" $'    if: >-\n' "    if: \"$2"$'\n'
   mutate "$1/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'} $3\""$'\n'

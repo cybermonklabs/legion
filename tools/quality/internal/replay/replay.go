@@ -33,7 +33,6 @@ type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Fi
 // shellCheckBatch files to a call, each call one container that runs one process per file, since
 // one process holds the memory of every file it read, and a file of shellCheckAloneBytes or more
 // in a call of its own with no other call beside it, since one such file can take gigabytes alone.
-// It runs shellCheckParallel calls at once.
 const (
 	shellCheckBatch      = 32
 	shellCheckParallel   = 4

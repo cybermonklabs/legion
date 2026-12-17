@@ -274,10 +274,6 @@ const (
 	backoffClockEnv = "AGENT_SECRETS_TEST_BACKOFF_CLOCK"
 )
 
-// waitLimitEnv names the longest wait, in whole seconds, the build runWaiting makes asks the
-// broker to hold a status read for (pollWaitLimit), where it is set: a whole number from 1 to
-// record.MaxRequestWaitSeconds, the wire's range. The build refuses any other value before it asks
-// anything (backoff_test_hook.go).
 const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 
 // backoffVirtualEnv, set to 1 beside backoffLogEnv, puts the test build's exec-form wait on a
@@ -288,15 +284,8 @@ const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 // (backoff_test_hook.go).
 const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 
-// helperPatienceEnv sets how long the test build's register retries a helper it cannot reach
-// (helperConnectPatience), where it is set: a Go duration of at least 0. The build refuses any
-// other value before it asks anything (backoff_test_hook.go).
 const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
-// backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to
-// its package: that file locks the main goroutine to the process's main thread, takes
-// waitLimitEnv, backoffVirtualEnv and helperPatienceEnv, and records each backoff where
-// backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
 const backoffTag = "cipher_test_backoff"
 
 // buildRecordingBackoff builds agent-secrets with backoffTag (cmdtest.Build). cmdtest's build key

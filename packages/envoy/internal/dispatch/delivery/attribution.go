@@ -689,16 +689,6 @@ func resolvedCandidatesQuery() string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
-// heads an issue's results are compared with, its linked pull requests' included
-// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
-// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
-// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
-// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
-// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
 type Attributor struct {
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
@@ -714,7 +704,6 @@ type Attributor struct {
 	waits              pageClock
 }
 
-// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
 		candidatesQuery: attributionCandidatesQuery(),

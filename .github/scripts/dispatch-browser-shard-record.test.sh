@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-shard-record.sh`: the record a shard leg uploads is what a reader of
-# a failed row, or of a reset that ran slow, has after the runner is gone. Each case lays down a
-# $RUNNER_TEMP shaped as the browser step leaves it - a run directory with each stack's server logs
-# under worker-<n>/log/ and its Postgres log at worker-<n>/postgres.log, and the file store's log
-# beside it - runs the script over it and reads what the record directory holds and what the
-# script printed.
-#
-# Record/restoration cases use files alone. The lifecycle companion at the end uses executable
-# stand-ins and owned processes, never a browser, database, SeaweedFS or network call.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-shard-record.test.sh
-# CI runs this harness as a graph-selected Bazel test.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway
@@ -47,7 +35,6 @@ run_record() {
   set -e
 }
 
-# A reset's last line in a stack's Postgres log, as e2e/reset.ts raises it at LOG.
 reset_line() {
   echo "2026-11-28 21:34:$1.400 UTC [1529] LOG:  reset: people and sessions 1 ms; the block $2 ms"
 }
@@ -142,11 +129,6 @@ check "says it has no store log where the directory holds none" "$(contains "$ou
 # targets' outputs, over BEP fixtures and files alone. The cache markers are BEP fixtures, not
 # evidence of a real local or remote cache hit.
 
-# group_outputs <dir> <lane> <n> <real|stub> <executed|local|remote>: one group target's run in a
-# leg's Bazel output directory <dir>, as dispatch-browser-shard-by-name.sh leaves it: its label
-# appended to targets.txt, and one PASSED result appended to bep.json whose undeclared outputs lie
-# under source/<lane>-shard-<n>/. A real group starts a file store, so it also leaves weed.log and
-# its two file-store records; a stub group leaves none.
 group_outputs() {
   local dir=$1 lane=$2 n=$3 stack=$4 kind=$5 identity label source
   local -a names
@@ -189,9 +171,6 @@ group_outputs() {
          uri: ("file://" + $source + "/" + .)}))}}' >> "$dir/bep.json"
 }
 
-# outputs_fixture <name> <lane> <kind> <group>...: a leg's Bazel output directory holding each
-# group's run, in order, and an empty restore directory, restored/, to serve as $RUNNER_TEMP. A
-# group written <n>+ is a real group, a bare <n> a stub group. Echoes the directory.
 outputs_fixture() {
   local dir lane=$2 kind=$3 group
   dir=$(fixture "$1")
@@ -209,8 +188,6 @@ outputs_fixture() {
   echo "$dir"
 }
 
-# run_outputs <dir> <leg> <lane>: restores leg <leg>'s outputs from <dir>/bep.json into
-# <dir>/restored, setting `out` to the combined output and `status` to the exit code.
 run_outputs() {
   set +e
   out=$(RUNNER_TEMP="$1/restored" "$outputs_script" "$2" "$3" "$1/bep.json" 2>&1)
@@ -220,8 +197,6 @@ run_outputs() {
 
 same() { cmp -s "$1" "$2" && echo true || echo false; }
 
-# bep_edit <dir> <jq filter> [<jq option>...]: rewrites each result of <dir>/bep.json through the
-# filter, one result a line.
 bep_edit() {
   local dir=$1 filter=$2
   shift 2

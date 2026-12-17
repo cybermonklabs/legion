@@ -15,7 +15,6 @@ go_test(
     embed = [":heavybodies"],
 )
 
-# The digest table e2e/__tests__/heavy-bodies-digests.test.ts of //packages/dispatch reads.
 # keep
 filegroup(
     name = "reads_dispatch",

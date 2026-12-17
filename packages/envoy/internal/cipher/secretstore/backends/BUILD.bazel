@@ -28,7 +28,6 @@ go_test(
         "second_prefix_test.go",
         "writer_contract_test.go",
     ],
-    # TestEachStoreStaysInItsPackage runs in backends_listing_test below.
     args = [
         "-test.skip",
         anchored(["TestEachStoreStaysInItsPackage"]),

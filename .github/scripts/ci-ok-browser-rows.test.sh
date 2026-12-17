@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for ci-ok-browser-rows.sh, ci-ok's browser row accounting step. Each case writes the
-# run's artifacts as directories, and runs the real script with a stand-in `gh` first on PATH,
-# which lists them and downloads one by name, and a stand-in reader (BUN), which records the
-# arguments it was called with and the artifact directories it was handed, and exits as the case
-# asks.
-#
-# The cases: the reader gets browser-expected.json and the test-browser legs' artifacts and no
-# other leg's; its failure is the step's; a browser-expected.json that leaves out a target the
-# test-browser legs selected, or names one they did not, fails before the reader runs, naming the
-# label; so do a selection.json of another run and a ci-targets artifact with no
-# browser-expected.json; and a run whose browser legs selected nothing hands the reader an empty
-# records directory.
-#
-# Run from anywhere: .github/scripts/ci-ok-browser-rows.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -51,8 +37,6 @@ exit "\${READER_STATUS:-0}"
 READER
 chmod +x "$work/reader"
 
-# targets <selection run id> <browser labels JSON array> <expected labels JSON array> [no-expected]:
-# a fresh set of artifacts: ci-targets, one arm64 leg and two browser legs.
 targets() {
   rm -rf "$work/artifacts" "$work/calls" "$work/reader-args" "$work/reader-records" "$work/runner"
   mkdir -p "$work/artifacts/ci-targets" "$work/runner"
@@ -70,7 +54,6 @@ targets() {
   done
 }
 
-# rows: runs the script for run 41; sets out and status.
 rows() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \

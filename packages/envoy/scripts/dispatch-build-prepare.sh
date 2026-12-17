@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Prepares one earlier Dispatch build for a two-build target, in a directory of that target's own,
-# with build-dispatch-build.sh beside it: the commit the build is resolved to, then a verified copy
-# of a cache entry of that commit where the caller restored one, else the build itself.
-#
 #   packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 #   packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 #   packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
@@ -30,12 +26,6 @@
 # instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
 # entry an older script built. With no entry of the commit it builds. same never reads the cache:
 # its commit is new in every run.
-#
-# builder is the step of //packages/envoy/scripts:dispatch_previous_build and
-# :dispatch_first_rollout_build. Where the build's output variable is set (DISPATCH_PREVIOUS_BUILD,
-# DISPATCH_FIRST_ROLLOUT_BUILD), it builds the commit of PREVIOUS_COMMIT or FIRST_ROLLOUT_COMMIT
-# into that directory. Where it is unset, it prepares the build into $TEST_TMPDIR/dispatch-<build>,
-# as prepare does.
 #
 # Run it from the checkout, never a runfiles copy: build-dispatch-build.sh reads git history from
 # the repository its own path is in. A two-build target runs the checkout's copy (bazel/sh/checkout.sh

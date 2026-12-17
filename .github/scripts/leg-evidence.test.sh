@@ -1,19 +1,10 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/leg-evidence.sh, the evidence a test leg keeps beside a run's BEP: each
-# result's provenance in test-results.jsonl, each target's testlogs directory found by the test.log
-# URI the BEP names, the test2json events of each executed result of a Go test leg/go-tests lists
-# (a wrapper's among them, a reused result's and an unlisted shell harness's not), a leg with no
-# such list, a run that left no BEP, a cut-off BEP, a directory that is gone or a URI that is no
-# file path, and a usage it does not know.
-#
 # The fixture BEPs are Bazel's own, captured with --nobuild_event_json_file_path_conversion
 # (tools/bazelci/testdata/bazel/<shape>/command.txt): cold, three targets that ran (one of an
 # external repository, one with test outputs), and flaky, a test whose first attempt failed and
 # whose second passed. Each is staged as the Go tests of tools/bazelci/bep stage it: its testlogs
 # copied under $TMPDIR (mktemp -d honours it) and every URI into the captured testlogs directory
 # pointed at the copy.
-#
-# Run from anywhere: .github/scripts/leg-evidence.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -24,11 +15,8 @@ shapes="$script_dir/../../tools/bazelci/testdata/bazel"
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
-# stage <shape> <runner temp> [<jq edit>]: the shape's BEP as <runner temp>/leg/ordinary/bep.json,
-# its URIs pointed at a copy of its testlogs under <runner temp>/bazel-out/k8-fastbuild/testlogs.
 stage() {
   local shape=$1 temp=$2 edit=${3:-.}
   local testlogs="$temp/bazel-out/k8-fastbuild/testlogs"
@@ -41,8 +29,6 @@ stage() {
   printf '%s\n' "${data//"$root"/"file://$testlogs/"}" | jq -c "$edit" > "$temp/leg/ordinary/bep.json"
 }
 
-# run_tool <runner temp> <argument>...: runs the script, its stdout in $out, stderr in $err, exit
-# status in $status.
 run_tool() {
   local temp=$1
   shift
@@ -125,7 +111,6 @@ checkout="$work/checkout"
 mkdir -p "$checkout/.github/scripts" "$checkout/pkg"
 cp "$tool" "$checkout/.github/scripts/"
 printf 'module example.com/m/pkg\n' > "$checkout/pkg/go.mod"
-# stage_go <runner temp> [<jq edit>]: the cold shape so changed, and leg/go-tests.
 stage_go() {
   stage cold "$1" "if .id.testResult[\"label\"] == \"//:pass_test\" then .id.testResult[\"label\"] = \"//pkg:wrapped_test\" else . end | ${2:-.}"
   printf '%s\n' 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1' 'Executing tests from //pkg:wrapped_test' \
@@ -133,7 +118,6 @@ stage_go() {
     '=== RUN   TestOne' '--- PASS: TestOne (0.01s)' 'PASS' > "$1/bazel-out/k8-fastbuild/testlogs/pass_test/test.log"
   printf '%s\n' //pkg:wrapped_test > "$1/leg/go-tests"
 }
-# run_copy <runner temp> <argument>...: run_tool over the scratch checkout's copy.
 run_copy() {
   local tool="$checkout/.github/scripts/leg-evidence.sh"
   run_tool "$@"

@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Run one leg of the nightly's browser shard job by name, without affected-target selection: the
-# group targets of the test suite //packages/dispatch:e2e_full_leg_<leg>. The nightly runs the full
-# lane only, so `full` is the one lane it takes.
-#
-# From the repository root: dispatch-browser-shard-by-name.sh <job> <leg> full
-#
 # Before Bazel runs, it writes the suite's test labels, one a line, to targets.txt in
 # $RUNNER_TEMP/bazel-test/<job>-shard-<leg>/, beside the BEP file bep.json, and then tests exactly
 # those labels. dispatch-browser-shard-outputs.sh reads both files and owes every label's outputs,

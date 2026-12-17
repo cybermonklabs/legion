@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The test that lists the envoy module's packages with the host go, which boot_boundary_test runs.
 # keep
 BOUNDARY = ["TestEachProviderStaysInItsPackage"]
 
@@ -40,14 +39,10 @@ go_test(
         "refusal_text_test.go",
         "stored_principals_test.go",
     ],
-    # BOUNDARY runs in boot_boundary_test below.
     args = [
         "-test.skip",
         anchored(BOUNDARY),
     ],  # keep
-    # TestStoredPrincipalsStayValid replays stored principals on the Postgres server its services
-    # start (BROKER_TEST_DATABASE_URL), and the database-skip count runs after the tests, so a
-    # database test that skips fails the target.
     check = "//packages/envoy/scripts:database_skips_check",
     # TestConfigDeclaresNoProviderKind reads internal/cipher/config's files, and
     # TestEachRegisteredProviderRunsTheContract the test files of each provider the registry holds

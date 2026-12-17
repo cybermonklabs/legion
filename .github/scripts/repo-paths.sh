@@ -26,10 +26,6 @@
 #     publish with provenance, which is how this repository publishes.
 #   * docs_site lowercases the owner, because GitHub Pages serves a site from a lowercased owner
 #     (https://cybermonklabs.github.io, never https://CyberMonkLabs.github.io).
-#
-# Run from anywhere: .github/scripts/repo-paths.sh [key]
-# CI runs its tests as //.github/scripts:repo_paths_test, in a test leg of ci.yaml; the workflows
-# and the docs build read it for the paths above instead of carrying them as literals.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

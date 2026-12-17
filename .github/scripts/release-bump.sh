@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Computes the next release version from conventional commits, shared by the
-# release workflows.
-#
-# Usage: release-bump.sh <prev-version> <range> [--patch-path <path>]... [-- <paths...>]
-#
 # Prints exactly one token:
 #   X.Y.Z  next version, when a version-bumping commit exists in the range
 #   none   commits exist in the range but none bump the version

@@ -111,10 +111,6 @@ go_test(
     ],
 )
 
-# The sources of the packages of Google's auth library whose types
-# TestTheMirroredTypesAreGooglesLibrarys holds credentialFields and certificateConfig to, as its
-# credentials package, which this package's library imports, builds with them (bazel/go:srcs.bzl):
-# the test reads them from its runfiles, so it reads no module cache and runs in the sandbox.
 # keep
 go_srcs(
     name = "google_auth_srcs",
@@ -125,7 +121,6 @@ go_srcs(
     deps = ["@com_google_cloud_go_auth//credentials"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

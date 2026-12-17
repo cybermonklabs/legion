@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Tests for `check-playwright-version.sh`: the head it passes, each refusal it names, and the
-# repository's own tree, which the last case runs the real check over.
-#
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script, and the reference grammar it reads an image reference with (ci_images.py), into it, so
 # the code under test is the code CI runs, not a copy that can drift: the script resolves its
 # root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
 # root, and imports the module from the .github/scripts under it.
-#
-# Run from anywhere: .github/scripts/check-playwright-version.test.sh
-# CI runs it as //.github/scripts:check_playwright_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and

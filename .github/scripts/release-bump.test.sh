@@ -21,9 +21,6 @@
 # Case 4 gives commits that touch pkg/ a message with no text to classify: U+2003 alone, which
 # the shell's [:space:] matches under C.UTF-8, the runner's locale, and an empty one. Each still
 # touches the paths, so it is never empty: none without a --patch-path, a patch with one.
-#
-# Run from anywhere: .github/scripts/release-bump.test.sh
-# CI runs it as //.github/scripts:release_bump_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign, core.hooksPath) must not
 # reach the fixture repository.

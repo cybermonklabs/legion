@@ -1,13 +1,3 @@
-# golangci-lint's configuration for the boundaries of this module's code.
-# //.github/scripts:dispatch_boundary (.github/scripts/dispatch-boundary.sh), in a test leg of
-# ci.yaml, runs it from this directory, with the golangci-lint that GolangciVersion in
-# tools/quality/internal/tools/golangci.go pins:
-#
-#   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
-#
-# Any finding fails that target. The root .golangci.yml is the quality
-# report's, which only reports; this file is the one that blocks.
-#
 # It holds two rule sets.
 #
 # The first is written by hand: Dispatch's server (internal/dispatch and cmd/dispatch, not

@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
-# packages/envoy/cmd/spec-check/spec-files.sh
-#
 # This repository's spec-file check, as one test (//packages/envoy/cmd/spec-check:spec_files):
 # .github/actions/spec-check's check.sh in its run mode with the command given as its binary, over
 # the action's default path, .dispatch/spec, with allow-empty (main holds no spec file yet, so a
 # missing directory reads as the empty tree); then a read of the statement count the action hands
 # on, which refuses a count that is not a whole number.
-#
-# Usage, from the root of a tree that holds the action and the spec files:
-#   spec-files.sh <spec-check binary>
-# Exits with check.sh's status (0 a valid or empty tree, 1 a refused tree, 2 not judged), or 1 when
-# the count it hands on is not a whole number.
 set -euo pipefail
 
 binary=$(readlink -f "${1:?usage: spec-files.sh <spec-check binary>}")

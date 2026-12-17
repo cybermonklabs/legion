@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# harness-pool runs a job's independent test harnesses beside each other on the runner's cores,
-# where one workflow step after another would run them one at a time.
-#
 # A job's steps run in series, and most of a shell harness's wall time is waiting: on a fake's
 # answer, a poll, a process's end. So a job of twenty harness steps keeps three of a 4-vCPU
 # runner's cores idle for most of its run. Here each harness step keeps its own name and its own
@@ -94,9 +91,6 @@
 # flushed as it is read. Every wait writes `judged` in the pool's directory first of all, the
 # number of entries it found and 0 for none, so that a reader can tell a job that queued no
 # harness from one whose record was lost: both would otherwise be a job with no case in it.
-# HARNESS_POOL_LINE_TIMES names the stamper (default: harness_line_times.py beside this
-# script); it is a seam for harness-pool.test.sh, which points it at a stamper that fails to
-# check that a failing stamper changes nothing. No workflow sets it.
 #
 # The recorder exports PYTHONUNBUFFERED=1 to the harness: a Python program writing to a file
 # block-buffers its output, so without it a Python harness's lines would all reach the log when
@@ -108,12 +102,6 @@
 # The runner does not end a step's background processes when the step ends; it ends them at the
 # job's end ("Cleaning up orphan processes"), so a harness outlives the step that started it and
 # the job's timeout-minutes still bounds it.
-#
-# HARNESS_POOL_SECONDS_PER_MINUTE (default 60) is the length of one of --minutes' minutes in
-# seconds. It is a seam for harness-pool.test.sh alone, which stops a harness at its bound in a
-# few seconds rather than in minutes; no workflow sets it.
-#
-# Its tests are in harness-pool.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -451,8 +439,6 @@ drain_stamper() {
   fi
 }
 
-# children_cpu <file of `times` output>: the user plus system seconds of its second line, the
-# shell's children.
 children_cpu() {
   awk 'NR == 2 { split($1, u, /[ms]/); split($2, s, /[ms]/); printf "%.3f", u[1] * 60 + u[2] + s[1] * 60 + s[2] }' "$1"
 }
@@ -462,7 +448,6 @@ wait_all() {
   while (($# > 0)); do
     case $1 in
       --allow-none) allow_none=1 ;;
-      # The job was cancelled: judge the harnesses as they are now, without waiting for any.
       --now) stopped=1 ;;
       *)
         echo "::error::harness-pool: wait takes only --allow-none and --now, not '$1'" >&2

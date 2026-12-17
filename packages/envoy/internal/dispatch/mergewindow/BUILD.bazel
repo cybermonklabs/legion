@@ -79,7 +79,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
@@ -100,8 +99,6 @@ go_test(
     ],
 )
 
-# The check-states job's unit (envoy-go/check-states): the forward-merge test a check names that
-# job for, under one name at every head. mergewindow_test runs it too.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",

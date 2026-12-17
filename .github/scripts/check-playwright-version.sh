@@ -13,28 +13,6 @@
 # one place the tree says which image a digest is a copy of, exactly as
 # .github/scripts/check-bun-version.sh reads a Bun base's row. This check therefore says that the
 # two strings agree; that the published bytes carry that Playwright is the image's own build.
-#
-# A tree holding no .github/docker/browser.Dockerfile passes first of all, saying so: no CI
-# image carries Playwright's browsers there, so nothing can disagree with the lockfile and
-# there is no base to read. A tree that holds the Dockerfile and no row for its base is rule 4's
-# refusal, not that pass. Otherwise it fails, in code order:
-#
-#   1. bun.lock missing, or resolving no `playwright` — the client every suite imports,
-#   2. .github/docker/browser.Dockerfile unreadable as text, or holding no base `FROM`,
-#   3. that base `FROM` naming no digest, so no row can be found for it,
-#   4. that digest held by no row of .github/ci-images.yaml, which that file missing or
-#      unparseable also reaches,
-#   5. that row carrying no `upstream:` tag a Playwright release reads out of — a row carries
-#      exactly one of `upstream:` and `built:`, and an image this repository builds is a copy of
-#      no published Playwright,
-#   6. the two releases disagreeing.
-#
-# Every problem is printed with the file and line to edit, and the only non-zero exit is a named
-# problem.
-#
-# Run from anywhere: .github/scripts/check-playwright-version.sh
-# CI runs it as //.github/scripts:check_playwright_version, and its tests as
-# //.github/scripts:check_playwright_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -204,7 +182,6 @@ def mirror_rows() -> dict[str, Mapping]:
     return rows
 
 
-# ---------------------------------------------------------------- nothing to hold together
 if not DOCKERFILE.is_file():
     # A tree that has not got the browser image yet carries Playwright's browsers in no CI
     # image, so there is nothing for the lockfile to disagree with and nothing below to read. A
@@ -212,7 +189,6 @@ if not DOCKERFILE.is_file():
     print(f"no {DOCKERFILE}: no CI image carries Playwright's browsers, so none can disagree with {LOCKFILE}")
     raise SystemExit(0)
 
-# ---------------------------------------------------------------- what bun.lock resolves
 lock_line, lock_version = 0, ""
 if not LOCKFILE.is_file():
     problems.append(
@@ -233,7 +209,6 @@ else:
             f"Playwright the suites drive"
         )
 
-# ---------------------------------------------------------------- what the image carries
 image_version, upstream, upstream_line, from_line = "", "", 0, 0
 dockerfile_text = read_text(DOCKERFILE)
 base = base_from(joined_lines(dockerfile_text)) if dockerfile_text is not None else None
@@ -295,7 +270,6 @@ elif base is not None:
             else:
                 image_version = release.group(1)
 
-# ---------------------------------------------------------------- the two, held together
 if image_version and lock_version and image_version != lock_version:
     problems.append(at(
         LOCKFILE, lock_line,

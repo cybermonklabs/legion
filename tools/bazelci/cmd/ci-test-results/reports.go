@@ -577,9 +577,6 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 	return prepared, nil
 }
 
-// verifyMeasurement reads the bound measurement commit itself: a measurement report stands on the
-// base side only for a commit whose sole parent is the exact merge base, base_sha, and whose every
-// changed file is a BUILD file that only adds the `external` tag to test rules.
 func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) error {
 	b := m.Binding
 	if b.OriginalBaseSHA != m.BaseSHA {

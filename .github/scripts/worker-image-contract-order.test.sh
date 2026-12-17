@@ -6,14 +6,6 @@
 # cutover to entry files (dispatch://INFRA-1569): in such a head, version.go declares
 # `const DaemonAPIVersion = <n>`, no scripts/daemon-contract-order.sh exists, and its Dockerfile
 # takes no stamp (.github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch).
-# The cases require:
-#
-#   - a head from before the cutover: the step exits 0 and writes an empty stamp;
-#   - a head after it: the step writes the stamp its scripts/daemon-contract-order.sh prints;
-#   - a head after it whose order script prints nothing, or that lacks the script: the step
-#     fails, so no image of such a head is built unstamped.
-#
-# Run from anywhere: bash .github/scripts/worker-image-contract-order.test.sh
 set -euo pipefail
 
 # The repository root is two directories above this file, as every harness here takes it, so the
@@ -79,9 +71,6 @@ git -C "$origin" rm -q scripts/daemon-contract-order.sh
 git -C "$origin" commit -q -m 'no order script'
 missing=$(git -C "$origin" rev-parse HEAD)
 
-# run_step <name> <sha>: clones origin one commit deep at <sha>, as actions/checkout does, and
-# runs the step there under the shell GitHub runs a `run:` step in. It leaves the step's exit
-# status in $status and what it wrote to $GITHUB_OUTPUT in $output.
 run_step() {
   local name=$1 sha=$2 clone="${scratch}/$1"
   git init -q "$clone"

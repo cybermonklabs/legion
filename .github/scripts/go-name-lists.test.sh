@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Tests for go_name_lists.py over a scratch Go package and a stand-in Bazel that answers its one
-# query of every rule (//...) from a fixture graph, in streamed_jsonproto format. Public shell, service and timed-service
-# wrappers hold an inner Go test. Service wrappers also name a manual runner, directly or through
-# a manual service test. The check reads each inner under the public target's label.
-#
-# The fixture: daemon_test, the deadline wrapper of the race build, skips the tests its parts run;
-# daemon_group1_test (race) and daemon_plugin_pack_test (the plugin-pack part, whose label the
-# check names) run theirs by -test.run; daemon_norace_test, a plain go_test, runs the one test of
-# a `//go:build !race` file; daemon_smoke_test is a tagged wrapper (bazel/go/wrapper.sh --tagged),
-# which runs only its tag's tests. The cases: the fixture passes; rule 2 fails naming a test of
-# agentmodels_omp_test.go the plugin-pack wrapper's -test.run lacks; rule 4 fails naming a test
-# daemon_test's -test.skip takes that no part runs, and one that the only part running it also
-# skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
-# -test.run holds that no test file declares, under the wrapper's public label; rule 3 fails
-# naming the !race file's test once its only plain part is a race build, the tagged wrapper
-# covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
-# with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
-# reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
-# TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
-# after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
-# the list that names it passes; a rig_binaries collector's test, a test outside //packages and
-# //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
-# without its collector; with --rules naming a file of the graph, the check reads it and asks
-# Bazel nothing; and a failed query fails the check. go_build_tags.py lists the
-# package's test files with the go on PATH, as it does in CI.
-#
-# Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -34,7 +7,6 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
-# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
 root="$work/root"
@@ -53,8 +25,6 @@ printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestPlain
 printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmoke(t *testing.T) {}\n' \
   > "$root/$dir/smoke_test.go"
 
-# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
-# $STUB_QUERY; each query's text is logged; STUB_FAIL makes it fail with that ERROR: line.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -73,10 +43,6 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
-# rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
-# --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
-# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
-# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -118,7 +84,6 @@ defaults() {
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
-# graph <file>: the fixture graph.
 graph() {
   {
     rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
@@ -156,13 +121,10 @@ graph() {
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
-    # A case's extra rules, as rule() prints them.
     printf '%s' "${extra:-}"
   } > "$1"
 }
 
-# run_check <name>: go_name_lists.py over the fixture graph the variables give, from the root;
-# sets status and out (its stdout and stderr).
 run_check() {
   graph "$work/$1.jsonl"
   status=0
@@ -314,8 +276,6 @@ check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
 echo "case: rule 1 reads no test out of a block comment or a raw string"
-# ghost_test.go writes `func TestGhost(t *testing.T) {}` at column 0 in a block comment and in a
-# raw string, and declares no test.
 cat > "$root/$dir/ghost_test.go" <<'GO'
 package daemon
 

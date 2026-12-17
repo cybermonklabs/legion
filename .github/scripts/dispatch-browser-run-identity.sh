@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Run a Dispatch browser target's command with the run's identity, read when the test runs.
-#
-#   .github/scripts/dispatch-browser-run-identity.sh <command> [<argument>...]
-#
 # The module-timing preload (packages/dispatch/e2e/tools/module-timing-preload.cjs) labels CI
 # evidence with five per-run fields, and its reader refuses CI evidence that lacks one. A Bazel
 # test that inherited them (env_inherit) would hold their values in its action key, which then
@@ -11,9 +7,6 @@
 # no test declares as an input. A graph leg names that file with LEGION_BROWSER_IDENTITY_FILE,
 # while nightly uses RUNNER_TEMP; the wrapper reads it only when the test executes.
 # A cache hit retains the identity of the run that produced its timing evidence.
-#
-# Only the five names below are read; every other line of the file is ignored. Without the file
-# (a run outside CI) the command runs with none of them.
 set -euo pipefail
 
 identity="${LEGION_BROWSER_IDENTITY_FILE:-${RUNNER_TEMP:-}/run-identity.env}"

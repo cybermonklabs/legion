@@ -18,10 +18,6 @@ import (
 // start takes one of this many slots first (dispatchSlots, cmd/dispatch/process_slots_test.go,
 // says how), and a test that asks for more at once is refused by name.
 //
-// The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1039 (FullSizeServerConnections plus the reserve), the 1039 every CI Postgres
-// service allows (.github/scripts/postgres-service-settings.sh).
-//
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,
 // and connection_budget_test.go has no build tag, so every binary of cmd/dispatch can reach 8.
 const MaxProcessesAtOnce = 8

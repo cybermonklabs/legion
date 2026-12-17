@@ -45,9 +45,6 @@ def _bun_toolchain_impl(rctx):
         rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
         return
 
-    # The two sources of the row, in its order: the GitHub release zip, then the npm package that
-    # holds the same binary. Each is held to the one digest, and bytes of another digest are
-    # refused by the source that served them, never taken from the next.
     package = row["npm_package"]
     sources = [
         struct(

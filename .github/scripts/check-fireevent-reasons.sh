@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Every `fireEvent` call under packages/dispatch/web/src carries a reason of its own.
-#
 # The Dispatch unit suite performs its interactions with `@testing-library/user-event`, and
 # `biome.json` refuses the `fireEvent` import under `packages/dispatch/web/src/**`. A file that
 # genuinely needs it keeps the import behind one `biome-ignore lint/style/noRestrictedImports`
@@ -38,12 +36,6 @@
 # prose, and on a line of the window above it, where that same URL, or `const n = 3 * 2;`, used to
 # count as a reason. A call written inside a real comment is prose and is not counted, which is what
 # lets a reason name `fireEvent.mouseDown` while explaining why a site keeps it.
-#
-# Both forms of the API count: `fireEvent.click(node)` and the direct `fireEvent(node, event)`.
-#
-# Run from anywhere: .github/scripts/check-fireevent-reasons.sh
-# CI runs it as //.github/scripts:check_fireevent_reasons, and its tests as
-# //.github/scripts:check_fireevent_reasons_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -56,8 +48,6 @@ from pathlib import Path
 ROOT = Path("packages/dispatch/web/src")
 CALL = re.compile(r"\bfireEvent\b\s*[.(]")
 WINDOW = 5
-# A comment line, and the only thing this reads as one: the trimmed text begins a comment. A `//`
-# or a `*` anywhere else on a line is code, which is what the two bypasses this closes relied on.
 COMMENT = re.compile(r"^\s*(//|/\*|\*|\{/\*)")
 
 sites = 0

@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `harness-pool.sh`: harnesses started by one step run beside each other, never more at
-# once than the slots and in the order queued, each in its own session with the starting step's
-# environment and working directory and SIGINT at its default; a harness queued behind one that
-# has not started waits for that start before it starts its stamper; starts at the same moment
-# take entries of their own; a harness's CPU seconds are its own, and unknown rather than 0 when
-# they cannot be read; a harness started with --minutes sees its deadline and is stopped at its
-# bound; each line of a harness's log is stamped with the time it was written, a last line
-# without a newline included, the record says whether it covers the whole log, and nothing the
-# record does reaches a harness's verdict, its CPU seconds, its slot or the wait's; and the wait
-# is the verdict on every one of them, a failure, a harness that signals its own process group, a
-# recorder that was killed (before or after its harness started, or replaced by another process
-# of its pid), and a wait stopped by an INT included, and on none started, while a TERM ends the
-# wait at once with no verdict.
-#
 # Every case drives the script CI runs, in a pool directory of its own. The harnesses are small
 # bash commands that wait on marker files the case writes, and each wait for a file gives up after
 # 20 s and fails its case by name rather than hanging. Twelve checks lean on a clock. Ten lean in
@@ -31,9 +17,6 @@
 # a second or more before that end, which a stamper that read it more than two seconds late would
 # not give; and a wait sent a TERM while it polls every 5 s must be gone within 1 s, which a wait
 # that trapped the TERM, asleep in its poll, would not be.
-#
-# Run from anywhere: .github/scripts/harness-pool.test.sh
-# CI runs it as //.github/scripts:harness_pool_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -150,8 +133,6 @@ export HARNESS_POOL_LINE_TIMES="$m/timed-stamper"
 check "the first holds the one slot" "$(appears "$m/holder-started")"
 "$pool" start ahead bash -c "touch '$m/ahead-started'; until [[ -e '$m/release-ahead' ]]; do sleep 0.05; done"
 "$pool" start behind bash -c "echo behind ran; touch '$m/behind-started'"
-# The second is next in line, the first having started: it starts its stamper while it waits for
-# the slot, so that the stamper is reading by the time the slot comes.
 check "the harness next in line starts its stamper while it waits for the slot" "$(appears "$m/001.stamper-began")"
 # Long enough for a pool that starts a harness's stamper as it is queued to have started the
 # third's. A stamper's command line names its entry's log, which pgrep reads.

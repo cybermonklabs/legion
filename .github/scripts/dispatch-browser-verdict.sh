@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# The merge job's verdict, which its four readings do not give: they report, and this one fails
-# the job on an upstream job whose result is neither success nor skipped, and on a merged report
-# that holds a failed row.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/dispatch-browser-verdict.sh <shard> <alone>
-#       <multiprocess> <visual> <verified-github>
-#
 # The five are the results of five of the seven jobs the merge job needs, in that order:
 # `${{ needs.shard.result }}`, `${{ needs.alone.result }}`, `${{ needs.multiprocess.result }}`,
 # `${{ needs.visual.result }}` and `${{ needs.verified-github.result }}`. The other two,
@@ -21,15 +12,6 @@
 # They are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives.
-#
-# It reads $RUNNER_TEMP/report.json, the report the merge step wrote, for the failed rows of the
-# run. The third of the job's failures, a leg that owed a blob report and uploaded none, is
-# reading one's, where it is found.
-# The runner sets $RUNNER_TEMP for every step.
-#
-# Run from anywhere, with $RUNNER_TEMP set:
-#   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success skipped
-# CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
 
 usage() {

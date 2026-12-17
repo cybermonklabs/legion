@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# verify-build.sh <tar> — build the plugin from this tree, check the build is one the release
-# publishes, and pack it into <tar>, leaving the checkout as it found it.
-#
 # This is the one statement of what the published plugin must hold. release.yaml's
 # claude_envoy_build runs it and then packs the tarball it publishes to npm;
 # //packages/claude-envoy:verify_build runs the very same command in ci.yaml's test-arm64 leg on a
@@ -21,25 +18,8 @@
 # (release-push.sh, .bun-version, the scripts build.ts imports or runs, and setup-bun): a new file
 # read here goes into the list by hand.
 #
-# In order, whatever the caller's directory:
-#   1. `bun scripts/build.ts --out` twice, into two scratch directories, and the two builds'
-#      dist/ and legion/ compared byte for byte, so what the release publishes is what the source
-#      builds to, not one run's accident;
-#   2. `tar -cf <tar>` of the first build's dist/ and legion/, the tar the build job extracts;
-#   3. `.github/scripts/release-push.sh check-built <tar>`, the member checks: no symlink, no
-#      executable file but the scripts a skill runs by its path, no name outside letters, digits,
-#      '.', '_' and '-', no member of legion/ outside the rebuilt role plugins under legion/roles/,
-#      and every bundle and file a build holds.
-# Any failure exits non-zero.
-#
 # The private-name check of the build is not here. Every job that runs this script runs
 # dependency code, so none holds the deployment's term list, which that check reads.
-# The //packages/claude-envoy:pack target (tests/pack-check.sh) runs it public-only over the
-# tarball it packs after this script, its dist/ and legion/ the very bytes this script tars;
-# release.yaml's claude_envoy_names, a job of its own with the list, runs it over the tarball the
-# release publishes.
-#
-# Run from packages/claude-envoy: bun run verify-build <tar outside the repository>
 set -euo pipefail
 
 [ $# -eq 1 ] || {

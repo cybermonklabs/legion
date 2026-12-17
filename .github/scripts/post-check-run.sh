@@ -42,10 +42,6 @@
 #   GH_RETRY_SECONDS   optional: transient refusals use gh-read.sh's three-attempt ladder,
 #                      this many seconds and then twice as many apart (10 by default).
 #                      A permanent refusal stops at once. Either final refusal returns status 1.
-#
-# Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
-#   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh
-# Its tests are the Bazel test //.github/scripts:post_check_run_test.
 set -euo pipefail
 shopt -s inherit_errexit
 

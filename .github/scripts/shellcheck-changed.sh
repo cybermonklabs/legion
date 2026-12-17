@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# ShellCheck at error severity over every shell-class file a change adds or edits, as a script its
-# Bazel target runs (//.github/scripts:shellcheck_changed, in a test leg of ci.yaml, through
-# .github/scripts/with-legion-base.sh, which sets BASE).
-#
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
 # the class, or this script or the image pin below, which decide the check.
@@ -11,16 +7,6 @@
 # ShellCheck 0.11.0: `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`, the one
 # reference the quality report runs ShellCheck from, so the gate and the report run one ShellCheck
 # and .github/scripts/check-ci-images.sh holds the pin where it reads it.
-#
-# One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped at the
-# machine's available memory less 1 GiB; the rest run 32 to a container, capped at 4 GiB each, as
-# many at once as the available memory holds and no more than the CPUs.
-#
-# Fails when ShellCheck reports an error in a file or exits otherwise (with xargs's status, or the
-# first run's), and exits 2 when BASE is unset, the shell class lists no tracked file, or the pin
-# cannot be read.
-#
-# Run in the checkout: BASE=<commit> .github/scripts/shellcheck-changed.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

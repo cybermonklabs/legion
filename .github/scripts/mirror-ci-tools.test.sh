@@ -1,33 +1,11 @@
 #!/usr/bin/env bash
-# Tests for `mirror-ci-tools.sh`: a row the package holds is held and nothing is pushed, a row it
-# holds under no tag gets its manifest pushed, a row it lacks is filled with the layer, the config
-# and the manifest in that order and the blob is read back, a fill the package did not keep fails
-# naming the row, an asset that serves other bytes than the row pins fails naming both digests and
-# pushes nothing, a blob the package held and no longer holds fails naming the row, an asset that
-# does not answer leaves the row cold and the run green, a row with a mirror_member pushes and
-# checks the member's own digest, an upload location written as a path resolves against the host
-# the push went to and not against the path the registry base carries, a row whose second source
-# this repository reads from no service stops the run where that read failed, and a run with no
-# push credential refuses before it reads anything.
-#
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks. It answers the registry API at its root, as ghcr.io does, and under /ghcr as
 # well, and it serves the release host under /github, so CI_TOOLS_GHCR_BASE is that origin and
 # CI_TOOLS_GITHUB_BASE is that one path of it.
-# One case points the registry base at that /ghcr path instead.
 # An upload location the registry writes as a path is absolute from the root of the host, so
 # what the run puts in front of it is the scheme and host of the address it pushed to and never
 # the path the seam carries, and the two readings differ nowhere else.
-# The origin's whole state is one directory: `blobs/sha256:<digest>` is what the package holds,
-# `manifests/<tag>` is what a tag resolves to, `assets/<path>` is what the release host serves,
-# and `flags/<name>` are the five answers a case asks the origin for — `blob-head-404` for a
-# package that keeps no blob, `blob-head-redirect` for one that answers a HEAD of a blob with a 302
-# to the address the flag's file holds, `store` for an origin that is the store such a redirect
-# points at, which answers a HEAD of a blob it holds with no bearer asked for, as a signed address
-# asks for none, `absolute-location` for an upload location written as a whole URL, and
-# `no-query-location` for one written with no query. It appends one line per request to
-# `requests.log`, which is what a case reads to say what the run read and wrote; the store's line
-# names the Authorization header the request carried, or `none`.
 #
 # Each case builds a miniature repository under $work/<case>/repo and symlinks the real script,
 # and the fetch helper it sources, into its .github/scripts/, so the script under test is the
@@ -43,9 +21,6 @@
 # changes nothing else. A .curlrc cannot do it, because curl reads its configuration file before
 # the command line and the helper's own bound would win. A CI runner sees neither, so the pinned
 # ladder is what runs there.
-#
-# Run from anywhere: .github/scripts/mirror-ci-tools.test.sh
-# CI runs it as the Bazel test //.github/scripts:mirror_ci_tools_test.
 set -euo pipefail
 # Every fixture and every digest below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a tree that failed to build is used anyway and
@@ -90,7 +65,6 @@ exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
 SH
 chmod 0755 "$work/bin/curl"
 
-# digest_of <file>: the sha256 the manifest writes bare.
 digest_of() { sha256sum -- "$1" | awk '{ print $1 }'; }
 
 # The two payloads. The `whole` row pushes its asset as it stands, and the `inner` row pushes the
@@ -107,8 +81,6 @@ INNER=$(digest_of "$work/inner-build/inner")
 OTHER=$(digest_of "$work/payloads/other.tar.gz")
 WHOLE_TAG="tool-whole-1.0.0-${WHOLE:0:8}"
 INNER_TAG="tool-inner-2.0.0-${INNER:0:8}"
-# The two URLs the fixture rows name, written once, and the path the origin serves each asset
-# at: the URL with the host the CI_TOOLS_GITHUB_BASE seam stands in for taken off its front.
 WHOLE_URL=https://github.com/example/whole/releases/download/v1.0.0/whole.tar.gz
 INNER_URL=https://github.com/example/inner/releases/download/v2.0.0/inner.tar.gz
 WHOLE_ASSET=${WHOLE_URL#https://github.com/}
@@ -116,7 +88,6 @@ INNER_ASSET=${INNER_URL#https://github.com/}
 WHOLE_SIZE=$(wc -c < "$work/payloads/whole.tar.gz")
 INNER_SIZE=$(wc -c < "$work/inner-build/inner")
 
-# config_digest <layer digest>: the sha256 of the config blob the script builds for that layer.
 # Written out here, byte for byte, so a case reads the digest of the document the script must
 # push and not the digest of whatever it pushed.
 config_digest() {
@@ -126,9 +97,6 @@ config_digest() {
 WHOLE_CONFIG=$(config_digest "$WHOLE")
 INNER_CONFIG=$(config_digest "$INNER")
 
-# The origin: the registry API at its root and the release host under /github, with every
-# request appended to requests.log. Its whole state is the directory it is given, so a case says
-# what the package holds by writing a file, and reads what the run did by reading that log.
 cat > "$work/origin.py" <<'PY'
 import base64
 import hashlib
@@ -332,10 +300,6 @@ with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
     server.serve_forever()
 PY
 
-# row <name>: that row of the fixture manifest. The `whole` row pushes its archive as it stands,
-# the `inner` row pushes the member of its archive, the `packaged` row is an npm row, which
-# needs no copy at all, and the `odd` row names a second source this repository reads from no
-# service.
 row() {
   case "$1" in
     whole)
@@ -462,8 +426,6 @@ run_mirror() {
   set -e
 }
 
-# requests <kind>: the lines of this case's log that start with that word, joined by spaces, so a
-# case states the order of what the run wrote as one string.
 requests() { grep "^$1" "$log" | tr '\n' ' ' || true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }

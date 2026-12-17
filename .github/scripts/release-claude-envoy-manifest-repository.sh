@@ -3,19 +3,6 @@
 # packages/claude-envoy/codex/package.json, rewritten to the repository this run publishes from,
 # before the packages are packed. npm verifies a provenance publish against that field, so each
 # tarball has to carry the right one.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/release-claude-envoy-manifest-repository.sh
-#
-# No arguments and no variables of its own: it asks .github/scripts/repo-paths.sh for this
-# repository's url, which that script derives from $GITHUB_REPOSITORY, and rewrites the two
-# manifests of the checkout in place. It names them by their paths from the repository root, so
-# that is the working directory.
-#
-# Run from the repository root: .github/scripts/release-claude-envoy-manifest-repository.sh
-# CI runs it in release.yaml's claude_envoy_build job, at the step "Point the manifest at the
-# publishing repository".
 set -euo pipefail
 
 # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Readiness for the S3-compatible server owned by one browser shard target.
-# dispatch-browser-shard-suite.sh starts it and passes its PID as the only argument.
-# $RUNNER_TEMP is that target's private runtime directory, including its weed.log.
 # The caller bounds this whole preparation at 180 s as well as the request bounds below.
 #
 # It holds every request and every wait to a bound. Every request goes through s3 below,
@@ -10,9 +7,6 @@
 # starting refuses the connection at once instead, which the waits try again a second later. Each
 # wait counts seconds, not tries, since a try can take its whole bound, and ends the step by name
 # once its deadline passes.
-#
-# Run from the repository root:
-#   .github/scripts/dispatch-browser-wait-for-store.sh <server pid>
 set -eu
 # shellcheck source=scripts/e2e/lib/process-tree.sh
 source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
@@ -29,7 +23,6 @@ owned() {
   exit 1
 }
 
-# s3 <seconds> <what> <curl argument>...: one request to the store, bounded by seconds.
 s3() {
   seconds=$1 what=$2
   shift 2

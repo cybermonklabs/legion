@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-ci-images.sh`: one red case per rule it enforces, under the mode that owns
-# that refusal, one per ground of its exception list, and the repository's own tree in the
-# package mode, which is the one mode a case of it is left for.
-#
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script, the path model its sweep walks the tree with (workflow_paths.py) and the reference
 # grammar it reads a reference with (ci_images.py), into it, so the code under test is the code
@@ -24,14 +20,6 @@
 # https_proxy naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and
 # forwards nothing.
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
-#
-# EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
-# files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
-# mode that owns its refusal, and one case holds each mode to its own half — the tree mode runs
-# the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
-#
-# Run from anywhere: .github/scripts/check-ci-images.test.sh
-# CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -247,8 +235,6 @@ YAML
 #!/usr/bin/env bash
 export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
 YAML
-  # The shape of the real dispatch-e2e-prepare.sh, which CI's reach names: the host legs'
-  # Postgres image, pulled by its literal reference.
   cat > "$root/.github/scripts/dispatch-e2e-prepare.sh" <<YAML
 #!/usr/bin/env bash
 docker pull $REGISTRY@$NATS
@@ -271,8 +257,6 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
-  # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
-  # which the same file assigns.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
 kind_busybox=$REGISTRY@$NATS
@@ -284,7 +268,6 @@ YAML
 #!/usr/bin/env bash
 docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
 YAML
-  # The role proof starts its own Postgres and runs its driver on the lib's busybox image.
   cat > "$root/scripts/e2e/role-profile-kind.sh" <<YAML
 #!/usr/bin/env bash
 pg_image=$REGISTRY@$NATS
@@ -300,15 +283,11 @@ docker run -d "\$pg_image" postgres
 docker pull --quiet "\$image"
 docker run -d --entrypoint sleep "\$image" infinity
 YAML
-  # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
-  # a literal reference to.
   cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
 #!/usr/bin/env bash
 alpine_image=$REGISTRY@$NATS
 docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
 YAML
-  # The boot-recovery script pulls nginx_image from its literal default_image source.
-  # Like the other reached scripts, it uses a digest this fixture already holds.
   cat > "$root/scripts/e2e/broker-boot-recovery.sh" <<YAML
 #!/usr/bin/env bash
 default_image=$REGISTRY@$NATS
@@ -318,10 +297,6 @@ YAML
   echo "$root"
 }
 
-# run_check <mode> <root>: runs the script under test against that tree, in that mode, setting
-# `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
-# call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
-# and LABELS the sha256 the image at a digest carries in its source label.
 run_check() {
   local mode=$1 root=$2
   set +e
@@ -331,10 +306,6 @@ run_check() {
   set -e
 }
 
-# run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
-# the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
-# the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
-# asked the stand-in about the digest.
 run_flaky() {
   local root=$1 digest=$2
   shift 2
@@ -350,8 +321,6 @@ run_flaky() {
   tries=$(grep -cxF -- "$digest" "$work/spy.log" || true)
 }
 
-# golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
-# beside the one ARG GO_VERSION pins.
 golang_next_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - upstream: docker.io/library/golang:1.26.3-alpine
@@ -360,10 +329,6 @@ golang_next_row() {
 YAML
 }
 
-# browser_row <root>: appends the row for the image this repository builds rather than copies,
-# the browser image .github/workflows/ci-image-build.yaml pushes. Its tag is the rule a built
-# row's tag follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight
-# hex characters of the digest.
 browser_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: .github/docker/browser.Dockerfile
@@ -372,8 +337,6 @@ browser_row() {
 YAML
 }
 
-# browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
-# every job that can launch WebKit or Firefox takes.
 browser_job() {
   cat >> "$1/.github/workflows/ci.yaml" <<YAML
   browser:
@@ -513,9 +476,6 @@ check "a row whose upstream names no tag fails the same way" "$(is "$status" 1)"
 check "and is named the digest alone" "$(contains "$out" 'Name this row ubuntu-9f8e7d6c')"
 
 echo "case: a row this repository builds, and the job that runs in it"
-# A built row carries the Dockerfile it is built from where a copied row carries its upstream.
-# Nothing copies it — .github/workflows/ci-image-build.yaml pushes it — but the package holds it
-# like any other row, so the package mode reads it like any other row.
 root=$(fixture built-row)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -612,11 +572,6 @@ check "the package mode refuses the row whose Dockerfile has no registered label
   "$(contains "$out" "is built from .github/docker/other.Dockerfile, for which .github/scripts/ci_images.py's BUILT_IMAGES registers no label")"
 
 echo "case: rule 10 — a built row whose image was built from the recipe this tree holds"
-# The build writes the recipe's own sha256 into the image it pushes — every file of the build
-# context directory and the workflow that builds it — as the label this mode reads back out of
-# the image the row's digest names. Here the two agree, which is what a merged bump leaves
-# behind: the build pushed the edited recipe's image, and a later push moved the row onto that
-# digest.
 root=$(fixture built-label-matches)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -651,7 +606,6 @@ echo "case: rule 10 — a built row whose image was built from another Dockerfil
 root=$(fixture built-label-stale)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
-# The label the build wrote when it pushed: the recipe's hash before the edit below.
 published=$(recipe "$root")
 echo 'RUN echo a layer the published image does not carry' \
   >> "$root/.github/docker/browser.Dockerfile"
@@ -910,8 +864,6 @@ check "a digest outside the file fails" "$(is "$status" 1)"
 check "names the file to add it to" "$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')"
 check "and the line to edit" "$(contains "$out" "nats-server.ts:1:")"
 
-# A job's container is read from the parsed YAML, like a service's image, and rule 6 reads its
-# digest against the rows whatever kind of row holds it.
 root=$(fixture container-digest-unknown)
 browser_job "$root" "$UNKNOWN"
 run_check tree "$root"
@@ -1063,11 +1015,6 @@ openssl req -x509 -config "$tls/openssl.cnf" -extensions ghcr -newkey ec \
   -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj /CN=ghcr.io \
   -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -keyout "$tls/ghcr.key" -out "$tls/ghcr.pem" \
   2> "$tls/openssl.err" || { cat "$tls/openssl.err" >&2; exit 1; }
-# proxy.py <check> <ca> <cert> <key> <log> <dropped digest>: runs the check's package mode
-# with that proxy on an ephemeral port of 127.0.0.1, prints what the check printed and exits
-# with its status. The proxy lives in this process, so it ends with the run. It appends to the
-# log each line it reads in the clear, and each request line it reads inside a TLS tunnel after
-# `tls `.
 cat > "$work/proxy.py" <<'PY'
 import os
 import socket
@@ -1181,9 +1128,6 @@ check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
 echo "case: an expression is only part of the pull input"
-# No IMAGE_FROM entry names a step input any more (the two it held were the deleted envoy-smoke
-# workflow's), so this case's own workflow holds the input: an expression line beside a literal is
-# read line by line, and the expression line is no image this check can read.
 root=$(fixture image-from-step-input-part)
 cat > "$root/.github/workflows/pull-images.yaml" <<YAML
 name: Pull images
@@ -1248,8 +1192,6 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
-# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
@@ -1283,7 +1225,6 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# An exception for controller-sweep-kind.sh is stale if the file no longer names mirror.gcr.io.
 root=$(fixture exception-stale)
 printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"

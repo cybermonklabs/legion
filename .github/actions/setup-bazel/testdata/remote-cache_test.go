@@ -1011,7 +1011,6 @@ func TestDrainWithNoBazelRemoteReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// lineInts is the counts of the one line in out that pattern matches, one a group.
 func lineInts(t *testing.T, out, pattern string) []int {
 	t.Helper()
 	var counts [][]string
@@ -1034,14 +1033,11 @@ func lineInts(t *testing.T, out, pattern string) []int {
 	return got
 }
 
-// lineCounts is the three counts of the one line in out that pattern matches.
 func lineCounts(t *testing.T, out, pattern string) [3]int {
 	t.Helper()
 	return [3]int(lineInts(t, out, pattern))
 }
 
-// uploadCounts is the accepted, stored, pending, failed and dropped counts of the one
-// remote-cache-uploads line in out.
 func uploadCounts(t *testing.T, out string) []int {
 	t.Helper()
 	return lineInts(t, out, `^setup-bazel remote-cache-uploads: accepted=(\d+) stored=(\d+) pending=(\d+) failed=(\d+) dropped=(\d+)$`)

@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-worker-image.sh`, the head-worker-image step of e2e.yaml.
-# It builds the branch head's worker image before a kind proof reads it.
-# The script validates worker-image.yaml's dispatched runs of SHA before it selects a reusable build.
-# It refuses incomplete, capped or otherwise invalid history before it can dispatch a moved REF.
-# It reuses a successful run, else the oldest queued or in-progress run, including one on a later page.
-# Otherwise, it dispatches worker-image.yaml on REF. It refuses a run at another commit.
-# It waits for the run's build job, or another listed build after cancellation or while queued,
-# and passes only on success.
-#
-# Each case runs the script with a stand-in `gh` first on PATH.
-# The stand-in uses captured answers from testdata/dispatch-worker-image or synthetic run-list envelopes.
-# The fixture README gives each capture command and the fields kept.
 # The stand-in answers the dispatch of worker-image.yaml as GitHub
 # does, by the fields the call carries (gh's `-f` or `-F`, then key=value as one word): a dispatch
 # of the case's ref with return_run_details=true gets the case's answer, one of that ref without
@@ -32,93 +20,17 @@
 # which it also reads as the holder's jobs while its own build job has not started, the
 # same way from the case's other jobs answers. A read of a run no list names is GitHub's 404,
 # and any other call is refused and recorded, so a case can say the script made none.
-# The run-list read passes no --jq. Under --paginate, the stand-in returns every raw run-list page.
-# Without --paginate, it returns only page one. Other reads apply --jq through jq, as gh does.
-# A refused dispatch prints gh's captured error body on stdout, words on stderr, and exit status.
 # `gh api rate_limit`, which gh-read.sh asks after a refusal, gets a separate answer with no budget at 0.
 # The stand-in records that route in its own file. A refused dispatch through gh_wait_reset shows
 # one such read. One through gh_read's ladder would show three dispatches.
-# Every call but that question is also recorded, in order, in one file, so a case can count the
-# reads of each round of the wait.
 #
-# The cases:
-#   1. no run of SHA listed, and a dispatched run whose jobs list no build job while the run is
-#      queued, then a build job that goes from queued through in_progress to completed/success
-#      while the attest job is queued: exit 0, the dispatched run's id, its html_url and the
-#      build job's printed, one dispatch, the list read at first and in the round the build job
-#      was listed queued, the run read at first and once while its jobs listed no build job, and
-#      the jobs read until the build job succeeded and not after;
-#   2. a first read of the list, of the run and of its jobs, each refused with a 502, are read
-#      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
-#      it, and no dispatch; the same refusals after each read printed a staged list (one with a
-#      successful run of SHA, or an empty one) on stdout: exit 1 with the transport cause, no
-#      reuse and no dispatch; jobs whose every read is refused: exit 1 naming the run;
-#   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
-#      its jobs read until the build job succeeded: exit 0;
-#   4. a listed run of SHA that succeeded: no dispatch, exit 0;
-#   5. a listed run of SHA that failed: one dispatch, exit 0 on the success of the dispatched
-#      run's build job;
-#   6. a run whose head_sha is not SHA: exit 1 naming both, at the first read, without waiting
-#      and without reading its jobs;
-#   7. a build job that succeeded while the attest job is still queued: exit 0, the run's
-#      html_url printed, and no read after the success;
-#   8. a build job that failed: exit 1, one ::error:: line naming failure and the job's html_url,
-#      and no read after it;
-#   9. a run that completed with failure or cancelled while its jobs list no build job: exit 1
-#      naming the run and its conclusion;
-#  10. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
-#  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1;
-#  12. a dispatched run whose first read GitHub answers 404 (testdata/gh-read/api-404.stderr) and
-#      the next one 200, or whose first read of its jobs it answers so: exit 0, after one pause;
-#      one whose first read it answers 404 three times and 200 at the fourth, the last read the
-#      bound allows: exit 0, after three pauses;
-#  13. a dispatched run whose first read, or first read of its jobs, GitHub answers 404 four
-#      times: exit 1, one ::error:: line naming the run and the 404, four reads of it with three
-#      pauses between them, no other read of it, and one dispatch;
-#  14. a 404 on a reused run's read or on its first read of its jobs, or on a read of a
-#      dispatched run's jobs after one succeeded: exit 1 at that read, with no pause;
-#  15. a dispatched run whose build job is cancelled while the list read again names a newer run
-#      of SHA in progress, whose build job then succeeds: exit 0, both runs named, one dispatch,
-#      and no read of the cancelled run's jobs after the cancellation;
-#  16. a cancelled build job whose list, read again MOVE_READS times, names no run of SHA but that
-#      one: exit 1, the build job's ::error:: line, each read's runs printed, and the reads
-#      WAIT_SECONDS apart;
-#  17. the build jobs of the dispatched run and of the MOVES_MAX runs it then waits on, each
-#      cancelled: exit 1, one ::error:: line naming each run in turn, oldest first, and no list
-#      read after the last cancellation;
-#  18. a cancelled build job whose list read again names no run to wait on until the last read
-#      MOVE_READS allows, which names a newer run in progress: exit 0 on that run's build job,
-#      the reads WAIT_SECONDS apart, each read's runs printed;
-#  19. a cancelled build job whose list read again holds an older run in progress and a newer one
-#      queued: it waits on the older one; one that also holds a success between them: exit 0,
-#      naming the success, and no other run read;
-#  20. a queued build job while the list names another run of SHA completed with success: exit 0,
-#      naming that run, with no pause; jobs that list no build job, then a queued one: the run, not
-#      the list, read in the first round, and the success ending the wait in the next, with two
-#      reads in each round;
-#  21. a build job in progress while the list names such a success: no list read, and exit 0 on
-#      its own build job's success;
-#  22. a queued build job while the list names another run of SHA in progress, whose build job
-#      then succeeds while its attest job is queued: exit 0 in the next round, naming that run and
-#      its build job, with two reads in each round: its jobs and the list, then its jobs and that
-#      run's jobs;
-#  23. the same, with that run's build job in progress at first: the wait goes on, with a pause,
-#      and ends in the round that build job has succeeded;
-#  24. the same, with that run's build job failing: the next round reads the list again, and the
-#      wait goes on to its own build job's success;
-#  25. an incomplete or invalid history: exit 1 with its cause, without a dispatch or a head-mismatch error;
-#  26. a complete two-page history: reuse the successful run on page two, without a dispatch.
 # WAIT_SECONDS and GH_RETRY_SECONDS are 0 in every case, and NEW_RUN_WAIT_SECONDS is 7, so a case
 # can tell a pause after a 404 from the others in what the stand-in sleep records (it waits none).
 # Every case runs under `timeout`, so a script that waits for ever fails its case rather than
 # hanging the job.
 #
-# NO CASE REACHES THE NETWORK: each uses captured or synthetic answers, the stand-in gh and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-worker-image.test.sh
 # Set DISPATCH_WORKER_IMAGE_SCRIPT to test a copy instead of the script beside this file.
 # The copy must sit beside gh-read.sh and workflow-run-pages.jq.
-# CI runs it as //.github/scripts:dispatch_worker_image_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -131,14 +43,10 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The repository, the run and the commits of the captures.
 repo=cybermonklabs/legion
 run_id=47550988866
 run_url="https://github.com/$repo/actions/runs/$run_id"
-# The commit the dispatched run built (the head of legion/INFRA-7989 when it was dispatched).
 head_sha=a0cbcf0fde5ac203a00f6d768b640f6591987774
-# Another commit: the head_sha of the newest successful run of worker-image.yaml when the captures
-# were made (run-success-other-sha.json carries it).
 other_sha=3bd4f67cdafc5f2aff8bb1653f43216b72524756
 # The build jobs of the two captured lists of jobs: run 47589722506's, which succeeded, and run
 # 46778929729's, which failed. The stand-in answers either list as the jobs of run $run_id.
@@ -334,19 +242,6 @@ printf '%s\n' "\$*" >> "$work/sleeps"
 SH
 chmod +x "$work/bin/sleep"
 
-# drive <ref> <sha> <dispatch answer> <run answer>...: stages the answers and runs the script
-# with the stand-in first on PATH, using e2e.yaml's head-worker-image limits for gh-read.sh.
-# RUNS_LIST names run-list fixtures or absolute paths, separated by spaces, in read order.
-# It defaults to runs-list-none.json. The last list answers every later read.
-# JOBS and OTHER_JOBS list job fixtures in read order for the dispatched run and each other run.
-# Both default to no answers.
-# REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS count each route's initial 502 refusals.
-# They default to 0. With PARTIAL_LIST_STDOUT=true, each refused list read prints the first
-# staged list before its transport error.
-# PERMANENT_RUN_STATUS, 0 (none) unless set, refuses the first PERMANENT_RUN_READS run reads
-# with that HTTP status (1 read unless set). PERMANENT_JOBS_STATUS refuses PERMANENT_JOBS_READS
-# jobs reads (1 unless set) from PERMANENT_JOBS_AT (1 unless set) the same way.
-# Sets out and status.
 drive() {
   local ref=$1 sha=$2 list
   local -a jobs lists other_jobs
@@ -397,23 +292,16 @@ drive() {
   set -e
 }
 
-# count <file>: how many calls the drive recorded there.
 count() {
   wc -l < "$work/$1" | tr -d ' '
 }
 
-# calls_of <run id> <run|jobs>: how many reads of that other run, or of its jobs, the drive
-# recorded.
 calls_of() {
   local route="repos/$repo/actions/runs/$1"
   [ "$2" = run ] || route="$route/jobs"
   grep -c -- "^api ${route}[? ]" "$work/other-calls" || true
 }
 
-# reads_per_round: how many calls the drive made in each round of the wait, as counts separated by
-# spaces: a round is a read of run $run_id's jobs and each call after it up to the next such read.
-# The calls before the first round (the list, the dispatch and the first read of the run) count in
-# none.
 reads_per_round() {
   local call counts='' n=0
   while IFS= read -r call; do
@@ -427,14 +315,12 @@ reads_per_round() {
   echo "$counts$n"
 }
 
-# error_names <text> <text>: true when one ::error:: line the drive printed holds both texts.
 error_names() {
   python3 -c 'import sys
 print("true" if any(line.startswith("::error::") and sys.argv[2] in line and sys.argv[3] in line
                     for line in sys.argv[1].splitlines()) else "false")' "$out" "$1" "$2"
 }
 
-# error_count: how many ::error:: lines the drive printed.
 error_count() {
   grep -c '^::error::' <<<"$out" || true
 }
@@ -889,7 +775,6 @@ check "  so its jobs twice, the run and the list each at first and once in a rou
   "$(is "$(count jobs-calls)|$(count run-calls)|$(count list-calls)|$(count sleeps)" '2|2|2|1')"
 check "  making no other call" "$(is "$(cat "$work/unexpected")" "")"
 
-# Once its build job has started, the script reads no list and waits on that build job alone.
 echo "case: a build job in progress while another run of SHA the list names has completed with success"
 RUNS_LIST="runs-list-none.json runs-list-newer-success.hand-made.json" \
   JOBS="jobs-build-in-progress.hand-made.json jobs-47589722506.json" \

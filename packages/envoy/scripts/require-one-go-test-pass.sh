@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The check of a two-build scenario that runs one named test (dispatch_build_test with `test`,
-# packages/envoy/scripts/defs.bzl), which bazel/go/wrapper.sh --check runs once the inner test
-# binary passed:
-#
-#   require-one-go-test-pass.sh <inner log> <the inner's arguments>...
-#
 # Bazel passes a test whose one test skipped or whose -test.run matched no test, so this fails
 # unless the test the arguments name (-test.run ^<Test>$) ended in a pass alone: its own terminal
 # events (pass, skip, fail; a subtest's are the subtest's) are a pass and nothing beside it. It

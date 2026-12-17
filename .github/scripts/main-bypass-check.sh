@@ -157,17 +157,6 @@
 # check costs the same few API calls per push however many commits the push carries: the two
 # reads at the head, a page of dispatch runs for each hundred, and, for each run whose head names
 # the head's tree, its ci-ok read; group dispatches also need an artifact download.
-#
-# It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
-# a head the queue or a group run tested, or one carrying a skip marker, prints nothing. The
-# reasoning — what was read of the head and what that made of it — goes to stderr, which the
-# workflow puts in the job log and the job summary. It exits 0 whenever it could decide, and
-# non-zero only on a bad input, which it names.
-#
-# Run from anywhere:
-#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
-#     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... .github/scripts/main-bypass-check.sh
-# Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -195,7 +184,6 @@ for input in RUNS CI_OK; do
 done
 jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' "$TREE_RUNS_FILE" >/dev/null 2>&1 ||
   fail "TREE_RUNS_FILE does not contain one JSON array of runs"
-# The push's head and its tree open the history, as the workflow's git log gives it.
 jq -se --arg sha "$HEAD_SHA" --arg tree "$HEAD_TREE" '
   length == 1 and (.[0] | type == "array" and length > 0
   and all(.[]; type == "object" and (.sha | type) == "string" and (.tree | type) == "string")

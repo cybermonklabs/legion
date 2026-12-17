@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
-# (concurrency, and the targets job's base step and its MIGRATION_BASE handoff, run through
-# edited-migrations-base.sh over a fixture git remote) evaluated directly through
-# workflow_expressions.py over actual .github/workflows/ci.yaml. Which jobs each route starts is
-# ci-route.test.sh's.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -163,12 +158,10 @@ class Expressions(unittest.TestCase):
 
     def test_starts_with_as_github_reads_it(self):
         evaluator = Evaluator({"github": {"ref": "refs/heads/force-march/train-7"}})
-        # A match, and the same match whatever the case of either side.
         self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/')"), True)
         self.assertIs(evaluator.evaluate("startsWith(github.ref, 'REFS/Heads/Force-March/')"), True)
         self.assertIs(Evaluator({"github": {"ref": "REFS/HEADS/FORCE-MARCH/x"}}).evaluate(
             "startsWith(github.ref, 'refs/heads/force-march/')"), True)
-        # A non-match: a prefix of the prefix is not enough, and neither is the text elsewhere.
         self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/train-7/')"), False)
         self.assertIs(evaluator.evaluate("startsWith('refs/heads/x-force-march/', 'refs/heads/force-march/')"), False)
         # Primitives are cast as GitHub writes them: null as nothing, a number with no fraction
@@ -180,7 +173,6 @@ class Expressions(unittest.TestCase):
         self.assertIs(evaluator.evaluate("startsWith(12, '2')"), False)
         self.assertIs(evaluator.evaluate("startsWith(1.5, '1.')"), True)
         self.assertIs(evaluator.evaluate("startsWith(true, 'TR')"), True)
-        # An array or an object on either side is false, never an error.
         self.assertIs(evaluator.evaluate("startsWith(fromJSON('[\"refs\"]'), 'refs')"), False)
         self.assertIs(evaluator.evaluate("startsWith('refs', fromJSON('{}'))"), False)
         for expression in ("startsWith(github.ref)", "startsWith(github.ref, 'a', 'b')"):
@@ -194,10 +186,8 @@ class Expressions(unittest.TestCase):
             evaluator = Evaluator({"github": {"triggering_actor": actor}})
             self.assertEqual(evaluator.evaluate("github.triggering_actor"), actor)
             self.assertIs(evaluator.evaluate(allowed), expected, actor)
-        # The context is modelled: a fixture that leaves it out is unresolved, not empty.
         with self.assertRaises(Refused):
             Evaluator({"github": {}}).evaluate("github.triggering_actor == 'sjawhar'")
-        # Its neighbours stay outside the modelled contexts.
         with self.assertRaises(Refused):
             Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
@@ -262,7 +252,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=OLD_SHA,
                                               inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
-        # Negative broken-copy controls against real ci.yaml concurrency expressions.
         no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
@@ -323,11 +312,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
                              event == "pull_request")
-        # Broken copy: a base step skipped on a dispatch would leave the dispatch's legs no base.
         skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
         self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
 
-        # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
         no_mig_doc = mutate_ci((
             "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
             "        env:\n          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}\n",
@@ -357,11 +344,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             subprocess.run(["git", "-C", str(builder), "checkout", "-b", "feature", c2], env=env, check=True, capture_output=True)
             f1 = commit("f1")
             subprocess.run(["git", "-C", str(builder), "push", "origin", "feature"], env=env, check=True, capture_output=True)
-            # Main moves forward to c3.
             subprocess.run(["git", "-C", str(builder), "checkout", "main"], env=env, check=True, capture_output=True)
             c3 = commit("c3")
             subprocess.run(["git", "-C", str(builder), "push", "origin", "main"], env=env, check=True, capture_output=True)
-            # PR merge commit on c3 merging f1: HEAD^1 is c3.
             subprocess.run(["git", "-C", str(builder), "checkout", "--detach", c3], env=env, check=True, capture_output=True)
             subprocess.run(["git", "-C", str(builder), "merge", "--no-ff", "-m", "merge pr", f1],
                            env=env, check=True, capture_output=True)
@@ -398,7 +383,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                     inputs={"migration-base": c1})
             self.assertEqual((named.returncode, named.stdout.strip()), (0, c1), named.stderr)
 
-            # Broken copy without MIGRATION_BASE falls back to merge-base c2 instead of explicit c1.
             broken = run_base_script(no_mig_doc, "branch-broken", "workflow_dispatch", "refs/heads/feature", f1,
                                      inputs={"migration-base": c1})
             self.assertEqual((broken.returncode, broken.stdout.strip()), (0, c2), broken.stderr)
@@ -410,8 +394,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                          inputs={"migration-base": c1})
             self.assertEqual((main_named.returncode, main_named.stdout.strip()), (0, c1), main_named.stderr)
 
-            # A dispatch of main that names no migration-base has no base: the script refuses it, and
-            # with it the targets job, so no leg starts.
             main_missing = run_base_script(CI_DOC, "main-missing", "workflow_dispatch", "refs/heads/main", c3)
             self.assertEqual(main_missing.returncode, 2, main_missing.stderr)
 

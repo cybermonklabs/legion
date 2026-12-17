@@ -62,9 +62,6 @@ import { span, until } from "@legion/test-fixtures/wait";
 // delivery of its own here, but it is given a real server all the same: a session receives only
 // what its own consumer holds (dispatch://INFRA-771), so one that can open no relay subject is
 // given no consumer, and its claim boot ends the session rather than running on deaf.
-// LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the server, as in
-// legion-background-subagent-omp.test.ts; a run without them skips, except on GitHub Actions,
-// where ci.yaml's test-x86_64 leg supplies both (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** How often the pane reads the host's snapshot of its background work: the period the case sets

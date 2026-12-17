@@ -33,7 +33,6 @@ const Margin = margin
 // window, interval or timeout to it where the row needs that span never to end during the run (a
 // hold that must stay live, a ping on a healthy connection, a publish bound the row does not
 // race), so a loaded machine cannot end it before the binary's deadline ends the test.
-// Callers not yet moved still use this; it goes with its last caller.
 const PastTheRun = 24 * time.Hour
 
 // UntilPolling is Until asking every poll rather than at the package's pace, for a reading too

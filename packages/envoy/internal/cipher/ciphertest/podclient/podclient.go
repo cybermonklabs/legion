@@ -1,7 +1,3 @@
-// Package podclient speaks HTTP to a running broker binary as a service and its pods do (Pods),
-// for cmd/cipherd's tests and for internal/cipher/ciphertest/requestseed, the command Dispatch's
-// browser suite seeds its pending requests with.
-//
 // It stays separate from internal/cipher/ciphertest so command consumers need not link the
 // broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's test-arm64 job
 // refuses commands that link testcontainers (//.github/scripts:testcontainers_links).

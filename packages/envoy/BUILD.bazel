@@ -7,10 +7,8 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -24,7 +22,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -35,7 +32,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -47,7 +43,6 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
@@ -910,9 +905,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -924,7 +916,6 @@ exports_files(
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
 # keep
 exports_files(
     ["go.sum"],
@@ -980,15 +971,12 @@ step_test(
     deps = [":merge_window_image_build"],
 )
 
-# The wrapper of //packages/envoy:merge_window_image, which sets the image's tag and runs its build.
 # keep
 sh_library(
     name = "merge_window_image_build",
     srcs = ["merge-window-image.sh"],
 )
 
-# Job test-arm64: the wrapper's harness (bash packages/envoy/merge-window-image.test.sh), over a
-# stand-in docker and scratch git checkouts of its own.
 # keep
 harness_test(
     name = "merge_window_image_test",
@@ -996,13 +984,6 @@ harness_test(
     data = ["merge-window-image.sh"],
 )
 
-# Job test-x86_64: "Build the listener image the smoke test runs against", its image target, which
-# runs that step's build: loaded into the runner's Docker under the tag ENVOY_SMOKE_IMAGE names,
-# which it inherits, which the smoke test, the notices check and the held-port image read. The tests
-# that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
-# //packages/envoy:smoke_image_notices, and through the held-port image
-# //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
 # keep
 step_test(
     name = "smoke_image",
@@ -1021,12 +1002,8 @@ step_test(
     ],
     data = [
         "docker/Dockerfile",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
         "//:.dockerignore",
-        # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
-        # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
         "//packages/dispatch:all_files",
@@ -1079,8 +1056,6 @@ step_test(
     ],
 )
 
-# Job test-arm64: the notices check's harness (bash packages/envoy/smoke-image-notices.test.sh),
-# over a stand-in docker that plays the image's files.
 # keep
 harness_test(
     name = "smoke_image_notices_test",
@@ -1135,9 +1110,6 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
-# leave out with -tags cipher_no_<kind>, which drops that kind's file of
-# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
@@ -1274,7 +1246,6 @@ with_tools_test(
     ],
 )
 
-# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
 # keep
 sh_binary(
     name = "gofmt_command",
@@ -1285,10 +1256,6 @@ sh_binary(
     ],
 )
 
-# Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
-# with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
-# tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "gofmt",
@@ -1330,10 +1297,6 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
 # keep
 step_test(
     name = "operating_limits_linked",
@@ -1445,17 +1408,6 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
-# dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
-# directory under the names the stacks run them by, as `go build` names each but cipher, which the
-# CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
-# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
-# prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
-# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
-# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
-# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
-# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
-# keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
@@ -1479,10 +1431,6 @@ static_binaries(
     ],
 )
 
-# The programs the verified GitHub rows run beside :dispatch_e2e_binaries' commands, built the same
-# way, in one directory: the webhook listener, the fixturebuckets beside it that
-# e2e/run-github-listener.sh provisions the listener's bus with, and cmd/dispatch's test binary,
-# whose test-only entry is the signed-IAP server (cmd/dispatch/iap_fixture_entry_test.go).
 # //packages/dispatch:e2e_verified_github alone names it, so a change to cmd/dispatch's test files,
 # or to a package only they import, selects that target and not the other browser targets.
 # keep
@@ -1497,9 +1445,6 @@ static_binaries(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
-# are in that package's own filegroups.
 # keep
 filegroup(
     name = "reads_scripts_guides",
@@ -1507,8 +1452,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 # keep
 filegroup(
     name = "changelog",
@@ -1519,8 +1462,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
 # keep
 filegroup(
     name = "deploy_compose",
@@ -1534,8 +1475,6 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd, fixturebuckets and the listener, which scripts/e2e-local.sh builds in the local acceptance
-# test (//packages/envoy/scripts:e2e_local).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
@@ -1547,8 +1486,6 @@ go_srcs(
     ],
 )
 
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
 # keep
 go_srcs(
     name = "listener_go_srcs",
@@ -1556,8 +1493,6 @@ go_srcs(
     deps = ["//packages/envoy/cmd/listener"],
 )
 
-# The Dispatch server and the listener, for packages/envoy/infra/core,
-# which builds both with the host go.
 # keep
 go_srcs(
     name = "dispatch_listener_go_srcs",
@@ -1570,10 +1505,6 @@ go_srcs(
     ],
 )
 
-# What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,
-# connections reader, loopbackhost through packages/envoy/scripts/lib/nats-host.sh, and, through
-# packages/dispatch/e2e/run-server.sh, Dispatch server; dispatch-blocks.ts's overlaid parser, whose
-# imports are in cmd/dispatch's transitive source closure.
 # keep
 go_srcs(
     name = "pi_legion_go_srcs",
@@ -2410,7 +2341,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The guides' layout target reads this package's architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],

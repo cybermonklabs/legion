@@ -39,8 +39,6 @@ go_test(
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The check-states job's unit (envoy-go/check-states): the payload tests a check names that job
-# for, under one name at every head. model_test runs them too.
 # keep
 go_test_part(
     name = "model_check_states_test",

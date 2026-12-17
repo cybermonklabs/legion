@@ -7,19 +7,6 @@
 // compiles it nor walks packages/envoy a second time to run it (lock_level_test.go's header weighs
 // that walk).
 //
-// The tag is also what keeps this check out of the product suite, as its subject asks. R15 of
-// dispatch://INFRA-1066's spec has a test whose subject is a file's words run in a text-check job
-// with a filter of its own, never inside a product suite; this one holds one SQL rule to one
-// spelling in the module's source, which is words. It arrived from main inside who_waits_test.go,
-// a behaviour file of this package's Postgres-backed tests, as a subtest of
-// TestOneExpressionDecidesWhoWaits - the one place a module-wide walk ran in the race build. Its
-// job there was envoy-go-race-api, whose filter did not name packages/envoy/**: an edit under
-// packages/envoy/cmd or packages/envoy/infra reached what this check reads while selecting no job
-// that ran it, so the red landed on whatever pull request next touched that
-// job's own closure, or on none. Here it is api_source_guards_test's to run by name, in the plain
-// build: that target holds //packages/envoy:tree in its data, so an edit anywhere under
-// packages/envoy selects it.
-//
 // What it holds is one of the two tests the Go half of dispatch://INFRA-1576's
 // c-one-expression-decides is written as: TestOneExpressionDecidesWhoWaitsInOneSpelling here,
 // which holds that no read keeps a copy of the rule for which person an ask waits on, and
@@ -31,10 +18,6 @@
 // this test by name while the behaviour test runs with the package's Postgres-backed tests.
 
 package api
-
-// main's #3429 put this check in who_waits_test.go, a behaviour file of this package, where
-// the race job was the only one that ran it and the module walk under it was declared by
-// nobody. It is a file of its own under `//go:build !race`, so api_source_guards_test runs it.
 
 import (
 	"fmt"

@@ -1,8 +1,3 @@
-// The Codex plugin's package, `@sjawhar/codex-envoy`, as scripts/build.ts writes it:
-// the rules of Codex's own plugin validator (`validate_plugin.py` of the `plugin-creator` skill
-// Codex CLI 0.154.0 installs), held here on a build of this tree. The real validator is run by
-// hand; tests/codex-real.test.ts runs the real binary in ci.yaml's test-arm64 leg.
-
 import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"

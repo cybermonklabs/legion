@@ -3,11 +3,6 @@
 # makes, in one file, so that a test can drive them under a stand-in `gh` rather than on a
 # runner against GitHub.
 #
-# Two modes, after dispatch-browser-samples.sh's two:
-#
-#   .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>
-#   .github/scripts/dispatch-browser-run-reads.sh blobs-refused
-#
 # `jobs` reads this run's own attempt's jobs and writes <out-file>: the array of
 # {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
 # legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
@@ -32,11 +27,6 @@
 # cannot read, so the line names neither a route nor a retry count nor what a re-run would
 # find on the run.
 #
-# Why the route is the attempt endpoint and not `filter=all`. The merge job read
-# `.../runs/<id>/jobs?filter=all&per_page=100`, which lists every attempt's jobs, so each re-run
-# makes the read heavier: measured 2026-11-08 on run 42468236584, `filter=all` answers 276 jobs
-# over three pages and GitHub answers HTTP 502 on pages 2 and 3, while
-# `.../attempts/<n>/jobs?per_page=100` answers 46 jobs on one page for each of attempts 1 to 6.
 # A job of this run reads its own attempt, which is the one it is reporting on, so no read in
 # this file uses `filter=all`.
 #
@@ -67,27 +57,11 @@
 # The read goes through gh-read.sh's ladder, which the inline read had none of, and each attempt
 # is bounded by `timeout 30`, which the ladder does not bound: a host that accepts the
 # connection and then sends nothing would otherwise hang the step for as long as the job has.
-# A read refused after the ladder names the endpoint, which attempt decided the failure - the
-# last one the ladder made - and what that attempt did, what each earlier attempt did where it
-# did something else, how many attempts that was and the run attempt, and says in those words
-# that it is a failed read and not a failed row - the merge job's readings name legs, and a
-# reader who meets one of these lines must not take it for one. What an attempt did is one of
-# four, read from that attempt's own exit status and its own stderr and from no other attempt's:
-# it stopped at the 30 s bound, where `timeout` ended it and it exited 124; it answered the HTTP
-# status gh printed; it exited some other status, printing no status at all; or it left no exit
-# status on record, which is an attempt whose status file was never written.
 #
 # Everything it reads comes from the process environment - GH_TOKEN, GITHUB_REPOSITORY,
 # GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, as Actions sets them and as the step "Reading one, the
 # rows" sets GH_TOKEN in its `env:` - and never
 # from an argument, which every process of the runner can read on the command line.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, or
-# .github/scripts/dispatch-browser-run-reads.sh blobs-refused
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading one, the rows" for the
-# `jobs` mode and at the step "Report a refused blob download as a refused read" for
-# `blobs-refused`, and its tests as //.github/scripts:dispatch_browser_run_reads_test, in a test
-# leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -222,18 +196,6 @@ case "$mode" in
     attempts=$(cat "$work/attempts")
 
     if [ "$read_status" -ne 0 ]; then
-      # Every attempt is described from its own two files, and the line attributes each
-      # description to the attempt it was read from. Two rounds of this lane's own fault are
-      # why. Until 2026-11-08 one file held every attempt's stderr and the last match in it
-      # won, which is an earlier attempt's status the moment two attempts are refused for
-      # different reasons: an attempt answering `gh: Server Error (HTTP 502)` followed by two
-      # answering `error connecting to api.github.com`, which carries no status, produced a
-      # line naming HTTP 502 - a status that decided nothing and that sends a reader to
-      # GitHub's API health. The repair of that, read on 2026-11-08, then said "no answer
-      # within the 30 s bound on each attempt" from the deciding attempt's exit status alone,
-      # which is the same fault with a bound in place of a status: two attempts refused with
-      # a 502 and a third ended by the bound were all reported as having hit the bound.
-      #
       # So the line names the attempt that decided the failure - the last one the ladder made
       # - and what that attempt did, and names an earlier attempt only where that attempt did
       # something else, each with its own number. Where every attempt ended the same way the
@@ -278,9 +240,6 @@ case "$mode" in
       exit 1
     fi
 
-    # Each job's leg name is derived here, once, beside the fields it travels with, so the two
-    # readings take it rather than each parsing the job name again.
-    #
     # Only the jobs named under this caller are this lane's: `<caller> / <job>`, or
     # `<outer> / <caller> / <job>` under one outer caller.
     # A filter that required the name to start with `<caller> / ` would omit nested jobs:
@@ -298,7 +257,6 @@ case "$mode" in
     # name must be one of this workflow's eight jobs, with a complete anchored suffix. The filter
     # also passes `ask-card`, which no job of this workflow carries now.
     #
-    # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
     # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
     # passes them over and reading three names them as holding no row. `visual` is in that filter

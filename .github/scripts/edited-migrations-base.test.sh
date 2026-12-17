@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `edited-migrations-base.sh`: the base ci.yaml measures a run's tree against, for each
-# event a run of it starts on.
-#
 # Each case but the three whole-clone ones clones a fixture origin the way actions/checkout leaves a run's
 # tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
 # runs the script there with the event, sha, ref and migration-base Actions would hand it. The
@@ -22,9 +19,6 @@
 # shallow: each finds the same base and leaves the clone whole. Three near the end write the no-base
 # fact outside Actions only, and only for a run with no base; the last two hold a base outside
 # Actions with no event, which checks it all the same.
-#
-# Run from anywhere: .github/scripts/edited-migrations-base.test.sh
-# CI runs it as //.github/scripts:edited_migrations_base_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -190,8 +184,6 @@ unrelated=${shas[$unrelated_mark]}
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
 
-# checkout <branch>: the tree actions/checkout leaves for a run on <branch>, one commit deep, in
-# a directory of its own; prints the directory.
 checkout() {
   local dir
   dir=$(mktemp -d "$work/checkout.XXXXXX")
@@ -199,9 +191,6 @@ checkout() {
   echo "$dir"
 }
 
-# pick <checkout> <event> <ref> <sha> <migration-base> [--require-ancestor]: sets the runner's
-# inputs and captures the script's stdout, stderr and exit code. A timeout bounds a broken loop.
-# GITHUB_ACTIONS is true, as in a run of ci.yaml, unless the case sets actions to another value.
 pick() {
   local dir=$1 event=$2 ref=$3 sha=$4 base=$5
   shift 5
@@ -228,10 +217,8 @@ stored() {
   grep -qxF -- "$2" <<< "$objects" && echo true || echo false
 }
 
-# holds <checkout> <sha>: true when the commit is in the checkout, for the check to read.
 holds() { stored "$1" "$2"; }
 
-# file_of <commit>: the object of the commit's 0001_init.sql in the fixture origin.
 file_of() { git_fixture -C "$origin" rev-parse "$1:0001_init.sql"; }
 
 has_lines() {
@@ -410,7 +397,6 @@ check "it settles while the checkout is still shallow, short of main's root" \
 
 echo "case: a dispatch of a stacked merge group must check from main, not from the preceding group"
 for ancestor_flag in '' --require-ancestor; do
-  # A narrower base: group 1's head, or the head itself. Neither is an ancestor of main's tip.
   for wrong in "$entry" "$entry2"; do
     dir=$(checkout "$queue2_ref")
     if [ -n "$ancestor_flag" ]; then
@@ -423,7 +409,6 @@ for ancestor_flag in '' --require-ancestor; do
     check "the refusal names the merge-group base it would narrow" \
       "$(contains "$err" "^::error::migration-base $wrong is not an ancestor of the merge-group base $main_tip, so the run would skip entries the group lands\$")"
   done
-  # The merge base itself, and an older commit of main under it: both check every entry.
   for supplied in "$main_tip" "$early"; do
     dir=$(checkout "$queue2_ref")
     if [ -n "$ancestor_flag" ]; then
@@ -569,8 +554,6 @@ check "  without its file: the fetches that deepen HEAD leave files out" \
 check "a read of the fork point's file fetches it from origin, as a check that reads an older file does" \
   "$(is "$(git -C "$dir" show "$fork:0001_init.sql" 2> /dev/null)" 'main, up to the fork 50')"
 
-# whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
-# developer's clone, and each worktree that shares it, holds the history; prints the directory.
 whole_clone() {
   local dir
   dir=$(mktemp -d "$work/whole.XXXXXX")
@@ -611,7 +594,6 @@ check "it names the base and why" \
 check "main is fetched whole: its 1200 commits all read" "$(stays_whole "$dir" "$main_tip")"
 check "the clone is not shallow, and the branch's whole history still reads" "$(stays_whole "$dir" "$two_paths")"
 
-# The no-base fact (CI_COMPARISON_KIND=none, #8626's readers): written for a run with no base alone.
 echo "case: a run outside GitHub Actions that names no event has no base, and the script prints the no-base fact"
 dir=$(checkout main)
 actions='' pick "$dir" '' '' '' ''

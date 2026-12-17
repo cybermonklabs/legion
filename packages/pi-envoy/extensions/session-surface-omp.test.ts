@@ -26,19 +26,6 @@ import { z } from "zod";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
-// What the live view's three session-side surfaces do on the real Oh My Pi (dispatch://INFRA-812,
-// R3 and R4, and dispatch://INFRA-5271, R1): the `context` frame the session publishes about how
-// full its context window is (extensions/envoy.ts's `refreshAgentStreamContext` over
-// `@legion/pi-shared/agent-stream`'s `setContext`), with the `context-cleared` frame that takes it
-// away once the session reports no window (dispatch://INFRA-4325); a person's `!command`, which
-// the session runs itself before the host is handed the line (src/typed-shell.ts, read in
-// `runTypedInput`); and the Envoy card the session displays, which the stream carries as the
-// terminal shows it. All are read off the wire: the frames over a real NATS server, as the
-// Dispatch relay reads them, and the reply over the stand-in Dispatch. What reached the model is
-// read off the requests the binary sends the stand-in gateway, each held until the test answers it.
-// LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
-// NATS server. A run without both skips, except on GitHub Actions, where ci.yaml's test-x86_64
-// leg supplies both.
 // This file needs a `bun test` process of its own (in packages/pi-envoy,
 // `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
 // replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,

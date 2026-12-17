@@ -6,19 +6,9 @@ load(":families/release.bzl", "release_targets")
 load(":families/tree_checks.bzl", "tree_checks_targets")
 load(":families/workflow_checks.bzl", "workflow_checks_targets")
 
-# The shell harnesses of .github/scripts: one harness_test per *.test.sh, each named after its
-# file, its data what the harness's own lines source, run, copy or read (the scripts beside it and
-# the repository files it names). Each target's comment names the test leg that runs it (its class:
-# test-arm64, test-x86_64 or test-browser) and what it tests. The harness takes its root from its
-# own path (BASH_SOURCE[0]), so in its runfiles tree it reads the files declared here and no other.
-# Gazelle leaves this directory alone (//:BUILD.bazel excludes it, and says why).
-#
 # Each family of scripts declares its targets in a file of its own under families/, which this
 # file calls: a target added to one family changes that family's file alone. Each target is still
 # a target of this package (//.github/scripts:<name>).
-#
-# Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
-# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh.
 
 browser_targets()
 
@@ -34,12 +24,9 @@ tree_checks_targets()
 
 workflow_checks_targets()
 
-# The files of this package other packages' targets read, one filegroup for each package whose
-# targets read them, named in those targets' data.
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
-        # The claude-envoy tests copy the release's scripts into roots of their own and run them.
         "check-private-names.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
@@ -52,14 +39,12 @@ filegroup(
 
 filegroup(
     name = "reads_claude_envoy_build",
-    # claude-envoy's scripts/verify-build.sh runs its check-built.
     srcs = ["release-push.sh"],
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -105,7 +90,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),

@@ -702,9 +702,6 @@ jobs:
       - name: Read the Bun the release asset served
         run: .github/scripts/ci-tools-proof.sh installed-bun bun-linux-aarch64
 
-      # The healthy path of the other arm64 rows, with nothing faulted: each action picks its
-      # -aarch64 row from `uname -m`, reads the release asset that row names, and holds the
-      # bytes to the row's digest before it puts the tool on PATH.
       - timeout-minutes: 11
         uses: ./.github/actions/install-crane
 
@@ -823,8 +820,6 @@ jobs:
       - name: Mark the fault's log before the faulted jj install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # The jj-aarch64 row's release asset meets the fault here, so the action reads the binary
-      # from its copy.
       - timeout-minutes: 11
         uses: ./.github/actions/install-jj
 

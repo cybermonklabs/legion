@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/loadtest/vm/vm.test.sh
-#
-# Proves vm.sh's behaviour without the deployment it drives: no VM, no Cloud SQL instance and no
-# network. cluster/cluster.test.sh is the model -- a $bin directory first on PATH holding one
-# small script per external program, each recording its argv and answering from $FAKE_DIR.
-#
 # The fakes: `ssh` records the call, parses what follows the target the way the machine's login
 # shell would -- one word, which is all ssh ever sends -- and runs it here, so the deployment's
 # machines are this test's own directories and every program the driver runs on a machine

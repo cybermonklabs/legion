@@ -4,9 +4,6 @@
 # Only their executable boundaries are stand-ins: no browser, Postgres, SeaweedFS or network
 # runs here. The stand-in store and browser are real owned processes, so signals and cleanup
 # are exercised rather than inferred from source text. This is not browser/runtime proof.
-# The record/restoration harness runs this companion. Run its entry point from the root:
-# bash .github/scripts/dispatch-browser-shard-record.test.sh
-# Pass --tools-wrapper-only to run the tool activation and wrapped-command boundary cases alone.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -386,8 +383,6 @@ for lane in full pull-request; do
   fi
 done
 
-# run_target <dir> <mode> <argument>...: the runner in target mode, as a group target runs it;
-# NO_RUNNER_TEMP=1 runs it as a ci.yaml leg's Bazel does, with no RUNNER_TEMP in its environment.
 run_target() {
   local dir=$1 mode=$2
   local stack_env=() temp_env=(RUNNER_TEMP="$dir/temp")

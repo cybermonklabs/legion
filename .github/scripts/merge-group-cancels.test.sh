@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `merge-group-cancels.sh`, in both of its modes: which of ci.yaml's runs a cancel
-# of a run that has just started must cancel, which is every group of its own pull request the
-# queue has replaced and each replacement of one; and which runs of a group the queue removed must
-# be cancelled, which is each unfinished run of that group's branch that did not merge and whose
-# head the branch no longer names.
-#
 # Every decision case is a case of .github/merge-group-cancels.cases.json, the one table of cases
 # this decision is held to, and this file runs each of them and prints `case: <name>` for it. A
 # case's inputs are the facts an event gives: the runs listed, and in the started mode the asking
@@ -17,16 +11,8 @@
 # status, with no `::error::` line on stderr. The reasons it writes to stderr are for a person
 # reading the job's log, and a case prints them only when its answer differs from the table's.
 #
-# The cases of the decision's environment stay here alone, each printed as `environment: <name>`:
-# an input the decision refuses, a run without fields the table's runs always carry, and the
-# `base` and `tip` queries. They run the decision through refuse_started, refuse_removed, decide
-# and run_query, and the table's loop runs it through run_cancels and run_removed.
-#
 # The script under test is the file CI runs, and every case runs it under `timeout`, so a decision
 # that hung would fail its case instead of hanging the job.
-#
-# Run from anywhere: .github/scripts/merge-group-cancels.test.sh
-# CI runs it as //.github/scripts:merge_group_cancels_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -54,7 +40,6 @@ decide() {
   err=$(cat "$work/err")
 }
 
-# The table's two helpers, which table_loop alone calls.
 run_cancels() { decide '' RUN_ID="$1" HEAD_BRANCH="$2" RUNS="$3"; }
 run_removed() { decide '' REMOVED_REF="$1" RUNS="$2" READ_FIRST="$3" READ_SECOND="$4" "${@:5}"; }
 
@@ -109,8 +94,6 @@ if [ -n "$shape" ]; then
   printf '    %s\n' "${problems[@]}"
 fi
 
-# judge <case JSON>: the decision's answer against the case's. Each case decides, with no
-# `::error::` line: every removal case runs with REMOVED_REF alone, beside no RUN_ID.
 judge() {
   local want_status want_out
   want_status=$(jq -r 'if .unknown then 3 else 0 end' <<<"$1")
@@ -153,7 +136,6 @@ if [ -z "$shape" ]; then
   table_loop
 fi
 
-# The environment's cases: inputs the decision refuses, each named, with nothing decided.
 gh_main=gh-readonly-queue/main
 main_tip=04cec161128c5a1cdada47ba40626f02b1fdbe38
 main_older=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
@@ -166,18 +148,15 @@ started_runs=$(jq -nc --arg branch "$gh_main/pr-2589-$main_older" \
 removed_runs=$(jq -nc --arg branch "$removed_ref" --arg head "$group_head" \
   '[{databaseId: 41880000100, headBranch: $branch, headSha: $head, status: "in_progress", createdAt: "2026-11-28T10:00:00Z"}]')
 
-# refused <what> <the ::error:: line's text, a regex>: the decision refused its input.
 refused() {
   check "$1 fails" "$(is "$status" 1)"
   check "it names it" "$(contains "$err" "^::error::$2")"
   check "it cancels nothing" "$(is "$out" "")"
 }
-# refuse_started <what> <error> <RUN_ID> <HEAD_BRANCH> <RUNS>
 refuse_started() {
   decide '' RUN_ID="$3" HEAD_BRANCH="$4" RUNS="$5"
   refused "$1" "$2"
 }
-# refuse_removed <what> <error> <REMOVED_REF> <RUNS> <READ_FIRST> <READ_SECOND> [<NAME=value>...]
 refuse_removed() {
   local what=$1 error=$2
   shift 2

@@ -2,10 +2,6 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
-# each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
-# pastes the task form's fixtures through the live editor with
-# packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
     data = glob(["**"]) + [
@@ -46,21 +42,17 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The generator's tsconfig.json, which packages/dispatch's e2e/__tests__/manifest-resolution.test.ts
-# reads as tsc does (//packages/dispatch:bun_test_harness).
 # keep
 exports_files(
     ["tsconfig.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
     src = "differential.test.sh",
@@ -104,5 +96,4 @@ step_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

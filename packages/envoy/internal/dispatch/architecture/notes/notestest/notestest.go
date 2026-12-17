@@ -1,5 +1,3 @@
-// Package notestest holds what the tests of the notes package and of cmd/architecture-check share
-// about the notes package's testdata note sets.
 package notestest
 
 import (

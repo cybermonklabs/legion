@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# ci-leg.sh <subcommand> <job> <leg>: the steps of one leg of a test job of ci.yaml (test-arm64,
-# test-x86_64 or test-browser), from the part the targets job chose for it to the leg's verdict.
-#
-# What it reads: the targets job's artifact ci-targets, which the leg downloads to
-# $RUNNER_TEMP/ci-targets before its first call:
-#   selection.json         the run's manifest, which targets writes after every check and the
-#                          partition: run_id, run_attempt, head_sha, route, complete: true, and
-#                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache};
-#   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
-#                          that takes none;
-#   base.txt               the change base targets computed, one commit id, which the script
-#                          exports as LEGION_BASE_SHA to every Bazel command, so the tests that
-#                          read history take it through env_inherit; or, from a run outside
-#                          GitHub Actions, edited-migrations-base.sh's no-base fact
-#                          CI_COMPARISON_KIND=none, which it exports in place of LEGION_BASE_SHA.
-#                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
-#                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
-#                          which the runner sets in every step, reaches the tests the same way.
-# What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
-# files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
-# uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
-# fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
-# is called from.
-#
 # The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
 # the event; the step conditions read what restores writes, and the script decides the rest):
 #
@@ -179,9 +152,6 @@
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
-#
-# Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
-# error.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -219,8 +189,6 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
-# The image targets prepare builds for the tests that read their images, each tagged
-# ci-shared-image so that no route selects it and no ordinary run builds it again.
 SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
 HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
 
@@ -229,14 +197,10 @@ fail() {
   exit 1
 }
 
-# field <name>: the manifest's field as text: a string or a number as itself, any other value as
-# its type in parentheses, so a missing field reads (null).
 field() {
   jq -r --arg field "$1" '.[$field] | if type == "string" or type == "number" then tostring else "(\(type))" end' "$manifest"
 }
 
-# same_run <field> <this run's value> <what a manifest whose field differs is of>: fails unless the
-# manifest's field holds the value.
 same_run() {
   local value
   value=$(field "$1")
@@ -259,9 +223,6 @@ no_later_attempt() {
   ((value <= this)) || fail "selection manifest of a later attempt: its run_attempt is $value, and this leg's is $this"
 }
 
-# validate_selection: checks the manifest, the part and the base (the header's validate), sets
-# labels, bun_checkout, playwright, machine_watch and manifest_sha from them, and exports
-# LEGION_BASE_SHA.
 validate_selection() {
   [ -f "$manifest" ] || fail "no selection manifest: $manifest is missing (the targets job's artifact ci-targets)"
   local shape
@@ -329,7 +290,6 @@ validate_selection() {
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }
 
-# frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
 frozen_rc() {
   [ -f "$rc_record" ] || fail "no frozen runtime.bazelrc: the service step left no $rc_record"
   [ -f "$rc" ] || fail "no $rc, which the service step froze (its SHA-256 is in $rc_record)"
@@ -340,8 +300,6 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
-# point_origin_main: the checkout holds the change base, and origin/main names it. A run with no
-# base leaves origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
     echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
@@ -443,7 +401,6 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
   case "$job" in
@@ -451,7 +408,6 @@ cmd_prepare() {
   esac
 }
 
-# holds <label>: true when the part holds the label.
 holds() {
   local label
   for label in "${labels[@]}"; do
@@ -460,7 +416,6 @@ holds() {
   return 1
 }
 
-# part_set: the part as a query's set, set("<label>" ...).
 part_set() {
   local quoted=() label
   for label in "${labels[@]}"; do
@@ -478,9 +433,6 @@ query_part() {
   bazel query --query_file="$file" --output=label || fail "the query of $1 failed"
 }
 
-# inheritors <variable>: the labels of the part whose env_inherit names the variable, one a line.
-# The query reads each test's env_inherit, so a test that declares the variable later needs no
-# edit here.
 inheritors() {
   query_part "the part's tests that inherit $1" "attr(env_inherit, \"\\b$1\\b\", $(part_set))"
 }
@@ -518,12 +470,6 @@ fetch_history() {
   fi
 }
 
-# stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
-# as daemon-go's merge-order unit stamped its run (--stamp
-# --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
-# leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
-# the frozen runtime.bazelrc, so the ordinary run takes them and no other leg does.
-# The status command runs scripts/daemon-contract-order.sh over the history fetch_history fetched.
 stamp_leg() {
   local stamped=$1
   echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
@@ -533,12 +479,6 @@ stamp_leg() {
   printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
-# build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
-# labels read through the variable, by a run of its image target (the last argument), and fails
-# the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
-# platform other than linux/amd64, which every reader runs. It exports the variable to the builds
-# after it, and records it with the labels in leg/images, from which each later subcommand exports
-# it (export_prepared).
 build_image() {
   local variable=$1 tag=$2 readers=$3
   shift 3
@@ -558,7 +498,6 @@ build_image() {
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
 
-# build_envoy_stack materializes the Bazel-built bundle into the leg's stable runtime directory.
 # The consuming tests also declare the bundle as data so its bytes participate in their keys.
 build_envoy_stack() {
   local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named bin
@@ -576,9 +515,6 @@ build_envoy_stack() {
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
 }
 
-# export_prepared: exports each variable leg/images and leg/envoy-stack record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag or the Envoy stack's
-# directory, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
   for record in "$legdir/images" "$legdir/envoy-stack"; do
@@ -731,8 +667,6 @@ test_target_of() {
   done
 }
 
-# cmd_evidence: leg-evidence.sh, which keeps the ordinary run's evidence and the rest of its Go
-# ledger, and its status.
 cmd_evidence() {
   local status=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" || status=$?
@@ -748,8 +682,6 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
-  # The run's Go ledger before Bazel starts, which leg-evidence.sh writes (its ledger form) and its
-  # evidence form completes.
   bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
@@ -767,7 +699,6 @@ cmd_ordinary() {
   kill "$watch" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
-  # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
@@ -778,7 +709,6 @@ problem() {
   problems+=("$*")
 }
 
-# Report the work from the verdict's canonical BEP read beside the test step's wall time.
 report_ordinary_work() {
   local actual=$1 predicted wall=unknown
   predicted=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].predicted_test_seconds // "unknown"' "$manifest")
@@ -788,8 +718,6 @@ report_ordinary_work() {
   echo "ci-leg: $job leg $leg: predicted test work $predicted s; actual executed test work $actual s; ordinary wall $wall s (test work is uncached execution summed across tests)"
 }
 
-# judge: reads bazel-cache verdict's judgment of leg/ordinary/bep.json over the part, kept as
-# leg/ordinary/verdict.json, and names each reason it is not a pass.
 judge() {
   local bep=$legdir/ordinary/bep.json verdict=$legdir/ordinary/verdict.json
   if [ ! -f "$bep" ]; then

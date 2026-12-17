@@ -35,9 +35,6 @@
 # Every docker/setup-buildx-action step carries `cleanup: false` under `with:`.
 # The check accepts YAML 1.2 false literals and the strings 'false', 'False' and 'FALSE',
 # with surrounding whitespace trimmed, matching core.getBooleanInput's false values.
-# Missing cleanup, true and other values, including no and off, are refused.
-# A refusal names the workflow job. An aliased step is checked in every job that runs it.
-# A pass counts the buildx steps checked and adds no buildx clause when there are none.
 # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
 #
 # Scope: every workflow (.github/workflows/*.yml, *.yaml) and every composite action
@@ -49,10 +46,6 @@
 # control metadata (.git, .jj) and node_modules, which .gitignore keeps out of every checkout, so
 # GitHub can run no action from it. A `vendor` or `.venv` directory is read like any other, since a
 # composite action committed there is one a workflow can call.
-#
-# Run from anywhere: .github/scripts/check-action-pins.sh
-# CI runs it as //.github/scripts:check_action_pins, and its tests as
-# //.github/scripts:check_action_pins_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -70,7 +63,6 @@ class LineLoader(yaml.SafeLoader):
 
 
 # YAML 1.1 would collapse no/off to False before cleanup validation could reject them.
-# Give this loader its own YAML 1.2 boolean resolver without changing yaml.SafeLoader.
 BOOL_TAG = "tag:yaml.org,2002:bool"
 LineLoader.yaml_implicit_resolvers = {
     first: [(tag, regexp) for tag, regexp in resolvers if tag != BOOL_TAG]
@@ -125,26 +117,18 @@ targets = [
 ]
 
 problems: list[str] = []
-# The setup-go rule's refusals, apart from the pin refusals so the summary counts each kind, and
-# the number of setup-go steps read, so a pass says how many it held to the rule.
 setup_go_problems: list[str] = []
 setup_go_steps = 0
-# The action the second rule is about, and the two inputs it must carry, as the header says.
 SETUP_GO = "actions/setup-go"
 GO_DEV = "https://go.dev/dl"
-# The buildx rule's refusals and the number of buildx steps read, kept apart the same way, and the
-# action that third rule is about, which must carry cleanup: false, as the header says.
 buildx_problems: list[str] = []
 buildx_steps = 0
 BUILDX = "docker/setup-buildx-action"
 # The strings core.getBooleanInput reads as false, once getInput has trimmed them: YAML 1.2's false
 # reaches the action as 'false', and a quoted one as the string it quotes.
 FALSE_INPUTS = {"false", "False", "FALSE"}
-# The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
-# says: compared exactly, as rule 19 (p) compares it.
 MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
 MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-# Set when the tree holds that call, so a pass names it instead of saying every action is pinned.
 admitted_main_call = False
 
 
@@ -285,7 +269,6 @@ pinned = (
     else "is pinned to a commit SHA"
 )
 clauses = [f"every remote action across {len(targets)} files {pinned}", setup_go_summary]
-# The buildx rule's clause only where the tree holds a buildx step, as the header says.
 if buildx_steps:
     clauses.append(f"all {buildx_steps} {BUILDX} steps set cleanup: false")
 print(", ".join(clauses[:-1]) + ", and " + clauses[-1])

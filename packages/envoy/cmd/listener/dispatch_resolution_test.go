@@ -332,9 +332,6 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 // DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init walks
 // every process on the machine before any test of this binary runs (internal/testpg/testdb), and
 // every leg that runs this package would pay it.
-// Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; the postgres service that listener_test and listener_group1_test start
-// (services, BUILD.bazel) sets it.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()

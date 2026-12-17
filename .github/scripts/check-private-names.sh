@@ -119,36 +119,6 @@
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
 # too, which is why the check needs no exception for itself.
-#
-# Run from anywhere: .github/scripts/check-private-names.sh [path...]
-# Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
-# under the broker's client, so the fifth rule runs too; a names run outside Actions with no list
-# names this command in its warning:
-#   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
-# CI runs it with the deployment's list over a pull request's head and its title, body, branch
-# name, commits, issue comments, reviews and review comments, with the base branch's copy of this
-# script and of check-pr-text.sh, in .github/workflows/private-names.yaml; over the built site
-# before it deploys, in docs-pages.yaml's site_names job; over the packed Claude Code plugin's
-# dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
-# claude_envoy_names job, and over the whole packed Codex plugin through it, in that job too; and
-# over each release's rendered changelog entries, the file its publish
-# job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
-# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
-# PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the Bazel
-# test //.github/scripts:check_private_names in ci.yaml's test-arm64 job, and in ci.yaml's
-# private-names job on a merge group, the scheduled run and the merge bot's dispatch; over the
-# built site as the Bazel test //docs/site:build in ci.yaml's test-x86_64 job, and in
-# docs-site.yaml's build job, which docs-pages.yaml's build job calls; over the packed Claude Code
-# plugin's dist/ and legion/ as the Bazel test //packages/claude-envoy:pack (its
-# tests/pack-check.sh) in ci.yaml's test-arm64 job; and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft, when
-# a draft is marked ready and on the merge queue's group, and pr-title.yaml when the pull request
-# is edited); and in its tests, the Bazel tests check_private_names_test,
-# check_private_names_terms_test and check_private_names_port_test,
-# which run with placeholder terms of their own and no release credential. ci.yaml's test legs run
-# these Bazel tests and receive only the four R2 cache secrets; its other public-only runs here
-# receive no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
@@ -500,10 +470,6 @@ run() {
   fi
 }
 
-# allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
-# example host, a host under the reserved example tailnet, one of the two well-known names a
-# pull request's text may hold, the NATS client's property in the bundle that vendors it, or one of
-# the two Lean names, which are read in the match's own case.
 allowed() {
   local match=${2,,}
   [[ $match =~ ^($allowed_host)$ || $match =~ ^($allowed_tailnet_host)$ ]] && return
@@ -557,16 +523,12 @@ if [ ${#terms[@]} -gt 0 ]; then
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
 
-# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
-# reads them.
 escape_data() {
   local text=${1//'%'/%25}
   text=${text//$'\r'/%0D}
   printf '%s' "${text//$'\n'/%0A}"
 }
 
-# escape_property <text>: text as a workflow command's property value: escaped as a message is,
-# and its ":" and "," too.
 escape_property() {
   local text
   text=$(escape_data "$1")

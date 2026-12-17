@@ -2732,10 +2732,6 @@ type FreshHead struct {
 // FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
 func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadRepository) }
 
-// FreshPullRequestHead reads and stores a pull request with the App's read token.
-// If it only stamps an existing row, it returns no head and false.
-// Callers can recognize rate limits with githubapp.AsRateLimit. Its reads wait between their
-// tries on the Attributor's page clock, as RefreshPullRequestHead's do.
 func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -2747,14 +2743,9 @@ func (a *Attributor) servesWindow(repo string) bool {
 	return slices.ContainsFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
-// refreshPullRequestHead also reports whether the read completed attribution.
 // A stamp-only answer or a payload missing a required attribution input does not
 // settle the merge window's pending link read.
 // An owed read keeps the generation it already holds so its refusal can delay it.
-// Its reads wait between their tries on waits, the caller's clock: the reconcile's
-// (Reconcile.clock) or the merge window reconcile's (WindowReconcile.clock). Neither shares a
-// commit-message memo; RefreshPullRequestHead, the results route's, reads through
-// freshPullRequestHead on the Attributor's page clock with the read's own.
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
@@ -2874,10 +2865,6 @@ func (a *Attributor) readPullRequestHead(
 	}, false, nil
 }
 
-// ReadPullRequestHead reads exactly what RefreshPullRequestHead reads, but writes nothing.
-// Its caller adds the answer to its request's HeadAnswers instead of the shared store. Its reads
-// wait between their tries on the Attributor's page clock, as RefreshPullRequestHead's do, and its
-// commit-message read goes through messages, the results read's memo, as RefreshPullRequestHead's.
 func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
@@ -2985,10 +2972,6 @@ type CommitPulls struct {
 // instead: it keeps the attribution the row holds and leaves the row unread
 // (UpsertPullRequestHead), so the reconcile reads it again, a merged row included, rather than
 // this read-through standing as the last word. A complete row is stamped read at now.
-//
-// repoFull comes from outside — the repository the check's issue resolves to — and every row is
-// keyed under it as it is given. Its reads wait between their tries on the Attributor's page
-// clock (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
 // messages is the results read's memo of the commit-message reads its attributions make, which a
 // read's commit-pulls reads share, side by side and in turn, so one read pages one pull request's

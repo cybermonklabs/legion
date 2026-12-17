@@ -6,9 +6,6 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
-# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
-# the whole tree, so a test leg of ci.yaml runs it on every change.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
 # .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
@@ -19,17 +16,8 @@
 # THE RULES. Each fails naming the file, the line and the remedy.
 #
 #   1. Shape.
-#      Every row carries `name`, `version`, `digest`, `digest_of`, `primary_source`, `primary`,
-#      `primary_digest`, `primary_digest_of`, `primary_member`, `second_source` and `max_time`,
-#      and two more the word in its `second_source` decides: `mirror_from` and `mirror_member`
-#      for `ghcr-mirror`, `npm_package` and `npm_member` for `npm`, and `second_url` and
-#      `second_member` for `github-release`, `pypi`, `pulumi-releases` and `helm-releases`,
-#      which are the words whose source serves this row's bytes at an address of its own.
 #      `digest` is 64 lower-case hex characters, written bare, because that one literal goes into
 #      a `sha256sum` line and into a ghcr blob URL alike.
-#      Two rows never share a name, and `second_source` is one of the six words
-#      .github/scripts/ci-tools.sh names a source by in every line and every refusal:
-#      `github-release`, `ghcr-mirror`, `npm`, `pypi`, `pulumi-releases` or `helm-releases`.
 #      `primary_source` is one of the four a primary may be written in — `github-release`,
 #      `pypi`, `pulumi-releases` or `helm-releases` — because a copy this repository fills and
 #      the npm package Bun publishes beside its own release are no origin of the bytes, and that
@@ -107,8 +95,6 @@
 #      release of one tool. Such a row with no row of its base name is refused too, since it then
 #      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
 #      holds all three of them, aarch64 one included, to one pin.
-#      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
-#      name which of the two to move.
 #
 #   3. No file under .github/ fetches a tool asset no row of this manifest names and no
 #      no_second_source entry of it declines.
@@ -207,10 +193,6 @@
 #      keeps it so.
 #      The sweep reads every file under .github/ and skips .github/ci-images.yaml, whose own rows
 #      are images and not tools. It is the same pass rule 3 makes.
-#
-# Run from anywhere: .github/scripts/check-ci-tools.sh
-# CI runs it as the Bazel test //.github/scripts:check_ci_tools, beside the tree mode of
-# .github/scripts/check-ci-images.sh; its tests are //.github/scripts:check_ci_tools_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -264,8 +246,6 @@ CI_TOOLS = Path(".github/ci-tools.yaml")
 MODEL_TOOLS = Path(".github/actions/install-model-tools")
 CI_IMAGES = Path(".github/ci-images.yaml")
 BUN_PIN = Path(".bun-version")
-# The Bazel bazelisk runs: .github/actions/setup-bazel places the bazel row's binary where
-# bazelisk looks for the version this file names.
 BAZEL_PIN = Path(".bazelversion")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # The file the docker provider plugin's version is pinned in: the live programs read this
@@ -276,13 +256,10 @@ PULUMITEST = Path("packages/envoy/infra/internal/pulumitest/pulumitest.go")
 # carries that version.
 RENDER_NATS = Path("packages/envoy/loadtest/cluster/render-nats.sh")
 GITHUB = Path(".github")
-# Rule 3's npm half reads these two directories and nothing else; its release-asset half and
-# its download-host half read every file under .github/, and so does rule 4.
 REACHED_DIRECTORIES = (Path(".github/actions"), Path(".github/workflows"))
 HELPER = ".github/scripts/ci-tools.sh"
 REPO_PATHS = Path(".github/scripts/repo-paths.sh")
 
-# Every row carries these, whichever words its two sides are written in.
 COMMON_FIELDS = (
     "name",
     "version",
@@ -334,14 +311,8 @@ PRIMARY_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
 # `github-release` is left to the release-asset half that already owns github.com.
 URL_SOURCES = ("pypi", "pulumi-releases", "helm-releases")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-# The four fields a row writes a member in, one per side of each shape: the member taken out of
-# the primary's archive, and the one taken out of the second source's, whichever word that
-# source is written in.
 MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member")
-# A version as this gate reads one inside a member: a dotted run of digits, 1.2, 0.13.5 or
-# 2026.8.12. What that shape can and cannot see is stated with rule 1 in the header.
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
-# The suffix of a row that is the arm64 build of the row named without it (rule 2).
 ARM64_SUFFIX = "-aarch64"
 
 
@@ -354,7 +325,6 @@ def one_of(words: tuple[str, ...]) -> str:
 # in the tree with the URL a job reads when no seam is set.
 NPM_BASE = "https://registry.npmjs.org"
 
-# A `no_second_source` entry: the one way a URL with no second source anywhere is allowed.
 NO_SECOND_SOURCE = "no_second_source"
 ENTRY_FIELDS = ("url", "digest", "pinned_in", "why")
 # The repository the bun rows cover although no row of them writes its URL: `oven-sh/setup-bun`
@@ -404,7 +374,6 @@ DOWNLOAD_REASON = (
 # bound is stated in the refusal, so the writer is told what the gate wants rather than guessing.
 REASON_PLACEHOLDERS = {"todo", "tbd", "n/a", "na", "none", "-", "--", "unknown", "?", "fixme"}
 REASON_MINIMUM = 40
-# A file whose name holds this feeds URLs to a gate as fixtures; rule 3 reads none of them.
 TEST_FILE = ".test."
 
 
@@ -432,16 +401,9 @@ ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
 ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
 ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
 ARG_BAZEL_SHA256 = re.compile(r"^ARG\s+BAZEL_SHA256=(\S+)\s*$")
-# Any `ARG <name>=<value>` line, for the line of a Dockerfile that holds a declined URL's digest.
 ARG_LINE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$")
-# The Go constant the live programs pin the docker provider plugin at, read as the Dockerfile's
-# ARGs are: one line, one value, and the last one the file declares.
 DOCKER_PLUGIN_VERSION = re.compile(r'^const\s+DockerPluginVersion\s*=\s*"([^"]*)"\s*$')
-# The helm module render-nats.sh builds helm from where no helm of its version is installed,
-# read the same way: the value of the last `HELM=` line, the module path and its `@v<version>`,
-# whichever major version that path names.
 HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)["']?\s*$""")
-# A URL ends at whitespace or at a quote of any of the three kinds a YAML or a shell line uses.
 # GitHub serves one release asset at many addresses, and a rule that compares text reaches only
 # the ones it spells out. Every form below was measured against github.com on 2026-11-09 with
 # `curl -sS -I`, and each answered with the asset or a redirect to it.
@@ -508,8 +470,6 @@ HELM_MODULE = re.compile(r"""^HELM=["']?(helm\.sh/helm/v\d+/cmd/helm@v[^\s"']+)[
 # bytes, the `release-assets.githubusercontent.com` address these redirects land on among them.
 URL_START = r"(?:(?i:https?)://(?:[^/\s\"'`@]*@)?|(?<![\w.\-/@]))"
 GITHUB_HOST = r"(?i:(?:www\.)?github\.com)\.?(?::(?:80|443))?"
-# One element of a path: anything up to the next `/`, or an Actions expression, which is one
-# element's worth of path however many spaces and slashes it holds.
 PATH_ELEMENT = r"(?:\$\{\{[^{}]*\}\}|[^/\s\"'`])+"
 # <owner>/<repo>, read as one group: every rule that uses it compares the pair. One expression
 # standing for the pair is the second branch — a job writing `${{ inputs.repo }}` there writes
@@ -868,7 +828,6 @@ if worker_text is not None:
                 f"{CI_TOOLS} carries what it pins"
             )
 
-# The Go constant is read the way those ARGs are: the last line of the file that declares it.
 docker_plugin_version = ""
 if pulumitest_text is not None:
     docker_plugin_version = last_arg(DOCKER_PLUGIN_VERSION, pulumitest_text)
@@ -1089,8 +1048,6 @@ if not own_match:
     )
 OWN_REPOSITORY = own_match.group("repository").casefold()
 
-# The one address of each row a file under .github/ may name, the repositories the rows cover,
-# the npm scopes they cover, and the download hosts they name.
 # A REPOSITORY IS KEYED CASEFOLDED, and so is the comparison against this repository's own
 # name, because github.com reads an owner and a repository without regard to case: measured on
 # 2026-11-09, the owner in another case, the repository in another case and both at once each
@@ -1228,8 +1185,6 @@ for file in sorted(GITHUB.rglob("*")):
                     built_remedy=ASSET_BUILT_REMEDY,
                 )
             )
-    # Rule 3's npm half claims every *.yml and *.yaml under REACHED_DIRECTORIES and nothing
-    # else, for the measured reason the header gives.
     if file.name.endswith((".yml", ".yaml")) and any(
         directory in file.parents for directory in REACHED_DIRECTORIES
     ):

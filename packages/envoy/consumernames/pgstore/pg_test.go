@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTestDatabase is an empty database of this test's own, holding the intake_consumers table as
-// the families' migrations create it, on the Postgres server DISPATCH_TEST_DATABASE_URL names: the
-// variable the envoy module's Postgres-backed tests read (internal/dispatch/store,
-// internal/pgmigrate), which pgstore_test's postgres service sets (services, BUILD.bazel). A test
-// that calls it skips when the variable is unset.
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")

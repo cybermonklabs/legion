@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Reading four of the merge job: what a row of each of the two layers costs, as a row count, a
-# median and a 95th percentile, read from the merged report's passing results alone.
-#
-# Who runs it: the step "Reading four, the row durations" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#what-reading-four-measures-and-which-rows-it-reads says
-# which results the reading takes and why a failed or a skipped row is none of them. It takes no
-# argument: it reads
-# $RUNNER_TEMP/report.json, the report the merge step wrote, writes $RUNNER_TEMP/durations.txt,
-# one line per passing result, and adds its table to $GITHUB_STEP_SUMMARY. A run with no merged
-# report is a warning and exit 0 here, reading one having already said why there is none.
-# The runner sets $RUNNER_TEMP and $GITHUB_STEP_SUMMARY for every step.
-#
-# Run from anywhere, with $RUNNER_TEMP and $GITHUB_STEP_SUMMARY set:
-#   .github/scripts/dispatch-browser-reading-row-durations.sh
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading four, the row durations".
 set -euo pipefail
 
 report="$RUNNER_TEMP/report.json"
@@ -22,9 +6,6 @@ if [ ! -f "$report" ]; then
   echo "::warning::no merged report, so no durations; reading one above says why"
   exit 0
 fi
-# One line per passing result: the class it belongs to and its duration in
-# milliseconds. `stub`, `stub-phone` and `stub-layout`, each a project whose name starts
-# with `stub`, are the stubbed layer; every other project is a row against the real stack.
 jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
   | (if (.projectName | startswith("stub")) then "stubbed" else "real-stack" end) as $class
   | .results[] | select(.status == "passed") | "\($class) \(.duration)"' "$report" \

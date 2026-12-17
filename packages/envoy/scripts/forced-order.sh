@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
-#
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
 # carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script
@@ -45,13 +43,9 @@
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
 # line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
-# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
-# directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

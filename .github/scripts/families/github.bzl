@@ -31,8 +31,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
-    # its line stamper.
     harness_test(
         name = "harness_pool_test",
         src = "harness-pool.test.sh",
@@ -43,7 +41,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the reader of the record the harness pool stamps.
     harness_test(
         name = "harness_case_times_test",
         src = "harness_case_times.test.sh",
@@ -53,8 +50,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: ci-ok's browser row accounting step (a stand-in gh and a stand-in reader):
-    # what it downloads and hands the reader, and the refusals before the reader runs.
     harness_test(
         name = "ci_ok_browser_rows_test",
         src = "ci-ok-browser-rows.test.sh",
@@ -65,9 +60,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the quality-report check run's post from a pull request run's artifact (a
-    # stand-in gh), and the refusal of an artifact whose provenance names another run, attempt or
-    # head.
     harness_test(
         name = "quality_report_post_test",
         src = "quality-report-post.test.sh",
@@ -79,8 +71,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the one check-run post (a stand-in gh): the refused missing marker and unknown
-    # conclusion, the marker and conclusion it posts, and the permanent and transient refusals.
     harness_test(
         name = "post_check_run_test",
         src = "post-check-run.test.sh",
@@ -92,10 +82,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the pull request payload both pr-title checks read (a stand-in gh), and
-    # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on
-    # its own; that script runs edited-migrations-base.sh, which fetches through
-    # fetch-depth-if-shallow.sh.
     harness_test(
         name = "find_pr_payload_test",
         src = "find-pr-payload.test.sh",
@@ -109,8 +95,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the merge-group cancel decision, the reference Dispatch's merge-group cancel
-    # (packages/envoy/mergegroupcancel) answers alike over the shared table.
     harness_test(
         name = "merge_group_cancels_test",
         src = "merge-group-cancels.test.sh",
@@ -121,8 +105,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
-    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
     harness_test(
         name = "group_held_test",
         src = "group-held.test.sh",
@@ -133,7 +115,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
     harness_test(
         name = "ci_results_private_forms_test",
         src = "ci-results-private-forms.test.sh",
@@ -143,8 +124,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
-    # histories.
     harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
@@ -156,9 +135,6 @@ def github_targets():
         ],
     )
 
-    # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
-    # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH and a bare
-    # repository served through file:// for build mode's git reads.
     harness_test(
         name = "cache_superseded_test",
         src = "cache-superseded.test.sh",

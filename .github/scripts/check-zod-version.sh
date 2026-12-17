@@ -7,17 +7,10 @@
 # version, the same one, and this check fails until they agree. Raising zod is every one of those
 # edits together, and `bun install` rewrites the lockfile from them.
 #
-# The set is every manifest that declares zod — the root `package.json` and each workspace it
-# lists — in any dependency section, so a new workspace joins it by declaring zod.
-#
 # It checks manifests, not `bun.lock`: an exact pin in every manifest leaves the lockfile nothing
 # to nest, and a failure here names the manifest that drifted. Packages outside the workspace set
 # that declare zod (`@assistant-ui/react` and `astro` among them) nest their own, which no Legion
 # schema crosses.
-#
-# Run from anywhere: .github/scripts/check-zod-version.sh
-# CI runs it as //.github/scripts:check_zod_version, and its tests as
-# //.github/scripts:check_zod_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -84,7 +77,6 @@ if not isinstance(workspaces, list) or not all(
 
 manifests = ["package.json"] + [f"{workspace.removesuffix('/')}/package.json" for workspace in workspaces]
 problems: list[str] = []
-# version -> the "path:line" of every declaration naming it
 declared: dict[str, list[str]] = defaultdict(list)
 for manifest in manifests:
     content, text = load(Path(manifest))

@@ -251,18 +251,12 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
-      # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
-      # image, for ci-results.yaml's go-checks, whose host go runs `go test` on the packages a spec
-      # check names, and the package objects of the test-x86_64 legs' command builds. No reader
-      # makes a natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
         run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
-      # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
-      # host go and formal-models' build commands of the module and test none of its packages.
       # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
       - name: Build every package of the envoy module
         if: runner.arch == 'ARM64'
@@ -294,9 +288,6 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
-  # reads (the forced-order targets' race builds, and pg-connection-ceiling.sh's sizing program),
-  # on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'

@@ -13,8 +13,6 @@ import (
 	"github.com/bazelbuild/buildtools/build"
 )
 
-// measurementFile is one file a measurement commit changes against its base, with the class the
-// provider gives it: external-tag or other, and why a file is other.
 type measurementFile struct {
 	Path   string `json:"path"`
 	Class  string `json:"class"`
@@ -32,9 +30,6 @@ func otherPaths(files []measurementFile) []string {
 	return paths
 }
 
-// measurementFiles reads every file the measurement commit changes against base, with no rename
-// or copy detection, and classifies each from its parsed contents at both commits. Only a
-// modification of a regular, non-executable BUILD file is read; any other file is other.
 func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) ([]measurementFile, error) {
 	for _, sha := range []string{base, commit} {
 		if err := r.have(ctx, sha); err != nil {
@@ -91,9 +86,6 @@ func (r *sourceRepo) measurementFiles(ctx context.Context, base, commit string) 
 	return files, nil
 }
 
-// otherReason names why one diff-tree record of a measurement commit is other before its contents
-// are read: its status, its modes and its path. It is empty only for a modification of a regular,
-// non-executable BUILD.bazel or BUILD file, the one file classifyBuild reads.
 func otherReason(oldMode, newMode, status, p string) string {
 	switch name := path.Base(p); {
 	case status != "M":

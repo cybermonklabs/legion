@@ -233,9 +233,6 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
-    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
@@ -302,8 +299,6 @@ go_test_part(
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
-# common.sh, which each script under test sources, and the stack.sh its functions run, which
-# sources replay.sh.
 # keep
 filegroup(
     name = "common_scripts",

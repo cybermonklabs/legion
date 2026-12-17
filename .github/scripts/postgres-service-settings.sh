@@ -1,23 +1,4 @@
 #!/usr/bin/env bash
-# The settings every CI Postgres service starts with, and their read-back from the running server.
-# This file is the source every service's `command:` line is held to.
-#
-#   .github/scripts/postgres-service-settings.sh --command
-#   [WORKFLOW_REPOSITORY=<workflow repository> WORKFLOW_SHA=<workflow sha>] \
-#     .github/scripts/postgres-service-settings.sh <container id> <service id>
-#
-# --command prints the server's command line, the value each Postgres service's `command:` in
-# .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
-# refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
-# and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (the check names each one it refuses). The second form reads each setting
-# back from the server in the container and fails unless each is what the command line asks for:
-# the line of the workflow revision that defined the service when the step names that revision
-# (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step sets in its own `env:`), else this copy's.
-# Every job with a Postgres service runs it in its step "Read the service's settings back", and
-# check-workflow-files.sh refuses a job with no such step for each of its Postgres services, and
-# such a step whose `env:` does not set the two.
-#
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
 # "Customizing service container entrypoints and commands", since 2026-04-02), so the server
@@ -70,8 +51,6 @@
 #     disk: the daemon's tests clone each database from a template with `strategy file_copy`
 #     (packages/daemon/internal/testpg/testdb/template.go), which forces a checkpoint before and after
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
-#     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
-#     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
 #   max_connections = 1039. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
 #     superuser reserve of 3 (1036 + 3 = 1039 at this writing), which
 #     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
@@ -159,10 +138,6 @@ usage() {
   exit 1
 }
 
-# revision_variable <variable> <expression> <the other variable>: refuses a variable of the
-# workflow revision that is unset while the other is set, as an `env:` that sets only one of the
-# two leaves it, or set but empty, as the step's expression gives it where the runner has no such
-# value.
 revision_variable() {
   if [ -z "${!1+set}" ]; then
     echo "::error::$label: $1 is unset while $3 is set: the read-back step's env: must set $1 to" \
@@ -175,7 +150,6 @@ revision_variable() {
   fi
 }
 
-# refuse <variable> <value> <shape>: a variable of the workflow revision that is not of its shape.
 refuse() {
   echo "::error::$label: $1 is '$2', not $3"
   exit 1
@@ -218,11 +192,8 @@ if [ -z "$id" ]; then
   exit 1
 fi
 
-# The checkout: the git repository this file is in, wherever the step runs it from.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# This file's path in the repository, where each revision holds its copy.
 self=.github/scripts/postgres-service-settings.sh
-# The workflow revision, from the step's own env: (the header says why not from the arguments).
 if [ -z "${WORKFLOW_REPOSITORY+set}" ] && [ -z "${WORKFLOW_SHA+set}" ]; then
   if head=$(git -C "$here" rev-parse HEAD 2>/dev/null); then
     origin="the checked-out commit $head"

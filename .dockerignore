@@ -47,11 +47,6 @@ packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
 # The envoy-infra Pulumi plugin's module, which no image builds, so the context leaves it out.
-# The worker image's target (//packages/daemon:worker_image) still holds it in its data, through
-# //packages/envoy:context_tree. No route selects that target by its data: a test-x86_64 leg of
-# ci.yaml builds it in every merge group whatever the change, so this costs no run. On main,
-# release.yaml's push paths match it (packages/envoy/**), and every release.yaml run on main
-# builds the worker image.
 packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog

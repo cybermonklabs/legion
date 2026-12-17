@@ -512,9 +512,6 @@ var currentLabelWrite = regexp.MustCompile(`update issues set labels`)
 // Without the gate the previous build boots at once, its label is written while the PATCH waits,
 // and the PATCH then writes the labels it read over it.
 //
-// The row runs beside a build before the owner lock alone, which
-// dispatch_twobuild_first_rollout_gate_test pairs it with: the first-rollout build, which that
-// target names as DISPATCH_PREVIOUS_BUILD.
 // It reads the pairing before the previous build boots on the row's database, from a boot of that
 // build alone on a database of its own (previousBuildOwnerLockProtocol), since a boot on the row's
 // database would be the arrival the row tests. It skips beside a build at this tree's protocol

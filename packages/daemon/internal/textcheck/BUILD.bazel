@@ -27,8 +27,6 @@ go_test(
         "transaction_boundary_test.go",
         "without_jit_test.go",
     ],
-    # The tests that run the host's go are textcheck_go_list_test's, and the
-    # credential check that reads the whole repository is in its own part.
     args = [
         "-test.skip",
         anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),

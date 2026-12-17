@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `mirror-ci-images.sh`: it copies the rows the package does not hold, it copies no row
-# the package already holds, it asks for the row's digest and never an upstream tag, a run whose
-# package holds every row reads nothing outside that package, it refuses a library/golang row —
-# held or being copied — whose image carries another Go than the row's tag names, it reads which
-# repository a row names as .github/scripts/ci_images.py does, it copies nothing and reads no
-# registry for a row this repository builds rather than copies, and it fails naming the row
-# when a copy lands at another digest.
-#
 # NO CASE REACHES THE NETWORK. Every case puts a stand-in `crane` first on PATH, which reads and
 # writes a stand-in registry under $CRANE_STATE: `tags` is one `<reference>\t<digest>` line per
 # tag `crane digest` can read, `upstreams` is one `<reference>\t<digest>` line per reference a
@@ -24,9 +16,6 @@
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
 # CI_IMAGES_MANIFEST_HEAD seam.
-#
-# Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -192,9 +181,6 @@ browser_row() {
 YAML
 }
 
-# run_mirror <root>: runs the script under test against that tree, with the stand-in crane first
-# on PATH, setting `out` to its combined output and `status` to its exit code. Not a subshell, so
-# both survive the call.
 run_mirror() {
   local root=$1
   set +e
@@ -230,9 +216,6 @@ check "and says so" \
   "$(contains "$out" '^2 row(s) already in the package, 0 copied, 0 built by this repository$')"
 
 echo "case: a row this repository builds, beside the rows it copies"
-# A built row names the Dockerfile .github/workflows/ci-image-build.yaml builds the image from,
-# and that workflow pushes it: this script copies nothing for it and asks no registry about it.
-# The rows beside it are copied as they always were, and the summary accounts for all three.
 root=$(fixture builds-one-row)
 browser_row "$root"
 run_mirror "$root"

@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# fetch-main-history.sh: fetches main's history and the release tags (legion-envoy-v*) into the
-# checkout it runs in, without their files, so packages/envoy/scripts/build-dispatch-build.sh can
-# resolve the previous release (`--previous-release`) and build it from git. Run from the
-# repository root: .github/scripts/fetch-main-history.sh
-#
-# The step "Fetch main's history and the release tags, without their files" of ci.yaml's
-# test-x86_64 job and of dispatch-browser.yaml's multiprocess job runs it, each within its
-# two-minute budget
-# (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).
-# A shallow checkout (actions/checkout's one commit) is unshallowed; `--filter=blob:none` leaves
-# every file out, which the builds fetch later, commit by commit, as they read them.
-#
 # Each of three attempts gets 30 s and a 5 s kill grace. An attempt that does not finish leaves
 # its git and its remote helper running, and a lock file behind it in .git, so before the next one
 # the script kills every git and git-remote-http process of the runner, waits until none is left

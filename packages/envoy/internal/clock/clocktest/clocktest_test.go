@@ -54,9 +54,6 @@ func TestArmsCountsTimersThatFireAsTheyAreArmed(t *testing.T) {
 	}
 }
 
-// A fake that moves at each arm ends each wait on it as the wait is armed, one after another, and
-// stands at the deadline of the last: a read's tries, which wait 1 s and then 2 s between them,
-// take no time of the machine's, and the fake reads the 3 s they waited.
 func TestAFakeThatMovesAtEachArmEndsEachWaitAtItsArm(t *testing.T) {
 	c := clocktest.New(epoch)
 	c.MoveAtEachArm(t)

@@ -2697,8 +2697,6 @@ func installRoomHook(t *testing.T, service *Service, name string, hook func(room
 	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
 }
 
-// commitAsWaitingWriter applies update to live as a browser's commit, publishing its own goroutine
-// id on writer first (parkedInDocumentWrite finds it by that id) and its result on done.
 func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
 	writer <- goroutinetest.ID()
 	done <- crdt.ApplyUpdateV1(live, update, "peer")

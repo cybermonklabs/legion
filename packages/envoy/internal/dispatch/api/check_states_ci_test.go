@@ -48,11 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciRecordRig is a NATS server whose CI bucket the listener's own store opened, with a bucket of
-// an hour's MaxAge (ttl), which no case waits out: a case whose record expires removes it where its
-// story says (expire). It holds that store, which writes each record as a webhook does
-// (cistore.Store.Record), and the reader the check states settler reads CI through
-// (cistore.WithSettlerLookup). It holds no GitHub client, and neither does checkStatesCIAt.
 type ciRecordRig struct {
 	t      *testing.T
 	uri    string
@@ -746,8 +741,6 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 	return settlement
 }
 
-// startSummaryLoop starts the listener's summary loop (cistore.StartSummaryLoop) on the rig's store
-// and publisher until the test ends, or until stopSummary stops it sooner.
 func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1432,41 +1425,6 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	}
 }
 
-// TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: the settler reads each CI job's result
-// from the listener's record of the head (cistore.Reader), with Dispatch's delivery intake on the
-// record's NATS server and the server's GitHub client a stand-in that logs every request, answers
-// 500 and fails the test on any; the CI reconcile, where a case runs it, has a stand-in of its own.
-//
-//  1. The record of H1 holds the run of k3's job concluded with success before the settler's first
-//     settle, as at the deploy: that settle publishes k3 at H1 yes, from ci, with CI case success.
-//  2. #70 at H4 holds k3's run in progress and its terminal event is withheld: k3 is no for
-//     not_completed, and a later settle publishes no yes. The listener then records the terminal
-//     success, its settlement reaches the intake, and the settle that follows publishes yes.
-//  3. #70 at H5 holds k3's run in progress in a record no webhook marked, and its terminal event
-//     never comes: one CI reconcile pass reads the concluded run from its stand-in and writes it
-//     into the record, the listener settles the head, the intake marks the issue, and the settle
-//     publishes yes.
-//  4. (4a) #70 at H6 holds k3's run in progress in a record a webhook marked: a reconcile pass
-//     stamps the head, which the record carries, and keeps when the record expires; the key then
-//     expires with no other write, and once its deadline has passed one pass finds the record
-//     gone, reads H6 again and writes the concluded run, the listener settles it, the intake marks
-//     the issue, and the settle publishes yes. The rows after it hold every other way a record
-//     that is gone, or that the listener will not settle, reaches the settler: the recovered record
-//     expiring again (4a(i)-(iv)), a webhook's published yes expiring (4b, 4c), one key of a head
-//     expiring beside another (4d), an overflowed key (4e), an App-wide rate limit in force before
-//     the pass (4f), a process with no GitHub App key, where the record watch alone marks (4g), a
-//     head GitHub refused for good (4h), and two pull requests sharing a head, each with its own
-//     deadline (4i). The bucket keeps its hour in each of them, so no record leaves it on its own
-//     however slow the machine, and each key expires where the row's story says, as the hour
-//     would leave it (expireRecord, expireKey).
-//  5. Case 5 is TestAFormerHeadOfAnOpenPullRequestKeepsItsStates's 5a and 5b.
-//  6. A run of job B GitHub never delivered, on a head a webhook of job A carries, is no read
-//     trigger of its own: beside a listener that marks records, with verification off (a) or with
-//     job B's run created after the verify read (b), k4 stays no, absent; beside the older
-//     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
-//
-// In every case the server's stand-in logs no request. It fails at main, which has no settler; with
-// handleChecksEnvelope marking nothing, cases 2 to 4a fail at their settlement's mark.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
@@ -2187,11 +2145,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 }
 
-// TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles is case 4g(iii) of
-// TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: in a process with no GitHub App key,
-// where the record watch alone marks, a record written while the watch's NATS connection is cut and
-// replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
-// hold it took once, across both connections, with no new take-over.
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	// Not parallel: it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 	var logs logtest.Recorder
@@ -2225,15 +2178,8 @@ func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	}
 }
 
-// expiredAndRecovered is case 4a: #70 of ACME-1 is open at H6, whose record a webhook marked and
-// holds k3's run in progress; a reconcile pass stamps the head, which the record carries, and keeps
-// when the record expires; the key expires with no other write (expireRecord), and marks nothing;
-// once its deadline has passed, a pass of the Reconciler it answers finds the record gone, reads
-// H6 again and writes the concluded run with no webhook mark, the listener settles it once that
-// pass has returned, the intake marks the issue, and the settle publishes k3 at H6 yes.
 func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client, *cireconcile.Reconciler) {
 	t.Helper()
-	// The listener's summary loop starts once the recovering pass has returned (startSummaryLoop).
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
 	standIn, client := newReconcileStandIn(t)
 	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
@@ -2275,8 +2221,6 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	return rig, standIn, client, reconciler
 }
 
-// publishedWebhookYes is the start of cases 4b and 4c: #70 of ACME-1 is open at H6, the intake
-// runs, and a webhook's success of k3's job settles and is published yes.
 func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -2463,8 +2407,6 @@ func (r *ciSettlementRig) expireRecord(t *testing.T, repo string, number int, sh
 	r.awaitExpiredOf(t, repo, number, sha)
 }
 
-// awaitExpired waits until the record of pull request number at sha is gone from the bucket and
-// the row's deadline (ci_record_expires_at) has passed, as expireRecord leaves them.
 func (r *ciSettlementRig) awaitExpired(t *testing.T, number int, sha string) {
 	t.Helper()
 	r.awaitExpiredOf(t, ciJobRepository, number, sha)
@@ -2631,16 +2573,6 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	return rig
 }
 
-// refusedThenExpired is cases 4h(i) and (ii): #70 of ACME-1 is open at H6 with no record, beside
-// #71, open at H7 and of no issue, whose record a webhook wrote. A reconcile pass reads H6, which
-// GitHub refuses for good (404), so the pass gives it up (ci_gave_up_sha) and marks ACME-1, and it
-// stamps H7, which its record carries. The webhook's success at H6 then settles and is published
-// yes: after the pass (i), or while the pass's read of H6 waits (ii), in which the settle before
-// the refusal schedules no mark and the refusal's own mark publishes nothing. Either way the
-// settler, at a head given up, schedules one mark at the key's expiry plus a second, and once the
-// record expires with no other write (expireKey, with the row's deadline moved to the past, as the
-// hour's wait would leave it) publishes k3 at H6 unknown for read_failed, with no request at the
-// server's stand-in.
 func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
 	rig := newCISettlementRig(t, checkStatesWithCI)
@@ -3062,10 +2994,6 @@ func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha str
 	r.awaitRecordProcessedOf(t, ciJobRepository, number, sha)
 }
 
-// awaitRecordProcessedOf waits until the deadline (ci_record_expires_at) of pull request number of
-// repo holds the latest put of its record at sha, its time and the bucket's hour: the record
-// watch's statement for that put, where a case runs the watch, or a settle's or a reconcile pass's
-// read of it, which keep the same deadline.
 func (r *ciSettlementRig) awaitRecordProcessedOf(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")

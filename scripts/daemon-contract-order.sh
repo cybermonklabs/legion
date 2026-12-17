@@ -30,11 +30,6 @@
 # enough. It reads the history of <rev> and of main: main's alone misses a merge group's queued
 # entries and a pull request's own commits. Where a shallow clone cuts the history of <rev>, it
 # fails naming the commit it lacks, so a shallow clone never gives a short list.
-#
-# Run from anywhere in the clone: bash scripts/daemon-contract-order.sh --stamp HEAD
-# CI runs it in release.yaml's legion_build, worker-image.yaml's build and, through
-# bazel/go/contract-order-status.sh, the stamped test runs of ci.yaml's test legs;
-# scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 export LC_ALL=C
 

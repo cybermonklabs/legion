@@ -15,8 +15,6 @@
 #   no execution      with no --execution, the command asks Bazel for ExecutedByCI over the checkout
 #                     and hands the checker what it printed;
 #   usage             an unknown argument exits 2 and runs no check.
-#
-# Run from anywhere: bash .github/scripts/graph-checks.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,9 +27,6 @@ trap 'rm -rf "$work"' EXIT
 tree=$work/tree
 mkdir -p "$tree/.github/scripts" "$tree/bazel"
 cp "$script_dir/graph-checks.sh" "$tree/.github/scripts/"
-# stand_in <path>: a program at <path> of the scratch checkout that records its run and arguments in
-# $CASE_DIR/ran and the file its --rules names (else "none") in $CASE_DIR/rules, and exits with the
-# status in $CASE_DIR/<its name>, else 0.
 stand_in() {
   local name
   name=$(basename "$1")
@@ -60,7 +55,6 @@ echo '{"Files": ["x"], "Data": [], "Tools": []}'
 SH
 chmod +x "$work/bazel"
 
-# run <name> [args...]: runs the command in the scratch checkout with the case's statuses.
 run() {
   local name=$1 status=0
   shift

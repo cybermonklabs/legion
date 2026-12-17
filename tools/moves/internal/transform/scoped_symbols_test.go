@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// twoModuleLegs is a legs file keyed by module directory: a header comment, then one section per
-// module, each listing its packages by module-relative path.
 const twoModuleLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.
 packages/daemon:

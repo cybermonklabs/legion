@@ -20,8 +20,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The release build's stamp, as release-envoy-infra.yaml's build job writes it, which
-# TestVersionPrintsTheStampedRelease asks cmdtest for as -ldflags "-X main.version=9.9.9".
 # keep
 go_binary(
     name = "envoy-infra_test_stamped",
@@ -38,8 +36,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":envoy-infra_lib"],
-    # Its tests run the CLI Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build: as
-    # local and envoy-infra the plain build, as stamped the build stamped as a release.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{

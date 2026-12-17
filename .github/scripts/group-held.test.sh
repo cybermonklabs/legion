@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for group-held.sh: which runs it reads a branch for, what two reads of a real bare
-# repository (served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) decide, that a
-# read that failed or listed nothing never stops a run, and what --withhold asks of a stand-in gh.
-# Then the wiring rows: the steps of ci.yaml that run it, each with a control that removes or moves
-# that step and must be named.
-#
-# It needs git, python3 with PyYAML, and no network.
-#
-# Run from anywhere: .github/scripts/group-held.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -48,7 +39,6 @@ git -C "$work/src" push --quiet "$server/o/r.git" "$root:refs/heads/main" "$head
 queue=gh-readonly-queue/main/pr-17-0123456789abcdef0123456789abcdef01234567
 train=force-march/keep-results-proof
 
-# branch_at <branch> <commit or absent>: sets the served branch, or deletes it.
 branch_at() {
   if [ "$2" = absent ]; then
     git -C "$server/o/r.git" update-ref -d "refs/heads/$1" 2>/dev/null || true
@@ -64,7 +54,6 @@ cat > "$work/bin/sleep" <<SH
 echo "sleep \$*" >> "$work/sleeps"
 [ ! -s "$work/between" ] || bash "$work/between"
 SH
-# The stand-in gh: logs its arguments, and refuses when $work/gh-refuses exists.
 cat > "$work/bin/gh" <<SH
 #!/usr/bin/env bash
 echo "gh \$*" >> "$work/calls"
@@ -75,8 +64,6 @@ fi
 SH
 chmod +x "$work/bin/sleep" "$work/bin/gh"
 
-# run_held <event> <ref> [args...]: group-held.sh as a step of that run, its output in out and its
-# exit in status. The variables after the case's own set the server and the repository.
 run_held() {
   local event=$1 ref=$2
   shift 2
@@ -293,14 +280,6 @@ run_held merge_group "refs/heads/$queue" --now
 check "it exits 2" "$(is "$status" 2)"
 check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \[--withhold\]')"
 
-# The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
-# pr-title before its text check, private-names before its scan, each test leg before its first
-# setup step and again right before its ordinary bazel test, and ci-ok, with --withhold under
-# always(), right before it judges, holding actions: write. A check that cannot stop its job is a
-# fault too: one with continue-on-error, or with an if: other than pr-title's checkout's own (no
-# schedule), and a test step that a status function (always(), failure(), cancelled()) lets run
-# after a stop.
-# wiring prints one fault a line, nothing when every step is in place.
 wiring() {
   python3 - "$1" <<'PY'
 import re, sys, yaml
@@ -384,7 +363,6 @@ copy() {
 }
 run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
 
-# mutate <file> <python statement over document d>: rewrites the copy with the statement applied.
 mutate() {
   python3 - "$work/wf/$1" "$2" <<'PY'
 import sys, yaml

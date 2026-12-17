@@ -1,19 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-latest-blobs.sh`: the merge job of dispatch-browser.yaml must judge
-# a re-run on the attempt that ran, so each case builds a download directory of real directories
-# and files - the two shapes `actions/download-artifact` leaves without `merge-multiple`, a
-# directory named for each artifact when several match and the one artifact's own files when
-# one does - and reads what the script wrote.
-#
 # The file contents stand in for the Playwright blob zips: this script picks files, it does not
 # read them, so a line of text per file is what tells one attempt's copy from another's. That a
 # real merge of two attempts' blobs turns on which copy won is proved against Playwright itself,
 # in the pull request that added this script.
-#
-# NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_latest_blobs_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -59,9 +48,6 @@ artifact() {
   printf '%s\n' "$3" > "$1/rows/$name.txt"
 }
 
-# leg <root> <leg> <attempt> <mark>: the artifact one leg's upload leaves at one attempt - a
-# directory named for the artifact, holding what `artifact` writes. The artifact's name starts
-# with $caller, the id of the job that calls dispatch-browser.yaml.
 caller=dispatch-browser
 leg() {
   artifact "$1/down/$caller-blob-$2-$3" "$2" "$4"
@@ -189,8 +175,6 @@ check "the same artifact in a directory named for it writes the same files" \
   "$(diff -r "$lone_out" "$root/out" > /dev/null && echo true || echo false)"
 
 echo "case: a lone artifact that holds no blob report keeps its rows"
-# A leg whose browser step wrote its manifest and row count and no blob uploads rows/ alone. Read
-# in either layout, rows/ is copied and the blob directory stays empty.
 root=$(fixture one-artifact-rows-only)
 mkdir -p "$root/down/rows"
 printf 'full-shard-20\n' > "$root/down/rows/shard-2.targets"
@@ -302,9 +286,6 @@ check "and the output holds each leg's blob, count and manifest, and no more" \
   "$(is "$(find "$root/out" -type f | wc -l)" 6)"
 
 echo "case: another caller's artifacts read under its own id"
-# Every artifact name starts with the caller's id, so a caller other than the nightly's
-# dispatch-browser reads its own: a caller with the id dispatch-browser-pr has its merge job read
-# dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 leg "$root" shard-1 1 first-attempt

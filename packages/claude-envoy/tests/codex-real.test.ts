@@ -1,11 +1,3 @@
-// The Codex plugin on the real Codex CLI binary: a fresh `scripts/build.ts
-// --codex-out` build of this tree, the `@sjawhar/codex-envoy` package, installed from a local
-// marketplace into a Codex home of the test's own, run with `codex exec` against a stand-in for
-// OpenAI's Responses API. It proves what no other test can: that Codex runs the plugin's SessionStart and PostToolUse hooks with the input this package
-// reads, that the session record lands where the MCP server looks for it, that a message waiting
-// in the inbox reaches the model in the very next request of the running turn, and that a side
-// question runs in an ephemeral fork with the plugin off.
-//
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
 // (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). ci.yaml's test-arm64 leg

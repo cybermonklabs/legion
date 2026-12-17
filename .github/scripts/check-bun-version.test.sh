@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-bun-version.sh`: every rule it enforces, one case each, plus the shapes six
-# review rounds planted by hand and threw away. The gate's rule set changed in four of those
-# rounds — twice because a rule was missing rather than wrong — so the probes live here now.
-#
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script, and the reference grammar it reads an image reference with (ci_images.py), into it, so
 # the code under test is the code CI runs, not a copy that can drift: the script resolves its
@@ -13,9 +9,6 @@
 # //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
 # test leg of ci.yaml, on every change (its data is //:tree, the whole tree), so a case here would
 # only run that same check a second time in the same CI run.
-#
-# Run from anywhere: .github/scripts/check-bun-version.test.sh
-# CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -827,8 +820,6 @@ YAML
 run_check "$root"
 check "an unsnapshotted workflow is read" "$(is "$status" 1)"
 
-# module_bazel <root> <version_file value> [line…]: a MODULE.bazel whose bun_toolchain call reads
-# its release from the value given, with the extra lines after it.
 module_bazel() {
   local root=$1 version_file=$2
   shift 2

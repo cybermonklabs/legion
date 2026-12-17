@@ -59,11 +59,6 @@
 # base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
 # a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
-# With the no-base fact CI_COMPARISON_KIND=none, rules 1, 2, 5 and 6, which
-# compare the change with its base, print that they have none and refuse nothing; rules 3 and 4,
-# which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
-# them and 1 where it does not.
-#
 # Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
 # commit is absent the check fetches it from origin, one commit deep and without blobs
 # (`git fetch --depth=1 --filter=blob:none`), which carries its trees: the diff of the two trees
@@ -72,17 +67,6 @@
 # record). A read that fails refuses the change and names itself: a check that passes when it
 # cannot read proves nothing. So L is read from released-contracts.json at the head, and a head
 # without it, or whose file is not a non-empty JSON array of integers, is refused by name.
-#
-# What it does not check: whether a change owes an entry (the shape gate and the review say so),
-# and whether a row of a frozen table names an entry (`TestNoFrozenRowNamesAnEntry` refuses that).
-# .github/scripts/check-fragment-contracts.sh holds each fragment's own number to the numbers the
-# commit that added it gave its entries.
-#
-# Run from anywhere: .github/scripts/check-daemon-api-contract.sh, with GITHUB_EVENT_NAME of a
-# pull request, with DAEMON_API_CONTRACT_BASE=<rev>, which a merge group's run must set, or with
-# CI_COMPARISON_KIND=none, with no base.
-# CI runs it as //.github/scripts:check_daemon_api_contract, through with-legion-base.sh, and its
-# tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -103,7 +87,6 @@ DAEMON_API = "packages/contracts/fixtures/daemon-api/"
 RELEASED = DAEMON_API + "released-contracts.json"
 VERSION_JSON = DAEMON_API + "version.json"
 STATE = DAEMON_API + "state.json"
-# Every state golden of the fixtures' directory: state.json and each state-<name>.json.
 STATE_GOLDEN = re.compile(r"^packages/contracts/fixtures/daemon-api/state(-[^/]+)?\.json$")
 # The frozen records, each a file of DAEMON_API, which no -update writes again.
 FROZEN = (
@@ -117,14 +100,11 @@ SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 ENTRY_DIR = "packages/daemon/internal/api/"
 ENTRY = re.compile(rf"^packages/daemon/internal/api/contract_(\d{{14}})_({SLUG})\.go$")
 FIXTURE_DIR = DAEMON_API + "contracts/"
-# An entry fixture, as every reader counts one: a file of FIXTURE_DIR itself named
-# <14 digits>_<name>.json. Its entry is contract_<id>_<name>.go.
 FIXTURE = re.compile(r"^packages/contracts/fixtures/daemon-api/contracts/(\d{14})_([^/]+)\.json$")
 FRAGMENT = re.compile(r"(^|/)\.changes/")
 # version.go's numbered entries: each line that starts `// <number>: `. The blank after the colon
 # keeps out an entry's own prose that wraps at a time of day (`// 22:48Z`).
 HEADER = re.compile(r"^// (\d+):[ \t]")
-# A paragraph that starts `Correction:`: such a comment line, after a blank comment line.
 CORRECTION = re.compile(r"^//\s+Correction:")
 # A contract number a fragment names: `contract <n>`, or `contracts <n>, <n> and <n>` (a list, a
 # range), whatever the case. The one number is also named with the verbs the repository's
@@ -309,7 +289,6 @@ held = set(
     .split("\0")
 ) - {""}
 
-# L: the greatest number of released-contracts.json at the head, the last numbered entry.
 released = json_at(head, RELEASED, f"{RELEASED} at HEAD") if RELEASED in held else None
 if (
     not isinstance(released, list)
@@ -382,7 +361,6 @@ def entries_at(rev: str) -> Entries:
     return numbered[rev]
 
 
-# 1. The numbered entries' headers, in order, are the base's.
 if VERSION_GO in changed:
     head_headers, base_headers = entries_at(head)[0], entries_at(base)[0]
     added = Counter(n for n, _ in head_headers) - Counter(n for n, _ in base_headers)
@@ -424,7 +402,6 @@ if VERSION_GO in changed:
                     f"back as the base has it.",
                 )
 
-# 2. No entry file or entry fixture the base holds is deleted or renamed.
 for path, status in sorted(changed.items()):
     if status != "D":
         continue
@@ -445,9 +422,6 @@ for path, status in sorted(changed.items()):
             f"(`scripts/daemon-contract-entry.sh <slug>`).",
         )
 
-# 3. At the head, each entry has its fixture, and each fixture its entry. A fixture is what every
-# reader counts: a file of FIXTURE_DIR named <14 digits>_<name>.json. Anything else in that
-# directory is TestEveryEntryHasOneFixture's to refuse, and counts nowhere.
 entries = {(m.group(1), m.group(2)): path for path in held if (m := ENTRY.match(path))}
 fixtures = {(m.group(1), m.group(2)): path for path in held if (m := FIXTURE.match(path))}
 for key, path in sorted(entries.items()):
@@ -467,7 +441,6 @@ for key, path in sorted(fixtures.items()):
             f"a new id), or take out a fixture this change added for no entry.",
         )
 
-# 4. No committed file holds the number.
 listing = git(
     ["grep", "-l", "-z", "-F", "daemonApiVersion", head, "--", ":(glob)**/package.json"],
     "the package.json files HEAD holds",
@@ -530,7 +503,6 @@ def named(text: str) -> list[tuple[int, int, int]]:
     return found
 
 
-# 5. No fragment this change adds or edits names a number above L.
 for path, status in sorted(changed.items()):
     if status not in ("A", "M", "T") or not FRAGMENT.search(path) or path not in held:
         continue
@@ -543,7 +515,6 @@ for path, status in sorted(changed.items()):
                 f"it: name the entry by its id, the 14 digits of its file's name.",
             )
 
-# 6. An entry fixture or a frozen record the base holds changes only as a correction.
 for path, status in sorted(changed.items()):
     fixture = FIXTURE.match(path)
     if fixture is None or status not in ("M", "T"):

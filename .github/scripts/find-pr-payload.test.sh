@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `find-pr-payload.sh`: the payload files `.github/workflows/ci.yaml#pr-title` job hands
-# to check-pr-text.sh, which is the event's own payload at every event that carries a pull request
-# and, on a merge group, one payload for each pull request the group lands: every squash commit
-# from main's commit under the group to the group's head, the entries ahead of the group's own pull
-# request among them. And for `merge-group-entries.sh`, the reader of that range which
-# find-pr-payload.sh calls, run here on its own over the same checkouts: its lines, oldest first,
-# and each refusal it makes, its --staging mode among them.
-#
-# Each case writes the payload Actions would write and runs the script in a checkout of a fixture
-# origin, made as actions/checkout makes one, one commit deep at the group's head, with a stand-in
-# `gh` first on PATH: it answers the script's GraphQL read of each pull request
-# (`gh api graphql --input <file>`) with a fixture in GraphQL's own shape and records each read, its
-# operation and variables, so a case can show which pull requests were read and that a refused
-# head_ref reads nothing. The scripts under test are the files CI runs, the reader and the base
-# script among them, and the fixture carries the real shapes: a main of one line of commits, merge
-# groups of squash commits whose subjects end with ` (#<number>)`, each entry's on the one ahead of
-# it, on `gh-readonly-queue/<base>/pr-<n>-<40 hex>` branches, and pull requests whose heads are
-# their own, not the group's commit.
-#
-# Run from anywhere: .github/scripts/find-pr-payload.test.sh
-# CI runs it as //.github/scripts:find_pr_payload_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -52,8 +31,6 @@ git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
 fixture="$work/fixture"
 git_fixture init -q -b main "$fixture"
 
-# on <parent or ''> <subject>: a commit with that subject on <parent>, a root where none; prints
-# its sha.
 on() {
   if [ -n "$1" ]; then git_fixture -C "$fixture" checkout -q --detach "$1"; fi
   echo "$2" > "$fixture/file.txt"
@@ -64,8 +41,6 @@ on() {
 
 main_first=$(on '' 'main, its first commit')
 main=$(on "$main_first" 'main, its tip')
-# #2847's group alone on main's tip, and #2847's group behind #2846's, whose title is no
-# conventional commit subject: the queue builds the second group on the first group's head.
 alone=$(on "$main" 'fix(dispatch): keep the inbox order (#2847)')
 ahead=$(on "$main" 'Keep the inbox order (#2846)')
 behind=$(on "$ahead" 'fix(dispatch): keep the inbox order (#2847)')
@@ -77,8 +52,6 @@ git_fixture -C "$fixture" push -q "$origin" "$main:refs/heads/main" \
   "$unnamed:refs/heads/gh-readonly-queue/main/pr-2849-$main" \
   "$other:refs/heads/gh-readonly-queue/main/pr-2850-$main"
 
-# Each pull request's own head and base, which the script reads from GitHub: never the group's
-# commit.
 pull_base=7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c
 for pull in 2846 2847 2848; do
   jq -n --argjson number "$pull" --arg head "365e2766d4bd1f3a2e9c0b7a84f15d6c3e9a$pull" --arg base "$pull_base" \
@@ -96,7 +69,6 @@ cat "$work/pull-\$(jq -r '.variables.number' <<< "\$request").answer"
 GH
 chmod +x "$work/bin/gh"
 
-# checkout <sha>: what actions/checkout makes of <sha>, one commit deep; prints its directory.
 checkout() {
   local dir
   dir=$(mktemp -d "$work/checkout.XXXXXX")
@@ -112,8 +84,6 @@ merge_group_event() {
     > "$work/event.json"
 }
 
-# find_payload <event name> [<group head>]: runs the script over $work/event.json, in a checkout
-# of the group's head where one is given; sets out (stdout, the paths), err (stderr) and status.
 # Every case runs it under `timeout`, so a lookup that hung would fail its case instead of
 # hanging the job.
 find_payload() {
@@ -223,9 +193,6 @@ check "it names the ref" \
   "$(contains "$err" "^::error::merge_group.head_ref 'refs/heads/gh-readonly-queue/main/pr-2847-$short' names no queued pull request ")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
-# entries_of <event name> <group head> <GITHUB_SHA> <argument>...: runs merge-group-entries.sh with
-# the arguments in a checkout of the group's head; sets out (stdout, the lines), err (stderr) and
-# status.
 entries_of() {
   local dir
   dir=$(checkout "$2")

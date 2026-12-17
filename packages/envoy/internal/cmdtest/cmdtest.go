@@ -145,8 +145,6 @@ func (f *prebuiltFlag) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*string)(f))
 }
 
-// prebuiltEntry is one command's declared binaries in ENVOY_TEST_BINARIES: the command's name and,
-// for each set of build flags a test asks for, the runfile Bazel built with them.
 type prebuiltEntry struct {
 	Command  string `json:"command"`
 	Binaries []struct {
@@ -155,8 +153,6 @@ type prebuiltEntry struct {
 	} `json:"binaries"`
 }
 
-// prebuiltEntries parses ENVOY_TEST_BINARIES: one command's entry, or a JSON array of entries
-// that names each command at most once.
 func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
 	text := bytes.TrimSpace([]byte(raw))
 	var entries []prebuiltEntry

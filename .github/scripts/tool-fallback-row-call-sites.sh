@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Every row of .github/ci-tools.yaml printed beside the two call sites that read its digest: the
-# line of the manifest that holds the literal, and what reads that row: an action, the rig, or a
-# Bazel repository rule.
-# A row nothing reads fails the job, since its digest is then pinned and read by no install.
-#
-# It reads the manifest; every file under .github/actions and .github/scripts/ci-tools-proof.sh,
-# for the ci_tools_* calls and `row=` lines that name a row; and MODULE.bazel, whose line
-# `    row = "<row>",` names a row to a Bazel repository rule (bazel/ci_tools.bzl's
-# ci_tools_archive) that fetches that row's archive.
-#
-# Who runs it: the step "Print every row beside the two call sites that read its digest" of
-# .github/workflows/tool-fallback.yaml's tool-fallback job;
-# .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
-# says why one literal is the evidence. It takes no argument. That job checks this repository
-# out in its first
-# step, above every step below it, so this script is in the checkout when the step runs.
-#
-# Run from the repository root: .github/scripts/tool-fallback-row-call-sites.sh
-# CI runs it in tool-fallback.yaml's tool-fallback job, at the step "Print every row beside
-# the two call sites that read its digest".
 set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh

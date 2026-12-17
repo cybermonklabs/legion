@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# One target of the browser cross-build pair (//packages/dispatch:e2e_cross_build_previous and
-# :e2e_cross_build_first_rollout): cross-build.multiprocess against an earlier build's server and
-# dashboard as Dispatch B.
-#
-#   e2e/cross-build-run.sh <previous|first-rollout>
-#
 # The earlier build is the directory DISPATCH_PREVIOUS_BUILD or DISPATCH_FIRST_ROLLOUT_BUILD names
 # where the caller sets it, and passes it, with FIRST_ROLLOUT_COMMIT, by --test_env. Where it is
 # unset, as in ci.yaml's test-x86_64 legs, the target prepares the build itself into its own

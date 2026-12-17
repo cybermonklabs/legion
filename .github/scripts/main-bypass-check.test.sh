@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `main-bypass-check.sh`: whether the head of a push to main reached it untested, and
-# whether the bypass check must start a run of ci.yaml for it.
-#
 # main-bypass-check.sh reads only its environment, so each case hands it the head `github.event`
 # would carry for a push of its own — its sha, its whole message and the commit before the push —
 # the merge-group runs `gh run list` would give at that head, the ci-ok check runs the check-runs
@@ -15,9 +12,6 @@
 #
 # The runs and checks a case hands the decision are the head's alone, because it reads none at
 # another commit of the push.
-#
-# Run from anywhere: .github/scripts/main-bypass-check.test.sh
-# CI runs it as //.github/scripts:main_bypass_check_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -29,24 +23,14 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# A head the queue landed, a head that reached main past it, and a commit that is neither.
 queued=1dc54c7e8a9b0f2d3c4e5a6b7c8d9e0f1a2b3c4d
 bypassed=3f8a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a
 elsewhere=5b0c4d6e8f0a2b4c6d8e0f2a4b6c8d0e2f4a6b8c
-# The tree a case's head names unless it says otherwise: one no run of these fixtures names.
 untested_tree=7e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d
-# The commit main pointed at before a case's push, unless it says otherwise.
 untested_base=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
 
-# as_history: "<sha> <tree>" lines as the JSON the workflow's first_parents gives.
 as_history() { jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'; }
 
-# Group 77's landing on 2026-12-14, from testdata/main-bypass-check/gm77-landing.tsv. Each row is
-# one place in two first-parent histories, the landing's last commit first: main's commit, the
-# group branch's commit, and the tree both name. Rows 0 to 36 are the landing's 37 squash merges
-# and the group's 37 merges; row 37 is fd466c8e, main's tip before the landing and the
-# migration-base of the group's run 49311924628 on force-march/gM77. The push the check read
-# moved main from row 1's commit.
 landing_rows="$script_dir/testdata/main-bypass-check/gm77-landing.tsv"
 cell() { awk -F'\t' -v row="$1" -v col="$2" 'NR == row + 1 { print $col }' "$landing_rows"; }
 landed=$(cell 0 1)
@@ -57,13 +41,9 @@ gm77_base=$(cell 37 1)
 main_history_77=$(awk -F'\t' '{ print $1 " " $3 }' "$landing_rows" | as_history)
 group_history_77=$(awk -F'\t' '{ print $2 " " $3 }' "$landing_rows" | as_history)
 landed_subject="test(listener): the listener's test rigs hold their routes' bounds (#9497)"
-# The inputs of run 49311924628, as its event-fields artifact holds them.
 gm77_inputs=$(jq -nc --arg base "$gm77_base" \
   '{"migration-base": $base, "every-job": "false", "formal-models-deep": "false", "round-trips": "default"}')
 
-# Group 81's landing, three commits above group 77's: fa8e4e6e, its one squash merge, over
-# b6f405d1, group 80's landed head, which the push moved main from. Group 81's run 49341985818 on
-# force-march/gM81 has migration-base 56d3ada2, group 80's head, which names b6f405d1's tree.
 gm81_landed=fa8e4e6e159a4308be88c305a53295a00c89312d
 gm81_subject="perf(dispatch): build a comment list from the one kept (#9367)"
 gm81_tree=3b01902fdb9f678639eaa89fe5c8e79da226fd6f
@@ -81,16 +61,12 @@ group_history_81=$(printf '%s\n' "af85a0b8ae26008bb3915f192f8fe0d8e9ce749b $gm81
 gm81_inputs=$(jq -nc --arg base "$gm81_base" \
   '{"migration-base": $base, "every-job": "false", "formal-models-deep": "false", "round-trips": "default"}')
 
-# Group 31's landing on 2026-12-12, whose group run 48953717222 on force-march/gM31 failed, with
-# its ci-ok.
 failed_landed=43928698342277ea5c06069c2241f43becdad700
 failed_tree=1ee6aa83c348caa13b6574d8647b64b4cb30550e
 failed_group_head=584e8ef3b30871489ec7623c38026601d9e745f1
 
 list() { printf '%s\n' "$@" | jq -s '.'; }
 
-# mg_run <head sha> <conclusion>: one row of
-# `gh run list --workflow ci.yaml --event merge_group --json conclusion,headSha,workflowName`.
 # An empty conclusion is null, as gh gives it for a run that has not completed.
 mg_run() {
   jq -n --arg head "$1" --arg conclusion "$2" \
@@ -104,8 +80,6 @@ ci_ok_run() {
     '{name: "ci-ok", conclusion: (if $conclusion == "" then null else $conclusion end)}'
 }
 
-# dispatch_ci_ok <conclusion>: one ci-ok check run of a dispatch of a branch, as the workflow
-# reads it from a run's own check suite.
 dispatch_ci_ok() {
   jq -n --arg conclusion "$1" \
     '{name: "ci-ok (dispatch)", conclusion: (if $conclusion == "" then null else $conclusion end)}'
@@ -124,23 +98,16 @@ tree_run() {
       inputs: $inputs, history: $history}'
 }
 
-# gm77_run <conclusion> <its ci-ok check runs> [<its inputs>]: the group 77 run, with its real
-# head history and, unless the case gives others, its real inputs.
 gm77_run() {
   tree_run 49311924628 workflow_dispatch force-march/gM77 "$group_head" "$landed_tree" "$1" "$2" \
     "${3-$gm77_inputs}" "$group_history_77"
 }
 
-# gm81_run <conclusion> <its ci-ok check runs>: the group 81 run, with its real inputs and head
-# history.
 gm81_run() {
   tree_run 49341985818 workflow_dispatch force-march/gM81 af85a0b8ae26008bb3915f192f8fe0d8e9ce749b \
     "$gm81_tree" "$1" "$2" "$gm81_inputs" "$group_history_81"
 }
 
-# run_bypass <head sha> <message> <RUNS> <CI_OK> [<HEAD_TREE> [<TREE_RUNS> [<BASE_SHA>
-# [<HEAD_HISTORY>]]]]: the tree defaults to one no run names, the runs of it to none, the commit
-# before the push to one no case names, and the head's history to the head alone.
 run_bypass() {
   local tree=${5-$untested_tree} main
   main=${8-$(jq -nc --arg sha "$1" --arg tree "$tree" '[{sha: $sha, tree: $tree}]')}
@@ -155,14 +122,10 @@ run_bypass() {
   err=$(cat "$work/err")
 }
 
-# landing <TREE_RUNS>: the push of group 77's landing's last commit, which no merge-group run has
-# at its head, from row 1's commit, with the runs of its tree a case gives.
 landing() {
   run_bypass "$landed" "$landed_subject" '[]' '[]' "$landed_tree" "$1" "$landed_before" "$main_history_77"
 }
 
-# not_counted <run> <what the reasoning says of it>: the landing with that one run of its tree
-# starts a run, and the reasoning names why the run does not count.
 not_counted() {
   landing "$(list "$1")"
   check "  starts a run" "$(is "$out" "dispatch $landed")"
@@ -170,7 +133,6 @@ not_counted() {
     "$(contains "$err" "1 ci[.]yaml run(s) were read: $2: not tested\$")"
 }
 
-# What the reasoning says of the default tree, which no run names.
 no_tree_run="no ci[.]yaml run was read for its tree $untested_tree"
 
 echo "case: a head with no ci.yaml merge-group run at all starts a run"
@@ -203,7 +165,6 @@ check "says the ci-ok is there and the merge-group run is not" \
   "$(contains "$err" "^commit $bypassed (fix(ci): an admin merge, pushed past the queue): it is the head of no ci.yaml merge-group run and its 1 ci-ok check run(s) concluded success; $no_tree_run: not tested\$")"
 
 echo "case: a head that is the head of a merge-group run with a passing ci-ok starts nothing"
-# The negative control of the three above: the shape every push from the queue has.
 run_bypass "$queued" "feat(daemon): the keeper retries the claim" \
   "$(list "$(mg_run "$queued" success)")" \
   "$(list "$(ci_ok_run success)")"
@@ -524,8 +485,6 @@ not_counted "$(gm77_run success "$passed_ci_ok" "$(jq -c '. + {"formal-models-de
   "run 49311924628 on force-march/gM77 was dispatched with formal-models-deep true, which runs formal-models alone"
 
 echo "case: a group run dispatched with no migration-base does not count"
-# The inputs of the control run 49133633678 on force-march/i8778-control-h3-0762f1d3, one of the
-# runs that ran only changes and ci-ok (dispatch).
 not_counted "$(gm77_run success "$passed_ci_ok" '{"formal-models-deep": "false", "round-trips": "default"}')" \
   "run 49311924628 on force-march/gM77 was dispatched with no migration-base, the commit its group was built on"
 
@@ -536,8 +495,6 @@ not_counted "$(tree_run 49311924628 workflow_dispatch force-march/gM77 "$group_h
   "run 49311924628 on force-march/gM77 names migration-base $gm77_base, which its head's first-parent history does not hold below the head"
 
 echo "case: a passing dispatch of the tree at a release tag does not count"
-# The two-build run release-envoy-listener.yaml started at legion-envoy-v38.4.2, on group 77's
-# landed commit.
 not_counted "$(tree_run 49331652496 workflow_dispatch legion-envoy-v38.4.2 "$landed" "$landed_tree" success "$passed_ci_ok")" \
   "run 49331652496 on legion-envoy-v38.4.2 is on no merge-train group branch"
 

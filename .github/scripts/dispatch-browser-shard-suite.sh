@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# One spec group of the Dispatch browser suite, a target `e2e_<lane>_shard_<n>` of
-# packages/dispatch/BUILD.bazel: a real-stack group's own file store and private runtime, its
-# readiness and no-growth checks, the group's specs in the lane's projects with four Playwright
-# workers, and the reports, sampler readings and diagnostics cached in Bazel's test outputs.
-#
-#   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <lane> <stub|real> \
-#     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
-#
 # <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
 # and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
 # identity ci-ok's browser row accounting (packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts)
@@ -308,7 +300,6 @@ weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 "${store_ports[@]}" \
 store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
 # The archived copy is diagnostic only: cached output must never be used to signal a PID.
-# weed.pid holds one line: "PID START_TICKS", or "PID gone" if the store already exited.
 store_start=$(proc_start "$store")
 printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
 mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"

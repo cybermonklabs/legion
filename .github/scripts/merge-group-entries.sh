@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# merge-group-entries.sh <number>|--staging: the pull requests a merge group or staging run lands,
-# one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
-# request whose number its subject ends with. It is the one reader of that range:
-# .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
-# `.github/workflows/ci.yaml#pr-title` job, and the merge bot's runtime test
-# (packages/envoy/cmd/dispatch/merge_bot_runtime_test.go) reads a staging run's range with
-# --staging.
-#
 # The range runs from the comparison base to the head. The queue builds each group on the head of
 # the group ahead, so a merge group's range includes every entry ahead that has not merged yet.
 # Staging uses the migration-base supplied by the caller. The base is what
@@ -40,11 +32,6 @@
 # range, a commit without a pull request, a merge group missing its named pull request, a base
 # script that failed or ran past `base_seconds`, or a git that could not list the range; and 2
 # for a call that names neither a number nor --staging.
-#
-# Run inside the repository whose HEAD is the group or staging head:
-#   .github/scripts/merge-group-entries.sh <number>|--staging
-# Its tests are in find-pr-payload.test.sh, beside those of that caller, whose fixture origin and
-# checkout they share.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -72,7 +59,6 @@ if [ -z "${GITHUB_SHA:-}" ]; then
 fi
 head=$GITHUB_SHA
 
-# The base script's lines go to stderr as they come.
 base_seconds=180
 status=0
 base_args=()

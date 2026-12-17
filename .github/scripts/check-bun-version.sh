@@ -66,10 +66,6 @@
 # reference is read with the grammar of .github/scripts/ci_images.py, which is the grammar
 # .github/scripts/check-ci-images.sh reads a row of .github/ci-images.yaml with. Every problem
 # is printed with its file and line; the only non-zero exit is a named problem.
-#
-# Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it as //.github/scripts:check_bun_version, and its tests as
-# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -129,8 +125,6 @@ SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
 # of a recipe in this repository. A Dockerfile's Bun base names a digest and no version;
 # the row that digest belongs to is what says which Bun it is.
 CI_IMAGES = Path(".github/ci-images.yaml")
-# The manifest that pins the digest of the Bun each build variant installs, which the wrapper's
-# last step holds the bun on PATH to (rule 9).
 CI_TOOLS = Path(".github/ci-tools.yaml")
 MIRROR_REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
@@ -172,8 +166,6 @@ BUN_ARG_STANDIN = "0bun-version-arg0"
 problems = []
 wrapper_setup_steps: list[tuple[int, dict]] = []
 wrapper_path_writes: list[int] = []
-# The wrapper's `runs.steps` as YAML read them, for rule 9: the last of them is where the bun
-# this action leaves on PATH is held to its row.
 wrapper_steps: list = []
 
 
@@ -328,8 +320,6 @@ def job_images(document: object):
     for job in jobs.values():
         if not isinstance(job, dict):
             continue
-        # `container:` may be the image string itself; a mapping carries its own line, and the
-        # string form is reported at the line its key sits on, found by name.
         holders = [("container", job.get("container"))]
         services = job.get("services")
         if isinstance(services, dict):
@@ -475,9 +465,6 @@ else:
 # A comment that is not a whole line is left where it is: the words before it are still a
 # command, and that is what these two patterns read.
 SHELL_COMMENT = re.compile(r"^[ \t]*#")
-# `ci_tools_verify` as the command the line runs: bare, as the fixtures of this gate's tests
-# write it, or as the condition of the `if` the wrapper writes it as, which is the shape that
-# takes the refused binary away.
 VERIFY_CALL = re.compile(r"^[ \t]*(?:if[ \t]+![ \t]+)?ci_tools_verify[ \t]", re.MULTILINE)
 # The bun that call must judge: the one on this job's PATH, not a path the step composed.
 COMMAND_V_BUN = re.compile(r"\bcommand[ \t]+-v[ \t]+bun\b")

@@ -393,15 +393,6 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 	})
 }
 
-// TestTheMirroredTypesAreGooglesLibrarys: credentialFields and certificateConfig, from which
-// repeatsKey reads which objects are structs and which are maps, have the shape of the types
-// Google's library decodes a credentials file and a certificate configuration into, read from the
-// library's own source in the module this package builds with (googleAuthSource): each field's
-// JSON name, and a struct, a pointer, a map or a leaf of one kind (string, bool, int, interface and
-// the rest) where the library has one. A type of the library's that the check cannot name fails
-// it. Controls: the library's types with credential_source a struct and not a pointer, headers a
-// string and not a map, type an any and not a string, headers a map of any and not of string, or
-// type a named type the check does not know, each fail it.
 func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	t.Parallel()
 	source := googleAuthSource(t)
@@ -449,10 +440,6 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	}
 }
 
-// googleAuthSourcesVar names, in a Bazel run, the sources of the packages of Google's auth library
-// that TestTheMirroredTypesAreGooglesLibrarys reads, as the library of this package builds with
-// them (BUILD.bazel, google_auth_srcs): their rlocation paths, each the library's repository and
-// the file's path in the module.
 const googleAuthSourcesVar = "LEGION_GOOGLE_AUTH_SOURCES"
 
 // googleAuthSource answers the path of a file of Google's auth library in the module this package

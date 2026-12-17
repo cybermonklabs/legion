@@ -4,7 +4,6 @@
 // build must not compile: the detector's shadow memory and instrumentation change the heap
 // allocation and the CPU time of the judging thread, whose ratio the bound reads, and the judgment
 // runs on the caller's goroutine alone, so the detector has nothing in it to find.
-// //packages/envoy/internal/dispatch/api:api_norace_test runs it at full size.
 
 package api
 

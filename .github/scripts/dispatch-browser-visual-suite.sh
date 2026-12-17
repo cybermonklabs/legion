@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# The visual leg of the Dispatch browser suite: the one stack its run needs, and
-# packages/dispatch/e2e/visual-run.sh, which starts that stack on the host and runs Playwright
-# against the baselines inside the pinned container.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/dispatch-browser-visual-suite.sh
-#
 # The step "Browser-test dispatch dashboard against its baselines" of
 # .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
 # an earlier step. What Bazel built for the leg reaches it in the variables
@@ -22,11 +14,6 @@
 # way Playwright writes under e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes
 # on): a run empties its output directory when it starts, so a shared one would lose another
 # target's artifacts.
-#
-# Run from packages/dispatch with the built-input variables set:
-#   ../../.github/scripts/dispatch-browser-visual-suite.sh
-# CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
-# against its baselines".
 set -euo pipefail
 
 [ "$#" -eq 0 ] || {

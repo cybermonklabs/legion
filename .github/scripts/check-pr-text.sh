@@ -187,8 +187,6 @@ graphql() {
     exit 1
   fi
 }
-# is_page: whether a list's answer is a page of it: its nodes, a whole-number total, and whether
-# more follow, with the cursor they follow from when they do.
 page_defs='def is_page: type == "object" and (.nodes | type) == "array"
   and (.totalCount | type) == "number" and (.totalCount | floor) == .totalCount
   and (.pageInfo.hasNextPage | type) == "boolean"
@@ -245,9 +243,6 @@ read_lists full commits comments reviews threads
 # waits are gh-read.sh's ladder: the second read GH_RETRY_SECONDS seconds (10 by default; the
 # tests set 0) after the first, the third twice as many after the second. That bound keeps a list
 # GitHub never answers whole refused by name, each such list waiting at most 30 s more.
-# read_again <read> <counts>: for a list whose read <read> (1, 2 or 3) found its <counts>
-# (`<total> <name> but listed <listed>`) disagree: after the third, refuses it, naming both counts;
-# before, says it is read again and waits for the next read.
 read_again() {
   if [ "$1" -eq 3 ]; then
     echo "::error::GitHub's GraphQL API reports $2, so not every one can be checked" >&2
@@ -291,15 +286,12 @@ if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   title_status=1
 fi
 
-# git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
   echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
     "request's commits cannot all be checked; it is refused, not passed" >&2
   exit 2
 }
 
-# The commit messages, as one JSON list: THE READ's comparison, or git's list when that comparison
-# is short (THE COMMITS).
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
@@ -373,9 +365,6 @@ jq -r '.[]' "$commits_json" | tr -d '\000' > "$text/commits"
 # private name, which nothing here would mask.
 trusted='(.author.__typename // "") == "Bot" or (.authorAssociation // "" | IN("OWNER", "MEMBER", "COLLABORATOR"))'
 
-# write_items <kind> <nodes>: writes the body of every trusted item of <nodes>, a JSON list of
-# THE READ's nodes, to $text/<kind>/<id>, the id GitHub gives it (fullDatabaseId, the REST id). An
-# item whose id is not a whole number is refused rather than scanned in part.
 write_items() {
   local kind=$1 nodes=$2 id trust association body
   mkdir "$text/$kind"
@@ -459,8 +448,6 @@ for ((i = 0; i < ${#lists[@]}; i += 2)); do
   write_items "${lists[i]}" "${lists[i + 1]}"
 done
 
-# The guard scans these by their absolute names; the log names each by the part after the
-# temporary directory, and an item as <kind>:<id>.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
 status=0
 PRIVATE_NAME_BARE_HOSTS=yes "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \

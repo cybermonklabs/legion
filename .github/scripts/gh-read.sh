@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The two ways the scripts beside this file, and the workflow steps that source it, make a GitHub
-# call with the run's token: gh_wait_reset, which every call goes through, and gh_read, a retry
-# ladder over it for transient failures.
-#
-# Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
-#
 # gh_wait_reset [--stderr <file>] <command>...: runs the command once. When it fails on one of
 # GitHub's rate limits, it works out when GitHub will answer again and, when that falls before the
 # job's limit (or the step's, below) by at least GH_WAIT_MARGIN seconds, logs one ::warning:: line
@@ -284,15 +278,6 @@ _gh_read_run() {
   return "$status"
 }
 
-# _gh_read_gh <answer file> <gh argument>...: the real gh ($GH_READ_GH) with those arguments, as
-# the gh <dir>/bin/gh runs, with <dir>/bin taken off the front of PATH (the header says why). The
-# answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
-# can spend (_gh_read_budgets), where no answer can be read. Standalone gh_wait_reset traces
-# single-request api calls only. With GH_READ_PERMANENT active, api and run-list calls are
-# traced, including pagination. The permanent classifier sees parsed response evidence, while
-# paginated/run-list and multi-request rate decisions retain the original unread representation.
-# An untraced gh clears the marker, so an unclassified last gh leaves the answer unknown.
-#
 # gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
 # --foreground`) is passed on to it, and the log, in the helper's work directory, is removed once
 # gh ends. The traps are set before gh starts, and a signal that comes before its pid is known is
@@ -415,8 +400,6 @@ _gh_read_budgets() {
 
 # _gh_read_answer <log> <answer file> <budgets> [<classify>]: removes the first-request/last-trailer
 # window from stderr. Bodies can forge inner markers, so only the outer window removes trace bytes.
-# A single response supplies metadata directly. A multi-request trace leaves unread budgets
-# and returns 3 for the failed-command parser. Response evidence excludes outgoing bytes.
 _gh_read_answer() {
   awk -v answer="$2" -v budgets="$3" -v classify="${4:-}" '
     BEGIN {
@@ -453,8 +436,6 @@ _gh_read_answer() {
   ' "$1" "$1"
 }
 
-# _gh_read_json_pages <log> <answer> <budgets>: reads a failed multi-request SDK trace.
-# Writes validated status, URL and headers to <answer>, or unread budgets if parsing fails.
 # Appends failed-response evidence to <answer>.evidence and writes a validated GraphQL 200
 # body to <answer>.body. Python 3.9 or later is required.
 # Earlier bodies must have the SDK formatter boundary.
@@ -572,8 +553,6 @@ except (OSError, ValueError, UnicodeError):
 PY
 }
 
-# Each completed gh clears the command-scoped marker once, and only that failed gh can
-# then set it.
 # Without an SDK trace, the fallback accepts gh's own plain/run-list first line for an unread
 # 401/404/410, but an unread 403 stays unknown and does not exclude a secondary limit.
 _gh_read_permanent() {
@@ -645,7 +624,6 @@ _gh_read_refusal() {
   _gh_read_limit "$2/answer"
 }
 
-# Header-only calculation shared by rate recovery and permanent classification. No network.
 _gh_read_limit() {
   local retry
   retry=$(_gh_read_header retry-after "$1")
@@ -662,9 +640,6 @@ _gh_read_header() {
   echo "${value%$'\r'}"
 }
 
-# _gh_read_reset [<budget>...]: prints the latest reset (epoch seconds) of the named budgets (core
-# and graphql when none is named) that GET /rate_limit reports at 0, or 0 when none is. Fails with
-# gh's words on stderr when the route does not answer, bounded like every read the ladder makes.
 _gh_read_reset() {
   local reset budget picks=''
   [ "$#" -gt 0 ] || set -- core graphql
@@ -735,10 +710,6 @@ _gh_read_stat_after_comm() {
 
 _gh_read_utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
-# _gh_read_observe <answer file>: in the helper's gh, once the answer is decided. An answer read
-# as one status and its headers, with the five rate headers whole, adds a line to rate beside the
-# answer file: its time (Date, else this host's clock), its budget, its resource, limit,
-# remaining, used and reset, and the threshold in force (the header).
 _gh_read_observe() {
   local answer=$1 code='' line name value limit='' remaining='' used='' reset='' resource=''
   local date='' at='' percent=${GH_READ_WARN_PERCENT:-}
@@ -837,7 +808,6 @@ _gh_read_report_lines() {
   local run=${_GH_READ_RUN:-} hour budget resource remaining limit used threshold reset at
   [ -n "$run" ] || return 0
   if [ -s "$run/answers" ]; then
-    # The first answer of the lowest Remaining in each budget, resource and hour.
     while read -r hour budget resource remaining limit used threshold reset at; do
       printf 'gh-read.sh: rate report: budget=%s resource=%s hour=%s lowest_remaining=%s limit=%s used=%s threshold=%s reset=%s at=%s\n' \
         "$budget" "$resource" "$(date -u -d "@$hour" +%Y-%m-%dT%H:00Z)" "$remaining" "$limit" "$used" \
@@ -889,9 +859,6 @@ _gh_read_held() {
   _GH_READ_ACTION=$action
 }
 
-# The trap callers set. The builtin reads their words, whatever their form; then, in the script
-# run's own shell, the EXIT command they leave gets the report put back in front of it (the header
-# says why). A trap already wrapped is wrapped again the same, so the call changes nothing more.
 trap() {
   local status=0 held
   # shellcheck disable=SC2064 # the caller's own words, passed on as they came

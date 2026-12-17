@@ -6,7 +6,6 @@
 # as Bazel's own test runtime, which no build context copies. A job passes the tag with --test_env,
 # so it is in the key of every target the job runs, and it changes when a declared input of the
 # image does: a change that reaches no input leaves those keys as they were.
-# Usage: image-input-tag.sh <image name> <image target>
 set -euo pipefail
 [ "$#" -eq 2 ] || { echo "usage: $0 <image name> <image target>" >&2; exit 2; }
 name=$1

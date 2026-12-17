@@ -24,8 +24,6 @@ const (
 	envoyDir    = "packages/envoy"
 )
 
-// source is one Go package's non-test files that a release build compiles, parsed with their
-// comments.
 type source struct {
 	root  string // the repository root
 	dir   string // the package's directory, relative to root
@@ -33,7 +31,6 @@ type source struct {
 	files []*ast.File
 }
 
-// releasePlatforms are the platforms the broker and agent-secrets are released for.
 var releasePlatforms = [][2]string{
 	{"darwin", "amd64"}, {"darwin", "arm64"},
 	{"linux", "amd64"}, {"linux", "arm64"},

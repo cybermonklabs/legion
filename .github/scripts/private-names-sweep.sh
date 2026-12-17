@@ -42,7 +42,6 @@
 # limit, stops it the same way. SWEEP_PAUSE_SECONDS (default 1) is the wait after each edit, which
 # keeps the run under GitHub's secondary limit on requests that create content (80 a minute).
 #
-# Usage: GH_REPO=<owner>/<repo> .github/scripts/private-names-sweep.sh [--dry-run]
 # --dry-run lists the pull requests it would edit and edits none. gh needs a token that can read
 # pull requests and checks and, without --dry-run, write pull requests.
 #
@@ -54,7 +53,6 @@
 # each, so a listing of none says 0.
 #
 # Run it with --dry-run before main's ruleset requires `private-names`, and without it right after.
-# Its tests are private-names-sweep.test.sh.
 set -euo pipefail
 
 repo=${GH_REPO:?GH_REPO must name the repository as owner/repo}
@@ -88,8 +86,6 @@ unknown() {
   exit 1
 }
 
-# refused <file holding gh's error output> <what was asked>: stops the sweep when GitHub refused
-# the call with 403 or 429, as the budget floor does, and does nothing otherwise.
 refused() {
   if grep -q -E 'HTTP (403|429)' "$1"; then
     echo "::error::private-names-sweep: stopped: GitHub refused $2 with $(grep -o -E 'HTTP (403|429)' "$1" | head -n 1), a spent budget or a secondary limit; run the sweep again after the reset" >&2
@@ -114,9 +110,6 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
 }
 GRAPHQL
 
-# One line a pull request: its number, its head sha, `same` or `fork`, `draft` or `ready`, its head
-# branch, its review decision (`none` for none), the sha its last commit holds, and how many of the
-# check runs of its first SUITES Actions check suites are named CHECK.
 : > "$work/pulls"
 after=() total=''
 while :; do

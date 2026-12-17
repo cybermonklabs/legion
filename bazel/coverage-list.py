@@ -190,8 +190,6 @@ from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
 
-# The stems of the events files the old workflows wrote from a -race run: the daemon and envoy race
-# legs, race-unit.sh, the race memory sampler, and forced-order.sh, which passes -race itself.
 RACE_STEMS = ("daemon-race", "envoy-race", "race-unit", "race-memory", "forced-order")
 RACE_IMPOSSIBLE = "race-impossible"
 # The tags the script that wrote a stem's events passes go test itself, whichever test files ran:

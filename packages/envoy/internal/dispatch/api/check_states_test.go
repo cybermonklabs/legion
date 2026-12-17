@@ -162,11 +162,6 @@ type checkStatesRig struct {
 	stored       *storedChanges
 }
 
-// checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
-// the settler's process runs no CI reconcile pass; and whether the listener's store asks Dispatch
-// to verify a settlement (cistore.WithVerify). The CI bucket keeps an hour's MaxAge in every rig
-// (newCIRecordRigOf). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener
-// runs no summary loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
 	currentHeadExpiry bool
 	ciVerify          bool

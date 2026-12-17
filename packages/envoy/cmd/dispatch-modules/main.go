@@ -1,38 +1,3 @@
-// Command dispatch-modules makes Dispatch's lint of the module order from the module notes under
-// .dispatch/architecture, and holds the committed lint to them. Run it from packages/envoy:
-//
-//	go run ./cmd/dispatch-modules write
-//	go run ./cmd/dispatch-modules check [--exact]
-//	go run ./cmd/dispatch-modules patterns
-//	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
-//
-// write prints the depguard rules that the module notes and the source tree make, and an exclusion
-// for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
-// .golangci-boundaries.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
-// baseline.txt with its lines sorted. It changes no byte of .golangci-boundaries.yml outside the
-// markers.
-//
-// check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
-// on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
-// the committed list and write's cover different packages that the lint must load; where the
-// committed sections decide a file otherwise than write's rules and exclusions; and on a refused
-// import that no line of the baseline holds. It prints a warning, which leaves its status as it
-// is, for what a move leaves and the next write drops. check --exact also fails where a byte of a
-// generated section, of the list or of the sorted baseline differs from write's.
-//
-// patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
-// ... wildcard loads, in the list's order: the lint's input.
-//
-// prove plants the proof's rows in two scratch trees, each a copy of the notes and of the tracked
-// files of packages/envoy, makes each tree's rules with write's code, and gives each row its
-// expected set from Refusals. It checks with go list that each planted file loads, runs
-// golangci-lint's depguard over each tree's fixture packages, and fails where the report and a row's
-// expected set differ, or where a named row's literal, Rules and write's rules, or a planted file
-// disagree. It takes golangci-lint from PATH, or the executable that --golangci-lint names (the
-// golangci-lint //.github/scripts:dispatch_boundary installs), and refuses one whose release is
-// not GolangciVersion of tools/quality/internal/tools/golangci.go, whether that executable is the
-// stock build or a custom build of that release. prove --rows prints the rows and runs neither go
-// list nor golangci-lint. prove writes nothing in the checkout.
 package main
 
 import (

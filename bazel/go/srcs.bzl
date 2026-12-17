@@ -38,8 +38,6 @@ def _inner_archive_impl(target, ctx):
             return [_InnerArchiveInfo(archive = dep[GoArchive])]
     return []
 
-# Applied to each dep alone (it follows no attribute further): of a wrapped go_test's public test,
-# the GoArchive of its inner test.
 _inner_archive = aspect(
     implementation = _inner_archive_impl,
     doc = "Of a wrapped go_test's public test, the GoArchive of its inner test <name>_inner.",

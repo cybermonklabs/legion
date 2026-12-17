@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/loadtest/cluster/cluster.test.sh
-#
-# Run one part with `bash loadtest/cluster/cluster.test.sh <part>` or list the parts with `--parts`.
-# To run every part, each alone in its own process and temporary directory, run:
-# rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]
-# Each part ends by stopping and waiting for its remaining processes, then checking all its
-# kubectl calls for `-n loadtest-test`.
-#
 # Proves cluster.sh's behaviour without a cluster and without a network (but for (h)'s fresh render,
 # below, whose go fetches helm where no helm of the pinned version is on PATH): fakes `kubectl`,
 # `gh`, `curl`, `go`, `git`, `uv`, `dispatch`,

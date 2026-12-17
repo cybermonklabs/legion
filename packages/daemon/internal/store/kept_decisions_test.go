@@ -417,9 +417,6 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 // that runs again queues nothing on a claim that already records it (supervise's queue,
 // internal/supervise/delivery.go:289,308-311). What the row holds is the store's own answer to
 // any writer.
-//
-// This test drives no goroutine, so it needs no race detector: CI runs internal/store without it,
-// as //packages/daemon/internal/store:store_test, which sets no race, in a test leg of ci.yaml.
 func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold(t *testing.T) {
 	t.Parallel()
 	r := newKeptRig(t)

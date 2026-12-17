@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# The newest attempt of each leg's blob report, and no other, for the merge job of
-# .github/workflows/dispatch-browser.yaml.
-#
 # A run's artifact list holds every attempt's artifacts. A leg re-run by `gh run rerun --failed`
 # has two artifacts matching the download pattern (`dispatch-browser-blob-shard-1-1` and
 # `dispatch-browser-blob-shard-1-2`), whose inner paths are the same file names (the leg's
@@ -59,11 +56,6 @@
 # An empty or absent <download-dir> is not a failure here: it writes the two empty directories
 # and says so. The merge step after it already fails when there is nothing to merge, and the
 # merge job's reading one names the legs that owed a blob.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Take the newest attempt of each
-# leg's blob report", and its tests as //.github/scripts:dispatch_browser_latest_blobs_test, in a
-# test leg of ci.yaml.
 set -euo pipefail
 # Each listing is read through a pipeline whose last part, the loop that reads it, runs in this
 # shell (lastpipe); pipefail gives the status of find and sort, so a listing that failed is refused
@@ -100,7 +92,6 @@ if [ -z "$entries" ]; then
   exit 0
 fi
 
-# One artifact, extracted into <download-dir> itself: the head says why this is its own layout.
 if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   strays=()
   if ! find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z |

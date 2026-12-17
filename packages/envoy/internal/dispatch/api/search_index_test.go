@@ -347,8 +347,6 @@ func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *
 	fillMeaningVectors(t, ctx, database)
 }
 
-// setEmbeddingsTriggers runs action, disable or enable, on each of triggers in one ALTER TABLE of
-// embeddings, failing the test where a trigger is gone.
 func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
 	t.Helper()
 	actions := make([]string, len(triggers))
@@ -360,9 +358,6 @@ func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.St
 	}
 }
 
-// fillMeaningVectors runs the fill of meaning_vectors (store.FillMeaningVectorsBatch, migration
-// 20261212052520's meaning_vectors_fill_batch) over the whole of embeddings, as a deployment's
-// boot runs it, from the first row and unpaused, and stops the test unless it then reads done.
 // A database the migrations made with no vector records that fill done at once, so it is started
 // again here; no other writer is on the database while it runs, so no batch yields to one.
 func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
@@ -1487,12 +1482,6 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // index holds (searchMeaningConditionTest): for each query the check must find search_items read
 // without its key, so a query that stops writing its operator fails here rather than passing as a
 // plain word does.
-//
-// Each read is planned and checked once. Every statement of a set for one project binds the same
-// BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
-// query's is. The generic plan of a text is one plan whatever values it is executed with, so the
-// keyword text's generic plan is read once for its two project forms, and each form is planned
-// with its own values.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)

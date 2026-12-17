@@ -7,8 +7,6 @@ load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The scripts the release checks below run beside their own, and the files those read: the legion
-# targets release-push.sh prints, and the private-name rules it reads.
 _RELEASE_PUSH = [
     "check-private-names.sh",
     "release-build-legion.sh",
@@ -105,7 +103,6 @@ def release_targets():
         tags = ["requires-network"],
     )
 
-    # Job test-arm64: the release version bump.
     harness_test(
         name = "release_bump_test",
         src = "release-bump.test.sh",
@@ -115,7 +112,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the changelog fragment warnings.
     harness_test(
         name = "check_changelog_fragments_test",
         src = "check-changelog-fragments.test.sh",
@@ -127,7 +123,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the release credential check.
     harness_test(
         name = "check_release_credentials_test",
         src = "check-release-credentials.test.sh",
@@ -199,8 +194,6 @@ def release_targets():
         tags = ["no-sandbox"],
     )
 
-    # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go
-    # sources the notices read, compiling nothing.
     go_srcs(
         name = "go_release_notices_go_srcs",
         deps = [

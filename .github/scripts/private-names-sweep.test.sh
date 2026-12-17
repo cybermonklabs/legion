@@ -1,26 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `private-names-sweep.sh`: of the open pull requests into main, it edits the body of each
-# same-repository, ready one whose head's Actions check suites hold no `private-names` check run and
-# that is on no `legion/<KEY>` branch or is approved, appending the marker or removing it where the
-# body already ends with it, and passes over a fork's, a draft's, a daemon-tracked one not yet
-# approved and one that carries the check; it lists 10 pull requests a page and asks a page again
-# after a resource limit or a server error, up to three tries; --dry-run edits nothing; a listing, a
-# page, a cursor, a head or a budget it cannot read is UNKNOWN and edits nothing past it; a failed
-# edit is named while the others go on; a budget under a third of the limit, or under the floor set,
-# stops it, and so does a 403 or 429; a floor that is no whole number is refused; and a listing of
-# none says 0.
-#
-# A stand-in `gh` on PATH answers the script's three calls from files a case writes: the GraphQL
-# listing (`api graphql`, one page a file, `page.<cursor or first>`; each line of `list-failures`
-# is the error output of one failed call, in order, before the page is served), a pull request's
-# REST read (`pull.<number>`, or the error output `fail-read.<number>` holds) and its edit
-# (`api --include --method PATCH`, failing with the error output `fail-edit.<number>` holds, else
-# keeping its body as `edited.<number>` and answering with the `X-RateLimit-Remaining` and
-# `X-RateLimit-Limit` that `budget` holds, `9000 15000` by default; a `budget` holding `none` answers
-# with neither header). It refuses a call of any other shape, and logs each call to `calls`.
-#
-# Run from anywhere: .github/scripts/private-names-sweep.test.sh
-# CI runs it as //.github/scripts:private_names_sweep_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -84,10 +62,6 @@ exit 64
 GH
 chmod +x "$work/bin/gh"
 
-# pr <number> <same|fork> <draft: true|false> <private-names runs on its head> [branch]
-# [last commit's sha] [review decision]: one node of a listing page, its head sha derived from its
-# number. The runs sit in the second of its two Actions check suites; its branch is
-# `topic-<number>`, its last commit its head and its review decision none, unless given.
 pr() {
   local sha
   sha=$(printf '%040d' "$1")
@@ -100,7 +74,6 @@ pr() {
         nodes: [{checkRuns: {totalCount: 0}}, {checkRuns: {totalCount: $runs}}]}}}]}}'
 }
 
-# page <dir> <name> <total> <next cursor or ''> <node...>: one listing page.
 page() {
   local dir=$1 name=$2 total=$3 next=$4
   shift 4
@@ -110,10 +83,8 @@ page() {
     --args "$@" > "$dir/page.$name"
 }
 
-# body <dir> <number> <body JSON>: the REST read of a pull request.
 body() { jq -n --argjson b "$3" '{body: $b}' > "$1/pull.$2"; }
 
-# stub <name>: a fresh directory of answers. Echoes it.
 stub() {
   local dir="$work/$1"
   if [ -e "$dir" ]; then
@@ -125,7 +96,6 @@ stub() {
   echo "$dir"
 }
 
-# run_sweep <dir> [arg...]: sets `out` and `status`.
 run_sweep() {
   local dir=$1
   shift

@@ -91,8 +91,6 @@ go_binary(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
-# command its tests name (cmdtest.Command's Name), with the flags they build it with.
 _CIPHERD_BINARIES = [
     {
         "binaries": [{
@@ -217,7 +215,6 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
@@ -229,10 +226,7 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    # cmdtest takes the broker and agent-secrets from these binaries rather than building them with
-    # the host go.
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
@@ -376,10 +370,6 @@ go_test(
     }),
 )
 
-# The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
-# cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
-# on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
-# after them as after cipherd_test.
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",

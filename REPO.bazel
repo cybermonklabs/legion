@@ -6,7 +6,6 @@
 # temporal-evaluation-2026-11/prototype and specgraph's testdata/citations/repo) are therefore
 # read: their files are source files of the package that holds them, and the gazelle:exclude
 # directives of //:BUILD.bazel keep Gazelle from writing Go rules for them.
-# bazel/test-inventory.sh holds this (its check that git tracks no file under these directories).
 ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",

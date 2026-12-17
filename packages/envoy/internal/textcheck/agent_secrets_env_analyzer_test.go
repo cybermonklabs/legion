@@ -444,7 +444,6 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 	return slices.Sorted(maps.Keys(names)), errors.Join(problems...)
 }
 
-// agentSecretsPlatforms are the platforms agent-secrets is built for.
 var agentSecretsPlatforms = [][2]string{
 	{"darwin", "amd64"}, {"darwin", "arm64"},
 	{"linux", "amd64"}, {"linux", "arm64"},

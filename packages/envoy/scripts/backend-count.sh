@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/backend-count.sh
-#
 # Counts, for each test it names, the runs that passed on each store backend: the test's own
 # subtest of each store the registry holds (onEachStore, cmd/cipher/store_rig_test.go), so a
 # store or use change cannot pass on one backend alone. The stores are the base names of the
@@ -25,15 +23,6 @@
 # test's, and a named test that lives in none of the packages reads 0 on every store. The database
 # broker suites' skips are database-skips.sh's count, not this one's.
 #
-# Where RUNNER_TEMP is set, tee keeps the same report in
-# $RUNNER_TEMP/go-test-events/backend-count-*.jsonl. Locally only the temporary report is written,
-# and it is removed on exit.
-#
-# It exits 1 when no package or no test is named (without --report), when --report is given with
-# a package or names a missing or empty file, when a package is not a ./ path, when a name is
-# not a Go test name, when the registry holds no store, when a named test has no passing run on
-# some store, when a report holds a failed test, or when go test failed or tee could not write
-# the test events; 0 otherwise.
 # GO_TEST_SKIP is go test's -skip pattern, which a negative control sets to take one store's
 # subtests away ('^(TestA|TestB)$/^memory$'). GO_TEST_TIMEOUT is go test's -timeout, 5m unless
 # set: the named tests take seconds, and CI's job budget counts this step at that bound.

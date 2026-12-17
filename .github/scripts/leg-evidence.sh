@@ -75,8 +75,6 @@ out="$temp/leg/ordinary"
 bep="$out/bep.json"
 gotests=$temp/leg/go-tests
 
-# The rest of the run's Go ledger (the header says what): 0 where it is kept or the run has no
-# ledger or no BEP, 1, naming the reason, where it cannot be written.
 keep_ledger() {
   local ledger="$out/go-test-events/bazel/$job-$leg" configured
   if [ ! -d "$ledger" ] || [ ! -f "$bep" ]; then
@@ -103,8 +101,6 @@ keep_ledger() {
   fi
   echo "leg-evidence.sh: $job leg $leg: the ordinary run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
 }
-# Every exit from here keeps the rest of the Go ledger, a failed evidence step's too, and exits 1
-# where the evidence passed and the ledger could not be kept.
 finish() {
   local status=$?
   trap - EXIT
@@ -155,8 +151,6 @@ events=0
 if [ ! -f "$gotests" ]; then
   echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no Go test result is converted to test2json events" >&2
 else
-  # Each executed result of a listed Go test: label, run, shard, attempt, test.log URI, its BEP
-  # id and its attempt's seconds, one tab-separated line each.
   results=$(jq -R -r --rawfile listed "$gotests" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.testResult) |

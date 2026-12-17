@@ -10,8 +10,6 @@ ALONE = [
     "TestIdentity",
 ]
 
-# The store-form rows whose passes cipher_backend_count_test's check counts on each backend
-# (backend-count.sh).
 # keep
 BACKEND_COUNT = [
     "TestEverySecretFormNamesTheSourceItUses",
@@ -20,10 +18,6 @@ BACKEND_COUNT = [
     "TestUseCommandOutsideASessionReachesTheMachineSource",
 ]
 
-# The rows that read which modules a build of agent-secrets or of the broker links, with the host
-# go's go list -deps in the checkout (testcheckout), or that build agent-secrets with an environment
-# of their own (another GOOS, GOARCH or CGO_ENABLED, beside a store's cipher_no_<id> tag), which no
-# declared binary records: cipher_modules_test runs them.
 # keep
 MODULES = [
     "TestABuildWithoutAStoreLinksNoneOfItsSDK",
@@ -34,7 +28,6 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
-# The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -285,8 +278,6 @@ go_binary(
     ],
 )
 
-# The binaries cipher_test and its parts run in place of the builds cmdtest would make with the
-# host go, each by the flags its test asks cmdtest.BuildCommand for.
 _CIPHER_BINARIES = [
     {
         "flags": [],
@@ -452,8 +443,6 @@ go_test(
         "waits_test.go",
         "writer_options_test.go",
     ],
-    # The alone, backend-count and modules rows are cipher_alone_test's, cipher_backend_count_test's
-    # and cipher_modules_test's.
     args = [
         "-test.skip",
         anchored(ALONE + BACKEND_COUNT + MODULES),
@@ -466,12 +455,10 @@ go_test(
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
-    # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "agent-secrets",
         "binaries": _CIPHER_BINARIES,
     })},  # keep
-    # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
@@ -639,9 +626,6 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
-# pass on every store of the registry (check). Its tests read no database, so it starts none of
-# cipher_test's servers.
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
@@ -655,13 +639,6 @@ go_test_part(
     services = [],
 )
 
-# MODULES: their go list -deps of agent-secrets and the broker, and their builds for another GOOS,
-# GOARCH or store tag, run the declared go with its module proxy in the tree of the files declared
-# here (source_tree, testcheckout): the two commands' sources (commands_go_srcs) and the workspace
-# and module files (the go tool's //:go_work). A build that names an environment is one cmdtest
-# makes with that go rather than takes from ENVOY_TEST_BINARIES, which this part therefore does
-# not set (env). They read no database, so it starts none of cipher_test's servers. A file it does
-# not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
 # keep
 go_test_part(
     name = "cipher_modules_test",
@@ -680,8 +657,6 @@ go_test_part(
     ],
 )
 
-# The commands cipher_modules_test lists and builds with the declared go (this package and
-# cmd/cipherd), as their sources (bazel/go:srcs.bzl).
 # keep
 go_srcs(
     name = "commands_go_srcs",

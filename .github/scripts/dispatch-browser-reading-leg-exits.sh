@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Reading three of the merge job: the legs of this workflow that concluded anything but success,
-# each named with what its own blob report holds, so that a leg which died outside the suite
-# reads apart from a leg whose rows failed.
-#
-# Who runs it: the step "Reading three, the leg exits with no failed row" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#why-a-leg-that-exits-red-with-no-failed-row-is-named-apart
-# says why that difference is worth a reading of its own. It takes no argument: it reads
-# $RUNNER_TEMP/jobs.json, which reading one wrote, and the legs' blob reports in
-# $RUNNER_TEMP/selected-blobs/blob-report: an alone leg's is named for the leg, and a shard leg's
-# are its groups', one for each identity (<lane>-shard-<n>) its manifest
-# $RUNNER_TEMP/selected-blobs/rows/shard-<k>.targets names. A shard leg with no manifest, a
-# manifest that names no group or holds a line that is no group's identity, or a group whose
-# report is absent, is named as a leg whose run is unknown, and no file named for the shard leg is
-# read as its report. It writes $RUNNER_TEMP/unhappy-jobs.tsv, one merged report per unhappy leg
-# in a directory of its own, $RUNNER_TEMP/leg-<leg>.<random>/, and the list it adds to
-# $GITHUB_STEP_SUMMARY. A run with no jobs list is a warning and exit 0 here, reading one having
-# already said why there is none.
-#
-# It needs no working directory of its own: the one command that does, the per-leg
-# `merge-reports`, runs in a subshell that enters $GITHUB_WORKSPACE/packages/dispatch itself.
-# The runner sets $RUNNER_TEMP, $GITHUB_STEP_SUMMARY and $GITHUB_WORKSPACE for every step.
-#
-# Run from anywhere, with $RUNNER_TEMP, $GITHUB_STEP_SUMMARY and $GITHUB_WORKSPACE set:
-#   .github/scripts/dispatch-browser-reading-leg-exits.sh
-# CI runs it in dispatch-browser.yaml's merge job, at the step "Reading three, the leg exits with
-# no failed row".
 set -euo pipefail
 
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
@@ -73,7 +46,6 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
   if [ "$leg" = "-" ]; then
     text="job $id ($name) ended $conclusion; it is no shard, so the merged report holds no row of it"
   elif [[ $leg =~ ^shard-[1-9][0-9]*$ ]]; then
-    # A shard leg's rows are its groups', each in the blob report its manifest names.
     manifest="$rows/$leg.targets"
     lines=0
     unnamed=0
@@ -103,7 +75,6 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     text="job $id ($name) ended $conclusion and uploaded no blob report, so the merged report holds none of its rows"
   fi
   if [ -z "$text" ]; then
-    # Every report of the leg, merged into one: a shard leg's rows are those of all its groups.
     work=$(mktemp -d "$RUNNER_TEMP/leg-$leg.XXXXXX")
     mkdir -p "$work/in"
     cp "${reports[@]}" "$work/in/"

@@ -41,7 +41,6 @@ esac
 file=go$version.linux-$arch.tar.gz
 temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 dest=$temp/go$version
-# fetch <url> <file> <seconds a try may take> <seconds after which no retry starts>
 fetch() { curl -fsSL --retry 3 --connect-timeout 10 --max-time "$3" --retry-max-time "$4" -o "$2" "$1"; }
 
 fetch "https://go.dev/dl/?mode=json&include=all" "$temp/go-releases.json" 15 30

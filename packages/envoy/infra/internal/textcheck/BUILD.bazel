@@ -38,9 +38,6 @@ go_test(
     ],
 )
 
-# The sources of core and gcp and of every package of this repository they import, which
-# textcheck_test's go list -deps reads (bazel/go:srcs.bzl): the infra module's own are in its tree
-# too, the Envoy module's only here. It compiles nothing.
 # keep
 go_srcs(
     name = "listed_go_srcs",

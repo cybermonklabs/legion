@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# What the Dispatch browser suite's stacks get from the image they run in, read once per job
-# before the suite starts, and what the provider that makes those stacks costs.
-#
-# The alone job of .github/workflows/dispatch-browser.yaml runs this before its browser step.
-# The browser group targets start their own databases.
-#
-#   .github/scripts/dispatch-browser-postgres.sh <stack count>
-#
-# <stack count> is how many data directories the provider copies for the run.
-#
 # What it prints, in order, and why each line is wanted:
 #
 #   id          The user the calling job's steps run as, uid, gid and groups. This script is a
@@ -43,9 +33,6 @@
 #
 # Everything it writes goes under a directory of its own in $RUNNER_TEMP and is removed again,
 # so the checkout stays clean and nothing is left for the suite to find.
-#
-# Run from anywhere: it reads nothing of the checkout and writes only inside that directory.
-# CI runs it in the alone job of dispatch-browser.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -60,7 +47,6 @@ usage() {
 stacks=$1
 case "$stacks" in '' | *[!0-9]* | 0) usage "$@" ;; esac
 
-# The user every step of the calling job runs as, this script's own process included.
 id
 
 work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pg-reading"

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# fetch-depth-if-shallow.sh --depth=<n> <git fetch argument>...: runs
-# `git fetch --depth=<n> <argument>...` in a shallow repository, and `git fetch <argument>...` in
-# a whole one. The first argument must be --depth=<n>: no caller passes another depth option.
-#
 # actions/checkout leaves a run's tree one commit deep, so a script that reads a commit below it
 # fetches that commit with a depth, which deepens the checkout only as far as the script needs.
 # The same fetch in a whole clone, such as a developer's, makes the clone shallow: git records the
@@ -13,13 +9,6 @@
 # as no ancestor, and a merge base reads as none or as an older commit, so a check that trusts
 # them can read clean. A whole clone holds every commit below one it fetches already, or gets them
 # from this fetch, so it needs no depth.
-#
-# The shallow test is git's own (`git rev-parse --is-shallow-repository`), read in the repository
-# the fetch writes to. Anything but `true` or `false` from it, or a git that fails to answer,
-# stops the script before any fetch, with git's status or 2.
-#
-# Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
-# Its tests are in fetch-depth-if-shallow.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -889,10 +889,6 @@ func TestRelayRunWakeFromBeforeARestartCostsNoRetryStep(t *testing.T) {
 	}
 }
 
-// A wake sent after a run's restart started its pull, for a registration that took its mark after
-// that restart, is a registration that restart did not read, and it still ends the retry wait of a
-// failure after the restart at once: the restart drops only the wake waiting when its pull starts
-// (relayRun.dropWake), not every wake.
 func TestRelayRunWakeAfterARestartEndsTheRetryWaitAtOnce(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_after_restart_")

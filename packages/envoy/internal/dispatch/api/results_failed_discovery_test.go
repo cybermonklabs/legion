@@ -1179,15 +1179,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	})
 }
 
-// TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo holds TestAFailedDiscoveryLeavesTheCheckNotKnown's
-// rule for the checks whose Verification document names a ci_repo: a check CI proves whose heads
-// the failed discovery could add to reads unknown for read_failed, its subject keeping its runs'
-// answer, while one whose ci_repo names another repository keeps its answer; a branch check
-// scoped by ci_repo with no known merge reads unknown for read_failed when the discovery of a
-// repository that could hold its merge fails; a default_branch check scoped to the issue's own
-// repository keeps its answer when only a linked discovery fails; and a default_branch check scoped
-// to a linked repository keeps the check's spelling of that repository when the result's row spells
-// it in another case.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	// Not parallel: each row writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, seedRepositoryApplicability: pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process.
 	appKey := fixtureAppPEM(t)
@@ -1324,8 +1315,6 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	})
 }
 
-// trunkPass is the name of d1's pass at a commit of the own repository's default branch, and
-// linkedTrunkPass of d1's pass at a commit of parityLinkedRepo.
 const (
 	trunkPass       = "d1's pass at a commit of the own default branch"
 	linkedTrunkPass = "d1's pass at a commit of the linked repository"

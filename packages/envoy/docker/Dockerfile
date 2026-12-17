@@ -129,11 +129,6 @@ RUN mkdir -p /out \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
-# The legion commit this image is built from, which envoy-dispatch's /healthz reports as
-# `commit` and envoy-broker's Dispatch reads name in their User-Agent, and which every binary below
-# that connects to NATS names after its connection's name (internal/buildversion's commit;
-# legacy-subjects-gate.sh reads it from the hub's census of connections). The release workflow
-# passes its own github.sha, for the image it publishes and for the smoke image it tests first.
 # Left empty — a local compose or hand build, and CI's smoke image (//packages/envoy:smoke_image),
 # which publishes nothing to match — envoy-dispatch reports null, envoy-broker names `(devel)`,
 # and no connection names a build; anything else must be a full commit sha, so no placeholder is

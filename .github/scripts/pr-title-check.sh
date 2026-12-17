@@ -8,18 +8,6 @@
 # request, so a line before each run names the one it checks, and each that fails is named again
 # in an ::error:: line after its own. The list of payloads reaches the loop on fd 3, so a command
 # the loop runs that reads stdin cannot take the rest of it.
-#
-# It exits 0 when the text of every pull request passed and 1 when any failed. Before that, set -e
-# stops it with the status of the first command that fails outside the check of a text:
-# find-pr-payload.sh's (its header lists them), or jq's when it cannot read the number of a payload
-# that script wrote.
-#
-# Its inputs are those of find-pr-payload.sh and check-pr-text.sh, which their headers list, from
-# the step's env and the runner's. It reads nothing itself but each payload's number.
-#
-# Run from the checkout: .github/scripts/pr-title-check.sh
-# Its cases are in check-private-names.test.sh, beside check-pr-text.sh's own cases, whose stand-in
-# GitHub its merge-group case shares; find-pr-payload.test.sh holds the payloads it is handed.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

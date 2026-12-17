@@ -33,10 +33,6 @@
 # that added a declaring fragment, so a blobless fetch of main is enough (git fetches each blob
 # where a diff reads it). A shallow clone grafts main's history, and the commit at the graft reads
 # as adding every file it holds, so the check refuses to run in one.
-#
-# Run from anywhere: .github/scripts/check-fragment-contracts.sh [--main <ref>], after a blobless
-# fetch of main (`git fetch --filter=blob:none origin refs/heads/main:refs/remotes/origin/main`).
-# <ref> defaults to refs/remotes/origin/main. Its tests: check-fragment-contracts.test.sh.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -56,8 +52,6 @@ RELEASED = "packages/contracts/fixtures/daemon-api/released-contracts.json"
 # A header of version.go that a commit's diff adds or takes out: `// <n>: `, the blank after the
 # colon keeping out prose that wraps at a time of day (`// 22:48Z`).
 HEADER = re.compile(r"^([+-])// (\d+):[ \t]")
-# A fragment declares its own number with the words `daemon API contract <n>`, or with the verbs
-# NAMED reads beside them (`daemon API contract is <n>`, `daemon API contract moves to <n>`).
 DECLARED = re.compile(
     r"\bdaemon\s+api\s+contract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)", re.I
 )
@@ -151,7 +145,6 @@ def context(text: str, start: int, end: int) -> str:
     return f"{'...' if before else ''}{words}{'...' if after < len(text) else ''}"
 
 
-# Each fragment the working tree holds, tracked or not yet added (ignored files aside).
 paths = sorted(
     p
     for p in git(
@@ -160,8 +153,6 @@ paths = sorted(
     ).split("\0")
     if p and Path(p).is_file()
 )
-# Each number a fragment names, in its order: (its line, the number, whether DECLARED's words
-# declare it, the words around it).
 named: dict[str, list[tuple[int, int, bool, str]]] = {}
 for path in paths:
     try:
@@ -182,8 +173,6 @@ for path in paths:
         named[path] = [occurrence[1:] for occurrence in sorted(found)]
 declarations = sorted(path for path, found in named.items() if any(declared for _, _, declared, _ in found))
 
-# The commit of main's first-parent line that added each declaring fragment: the newest that adds
-# its path, read in one log over every such path.
 adder: dict[str, str] = {}
 if declarations:
     current = ""

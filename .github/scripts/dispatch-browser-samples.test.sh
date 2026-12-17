@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-samples.sh`: the browser steps of dispatch-browser.yaml end on two
-# `::notice::` lines a person reads off the run, so each case lays down a samples file whose
-# numbers are known and asserts the line the script prints from it.
-#
-# The two readings are pure functions of those two files - the lowest MemAvailable over the
-# memory samples, and the per-group CPU split over the CPU samples - which is what makes them
-# testable here: the fixtures stand in for what a tick of the sampler wrote on a runner. The
-# `sample` mode is driven for real once, over this machine's own /proc, since what it writes is
-# what every other case reads.
-#
-# NO CASE RUNS A BROWSER, A SUITE OR A NETWORK CALL: each one is a file, /proc and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-samples.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway
@@ -40,8 +26,6 @@ fixture() {
   echo "$dir"
 }
 
-# run_report <dir> <title>: runs the reading over that case's samples, setting `out` to its
-# combined output and `status` to its exit code. Not a subshell, so both survive the call.
 run_report() {
   set +e
   out=$("$samples_script" report "$1" "$2" 2>&1)
@@ -124,8 +108,6 @@ check "on the memory reading" "$(contains "$out" '^::notice title=p%25%2Cq%3Ar M
 check "and on the CPU reading" "$(contains "$out" '^::notice title=p%25%2Cq%3Ar CPU::')"
 
 echo "case: no samples is a warning, not a reading of zero"
-# A step whose sampler died at once must not report 0 kB and 0 CPU-seconds as if it had
-# measured them.
 dir=$(fixture samples-empty)
 : > "$dir/memory-samples.txt"
 : > "$dir/cpu-samples.txt"
@@ -157,8 +139,6 @@ echo "case: the sampler writes both files, over this machine's own /proc"
 # 5-s sleep has passed. The loop's 600 tries of 0.5 s are a hang guard for a sampler that never
 # completes a tick, which the first check below then names; no verdict rests on them.
 dir=$(fixture sampler-runs)
-# What a previous run left behind. The sampler truncates both files, so neither line survives
-# into the reading.
 printf 'stale\n' > "$dir/memory-samples.txt"
 printf 'machine 999999999\n' > "$dir/cpu-samples.txt"
 "$samples_script" sample "$dir" &
@@ -221,7 +201,6 @@ broker=$!
 local_server=$!
 "$samples_script" sample "$dir" &
 sampler=$!
-# lines_of <pid>: how many dispatch lines the samples hold for that process so far.
 lines_of() { grep -c "^$1 [0-9][0-9]* dispatch$" "$dir/cpu-samples.txt" 2>/dev/null || true; }
 for _ in $(seq 150); do
   [ "$(lines_of "$server")" -ge 2 ] && [ "$(lines_of "$local_server")" -ge 2 ] && break

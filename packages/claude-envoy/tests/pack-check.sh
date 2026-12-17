@@ -12,8 +12,6 @@
 # exclusions as the release action. Both tarballs go to <destination>, by default the target's
 # undeclared outputs, which the leg keeps in its bazel-bep artifact
 # (.github/scripts/leg-evidence.sh).
-#
-# Usage: tests/pack-check.sh [destination]
 set -euo pipefail
 
 destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}

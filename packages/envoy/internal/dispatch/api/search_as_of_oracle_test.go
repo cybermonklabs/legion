@@ -337,19 +337,6 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // window and fails unless its checker finds that arm reading more than main's
 // (cutControlReadsDoubledCheck).
 //
-// It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
-// kind stand at the front of each arm's list, and one_message_crosses_cap, where one message holds
-// more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
-// no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
-// with no whole-issue event in that project with a message and three asks on it and one in
-// another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
-// database's now after its own writes, all of it once, in a template of the scenario's own
-// (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
-// two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run beside each other, each in a copy of the scenario's template of its own, in which
-// it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's.
-//
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
@@ -394,10 +381,6 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // document arms together, on one copy of its statement. In each case for every reader, each
 // scenario plants the control of rule 6 that makes the comment arm's check twice on the search of
 // the project searched (cutControlReadsDoubledCheck).
-//
-// The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
-// changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()
 	for _, crossing := range []bool{false, true} {
@@ -413,9 +396,6 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	}
 }
 
-// cutScenarioName is the name of the scenario of TestASearchAtACutKeepsMainsWindowsAndAnswers that
-// crossing selects: one_message_crosses_cap, whose one message holds more windows at one vector
-// than the window limit (cutReadsCrossingFixture), where it is set, and original where it is not.
 func cutScenarioName(crossing bool) string {
 	if crossing {
 		return "one_message_crosses_cap"
@@ -423,13 +403,6 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-// holdCutCase is case c of TestASearchAtACutKeepsMainsWindowsAndAnswers in the scenario crossing
-// selects (cutScenarioName, cutReadsEachCase), in a copy of the scenario's template of its own
-// (cutScenarioFilled): it reads what the scenario wrote (readCutScenario), builds each search of
-// the case at the scenario's cut from what it reads of the database before any case's write, as
-// the scenario read it once before its first case (cutSearchAt, cutReadsFilters), makes the writes
-// cutReadsEachCase makes before the case (cutReadsCaseChanges), and holds each search to main's
-// as the test says.
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
 	project := readCutReadsCorpus(t, database).project
@@ -593,9 +566,6 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 		}}
 }
 
-// cutScenarioWrites is what a scenario's Fill wrote (cutScenarioFilled): its cut, the ask of no
-// issue, and in original the issue rows with no whole-issue event with their posts and the edited
-// comment.
 type cutScenarioWrites struct {
 	cut         asof.Cut
 	documentAsk string
@@ -603,13 +573,8 @@ type cutScenarioWrites struct {
 	edited      string
 }
 
-// cutScenarioTable is the table of a scenario's template that holds what the scenario wrote, one
-// row a name (recordCutScenario). Autovacuum is off for it, as for every other table of the corpus
-// (buildCutReadsCorpus).
 const cutScenarioTable = "corpus.cut_scenario"
 
-// cutScenarioCut is the name cutScenarioTable holds the scenario's cut under, in the cut's own
-// form (asof.Cut.String, read back by asof.ParseCut).
 const cutScenarioCut = "cut"
 
 // cutScenarioTexts is each field of written but its cut by its name in cutScenarioTable. It is the
@@ -624,7 +589,6 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	}
 }
 
-// recordCutScenario writes written into cutScenarioTable of database, a scenario's template.
 func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
 	named := map[string]string{cutScenarioCut: written.cut.String()}
@@ -646,9 +610,6 @@ func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioW
 	}
 }
 
-// readCutScenario is what the scenario wrote into the template database copies (recordCutScenario),
-// one_message_crosses_cap where crossing is set, failing the test on a name it lacks: the cut and
-// the ask in each scenario, and the rest in original.
 func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScenarioWrites {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select name, value from `+cutScenarioTable)
@@ -890,8 +851,6 @@ func cutReadArrays(t *testing.T, database *store.Store, statement explaintest.St
 	return read
 }
 
-// cutReadsChangeEveries is the cases of a fixture by what changed after the cut, in the order
-// cutReadsEachCase runs them: no item, one in twenty and one in two (cutReadsChangeEvery).
 var cutReadsChangeEveries = []int{0, 20, 2}
 
 // cutReadsCase is one case of a fixture (cutReadsSchedule): every, the share of items changed
@@ -904,14 +863,10 @@ type cutReadsCase struct {
 	few   bool
 }
 
-// cutReadsCasesOf is the cases of every, in the order cutReadsSchedule runs them: every reader,
-// then a reader who may see few.
 func cutReadsCasesOf(every int) []cutReadsCase {
 	return []cutReadsCase{{every: every}, {every: every, few: true}}
 }
 
-// cutReadsCases is every case of a fixture, in the order cutReadsSchedule runs them
-// (cutReadsChangeEveries, cutReadsCasesOf).
 func cutReadsCases() []cutReadsCase {
 	var cases []cutReadsCase
 	for _, every := range cutReadsChangeEveries {
@@ -920,8 +875,6 @@ func cutReadsCases() []cutReadsCase {
 	return cases
 }
 
-// reader is c's reader as its subtest and its labels name it: all for every reader, few for a
-// reader who may see few.
 func (c cutReadsCase) reader() string {
 	if c.few {
 		return "few"
@@ -929,19 +882,14 @@ func (c cutReadsCase) reader() string {
 	return "all"
 }
 
-// name is the name of c's subtest: changed_1_in_<every>/<reader>.
 func (c cutReadsCase) name() string {
 	return fmt.Sprintf("changed_1_in_%d/%s", c.every, c.reader())
 }
 
-// label is c as a failure names it: changed=1/<every> reader=<reader>.
 func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-// cutReadsEachCase runs run as a subtest of t, named by its case (cutReadsCase.name), for each case
-// of the fixture in database at cut, in cutReadsSchedule's order, after the writes it makes before
-// that case.
 func cutReadsEachCase(t *testing.T, database *store.Store, cut asof.Cut, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
 	cutReadsSchedule(t, database, cut, func(c cutReadsCase) bool {

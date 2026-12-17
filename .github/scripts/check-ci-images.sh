@@ -13,9 +13,6 @@
 # to main and on a dispatch of any branch: that job is the one copy path. The package mode of this
 # check reads the package after it. This check holds the two sides to each other.
 #
-# THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
-# no mode, or that names more than one, fails naming both.
-#
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
 #            it is the Bazel test //.github/scripts:check_ci_images_tree, which a test leg of
 #            ci.yaml runs on every change. A change that
@@ -239,17 +236,6 @@
 # also give the recipe label for the requested platform: rule 10 refuses a status without a
 # label rather than passing over that platform, because a seam that could turn a rule off is a
 # seam that hides what the rule would have said.
-# check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
-# rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
-# case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
-# on 127.0.0.1 that answers for ghcr.io itself and forwards nothing; mirror-ci-images.test.sh
-# drives rule 9 with the seam over the repository's own rows. So no case of either test reaches
-# the network.
-#
-# Run from anywhere: .github/scripts/check-ci-images.sh tree
-#                    .github/scripts/check-ci-images.sh package
-# CI runs the tree mode as the Bazel test //.github/scripts:check_ci_images_tree and the package
-# mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -333,9 +319,6 @@ def key_line(mapping: object, name: str) -> int:
     return getattr(mapping, "lines", {}).get(name, line_of(mapping))
 
 
-# ---------------------------------------------------------------- data
-# The half this run checks. The wrapper above admits `tree` and `package` alone, and the rules
-# below ask for the package half by name.
 PACKAGE = "package"
 MODE = os.environ["CI_IMAGES_MODE"]
 
@@ -361,8 +344,6 @@ PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # an edited recipe from the bytes the package serves.
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # naming the platform selects the child config when the row names an index.
-# MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
-# puts crane on PATH in MIRROR_JOB, which runs the copy, and in the test leg that runs this mode.
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -425,8 +406,6 @@ REACH = (
     "tools/quality/internal/tools/sqruff.go",
 )
 
-# Each key is (file, variable name or expression). Its value gives the image's
-# source and why this check does not need to read the image here.
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
@@ -504,9 +483,6 @@ EXCEPTIONS = {
     "packages/envoy/scripts/legacy-subjects-purge.sh": FETCHES_NOTHING,
 }
 
-# ---------------------------------------------------------------- reference grammar
-# The grammar of a reference, and the two readers of one, are ci_images.py's, imported above:
-# mirror-ci-images.sh reads a row's upstream with the same two.
 VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 STEP_EXPRESSION = re.compile(r"\s*\$\{\{\s*([^{}]+?)\s*\}\}\s*")
 ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
@@ -580,7 +556,6 @@ def locate(lines: list[str], start: int, needle: str) -> int:
     return start
 
 
-# ---------------------------------------------------------------- the rows
 if not CI_IMAGES.is_file():
     fatal(f"{CI_IMAGES} is missing: it is the one place that says which image a digest is")
 try:
@@ -700,7 +675,6 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9 and 10: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
@@ -933,8 +907,6 @@ if MODE == PACKAGE:
     if readable:
         reads = package_reads(readable)
         for line, kind, source, tag, digest in readable:
-            # The label the build writes for this row's Dockerfile; rule 8 refuses a `built`
-            # row BUILT_IMAGES does not register, and rule 10 below refuses it here too.
             image = built_image(source) if kind == BUILT else None
             read = reads.get(digest)
             if read is None:
@@ -986,7 +958,6 @@ if MODE == PACKAGE:
                 )
                 continue
             label_name = image.label
-            # A tree without the workflow cannot hash a row against it.
             if not Path(BUILT_WORKFLOW).is_file():
                 problems.append(
                     f"{CI_IMAGES}:{line}: this tree holds no {BUILT_WORKFLOW}, and that "
@@ -1145,7 +1116,6 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
         f"is two commits: this row first, then the ARG and every FROM."
     )
 
-# ---------------------------------------------------------------- CI's reach
 workflows = sorted(Path(".github/workflows").glob("*.yaml"))
 actions = sorted(Path(".github/actions").glob("*/action.yml"))
 for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
@@ -1528,7 +1498,6 @@ for key, why in sorted(IMAGE_FROM.items()):
             f"step input uses it ({one_line(why)}). Delete the entry."
         )
 
-# ---------------------------------------------------------------- the mirror.gcr.io sweep
 # The walk is workflow_paths.walk, the one check-image-trigger-paths.sh reads the same tree
 # with. It is imported here rather than beside this check's other imports, because the package
 # mode ends above and this sweep is the one half that walks the tree.

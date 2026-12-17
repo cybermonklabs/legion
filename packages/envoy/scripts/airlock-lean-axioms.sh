@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/airlock-lean-axioms.sh
-#
-# Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the one copy
-# of that check: the airlock model's run (the axioms_script of tests/models/manifest.json), which
-# //packages/envoy/internal/cipher/proxyrules:formal_model_airlock runs in a test leg of ci.yaml and
-# ci-results.yaml's formal-models job runs too, runs it, and so does check k15 of airlock-check.sh,
-# so what the model must rest on is written here once.
-#
 # `#print axioms` names, per theorem, the axioms its proof rests on. propext, Classical.choice
 # and Quot.sound are Lean's own three, which its kernel admits; any other name is an assumption
 # this model added, and a `sorry` prints sorryAx. Fewer theorems printed than Axioms.lean names
@@ -19,10 +11,6 @@
 # printed theorems other than the number of `#print axioms` lines in Axioms.lean, or a
 # `lake env lean` that failed. --axioms-file keeps a copy of the axiom text for a caller that
 # reads it back, which is what k15 does for its result block.
-#
-# Usage: airlock-lean-axioms.sh <lean project directory> [--axioms-file <path>]
-#        --help prints this usage. A usage error exits 2. It needs lake from the Lean toolchain
-#        this environment names.
 set -uo pipefail
 
 usage() {

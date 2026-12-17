@@ -245,7 +245,6 @@ test("the action copies each input's declared bytes and fails on an import of a 
         readFileSync(join(root, String(action.files[path])))
       );
     }
-    // shared.ts is on disk but not declared: the walk refuses it rather than reading it.
     const undeclared = Object.fromEntries(
       Object.entries(action.files).filter(([path]) => path !== "p/e2e/shared.ts")
     );

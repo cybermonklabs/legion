@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML loader; .github/ci-notes/README.md describes the scope.
-# Run from anywhere: .github/scripts/workflow_paths.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -50,7 +48,6 @@ check "and so is an anchored merge key no alias names" \
   "$(is "$(unique_load $'site: [b]\n&merge <<: {}\n')" '{"site": ["b"]}')"
 
 echo "case: UniqueKeyLoader refuses a merge key written as an alias"
-# The loader refuses the first key-position alias of a merge-tagged scalar at the alias's line.
 check "an alias of a merge key is refused, naming its line, the alias and the merge key's line" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n')" \
     "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"

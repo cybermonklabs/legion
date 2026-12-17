@@ -48,9 +48,6 @@
 # Inputs: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_SERVER_URL and GITHUB_REPOSITORY, as
 # the runner sets them, and GITHUB_RUN_ID and GH_TOKEN for --withhold. Every read is git's, of the
 # public repository, with no token.
-# Its harness is //.github/scripts:group_held_test.
-#
-# Usage: .github/scripts/group-held.sh [--withhold]
 set -euo pipefail
 
 withhold=false
@@ -86,7 +83,6 @@ case "$event:$ref" in
 esac
 remote="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository}.git"
 
-# held <why>: the run goes on.
 held() {
   echo "group-held: $1, so this run goes on"
   exit 0
@@ -94,8 +90,6 @@ held() {
 
 # read_branch <which>: one read of the remote's HEAD and the branch, made from / so that no checkout
 # around the step (the browser legs' container's, owned by another user) is read as its repository.
-# Prints the branch's commit, or `absent`; returns 1, with a ::warning::, for a read that failed or
-# listed no HEAD.
 read_branch() {
   local out status=0 listed tip
   out=$(cd / && timeout 30 git ls-remote "$remote" HEAD "refs/heads/$branch" 2>&1) || status=$?
@@ -112,12 +106,8 @@ read_branch() {
   echo "${tip:-absent}"
 }
 
-# shown <read>: a read's answer as words.
 shown() { if [ "$1" = absent ]; then echo "absent"; else echo "at $1"; fi; }
 
-# contains: whether the base's history holds this run's head, read from git (see the header).
-# Prints yes or no; returns 1, with a ::warning::, for a clone that failed or an answer git could
-# not give.
 contains() {
   local dir out status=0
   dir=$(mktemp -d)
@@ -145,8 +135,6 @@ contains() {
   esac
 }
 
-# observed <what> <command>...: for --withhold, the command made again while it sees nothing, up
-# to GROUP_HELD_VERDICT_READS times; exits 1 UNKNOWN when none saw.
 observed() {
   local what=$1 tries=${GROUP_HELD_VERDICT_READS:-4} try=1 answer
   shift

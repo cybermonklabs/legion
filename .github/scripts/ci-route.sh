@@ -30,38 +30,13 @@
 #                 of them x86_64, so `targets` and test-x86_64 start.
 #   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
 #                 included. `targets` and that job start.
-# Refused, with an ::error:: naming why, and exit 1:
-#   * an event ci.yaml does not run on;
-#   * a job no route starts (only the work jobs below can be named);
-#   * two-builds-previous beside a job, on main, or on a train dispatch;
-#   * a job on a train dispatch, which starts every job, so the job would select nothing;
-#   * merge-bot-staging or merge-bot-intent beside a job or two-builds-previous, or on any ref but
-#     the bot's two prefixes, and merge-bot-staging neither true, false nor empty; and, as #9216's
-#     scope step refused them, merge-bot-intent beside anything but merge-bot-staging true or not
-#     a UUID, and merge-bot-staging true with no migration-base;
-#   * a refs/heads/force-march/ dispatch by any other actor that names no job;
-#   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
 # refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
 # as main or as the train. Such a run starts nothing, since every work job needs `targets`.
-#
-# Inputs, from the runner and from the step's env:
-#   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
-#   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
-#   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere;
-#   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
-#                          elsewhere;
-#   MERGE_BOT_INTENT       the dispatch's `merge-bot-intent` input, empty or unset elsewhere;
-#   MIGRATION_BASE         the dispatch's `migration-base` input, empty or unset elsewhere.
-# Stdout holds the route and nothing else; the line that says why goes to stderr.
-#
-# Usage: .github/scripts/ci-route.sh
 set -euo pipefail
 
-# The jobs of ci.yaml a dispatch may name: the test jobs.
 WORK_JOBS=(test-arm64 test-x86_64 test-browser)
-# The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
 # The refs the merge bot dispatches ci.yaml on: a staging's numbered push, and a merge group's

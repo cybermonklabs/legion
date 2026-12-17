@@ -21,8 +21,6 @@ ARM64_PART='($t except attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser
 X86_PART='(attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser\b", $t))'
 BROWSER_PART='attr(tags, "\bbrowser\b", $t)'
 
-# make_fixture <name> <ci.yaml jobs>: a checkout holding cache-fill.sh, a ci.yaml whose jobs are
-# the text given, a called workflow with one job, and the stand-in Bazel.
 make_fixture() {
   local name=$1 jobs=$2
   local root="$work/$name"

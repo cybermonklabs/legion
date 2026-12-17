@@ -40,9 +40,6 @@
 # request, for each range merge-group-entries.sh refuses or cannot read, and for an answer that
 # names no base and head sha; and with gh_wait_reset's status when GitHub refused a read of a pull
 # request (gh-read.sh's header lists those).
-#
-# Run from the checkout: .github/scripts/find-pr-payload.sh
-# Its tests are in find-pr-payload.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

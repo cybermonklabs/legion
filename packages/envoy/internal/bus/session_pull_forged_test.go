@@ -333,12 +333,6 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 	}
 }
 
-// A pull whose caller's context has already ended sends no pull request: Pull answers that
-// context's error, and the consumer still holds its message for the next pull, as its first
-// delivery. Before, Pull sent its request whatever its context said (connForRequest reads only
-// whether the connection is up), so a relay whose run lost its session during its restart
-// (cmd/listener's sessionRelays.restart) still pulled every message the consumer held, into a pull
-// its hand-over then gave back, each as a further delivery.
 func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := sessionConsumersLogging(t)

@@ -26,8 +26,6 @@ if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
   shift 2
 fi
-# A target that names the source_tree tool (bazel/tools/defs.bzl) runs from its declared files,
-# which with-tools.sh copied into LEGION_TEST_CHECKOUT, not from the live checkout.
 if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
   root=$LEGION_TEST_CHECKOUT
 else

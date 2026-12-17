@@ -9,8 +9,6 @@
 # build commit), LATER and SHA (main's head and the run's commit), and its branch side forks at
 # OLD with SIDE; UNFETCHABLE names no commit it holds. The stand-in gh refuses GitHub's ref and
 # compare routes, so a case whose run reads either through the API fails.
-#
-# Run from anywhere: bash .github/scripts/cache-superseded.test.sh
 set -euo pipefail
 
 # The fixtures are judged on git's defaults wherever the harness runs, so every git variable the
@@ -55,10 +53,6 @@ esac
 SH
 chmod +x "$bin/gh"
 
-# run_superseded <caches json> <stdin> <argument>...: runs the script with the stand-in gh first on
-# PATH, SHA as the run's commit (main's head unless a case sets another), and its git reading the
-# fixture's server, or SERVER_URL where a case names another. Sets status, out and deleted;
-# $work/calls holds the run's gh calls and $work/git-trace its git trace.
 run_superseded() {
   local caches_json=$1 stdin_bases=$2
   shift 2
@@ -77,7 +71,6 @@ run_superseded() {
   deleted=$(tr '\n' ' ' < "$STUB_DELETED" | sed 's/ $//')
 }
 
-# api_reads: how many GitHub API calls (`gh api`) the last run made.
 api_reads() { grep -c '^api ' "$work/calls" || true; }
 # git_runs <command>: how many times the last run started `git <command>`, a lazy fetch among them.
 git_runs() { grep -c "trace: built-in: git $1 " "$work/git-trace" || true; }
@@ -94,7 +87,6 @@ git_fixture -C "$origin" config uploadpack.allowFilter true
 git_fixture -C "$origin" config uploadpack.allowAnySHA1InWant true
 fixture="$work/fixture"
 git_fixture init -q -b main "$fixture"
-# commit <subject>: commits on the fixture's branch and prints the commit.
 commit() {
   git_fixture -C "$fixture" commit -q --allow-empty -m "$1" &&
     git_fixture -C "$fixture" rev-parse HEAD
@@ -108,7 +100,6 @@ git_fixture -C "$fixture" checkout -q -b side "$OLD"
 SIDE=$(commit side)
 git_fixture -C "$fixture" push -q "$origin" main side
 UNFETCHABLE=ffffffffffffffffffffffffffffffffffffffff
-# A server whose repository has no main.
 git_fixture init -q --bare "$work/empty/owner/repo.git"
 
 echo "case: commit keeps its platform's new repository entry and deletes that platform's older ones"

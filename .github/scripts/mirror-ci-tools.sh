@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Fills the copy of every `second_source: ghcr-mirror` row of .github/ci-tools.yaml in the
-# package that file's `registry:` names.
 # An hour of 504s on GitHub's release assets holds every merge of this repository, because each
 # of those installs reads one source and has nowhere else to go (dispatch://INFRA-1873).
 # The copy in the package is the second source those installs read, and this script is what puts
@@ -19,7 +17,6 @@
 # them itself.
 #
 # THIS SCRIPT IS THE ONLY JUDGE OF THAT COPY'S STATE.
-# It reads the package, it decides what each row needs, and it says what it did.
 # No second step of the same job can refuse a row this one allowed.
 # .github/scripts/check-ci-tools.sh, the gate beside it, reads the tree alone and has no mode
 # that reads the package, for that reason: a cold row is green here, and a second reader with a
@@ -30,8 +27,6 @@
 # .github/scripts/ci-tools.sh for a `pull,push` token with GITHUB_ACTOR:GITHUB_TOKEN, through
 # the one token request this repository makes (`ci_tools_ghcr_token`), which an install makes
 # with that helper's own defaults for an anonymous `pull`.
-# The ci-images job of .github/workflows/image-publish.yaml holds `packages: write` and sets both variables, and a run with either
-# of them empty is refused before it reads anything.
 #
 # WHAT THIS SCRIPT DECIDES, AND WHAT IT READS FROM THE HELPER BESIDE IT.
 # The copy is written here and read by every install through .github/scripts/ci-tools.sh, so the
@@ -44,66 +39,8 @@
 # What is this script's own is what no install does: the state of the copy — `held`, `filled` or
 # `cold` — the blob and manifest pushes, the read-back, and the refusal of a blob the package
 # held and no longer holds.
-#
-# WHAT IT DOES WITH EACH ghcr-mirror ROW, IN ORDER.
-#
-#   1. It asks the package for the row's blob, and for the tag that names it.
-#      A blob the package holds under a tag that resolves is `held`, and nothing is pushed.
-#      A blob it holds under a tag that does not resolve gets the manifest pushed, because an
-#      untagged blob is a package version nothing names and a retention policy may take it.
-#      A blob the package lacks under a tag that resolves is refused, naming the row: the package
-#      held this blob and no longer holds it, which is the garbage collection that tag exists to
-#      stop, and a run that quietly filled it again would hide that.
-#      A blob it lacks under a tag that does not resolve is filled.
-#      Any other status from either read is refused, naming the row, the URL and the status.
-#   2. It fetches the row's `mirror_from` with the row's own `max_time`.
-#      An asset that does not answer leaves the row `cold`: this run prints one warning beside it,
-#      and exits 0 for that row.
-#      That is the one case that stays green, because the asset is down, the blob is absent, and
-#      nothing can be done.
-#      Each install keeps the single source it has today until a later run fills the copy.
-#      Where the row names a `mirror_member`, that member is taken out of the archive, and those
-#      are the bytes.
-#   3. It holds those bytes to the row's `digest` with `ci_tools_verify`, the check every
-#      install of the copy runs on what it fetched.
-#      A mismatch is refused there, naming the row and both digests, and here, naming the URL
-#      that served the bytes, and nothing is pushed.
-#   4. It pushes the layer blob, then the config blob, then the manifest at the row's tag, each
-#      with the status the registry API gives it.
-#      Any other status is refused, naming the row, the request and the status.
-#   5. It reads the blob back.
-#      Anything but 200 is refused, naming the row: an asset that answered and a fill that then
-#      did not land is a defect, not an outage.
-#
-# An `npm` row needs no copy of ours, and this run prints one line per such row and reads
-# nothing for it.
-#
-# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one line per npm row,
-# and one summary line at the end that counts each.
-#
-# THE THREE SEAMS, each read with a default, so a CI job sets none of them. They are
-# .github/scripts/ci-tools.sh's own names, so one reader learns one set:
-#
-#   CI_TOOLS_MANIFEST     the manifest. Default .github/ci-tools.yaml, relative to the repository
-#                         root this script cd's to.
-#   CI_TOOLS_GHCR_BASE    default https://ghcr.io, applied by that helper's own
-#                         ci_tools_registry_url, which every URL this run reads or writes is
-#                         built from.
-#   CI_TOOLS_GITHUB_BASE  default https://github.com, applied to a row's `mirror_from` by that
-#                         helper's own ci_tools_github_url, which is what applies it to a row's
-#                         `primary`.
-#
-# .github/scripts/mirror-ci-tools.test.sh serves the package and the release host from a local
-# HTTP origin through those seams, so no case of it reaches the network.
-#
-# Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
-# copy, under the login that job already holds for the package. Its tests are the Bazel test
-# //.github/scripts:mirror_ci_tools_test.
 set -euo pipefail
 
-# The directory of this script, resolved before the cd below, so the helper beside it is found
-# however this script was named on the command line.
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir/../.."
 
@@ -187,7 +124,6 @@ registry_head() {
   ci_tools_registry_head "$token" "$headers" "$url" "$@"
 }
 
-# header_value <name>: that header of the answer $headers holds, empty where it holds none.
 header_value() {
   awk -v want="$1:" '
     BEGIN { want = tolower(want) }
@@ -196,9 +132,6 @@ header_value() {
   ' "$headers"
 }
 
-# push_blob <row> <file> <digest> <what these bytes are>: one blob of the copy, in the two steps
-# the registry API takes. The upload's location may be absolute or path-only, and it may already
-# carry a query, so the digest is appended with the separator that location needs.
 push_blob() {
   local row=$1 file=$2 digest=$3 what=$4 status location separator
   status=$(printf 'Authorization: Bearer %s' "$token" |

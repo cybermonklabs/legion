@@ -1,85 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `release-push.sh version`, the one version step every build job
-# calls: the tag an earlier attempt pushed, the bump release-bump.sh computes
-# since the newest tag, the npm fallback for a first release, --expect and the
-# refusals; for `release-push.sh version-paths`, which prints the paths of the
-# same arguments, and refuses what `version` refuses; for
-# `release-push.sh tagged`, which finds the tag an earlier
-# attempt pushed and refuses one whose name is not <prefix>X.Y.Z; for
-# `release-push.sh tag`, which makes the release tag on $GITHUB_SHA, commits
-# nothing and pushes nothing; for `release-push.sh pair-version`, which prints
-# a plugin's released version or its newest tag's and refuses a released
-# version that is not X.Y.Z; for
-# `release-push.sh release`, which makes a GitHub release carry the run's
-# assets; for `release-push.sh add-asset`, which puts one new asset on a
-# published release and never over an asset it holds; for
-# `release-push.sh release-section`, which writes one section into
-# a release's body, replacing the one that heading already holds and editing
-# nothing when the body already holds it; for `release-push.sh restart`, which
-# leaves a lost version's commit to a later unfinished run or starts a run for
-# it, bounded, against a stub gh;
-# for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
-# for `release-push.sh check-built`, which refuses a build no release may
-# publish, without a checkout or a credential; for
-# `release-push.sh extract-built`, which replaces a checkout's two built
-# directories with a checked build and refuses a bad one untouched; for
-# `release-push.sh handed`, which checks the version and the files a build job
-# hands a publish job and prints the release tag; for `release-push.sh
-# hand-over`, through release.yaml's four "Check the hand-over" steps, which
-# put the checkout back on the run's commit, name the tarball and print the
-# steps' outputs; for `release-push.sh plugin-pair`, through release.yaml's
-# plugin pair step; for `release-push.sh legion-targets`, with release.yaml's
-# legion archive check (`release-push.sh legion-assets`) and
-# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
-# no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
-# `fold-check` and `fold-orphans`, the changelog fragments; and for
-# release.yaml's worker_image_release step, which needs the checkout this
-# change gives its job, and its gate: it names a version only once the image's
-# attestation verifies.
-#
-# The `tagged`, `version` and `tag` cases each build a bare origin holding one
-# seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
-# packages/pkg at 1.0.0 and packages/other at 2.0.0, plus a README) and two
-# clones, a and b. The `tagged` cases put the tags release runs leave on that
-# commit, on a descendant of it and on a child that changes the manifest and
-# the lockfile alone, and read them from several checkouts; only a tag on the
-# checkout itself is its release. The `version` cases run the version step
-# from each checkout, with a stub `npm` first on PATH for the first-release
-# fallback, and read what `tag` leaves for a re-run and for the next commit.
-# The `tag` cases run it with $GITHUB_SHA naming the clone's HEAD and check
-# that the tag names that commit and nothing else moves: no commit is added,
-# the manifests and the lockfile keep their blobs, the work tree stays clean
-# and origin ends without the tag. A tag already on that commit, one another
-# clone pushed for it since the checkout, one on another commit, a version
-# that is not X.Y.Z and a $GITHUB_SHA that is not 40 lower-case hex are each
-# checked too. The publish-job case runs `tag` and `push-tag` for two packages
-# from one clone, as release.yaml's publish job does, each from the run's
-# commit, then a re-run of both, with no commit added to either clone and
-# origin's main left where it was. The pair-version cases run over a
-# repository whose manifest holds an older version than its newest tag: a
-# released version wins, a released version that is not X.Y.Z is refused
-# rather than falling through, a package that released nothing takes its
-# newest tag, and a newest tag that is no release prints nothing.
-# The `release` cases run against a stub `gh` first on PATH, which answers the
-# GraphQL release lookup for a release that does not exist, is a draft or is
-# published, can fail an upload, an edit or a create, and logs every call it gets. The
-# `add-asset` cases drive that stub too: a draft and a missing release (the
-# REST tag route's 404) are refused after that read alone, a read that fails
-# otherwise is a failed lookup, and an asset name the release holds, refused
-# by gh's own read or by GitHub's already_exists, exits 3, with --clobber
-# passed to gh by none of them. The
-# `release-section` cases drive that stub too: it answers `gh release view
-# --json body` with the body each case leaves it and keeps what an edit's
-# --notes-file held, so each case reads the body release-section would write,
-# byte for byte, over bodies holding that section nowhere, in the middle, at
-# the end, before another heading and already as it would be written, and over
-# a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
@@ -91,64 +10,6 @@
 # refusal and holds it to naming the write and carrying neither what matched
 # nor the class that matched it, and two drive the rule file itself, absent and
 # unparseable, each of which refuses the write as a setup failure of its own.
-# The `check-built` cases pack a tar as a build job packs it (`tar -cf … -C
-# <tree> dist legion`) from a tree each one may doctor, holding the rebuilt plugins
-# under legion/roles/<role>/, and run it from an empty directory outside any repository
-# with an empty TMPDIR, checking it writes nothing there or beside the tars.
-# A rebuilt-only tar passes. Each refusal — a symlink, hard link, '..', absolute path,
-# member outside dist/ and legion/, invalid character, retired root plugin member,
-# executable member, missing bundle, manifest or agent, nonexistent tar and a
-# second argument — is named. The `extract-built` case runs it from inside a checkout
-# whose two directories, which nothing tracks, carry a file the build lacks:
-# on a refused tar nothing changes, and on a good one the directories become
-# exactly the tar's files. The `handed` cases fill a directory with the
-# archives a release ships, change one thing as a compromised build job could,
-# and run `handed` on it. The step cases read each step's own run: text out of
-# release.yaml and run it under `bash -e` from a fixture checkout holding a
-# copy of the script, with the environment the publish job gives it. The
-# hand-over steps get one package's tarball directory: each gives its tag, its
-# name and its stem as the outputs; a checkout an earlier step left dirty is put
-# back on the run's commit first, git's lines kept out of the outputs; a version
-# that is not X.Y.Z and a GITHUB_SHA that is not 40 lower-case hex are refused
-# before the checkout moves; and a tarball of another version or package, a
-# second file, no tarball, a manifest the commit lacks and a missing argument
-# are refused, with no output. The legion archive check's outputs and
-# SHA256SUMS are read whole, from a clean and a dirty checkout, with the same
-# refusals of the version and the arguments. The plugin pair step runs over a
-# repository holding one tag of each plugin, for each build result, skip output
-# and release outcome a plugin can reach it with. The `no-credential`
-# cases run it under `env -i` with a throwaway HOME, plant one credential at a
-# time, and check it is named but never shown. The `fold-notes` cases build one
-# repository holding a released package, with fragments added before, between
-# and after hand-made release tags of both shapes (one on a child of the built
-# commit, one on the built commit itself, and a name off <prefix>X.Y.Z), and
-# check it out at each release's own commit, as that release's build job has
-# it: each release renders the entries its own commits added and no others, a
-# release whose commits a lower tag already holds renders no file, and a
-# fragment renamed with git mv or named with a glob character keeps the release
-# that first shipped it. Stdout holds the `notes=` line alone, which each build
-# job appends to $GITHUB_OUTPUT. An entry that is no .yaml file is refused by
-# name, by fold-notes and `fold-check` alike, and `fold-check` with no changie
-# on PATH refuses once, naming the tool. The `fold-check` cases render the
-# shipped packages/pi-legion/.changie.yaml's own fragments and a kind it does
-# not list, which it names with what changie said. The cases that render print
-# a SKIP line where changie is not on PATH; the refusals above need none, and
-# run with a stub changie that fails if anything reaches it.
-# Only a listing git made counts as no fragment: a package directory holding
-# no .changie.yaml is refused by fold-check and fold-notes, alone and as a
-# wrong line of a list, while a package with a .changie.yaml and no fragment
-# passes; a copy of the tree with no repository, read with a fragment planted
-# and without, is refused by fold-check, fold-orphans and fold-notes; and stub
-# git, sort and mktemp first on PATH fail each read fold-check, fold-orphans,
-# fold-notes and `version` make, one at a time, each refused by name and never
-# taken for an empty answer or a changie refusal, then fail none, where each
-# command runs as without them. A .changie.yaml whose read fails, or whose blob
-# git cannot read, is refused as that read, never as a directory that is no
-# package; and `version` reads npm's own error code from its JSON answer,
-# whatever its log lines show.
-#
-# Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -219,8 +80,6 @@ identity() {
   git -C "$1" config user.email "release-test@example.com"
 }
 
-# seed_lock <file>: a bun.lock as `bun install` writes one, with a workspace
-# entry for packages/other at 2.0.0 and packages/pkg at 1.0.0.
 seed_lock() {
   cat > "$1" <<'LOCK'
 {
@@ -268,8 +127,6 @@ change() {
   git -C "$clone" commit -q -m "$subject"
 }
 
-# The deploy key push-tag pushes with. The script under test writes it under
-# TMPDIR; each case gives it a fresh one and checks it is left empty.
 ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
 
 record_hook() {
@@ -400,13 +257,6 @@ check "forged refs with a space and a newline: git ignores both" "$(is "$(printf
 
 echo
 echo "Case 10b: version releases the tag an earlier attempt pushed, else the bump since the newest tag"
-# The stub npm, first on PATH. It logs each call to $NPM_TEST_DIR/npm-calls as
-# one line, each argument in brackets, and answers as npm does with --json: the
-# version as a JSON string on stdout, or a failure as a JSON object whose
-# .error.code names it, on stdout whatever its log lines on stderr show.
-# $NPM_TEST_FAIL picks the failure: 404 (a package npm does not have), 404-silent
-# (the same under loglevel=silent, no log line), 404-color (the same with colour
-# forced on stderr), network (a registry it cannot reach), and bare (no output).
 mkdir -p "$work/bin"
 cat > "$work/bin/npm" <<'NPM'
 #!/usr/bin/env bash
@@ -435,10 +285,6 @@ case ${NPM_TEST_FAIL:-} in
 esac
 NPM
 chmod +x "$work/bin/npm"
-# version_run <clone> <arg>...: runs `release-push.sh version <arg>...` from
-# <clone>, with the job summary at $work/version.summary and the stub npm's log
-# emptied first; leaves its exit code in rc, its stdout (the output lines) in
-# out, its stderr in err, the summary in summary_md and npm's calls in npm_calls.
 version_run() {
   local clone=$1
   shift
@@ -660,9 +506,6 @@ check "an unknown option: exits 2 printing nothing, with the usage" "$(is "$rc|$
 
 echo
 echo "Case 10b2: version-paths prints the paths version reads, after the options version takes"
-# version_paths_run <arg>...: runs `release-push.sh version-paths <arg>...` from $work, which is
-# no repository, since the command reads none; leaves its exit code in rc, its stdout with each
-# NUL shown as a | in out, and its stderr in err.
 version_paths_run() {
   set +e
   (cd "$work" && "$release_push" version-paths "$@" >"$work/version-paths.out" 2>"$work/version-paths.err")
@@ -698,10 +541,6 @@ check "no tag prefix: exits 2 printing nothing" \
 
 echo
 echo "Case 10c: tag makes the release tag on \$GITHUB_SHA, committing nothing and pushing nothing"
-# tag_run <clone> <version> <tag> [<sha>]: runs `release-push.sh tag <version> <tag>` from <clone>
-# with $GITHUB_SHA naming <clone>'s HEAD, as the publish job runs it from the run's commit, or
-# naming <sha> when one is given (the empty string for a $GITHUB_SHA set to nothing). Leaves its
-# exit code in rc and its combined output in out.
 tag_run() {
   local clone=$1 v=$2 tag=$3 sha=${4-}
   [ $# -ge 4 ] || sha=$(git -C "$clone" rev-parse HEAD)
@@ -790,12 +629,6 @@ check "tag pushes nothing: origin holds only the tags the other clone pushed" \
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
-# release.yaml's publish job releases its packages one after another from one checkout, each from
-# the run's commit: `git checkout --force --detach "$GITHUB_SHA"` and `git clean -ffdx`, then
-# `tag` and `push-tag`, here each through the script under test against a bare origin standing in
-# for GitHub. The run's commit R holds a fix for each of two packages, pkg and other: each tag
-# names R itself and no commit is made, so main's tip stays R, and a re-run finds each tag where
-# the first attempt left it, adds no commit of its own and changes nothing on origin.
 pj="$work/pj"
 setup "$pj"
 git -C "$pj/a" tag pkg-v1.0.0
@@ -928,35 +761,6 @@ check "an argument past the released version: refused, naming the usage" \
 
 echo
 echo "Case 11: release creates a missing release, publishes a draft, and reuses a published one"
-# The stub gh, first on PATH. It logs each call to $GH_TEST_DIR/calls as one
-# line, each argument in brackets, so an argument the script splits or joins
-# shows up as a different log line. The REST tag route (`gh api
-# repos/example/repo/releases/tags/<tag> --jq .draft`) answers a published
-# release ($GH_TEST_DRAFT, else false, what its --jq prints) and a 404
-# otherwise, as GitHub serves a published release alone there; with --jq
-# '.assets[].name' it prints the names in $GH_TEST_ASSETS, the assets the
-# published release holds, one a line; where $GH_TEST_FAIL is read it fails as
-# a 502. The GraphQL release lookup (`gh api graphql
-# ... -f tag=<tag> --jq ...`) answers for $GH_TEST_RELEASE what its --jq prints:
-# none (GitHub answers a release that does not exist with null), draft or
-# published (true or false), or odd (a value the lookup never prints), and is
-# refused as GitHub refuses a GraphQL call where $GH_TEST_GRAPHQL_SPENT is set;
-# `gh release view --json body -q .body` prints $GH_TEST_DIR/body.md, the
-# release's body as the case left it, for the release-section cases below, and
-# `--json name,body` prints $GH_TEST_DIR/name.md and that same body, the draft
-# the lane reads back before it publishes it. An upload, edit or create fails
-# when $GH_TEST_FAIL names it, and an upload fails with GitHub's refusal of an
-# asset name taken since gh read the release (422, already_exists) where it is
-# upload-taken. An upload without --clobber of a file named as one of
-# $GH_TEST_ASSETS fails with gh 2.98.0's own refusal, which gh makes from its
-# read of the release before it uploads anything. The file an
-# edit's --notes-file names is copied to $GH_TEST_DIR/edited.md, the body that
-# edit would write. Any other call fails as unexpected, so a call the command
-# should not make shows up as an error. gh-read.sh's own read of the rate_limit
-# route, which it makes after a command whose answer it cannot read exits 1, is
-# answered apart, as its --jq filter reads a document with both budgets whole,
-# or the graphql budget spent where $GH_TEST_GRAPHQL_SPENT is set, and logged
-# to $GH_TEST_DIR/rate-calls.
 mkdir -p "$work/bin"
 cat > "$work/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -1117,10 +921,6 @@ check "an unknown option: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 
 echo
 echo "Case 11, add-asset: one new asset on a published release, never over one it holds"
-# The same stub gh. add_asset_run <state> <fail> <arg>... runs `release-push.sh add-asset <arg>...`
-# with the published release holding the assets $held_assets names and answering $draft_field for
-# draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
-# carry --clobber in.
 add_asset_calls=''
 add_asset_run() {
   local state=$1 fail=$2
@@ -1291,7 +1091,6 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-# workflow_job <job>: the job's lines in $workflow, from its key to the next job's.
 workflow_job() {
   awk -v job="  $1:" '
     $0 == job { in_job = 1; next }
@@ -1473,8 +1272,6 @@ check "  a space before that \${{ is refused with the one-expression diagnostic"
   "$(is "$(attest_gate " $wrapped_if")" "$one_expression")"
 check "  and so is a space after its }}" \
   "$(is "$(attest_gate "$wrapped_if ")" "$one_expression")"
-# block_if <indicator>: job_if of worker_image_release in a workflow whose if: is that one ${{ }},
-# written as a block scalar with <indicator>.
 block_if() {
   local workflow="$work/block-if.yaml"
   printf 'jobs:\n  worker_image_release:\n    if: %s\n      %s\n' "$1" "$wrapped_if" > "$workflow"
@@ -1487,7 +1284,6 @@ for indicator in '|' '>'; do
 done
 block_if '|-'
 check "  while the block scalar that strips its trailing newline (|-) leaves it held" "$(is "$(attest_gate "$cond")" held)"
-# step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
 step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
 verify_at=$(step_at "Verify the image's attestation")
 tag_at=$(step_at "Tag the worker image with the legion version")
@@ -1510,9 +1306,6 @@ chmod +x "$work/verify-bin/gh"
 verify_image=ghcr.io/example/repo-worker
 verify_digest=sha256:2222222222222222222222222222222222222222222222222222222222222222
 verify_sha=3333333333333333333333333333333333333333
-# run_verify_step <ok|refused>: that step's body, under `bash -e` as run_name_step runs one, and
-# with the environment worker_image_release and the runner give it; leaves rc, out (combined) and
-# calls.
 run_verify_step() {
   : > "$work/calls"
   set +e
@@ -1537,14 +1330,6 @@ check "no attestation that verifies: the step fails, so the steps after it name 
 
 echo
 echo "Case 11b: restart leaves the release to a later unfinished run that holds this commit, else starts one"
-# The stub gh, first on PATH in a directory of its own. It logs each call to $GH_TEST_DIR/calls
-# as one line, each argument in brackets. `gh run list` prints $GH_TEST_RUNS, as `gh run list
-# --json databaseId,number,headSha,status` does; with $GH_TEST_LAND naming a clone, it first
-# lands a merge on origin's main from that clone, as a merge landing while the runs are listed
-# does, and lists that merge's queued run, number 101. `gh workflow run` prints a run URL, as gh
-# 2.102.0 does (nothing when $GH_TEST_QUIET is set). Either fails when $GH_TEST_FAIL names it
-# (list or run). Any other call fails as unexpected; gh-read.sh's read of the rate_limit route
-# after a call that exits 1 is answered apart, as in the stub above.
 mkdir -p "$work/restart-bin"
 cat > "$work/restart-bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -1583,8 +1368,6 @@ change "$work/rs/b" packages/pkg/index.js "fix: the third bug"
 x3=$(git -C "$work/rs/b" rev-parse HEAD)
 git -C "$work/rs/b" push -q origin HEAD:main
 git -C "$ra" checkout -q --detach "$x1"
-# runs <number> <status> <commit>...: what `gh run list --json databaseId,number,headSha,status`
-# prints for those runs, the run numbered N having the id 9000+N.
 runs() {
   local json='' sep=''
   while [ $# -gt 0 ]; do
@@ -2010,9 +1793,6 @@ plugin_tree() {
     "$dir/$helpers/subagent-driven-development/scripts/sdd-workspace" \
     "$dir/$helpers/subagent-driven-development/scripts/task-brief"
 }
-# built_tar <name> <marker> [<mutation> [<tar argument>...]]: $tars/<name>.tar, from a tree
-# plugin_tree fills with <marker>, the shell text <mutation> then run in it, packed with the tar
-# arguments (default: dist legion) after `-C <tree>`.
 built_tar() {
   local name=$1 marker=$2 mutation=${3:-} dir="$tars/$1"
   shift 2
@@ -2143,8 +1923,6 @@ xbase=$(git -C "$xa" rev-parse HEAD)
 plugin_tree "$xa/packages/claude-envoy" seed
 printf 'stale\n' > "$xa/packages/claude-envoy/dist/stale.js"
 built_tar land rebuilt 'rm legion/roles/tester/legion/agents/deep-worker.md && mkdir legion/roles/tester/legion/skills/new-skill && printf "new\n" > legion/roles/tester/legion/skills/new-skill/SKILL.md'
-# extract_built <tar> [<arg>...]: runs `release-push.sh extract-built <tar> [<arg>...]` from
-# $xa/packages; leaves its exit code in rc and its combined output in out.
 extract_built() {
   set +e
   out=$(cd "$xa/packages" && env -u DEPLOY_KEY "$release_push" extract-built "$@" 2>&1)
@@ -2177,8 +1955,6 @@ echo "Case: push-tag holds GitHub's host keys and refuses any other"
 # These reach github.com over SSH with a throwaway key no repository trusts, so each push is
 # refused; what matters is which refusal. Without the network they are skipped, not counted.
 if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
   github_push() {
     local script=$1
     shift
@@ -2401,9 +2177,6 @@ mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
 cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
-# archive_step_exec <version>: the step under `bash -e` with VERSION=<version>, from the checkout
-# as it is, over the commit HEAD names, with both archives handed over afresh; sets out, rc and
-# outputs.
 archive_step_exec() {
   local archive
   rm -rf "$pub/temp"
@@ -2452,8 +2225,6 @@ check "the real list: the step's outputs are exactly the tag, the subjects and t
   "$(is "$rc|$outputs" "0|$legion_outputs")"
 check "the real list: SHA256SUMS holds each archive's own sum" \
   "$( (cd "$pub/temp/legion-assets" && sha256sum --check --quiet SHA256SUMS) >/dev/null 2>&1 && echo true || echo false)"
-# archive_step_again <version>: the step once more over the commit the last run made, from a
-# checkout holding the untracked file `stray` and the list edited to linux/amd64 alone.
 archive_step_again() {
   printf 'left by an earlier step\n' > "$pub/repo/stray"
   printf '{\n  "legion": ["linux/amd64"]\n}\n' > "$pub/repo/.github/go-release-targets.json"
@@ -2499,8 +2270,6 @@ git -C "$ho/repo" add -A
 git -C "$ho/repo" commit -q -m seed
 ho_sha=$(git -C "$ho/repo" rev-parse HEAD)
 ho_run_sha=$ho_sha
-# hand_over_run <package> <version> [<file>...]: that step with VERSION=<version> and GITHUB_SHA
-# $ho_run_sha; leaves rc, out (combined) and the step's outputs.
 hand_over_run() {
   local package=$1 version=$2 file step
   shift 2
@@ -2594,8 +2363,6 @@ git -C "$pp/repo" tag pi-legion-v2.3.0
 pair_step=$(workflow_step_run publish "Check the plugin pair npm carries")
 check "the step runs the checkout's release-push.sh plugin-pair into the step's outputs" \
   "$(is "$pair_step" '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" plugin-pair >> "$GITHUB_OUTPUT"')"
-# pair_step_run <pi-envoy result> <skip> <released> <version> <pi-legion result> <skip> <released>
-# <version>: the step with those eight values; leaves rc, out (combined) and the step's outputs.
 pair_step_run() {
   : > "$pp/output"
   set +e
@@ -2895,8 +2662,6 @@ commit_at() {
   git -C "$ft/a" add -A
   GIT_AUTHOR_DATE=$1 GIT_COMMITTER_DATE=$1 git -C "$ft/a" commit -q -m "$2"
 }
-# fragment <package> <name> <kind> <body>: write a fragment, as `changie new` would, into the
-# template's clone.
 fragment() {
   mkdir -p "$ft/a/packages/$1/.changes/unreleased"
   printf 'kind: %s\nbody: %s\n' "$3" "$4" > "$ft/a/packages/$1/.changes/unreleased/$2.yaml"
@@ -2948,10 +2713,6 @@ c3=$(git -C "$ft/a" rev-parse HEAD)
 # A name under the prefix that is no release: it bounds no group and is rendered nowhere.
 git -C "$ft/a" tag rel-v1.11.0-rc.1
 
-# notes_run <commit> <version> <package-dir> <tag-prefix>: checks the template's clone out at
-# <commit>, detached, and runs fold-notes there into one notes file; leaves rc, out (stdout, the
-# `notes=` line), err, wrote (whether the file is there) and notes (its content, empty when none
-# was written).
 notes_file="$work/fold-notes.md"
 notes_run() {
   rm -f "$notes_file"
@@ -3384,7 +3145,6 @@ YAML
   # The pull request's gate, over the same repository and the same shipped configuration: after
   # the merge nothing renders a fragment before the release that first ships it, so a fragment
   # changie refuses would fail that release's build job on every run until a fix merges.
-  # check_run <package-dir>...: runs fold-check in that repository; leaves rc and out (combined).
   check_run() {
     set +e
     out=$(cd "$sc" && "$release_push" fold-check "$@" 2>&1)

@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Tests for `check-image-trigger-paths.sh`: every trigger that builds an image must cover every
-# file the build reads, and the check must fail loud on a build it cannot read.
-#
 # Each case builds a miniature repository under a temporary directory and symlinks the real
 # script and the path model it imports (workflow_paths.py) into it, so the code under test is the
 # file CI runs. Every fixture holds a stand-in bazel, which answers the check's queries of the image
 # targets: by default one, //image:image, whose build of image/Dockerfile reads image/tool.sh and
 # whose data hold both.
-#
-# Run from anywhere: .github/scripts/check-image-trigger-paths.test.sh
-# CI runs it as //.github/scripts:check_image_trigger_paths_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -32,8 +26,6 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
-  # The two files the check reads its context trees from: CONTEXT_TREES of tree-aggregates.sh and
-  # CONTEXT_EXCLUDED of defs.bzl, linked as they stand.
   ln -s "$script_dir/../../bazel/tree-aggregates.sh" "$root/bazel/tree-aggregates.sh"
   ln -s "$script_dir/../../bazel/go/defs.bzl" "$root/bazel/go/defs.bzl"
   echo '{}' > "$root/package.json"
@@ -72,9 +64,6 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
-  # The stand-in bazel answers the check's queries from files under $STANDIN: `rules.jsonl`, the
-  # image targets as streamed_jsonproto prints them (or the word fail), and `data/<label>`, the
-  # source files of a target's data, the label's / and : as _; it keeps each query in `queries`.
   mkdir -p "$root/.standin/data" "$root/image"
   printf 'FROM debian:trixie-slim\nCOPY tool.sh /tool.sh\n' > "$root/image/Dockerfile"
   echo 'echo tool' > "$root/image/tool.sh"
@@ -109,9 +98,6 @@ SH
   echo "$root"
 }
 
-# image_rule <label> <Dockerfile> <context> [<directory>]: the line streamed_jsonproto prints for
-# an image target, a step_test of `docker buildx build --file <Dockerfile> <context>` run in
-# <directory> (the root by default), each word of the command quoted as the macro quotes it.
 image_rule() {
   printf '{"type":"RULE","rule":{"name":"%s","attribute":[{"name":"args","stringListValue":["--in","%s","--","'"'"'docker'"'"'","'"'"'buildx'"'"'","'"'"'build'"'"'","'"'"'--file'"'"'","'"'"'%s'"'"'","'"'"'%s'"'"'"]}]}}\n' \
     "$1" "${4:-.}" "$2" "$3"
@@ -125,7 +111,6 @@ run_check() {
   set -e
 }
 
-# has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 
 drop_path() {
@@ -134,8 +119,6 @@ drop_path() {
   mv "$root/tmp.yaml" "$file"
 }
 
-# image_data <root> <label> <path>...: the source files of the data of the stand-in's image target
-# <label>, each a path of the fixture.
 image_data() {
   local root=$1 label=$2
   shift 2
@@ -706,8 +689,6 @@ for shape in "inputs.mode" "contains(inputs.mode, 'attest')" "inputs.mode == git
   check "  and quotes the term" "$(contains "$out" "is narrowed by \`$shape\`")"
 done
 
-# gate_probe <root> <docker job header> [<job before it>]: replaces the first two lines of
-# image.yaml's docker job with <docker job header>, and puts <job before it> ahead of that job.
 gate_probe() {
   python3 - "$1/.github/workflows/image.yaml" "$2" "${3:-}" <<'PY'
 import sys
@@ -727,7 +708,6 @@ gatekeeper="  gatekeeper:
     runs-on: ubuntu-24.04
     steps:
       - run: echo gate"
-# needed_if <root> <expression>: the docker job needs a job whose if: is <expression>.
 needed_if() {
   gate_probe "$1" "  docker:
     needs: gatekeeper
@@ -819,7 +799,6 @@ echo "case: needs.<job>.result is neutral only when it admits 'skipped'"
 # it - GitHub skips the smoke on a change that skips the job it needs. The push
 # trigger leaves .dockerignore out, so a build the gatekeeper's gate reaches owes push nothing and
 # passes, and one it does not reach fails on that file.
-# result_gate <fixture> <docker job's if:>: the docker job needs the gatekeeper under that if:.
 result_gate() {
   root=$(fixture "$1")
   gate_probe "$root" "  docker:
@@ -1106,10 +1085,6 @@ echo "case: a file computed into a build's inputs is data, and then read like th
 # its prepare job computes with .github/scripts/ci_images.py. That file also selects the
 # platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
-#
-# computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
-# copy whose COMPUTED_BUILD_INPUTS names one file - the reviewed edit this hatch asks for, as
-# pin_gate above does for a gate term.
 computed_input() {
   local root=$1
   rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
@@ -1348,9 +1323,6 @@ allowlist() {
   list_step "$1" NOT_A_BUILD_STEPS "$2" "$3" "$4"
 }
 
-# The reason the three BUILD_PLUMBING_STEPS cases below write into their entry: the reviewed
-# edit that says a step is the image build's own plumbing, so a job holding it still reads as
-# building only.
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
 echo "case: every build shape is refused, and only a listed step is excused"
@@ -2498,23 +2470,17 @@ echo "case: a file under a directory whose context_tree an image target holds na
 # list whatever the script writes, so its refusal keeps the one remedy of the target's data, as the
 # refusal of a file outside every such directory does. The check reads both lists from those two
 # files, which every fixture links but the ones that replace them.
-# tree_data <root> [<path>...]: the files docker/Dockerfile reads as the fixture writes it, and
-# each <path>, are the data of the stand-in's image target //docker:image.
 tree_data() {
   local root=$1
   shift
   image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json packages/app/package.json \
     packages/app/src/index.ts packages/app/src/deep/nested.ts "$@"
 }
-# tree_target <root>: image.yaml's push covers every path, so the trigger owes nothing, and the
-# stand-in's one image target is //docker:image, whose data are tree_data's.
 tree_target() {
   sed -i 's|      - "package.json"|      - "**"|' "$1/.github/workflows/image.yaml"
   image_rule //docker:image docker/Dockerfile . > "$1/.standin/rules.jsonl"
   tree_data "$1"
 }
-# copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
-# line 3, and the tree holds each <path>, which the stand-in's data do not hold.
 copied_file() {
   local root=$1 directory=$2
   shift 2
@@ -2524,8 +2490,6 @@ copied_file() {
     echo 'package tool' > "$root/$path"
   done
 }
-# set_source <root> <path> <how>: leaves the linked source <path> as it is (real), takes it away
-# (absent), puts an empty directory in its place (unreadable), or writes <how> in its place.
 set_source() {
   case $3 in
     real) ;;
@@ -2534,14 +2498,10 @@ set_source() {
     *) rm -f "$1/$2" && printf '%s' "$3" > "$1/$2" ;;
   esac
 }
-# refusal <directory> <what is missing> <remedy> [<label> <Dockerfile>]: the whole line that
-# refuses <what is missing>, the files of copied_file's <directory> the message names, for the
-# build of <Dockerfile> (docker/Dockerfile) by the image target <label> (//docker:image).
 refusal() {
   local label=${4:-//docker:image} dockerfile=${5:-docker/Dockerfile}
   printf '%s' "::error::$label builds $dockerfile, which reads $1 ($dockerfile:3): $2 no source file of the target's data, so a change to it starts no build of the image; $3"
 }
-# tree_remedy <path> <tree>: the remedy for <path>, a file context_files hold under <tree>.
 tree_remedy() {
   printf '%s' "$1 is under $2, whose context_tree lists the context_files of every Bazel package under it: for a file of a package that list does not hold yet, run bazel/tree-aggregates.sh, and add any other such file to that target's data"
 }
@@ -2622,8 +2582,6 @@ check "  with that trigger's remedy alone" \
 # Where the check cannot read, decode or parse either list, or compile an entry of CONTEXT_EXCLUDED,
 # the refusal keeps the remedy of the target's data, and the whole output is that of the run with
 # neither file.
-# unread_lists <fixture> <what> <tree-aggregates.sh> <defs.bzl>: packages/daemon/newpkg/main.go,
-# the file of the first case above, with each source as set_source leaves it.
 unread_lists() {
   local root
   root=$(fixture "$1")
@@ -2662,10 +2620,6 @@ ROWS
 # that record between the builds, so the run prints it once, beside both refusals. Its whole
 # output, stderr included, is that of the same two builds where only the first pattern warns,
 # which prints that warning once whatever the check does.
-# two_builds <fixture> <the second build's .dockerignore>: a second image target, //docker:second,
-# builds docker/Secondfile, a copy of docker/Dockerfile beside its own .dockerignore; both copy
-# row 1's file, with no bazel/go/defs.bzl; out is the output with the fixture's path in the
-# warning made `<root>`.
 two_builds() {
   local root
   root=$(fixture "$1")

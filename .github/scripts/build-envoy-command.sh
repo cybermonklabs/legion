@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# The build of the commands of the composite actions .github/actions/architecture-check and
-# .github/actions/spec-check. Their standalone builds, the paired CI build and its cache fill run it as
-#
-#   bash .github/scripts/build-envoy-command.sh \
-#     <binary directory> <module cache> <build cache> <package>...
-#
 # The runner fetches this whole repository for an action that another repository calls, so this
 # script is there beside the action, and it finds packages/envoy from its own path.
-#
-# It builds the packages of packages/envoy, such as ./cmd/architecture-check ./cmd/spec-check,
-# into <binary directory> in one go build invocation, with the named module and build caches.
-# Relative directories are read against the directory the script runs in, before it changes to
-# packages/envoy. It exits with go build's status, or 2 with the usage when no package or fewer
-# than three directories are given.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
@@ -40,8 +28,6 @@ cd "$module"
 #   `go env -w` file instead, so the variable alone does not clear a flag a runner image set.
 # - GOOS and GOARCH unset: a job that cross-compiles its own code cannot make a binary this runner
 #   cannot run.
-# - GOMODCACHE and GOCACHE: the stores the caller names. Standalone actions each use their own
-#   stores; the paired CI build and its fill use go-envoy's restored stores.
 env -u GOOS -u GOARCH \
   GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
   GOMODCACHE="$module_cache" GOCACHE="$build_cache" \

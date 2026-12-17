@@ -12,10 +12,6 @@
 # first met at a release. So this check fails until the two name one gitleaks: raising the engine
 # is the `go get` and the URL — with leak_engine_sha256 taken from that release's own
 # gitleaks_X.Y.Z_checksums.txt — together.
-#
-# Run from anywhere: .github/scripts/check-gitleaks-version.sh
-# CI runs it as //.github/scripts:check_gitleaks_version, and its tests as
-# //.github/scripts:check_gitleaks_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

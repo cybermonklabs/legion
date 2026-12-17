@@ -1208,11 +1208,6 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // since every test has reported by then. It leaves the admin pool open, because closing it waits
 // for the connections those drops hold; the process's exit closes them, and a database whose drop
 // the server never read stays on the server under the name Run printed.
-//
-// Where every drop ended and the process opened a template connection, it then writes one more
-// line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
-// templates on <host:port> after this binary's tests: <names>`, each database on the server whose
-// name begins with Open's scheme's prefix. Where a drop did not end it writes none.
 func Run(run func() int) int { return runPackage(run, nil, nil, nil) }
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:

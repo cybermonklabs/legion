@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# dispatch-modules-mode prints the check that "Dispatch reaches Envoy through public packages"
-# (dispatch-boundary.sh, which //.github/scripts:dispatch_boundary runs) runs first: `check --exact`
-# or `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
-#
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:
 #   * pull_request, a move: the diff from the first parent of the commit the run checked out adds a
@@ -27,14 +23,6 @@
 # ::error and exits 2, a choice that could not be made: it never falls back to check, which would
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
 # that command's status, so the check fails closed.
-#
-# Its inputs: CI_COMPARISON_KIND, the no-base fact, of which any value but none exits 2; and
-# GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or `check` and
-# nothing else. Every message goes to stderr: the line that names the choice and why, a refusal as
-# an ::error line, and git's own output.
-#
-# Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
-# Its tests are in dispatch-modules-mode.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -56,7 +44,6 @@ if [ "$event" != pull_request ]; then
   exit 0
 fi
 
-# The paths below are the repository's, whichever directory of the checkout the script runs from.
 cd "$(git rev-parse --show-toplevel)"
 config=packages/envoy/.golangci-boundaries.yml
 list=packages/envoy/internal/dispatch/tables/lint-packages.txt

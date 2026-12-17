@@ -54,11 +54,9 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
-    # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
-    # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
     # The three nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
@@ -94,8 +92,6 @@ TOOLS = {
     # the sandbox: go:embed takes the copies, which are files, not links, and a source file the
     # target does not declare is absent there, so the test fails rather than reading it.
     "source_tree": struct(env = {"LEGION_SOURCE_TREE": "1"}),
-    # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
-    # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
 }

@@ -1,8 +1,3 @@
-// The source-module portion of a browser spec group's inputs: its import closure, and what each
-// module of it reads by path (e2e/browser-reads.bzl). e2e/import-closure.bzl's action runs this
-// file over the files it declares, `bun browser-imports.ts <request.json>`, and copies the closure
-// into its output directory, which the group's targets take as data. Non-module inputs (fixtures,
-// spawned programs, and built web assets) are declared separately.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, relative, resolve } from "node:path";

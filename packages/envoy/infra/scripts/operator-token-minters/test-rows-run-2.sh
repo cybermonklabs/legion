@@ -487,8 +487,6 @@ fi
 # default where OPERATOR_MINTERS_TEST_SLOTS is unset. The row runs no check. Run by hand, the
 # control is each with a fixed bound of 8, whatever the slots, as it was before the parts: under
 # OPERATOR_MINTERS_TEST_SLOTS=1, p1 found p2 and p3; under 4, p1 found p2, p3, p4 and p5. ---
-# each_probe ITEM: marks ITEM running, writes the other items it finds running once a look, five
-# looks 0.1 s apart, one line a look, and takes its mark away.
 each_probe() {
   local dir="$temporary_dir/dg" look mark found
   : >"$dir/running-$1"

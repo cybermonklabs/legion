@@ -91,8 +91,6 @@ load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_
 load("//bazel/sh:defs.bzl", "deadline_of", "deadline_test", "service_deadline_test", "step_test", "test_tags")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-# The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
-# read too).
 _SERVICES = SERVICES
 
 # The tag of a go_test whose selected tests need no running server, though its sources reach a
@@ -513,7 +511,6 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         attrs = common,
     )
 
-# The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
 def _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, attrs):

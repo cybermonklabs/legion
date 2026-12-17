@@ -7,23 +7,6 @@
 # the plan auto_explain wrote of any statement of a reset that ran slow; the shard leg keeps its
 # run's logs whether it passed or not (DISPATCH_E2E_KEEP_LOGS, dispatch-browser-shard-suite.sh), so
 # the record holds them for a green leg too.
-#
-# dispatch-browser-shard-suite.sh runs this during target cleanup, after stopping its own
-# file store. $RUNNER_TEMP is that target's private runtime directory, holding the stacks,
-# sampler files, weed.log and weed.pid (PID and start ticks, diagnostic only after the run).
-# The wrapper then moves the record into Bazel's cached test outputs; workflow upload steps
-# restore that record rather than collecting live job files.
-#
-# A shard target that RUNNER_TEMP does not reach writes all of that under its own $TEST_TMPDIR
-# instead, and runs this script itself at its end with that directory as its one argument
-# (dispatch-browser-shard-suite.sh), so the record holds the same files.
-#
-# The alone job's step of this name is .github/scripts/dispatch-browser-alone-record.sh, a
-# script of its own: no file store runs on that job's machine, so it collects no store log.
-#
-# Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-shard-record.sh
-# Or pass the directory the run wrote under as the first argument. The wrapper calls this
-# after both successful and failed runs.
 set -euo pipefail
 
 root=${1:-$RUNNER_TEMP}

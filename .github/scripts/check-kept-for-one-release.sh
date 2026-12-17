@@ -13,11 +13,6 @@
 # git does not ignore, so a new file is caught before it is added. Binary files are skipped, and so
 # is the list itself. Every finding is printed as a GitHub annotation naming the file and line; the
 # only non-zero exits are findings (1) and a list or a search that cannot be read (2).
-#
-# Run from anywhere: .github/scripts/check-kept-for-one-release.sh
-# CI runs it over the repository as //.github/scripts:check_kept_for_one_release, beside
-# //.github/scripts:check_plugin_names, and its tests as
-# //.github/scripts:check_kept_for_one_release_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -37,8 +32,6 @@ matches=$(mktemp)
 findings=$(mktemp)
 trap 'rm -f "$matches" "$findings"' EXIT
 
-# run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
-# where grep's 1 means no match) stops the check.
 run() {
   local status=0
   "$@" >> "$matches" || status=$?
@@ -48,7 +41,6 @@ run() {
   fi
 }
 
-# The list's ids, in its order.
 declare -A listed=()
 listed_ids=()
 number=0

@@ -149,10 +149,6 @@ failing_example:
 `,
 }
 
-// specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
-// no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
-// letters as long as the size needs. A size below the shortest such file is an error, as is a
-// printed file of another size.
 func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()

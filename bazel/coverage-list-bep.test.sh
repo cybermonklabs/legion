@@ -1,16 +1,4 @@
 #!/usr/bin/env bash
-# Tests for bazel/coverage-list.py's two readers of a run under Bazel, split from
-# coverage-list.test.sh, which holds --from-run, --compare and the jobs that run no unit:
-# --from-bep lists the tests of the targets a run's legs ran, under the race flag and tags they ran
-# with (a service owner's tests and a Go wrapper's inner under the public label, an owner whose
-# inner the graph lacks fails), and reads the run's legs through
-# the targets job's manifest (.github/scripts/leg_selection.py, whose contract
-# leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
-# empty-part record, an artifact of a job the run did not start, another run's manifest and a call
-# without --run are refused; --from-graph puts each test in its class's unit and holds what each
-# wrapper runs (a deadline's src, a Go wrapper's inner test, a service owner's inner test or
-# harness).
-#
 # The fixture under testdata/coverage-list/bep/ is a pull-request run (`gh run download
 # 47158748266 -p 'bazel-bep-text-checks-*'`): the two legs of text-checks, each bep.json cut to its
 # started event, its canonical command line and its testResult events (the text-checks leg's for
@@ -24,8 +12,6 @@
 # rule cut to its name, rule class, srcs, data and args. The checkouts and graphs each case reads
 # are written here by hand, under $TMPDIR, and a stand-in Bazel answers each query from a fixture,
 # so nothing here reaches Bazel or the network.
-#
-# Run from anywhere: bazel/coverage-list-bep.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

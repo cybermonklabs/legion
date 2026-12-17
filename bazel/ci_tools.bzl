@@ -64,15 +64,10 @@ def ci_tools_registry(text):
             return line[len("registry:"):].strip().strip("\"") or None
     return None
 
-# The directory of the repository the downloads go to, deleted once the asset is laid out.
 _DOWNLOADS = "_ci_tools_downloads"
 
-# The archive kinds repository_ctx.extract reads by their file name, which is how an asset is told
-# from a single file: every other asset is the tool itself.
 _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", ".whl")
 
-# The sources a row reads at an address it writes out: its primary (`primary`, with
-# `primary_member`), or a second source (`second_url`, with `second_member`).
 _URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
 
 def _base_name(url):
@@ -186,7 +181,6 @@ def _fetch_row(rctx, row, name, held, executable, registry):
         return
     fail("ci_tools_archive: no source of the row %s of .github/ci-tools.yaml could be downloaded: %s" % (name, ", ".join(failures)))
 
-# Every repository exports the line that names what it holds: <name> <version> <digest>.
 _ROW_EXPORT = """
 exports_files(["ci_tools_row.txt"], visibility = ["//visibility:public"])
 """
@@ -207,14 +201,10 @@ def _ci_tools_archive_impl(rctx):
         fail("ci_tools_archive: the row %s of .github/ci-tools.yaml has no digest" % name)
     version = row.get("version", "")
     if rctx.attr.pin_file:
-        # A row whose release another file of this repository names (Lean's lean-toolchain): the
-        # fetch refuses a row and a file that name two releases.
         pinned = rctx.read(rctx.attr.pin_file).strip()
         if pinned != rctx.attr.pin_prefix + version:
             fail("ci_tools_archive: %s names %r, and the row %s of .github/ci-tools.yaml is %s%s: move the row, its -aarch64 row and the file together" % (rctx.attr.pin_file, pinned, name, rctx.attr.pin_prefix, version))
 
-    # What the digest is of: a member, where a side of the row names one, which is then the tool
-    # itself; else the asset whole, an archive or the tool by its file name.
     by_member = row.get("primary_member") or row.get("mirror_member") or row.get("second_member")
     asset = _base_name(row.get("primary") or row.get("mirror_from") or row.get("second_url") or "")
     archive = not by_member and _is_archive(asset)
@@ -274,8 +264,6 @@ def _pinned_release_archive_impl(rctx):
     if not digest or len(digest) != 64 or [c for c in digest.elems() if c not in "0123456789abcdef"]:
         fail("pinned_release_archive: %s holds no %s<64 hex>, the sha256 of the archive %s names" % (rctx.attr.digest_file, prefix, rctx.attr.pin))
 
-    # One source: the release asset, from the address GitHub serves it at, held to the ARG's
-    # digest; the repository cache holds it after the first fetch.
     fetched = rctx.download(url = url, output = "%s/%s" % (_DOWNLOADS, _base_name(url)), sha256 = digest, allow_fail = True)
     if not fetched.success:
         fail("pinned_release_archive: %s, the archive %s names, did not download with the sha256 %s that %s of %s pins" % (url, rctx.attr.pin, digest, prefix, rctx.attr.digest_file))

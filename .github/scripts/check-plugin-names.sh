@@ -13,17 +13,6 @@
 # new file that records history (a changelog entry, a dated plan or solution under those
 # directories, a changelog fragment under an allowlisted changelog's `.changes/`) is covered by its
 # directory; anything else that needs the name is added here, with its reason.
-#
-# It scans every file git tracks, a file under an ignored path included, plus every untracked file
-# git does not ignore, so a new file is caught before it is added; the ignored `.jj/`, `.git/`,
-# `node_modules/` and each untracked `dist/` are never listed, so they need no entry. Binary files
-# are skipped. Every hit is printed as a GitHub annotation naming the file and line; the only
-# non-zero exits are hits (1) and a search that failed (2).
-#
-# Run from anywhere: .github/scripts/check-plugin-names.sh
-# CI runs it over the repository as //.github/scripts:check_plugin_names, beside
-# //.github/scripts:check_private_names, and its tests as //.github/scripts:check_plugin_names_test,
-# each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -85,7 +74,6 @@ allowlist=(
   .github/scripts/check-plugin-names.test.sh
 )
 
-# allowed <path>: whether an allowlist entry is the path or a directory above it.
 allowed() {
   local entry
   for entry in "${allowlist[@]}"; do

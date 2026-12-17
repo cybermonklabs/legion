@@ -84,8 +84,6 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 			"AGENT_SECRETS_URL="+broker.URL,
 			"AGENT_SECRETS_KEY_DIR=",
 			"AGENT_SECRETS_HELPER_SOCK=",
-			// PATH's first entry holds the built binary as agent-secrets (onPath), so
-			// `agent-secrets` in a printed command is this tree's.
 			"PATH="+onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 

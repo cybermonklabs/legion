@@ -49,11 +49,6 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
-  # The source_tree tool: the files this target declares, copied out of the runfiles' main tree as
-  # real files (links dereferenced, as bazel/sh/harness.sh copies a harness's tree), the tree a go
-  # command builds, lists or vets in place of the live checkout. testcheckout.Find and
-  # bazel/sh/checkout.sh read LEGION_TEST_CHECKOUT; a copy of the test binary the test starts
-  # inherits it. A file the target does not declare is not in the tree.
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
@@ -80,10 +75,6 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
-  # The checkout this test reads: the source tree above where the target names source_tree, else
-  # the one its runfiles link to (.bazelversion among them). The same publisher a workflow step
-  # runs as `bazel run //bazel/tools:publish_bun_checkout` publishes missing members and verifies
-  # an existing install before the test runs.
   if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
     root=$LEGION_TEST_CHECKOUT
   else

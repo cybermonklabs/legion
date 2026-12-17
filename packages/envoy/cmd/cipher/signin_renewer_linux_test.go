@@ -235,8 +235,6 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 	}
 }
 
-// renewerPIDs is every agent-secrets renewer of this rig's sign-in that runs now: a process of the
-// rig's binary (executable) whose arguments are `renew --sign-in` and whose HOME is the rig's.
 func (r *renewalRig) renewerPIDs() []int {
 	r.t.Helper()
 	entries, err := os.ReadDir("/proc")

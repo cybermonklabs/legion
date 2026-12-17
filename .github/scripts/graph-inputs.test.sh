@@ -1,49 +1,4 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/graph_inputs.py over a scratch checkout and a stand-in Bazel. The
-# checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
-# data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
-# that the executed script names, REPO.bazel, go.work and
-# bazel-diff's answer for its go line, beside copies of the checker, bazel/bazel_patterns.py and
-# bazel/tree_aggregates.py and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers the
-# one query the checker asks, of every rule (//...), with a graph run writes from the case's
-# directory: a test that holds .bazelversion and every file a step or a pin case reads but those
-# its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
-# .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
-# for each; the lines its `rules` file holds, as they are; and no target holds a label its `missing`
-# file names for it. It keeps each query in the case's `queries`, and fails each where the case
-# holds `query-fails`, or prints the graph and then fails where it holds `query-fails-after-answer`.
-#
-# Cases:
-#   good                  every case passes, from one query of every rule;
-#   step file unread      each of the workflow, the script and the data file ExecutedByCI names
-#                         that no test reads fails, naming it; the test file, which is its own
-#                         target's, does not;
-#   no executed file      an ExecutedByCI file that names nothing fails, saying so;
-#   directory file unheld a file under a directory spec-check guard reads whole that the guard
-#                         does not hold fails, naming the target and the file; a reader missing
-#                         from the graph fails, naming it;
-#   reached through a     a directory file its reader holds through a filegroup, the output file
-#     generated file      in it and the rule that writes that file from it passes, and fails,
-#                         naming the target and the file, once that rule reads it no more; a
-#                         generated file or a rule whose label is the file's does not hold it;
-#   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
-#                         entry and the file;
-#   pin missing           a test target without .bazelversion fails, naming both, and a Bun test
-#                         target without .bun-version too;
-#   shell pin unread      a pin the executed script names that no test target holds fails, naming
-#                         the pin; a tracked pin no executed file names is not asked of the tests;
-#   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
-#   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
-#   query fails           a failed query, asked once, fails each case that reads the graph, naming
-#                         the query and Bazel's error; the two cases that read no graph still pass,
-#                         and bazel-diff's go.work answer that lost its test still fails;
-#   query fails after     a query that prints a whole graph that passes and then fails fails each
-#     its answer          case that reads the graph, naming Bazel's error;
-#   shared answer         with --rules naming a file of the graph, every case passes and the
-#                         checker asks Bazel nothing;
-#   unreadable execution  a missing ExecutedByCI file fails before any case.
-#
-# Run from anywhere: bash .github/scripts/graph-inputs.test.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -57,14 +12,12 @@ trap 'rm -rf "$work"' EXIT
 GUARD=//packages/envoy/cmd/spec-check:guard_repository
 NOTES=//packages/envoy/cmd/architecture-check:architecture_notes
 
-# make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/.github/scripts" "$tree/.github/workflows" "$tree/.github/actions/a" \
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
   cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
-  # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
   printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
     > "$tree/bazel/tree-aggregates.sh"
   chmod +x "$tree/bazel/tree-aggregates.sh"
@@ -90,7 +43,6 @@ make_tree() {
 tree=$work/tree
 make_tree "$tree"
 
-# The stand-in Bazel: the one query comes in a --query_file, as bazel/bazel_patterns.py asks.
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 expression=""
@@ -113,13 +65,9 @@ fi
 SH
 chmod +x "$work/bazel"
 
-# The labels of the files the step and pin cases read: those ExecutedByCI names, and the two pins.
 READ=(//:.github/workflows/ci.yaml //.github/scripts:s.sh //.github/scripts:s.test.sh //:.github/ci-images.yaml
   //:.omp-pin //:.claude-code-pin)
-# json_list: each line of stdin as one JSON list of strings.
 json_list() { jq -R . | jq -sc .; }
-# held <target> <label>...: the labels as a JSON list, but those the case's `unread` lists when
-# <target> is the plain test, and those its `missing` names for <target>.
 held() {
   local target=$1 label
   shift
@@ -127,19 +75,13 @@ held() {
     { [ "$target" = //pkg:x_test ] && grep -qxF "$label" "$dir/unread"; } || grep -qxF "$label $target" "$dir/missing" || echo "$label"
   done | json_list
 }
-# graph_rule <label> <rule class> <JSON list of its direct inputs> [<attribute JSON>]: a line of
-# streamed_jsonproto.
 graph_rule() {
   printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"%s","attribute":[%s],"ruleInput":%s}}\n' "$1" "$2" "${4:-}" "$3"
 }
-# genrule <label> <JSON list of its direct inputs> <JSON list of its outputs>: a line of
-# streamed_jsonproto for a rule that writes files.
 genrule() {
   printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"genrule","attribute":[],"ruleInput":%s,"ruleOutput":%s}}\n' "$1" "$2" "$3"
 }
 
-# case_dir <name>: a case's stand-in answers, with every directory file held by its reader and one
-# Bun test target.
 case_dir() {
   local dir=$work/$1
   mkdir -p "$dir"
@@ -149,12 +91,10 @@ case_dir() {
   echo '//pkg:a_bun_test' > "$dir/bun"
   printf '%s' "$dir"
 }
-# execution <case>: the case's ExecutedByCI file.
 execution() {
   printf '{"Files": [".github/workflows/ci.yaml", ".github/scripts/s.sh", ".github/scripts/s.test.sh"], "Data": [".github/ci-images.yaml"], "Tools": []}\n' \
     > "$work/$1/execution.json"
 }
-# answer <case>: the case's graph, from its files (the header says how).
 answer() {
   local dir=$work/$1 target reader
   touch "$dir/unread" "$dir/missing" "$dir/sources" "$dir/bun" "$dir/rules"
@@ -170,7 +110,6 @@ answer() {
     cat "$dir/rules"
   } > "$dir/answer.jsonl"
 }
-# run <name> [<tree>]: runs the checker in the scratch checkout with the case's answers.
 run() {
   local name=$1 checkout=${2:-$tree} status=0
   [ -e "$work/$name/execution.json" ] || execution "$name"
@@ -227,9 +166,6 @@ check "a reader missing from the graph fails, naming it" \
   "$(contains "$(cat "$work/no_reader.out")" "^::error::$NOTES: no such rule in the graph")"
 
 echo "reached through a generated file"
-# The guard holds scripts/t.sh only through //scripts:t_files, a filegroup of //scripts:t_copy.sh,
-# which //scripts:copy_t writes from scripts/t.sh.
-# through <inputs of //scripts:copy_t>: the case's sources and rules, for the case directory $dir.
 through() {
   grep -v '//scripts:t.sh' "$dir/sources" > "$dir/sources.kept" && mv "$dir/sources.kept" "$dir/sources"
   echo "$GUARD //scripts:t_files" >> "$dir/sources"

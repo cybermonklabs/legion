@@ -40,9 +40,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":heldportwrapper_lib"],
-    # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
-    # host go builds, against NATS servers they start in the process, so they run in the sandbox
-    # and Bazel can reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{

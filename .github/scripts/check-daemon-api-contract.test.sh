@@ -1,25 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
-# the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which ci.yaml's targets job finds and with-legion-base.sh hands the check as
-# DAEMON_API_CONTRACT_BASE; a merge group's run without it is refused, and the payload's base_sha,
-# the head of the group ahead, is never read) and a pull request's (the merge ref's first parent,
-# fetched without blobs into a checkout one commit deep, as CI's is); a base, a head or an event the
-# check cannot read; and the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which
-# the comparisons with a base refuse nothing and the rules that read HEAD still refuse.
-#
-# Each case builds a miniature repository under a temporary directory: a base commit holding two
-# numbered entries, one entry with its fixture, the frozen records, the state goldens, two
-# manifests and a fragment, then a head commit with the case's change. The real script is linked
-# into it, untracked, so the script under test is the file CI runs and the test needs no network.
-# Most cases name the base with DAEMON_API_CONTRACT_BASE; the CI cases clone the miniature over
-# file:// one commit deep, as actions/checkout does, and let the check fetch the base itself.
-#
 # The numbers here are the fixtures' own (L is 2): no contract number of this repository is
 # written into this file.
-#
-# Run from anywhere: .github/scripts/check-daemon-api-contract.test.sh
-# CI runs it as //.github/scripts:check_daemon_api_contract_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -522,8 +503,6 @@ checkout() {
   echo "$into"
 }
 
-# run_event <checkout> <event name>: runs the real script in the checkout as CI runs it, with the
-# payload at <checkout>.json; an empty event name is a run with no event. Sets out and status.
 run_event() {
   set +e
   out=$(env -u DAEMON_API_CONTRACT_BASE GITHUB_EVENT_NAME="$2" GITHUB_EVENT_PATH="$1.json" \

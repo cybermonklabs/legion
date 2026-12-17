@@ -621,16 +621,6 @@ type relayRun struct {
 	exiting bool
 }
 
-// wake has a run waiting to retry, or one paused on a frame sent before heard, restart at once: the
-// session registered, or at the edge claimed a role, at heard, that registration's or claim's mark
-// (sessionDelivery.mark). The run holds the highest mark of the wakes it has not taken yet
-// (relayRun.resume), and its pause takes a wake only for a registration heard after the frame it
-// paused on went out (waitPause), so a wake sent while the run relays ends the next pause only
-// when the frame that pause is about went out before it. A wake sent before a restart that starts
-// the run's pull is dropped (dropWake); one sent after that restart is kept, and ends the retry
-// wait of a failure after it at once when its registration came after that restart (waitRetry).
-// It reports false, sending nothing, once the run is returning: the caller then starts a run in
-// its place.
 func (r *relayRun) wake(heard uint64) bool {
 	r.exitMu.Lock()
 	defer r.exitMu.Unlock()
@@ -1018,14 +1008,6 @@ func (m *sessionRelays) loop() {
 	}
 }
 
-// apply makes sessionID's relay match its entry and notice: started when the session is this
-// listener's to relay, stopped when it is not, started again when it registered or, at the edge, claimed a role
-// here and the run ended or is returning on its own (relayRun.wake), restarted at the ack floor on
-// a new epoch registered after the run's last restart (relayRun.restartedBefore), and otherwise
-// woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
-// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause). A run
-// that ended or is returning is started again only for a registration or claim its last restart
-// did not read (relayRun.owes).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
@@ -1345,12 +1327,6 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // (restartFailed); a pull started after the budget ran out, which a settle whose read of the
 // interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
 // unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
-//
-// The first restart of a run the burst of gaining the durable binding started has the session's
-// consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if listed := run.listed; listed != nil {

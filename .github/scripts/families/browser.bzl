@@ -27,7 +27,6 @@ def browser_targets():
         ],
     )
 
-    # Run metadata reaches an executed browser target without changing its action key.
     harness_test(
         name = "dispatch_browser_run_identity_test",
         src = "dispatch-browser-run-identity.test.sh",
@@ -37,7 +36,6 @@ def browser_targets():
         ],
     )
 
-    # The browser preparation script prepares only the host inputs its selected targets need.
     harness_test(
         name = "dispatch_e2e_prepare_test",
         src = "dispatch-e2e-prepare.test.sh",
@@ -47,7 +45,6 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's blob attempt selection.
     harness_test(
         name = "dispatch_browser_latest_blobs_test",
         src = "dispatch-browser-latest-blobs.test.sh",
@@ -57,8 +54,6 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's
-    # workflow.
     harness_test(
         name = "dispatch_browser_reading_rows_test",
         src = "dispatch-browser-reading-rows.test.sh",
@@ -71,7 +66,6 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's memory and CPU sampler.
     harness_test(
         name = "dispatch_browser_samples_test",
         src = "dispatch-browser-samples.test.sh",
@@ -81,7 +75,6 @@ def browser_targets():
         ],
     )
 
-    # Job test-arm64: the browser lane's shard record.
     harness_test(
         name = "dispatch_browser_shard_record_test",
         src = "dispatch-browser-shard-record.test.sh",

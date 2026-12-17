@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `disk_watch.py`, whose `start` writes the state file and leaves a sampler that outlives it,
-# the sampler's least value falls when the watched file system fills, it writes a tick of the
-# series every second it is given and keeps the least memory and the greatest load it has seen,
-# a sampler held off the CPU leaves the seconds it never ran in out of the series rather than
-# writing them afterwards, `report` stops the sampler and prints the series, the three worst
-# readings and the four numbers in that order, and it exits 0 whether the margin is ok or short,
-# when a reading was never made, when there is no series file and when there is no state file at
-# all.
-#
 # `start` runs here with a PATH holding python3 alone, so neither `go` nor `docker` is on it:
 # that is the runner this script must work on too (no Go toolchain, no Docker daemon, no
 # database), and it proves the two tools are named and skipped rather than failing the step. The
@@ -16,9 +7,6 @@
 # to a tmpfs only it can see (it says SKIP where the kernel refuses an unprivileged mount), and the
 # stall case is measured against a real sampler stopped with SIGSTOP for four seconds.
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
-#
-# Run from anywhere: .github/scripts/disk_watch.test.sh
-# CI runs it as //.github/scripts:disk_watch_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

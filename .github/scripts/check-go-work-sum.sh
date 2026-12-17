@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Fails when a download in the root Go workspace needs a checksum that neither go.work.sum
-# nor the go.sum files of the modules it uses hold, when the go.mod of a module go.work uses
-# does not hold the versions the workspace resolves, and when a used module that commits a go.sum
-# is not tidy with no workspace: go mod tidy would change its go.mod or go.sum.
-#
-# Why the checksums: the worker image's go mod download (the go-modules stage of
-# packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
-# asking sum.golang.org for two modules.
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # This part does not cover downloads that do not read the root go.work.sum: go install
@@ -64,7 +56,6 @@ trap 'rm -rf -- "$scratch"' EXIT
 copy="$scratch/workspace"
 mkdir -- "$copy"
 
-# The used modules' directories, relative to the repository's root, as go.work names them.
 uses=()
 
 copy_inputs() {
@@ -142,8 +133,6 @@ compare_workspace_sum() {
   return 1
 }
 
-# compare_module_files: name each used module's go.mod that go work sync changed in the copy,
-# with the diff.
 compare_module_files() {
   local dir result=0
   for dir in "${uses[@]}"; do
@@ -161,9 +150,6 @@ compare_module_files() {
   return "$result"
 }
 
-# compare_module_sums: in each used module that commits a go.sum, run go mod tidy -diff with no
-# workspace in the copy, and name each module it would change, with the diff. It counts those
-# modules in tidied.
 tidied=0
 compare_module_sums() {
   local dir result=0 code

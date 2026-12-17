@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Restore the test outputs of the browser group targets one leg of the nightly's shard job ran,
-# for the leg's artifact uploads.
-#
 #   dispatch-browser-shard-outputs.sh <leg> full <bep.json>
 #
 # The nightly runs the full lane only, so `full` is the one lane it takes. targets.txt beside
@@ -29,7 +26,6 @@
 # still copied for upload.
 #
 # The BEP names every file Bazel materialized, after execution or test-result reuse alike.
-# Never borrow a previous lane's RUNNER_TEMP files.
 # The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
 # setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 set -euo pipefail
@@ -46,8 +42,6 @@ bep=$3
 targets="$(dirname "$bep")/targets.txt"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
-# collect <label> <identity>: copy one group target's outputs, as the head says. Returns 1 on any
-# failure, having copied what it could.
 collect() {
   local label=$1 identity=$2 shape results shard status files failed=0
   local name uri relative source destination required

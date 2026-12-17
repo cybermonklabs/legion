@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-biome-tree.sh`. A clean tree passes and keeps Biome's own output. A TypeScript
-# file above biome.json's files.maxSize fails and is named in a GitHub annotation with Biome's own
-# sentence, its name escaped in `file=` when it holds ',' or '::'. A file Biome fails on (bad
-# formatting) fails with Biome's own output and no
-# annotation, and a tree with both is named and fails. Each of 25 skipped files is named, though
-# Biome prints only 20 diagnostics by default. A file above Biome's default of 1 MiB under a nested
-# configuration that extends nothing is named, though the root limit is larger, and so is a 1.7 MB
-# file under a configuration shaped as packages/claude-envoy's, while the same file at the root
-# is not. Through a stand-in
-# Biome: the script exits with Biome's own status; and it exits 2, never reporting the tree clean,
-# when Biome prints no summary, checks no file, or prints a size diagnostic it cannot match to a
-# file. A tree with no Biome under node_modules exits 2 too.
-#
 # Each case builds a miniature git repository under a temporary directory and copies the real
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the copy puts at the fixture root. It is a copy, not a symbolic link: Biome 2.5.15
@@ -21,10 +8,6 @@
 # over this repository's own tree: the test target //.github/scripts:check_biome_tree does, in a
 # leg of a test job of ci.yaml, on every pull request whose change reaches it (its data is //:tree,
 # the whole tree), every merge group and the daily run.
-#
-# Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
-# CI runs it as the test target //.github/scripts:check_biome_tree_test, in a leg of a test job of
-# ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

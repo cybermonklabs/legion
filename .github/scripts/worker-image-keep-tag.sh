@@ -1,46 +1,5 @@
 #!/usr/bin/env bash
-# Reads the worker image's commit tag before worker-image.yaml's build job builds. Non-release
-# runs keep any image it names. A release keeps it only when main attested it for this commit
-# and its version label matches this release. The step runs after the registry login; the build
-# skips when it writes a digest, and the keeping run attests nothing.
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-#
-# Its inputs, from the step's env:
-#   IMAGE            the image repository, which the job's image step wrote to $GITHUB_ENV.
-#   TAG              the tag this run pushes when it builds, $IMAGE:sha-<12 hex of BUILT_SHA> (the
-#                    meta step's tags output).
-#   BUILT_SHA        the commit the job builds (github.sha), all 40 hex digits.
-#   RELEASE_VERSION  optional: the legion version this run releases (the meta step's
-#                    release_version output), empty on every run that is no release build.
-#   GH_TOKEN         the job's token, for gh; it holds attestations: read.
-#   GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_OUTPUT  as Actions sets them.
-#
-# It reads TAG's digest with the runner's `docker buildx imagetools inspect`.
-#   * The registry holds no TAG: it prints that this run builds, writes nothing and exits 0.
-#   * A non-release run keeps the digest without reading attestations or labels.
-#   * A release reads the digest's provenance attestations in GITHUB_REPOSITORY, verifies them
-#     under the consumers' terms with BUILT_SHA as the source digest, and reads its version label.
-#     No passing attestation or a version other than RELEASE_VERSION means it builds and moves
-#     the tag: it writes nothing and exits 0.
-#   * Where it keeps the image, it writes digest=<digest> and kept=true to $GITHUB_OUTPUT, prints
-#     the tag and digest it keeps and exits 0. All reads after the tag read name that digest.
-#
-# It prints one ::error:: line, after the words of the tool that refused where one did, and exits
-# 1 when:
-#   * an input other than RELEASE_VERSION is empty,
-#   * buildx refuses the read of TAG and its last line is not `ERROR: <TAG>: not found`, the line
-#     it prints for a tag the registry does not hold,
-#   * buildx answers a digest that is not sha256:<64 hex>,
-#   * on a release build, GitHub answers the attestations read with neither 200 nor 404, or gh
-#     gets no answer,
-#   * on a release build, gh's verify fails with any last line but the three below that say no
-#     attestation passes,
-#   * or, on a release build, buildx refuses the read of the image's labels or answers no JSON
-#     object.
-#
-# Run from anywhere: IMAGE=... TAG=... BUILT_SHA=... GH_TOKEN=... GITHUB_REPOSITORY=...
-#   GITHUB_SERVER_URL=... GITHUB_OUTPUT=... .github/scripts/worker-image-keep-tag.sh
-# Its tests are in worker-image-keep-tag.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 
 for input in IMAGE TAG BUILT_SHA GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT; do
@@ -54,7 +13,6 @@ RELEASE_VERSION=${RELEASE_VERSION:-}
 error_file=$(mktemp)
 trap 'rm -f -- "$error_file"' EXIT
 
-# rebuild <why>: prints that this run builds its own image and moves TAG to it, and why, and exits 0.
 rebuild() {
   echo "$TAG names $ref, $1: this run builds, probes and pushes its own image, and moves $TAG to it."
   exit 0

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Check workflow-file sizes and the workflow and action rules listed below.
-#
 # A workflow file above GitHub's cap of 500 KB starts no run at all, and it fails silently: the run
 # appears with no jobs in it, no annotation and no error, so the change that crossed the cap reads
 # as a change that had nothing to do. So the limit held here is 64,000 bytes, far below the cap: a
@@ -116,12 +114,6 @@
 #      the file, for a description that named `if: ${{ !cancelled() }}`). actionlint 1.7.12 reads
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
-#
-# Rules 12 to 14, 18 and 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
-# in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
-# change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 are not
-# used.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
 #      ci.yaml runs on no push;
 #  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
@@ -142,20 +134,13 @@
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
 #      shape Dispatch takes a run of, letter by letter.
 #
-# A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 14, 18 and 19 pass over a tree that holds one.
-#
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
 # actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
 # directories is passed over. Files are discovered by listing the directories, not by asking git,
 # so an unsnapshotted change cannot read green locally.
-#
-# Run from anywhere: .github/scripts/check-workflow-files.sh
-# CI runs it as //.github/scripts:check_workflow_files and in .github/workflows/workflow-files.yaml.
 set -euo pipefail
 
-# Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
 # is bun_test_steps.py and rules 12 to 14, 18 and 19 are ci_workflow_rules.py; rule 7 also reads the command
@@ -186,12 +171,8 @@ SUFFIXES = {".yaml", ".yml"}
 # only crossed the first needs to know what the second does to a run.
 LIMIT = 64_000
 GITHUB_CAP = 500_000
-# Calls counted as fault 5 of the header says: a call to this repository's own workflow is
-# followed, and a call to another repository's workflow counts as one.
 CALL_LIMIT = 45
 GITHUB_CALL_CAP = 50
-# Where the rule the two size refusals enforce is written down: what a workflow file holds, and
-# where the rest goes.
 RULE = ".github/ci-notes/README.md"
 
 
@@ -325,7 +306,6 @@ def local_callee(uses: str) -> Path | None:
     return Path(uses[2:])
 
 
-# Rule 8. The scopes GitHub's `permissions` names, and their levels in order.
 SCOPES = (
     "actions", "attestations", "checks", "contents", "deployments", "discussions", "id-token",
     "issues", "models", "packages", "pages", "pull-requests", "repository-projects",
@@ -399,8 +379,6 @@ NAME_OPEN = re.compile(r"\s*(?:\$\{\{)?\s*")
 NAME_ARM = re.compile(r"(?P<condition>.*?)\s*&&\s*'(?P<name>(?:[^']|'')*)'\s*\|\|\s*", re.S)
 NAME_LAST = re.compile(r"'(?P<name>(?:[^']|'')*)'\s*(?:\}\})?\s*")
 QUOTED_LITERAL = re.compile(r"'((?:[^']|'')*)'")
-# The workflow whose call a caller must hold the queue beside (rule 9's last clause), and the check
-# it posts.
 CI_WORKFLOW, CI_VERDICT = "./.github/workflows/ci.yaml", "ci-ok"
 
 
@@ -588,7 +566,6 @@ COMMAND_PLACE = (
 )
 SOURCED = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
 ASSIGNED = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
-# A local action, at the root of the checkout or of another checkout inside it (`./base/`).
 LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/([^/]+)/?$")
 
 
@@ -724,8 +701,6 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-# Rule 11 of the header. The directory every action of this repository is under, the names the
-# runner reads an action's metadata from, and the start of an expression.
 ACTIONS = Path(".github/actions")
 ACTION_NAMES = {"action.yml", "action.yaml"}
 EXPRESSION = "${{"
@@ -802,15 +777,12 @@ def check_action(path: Path) -> None:
 
 REACHERS = helper_reachers()
 COMMAND = service_command(Path(os.environ["WORKFLOW_CHECK_SCRIPTS"]), problem)
-# Rule 10 of the header (.github/scripts/bun_test_steps.py) reads ci.yaml and every workflow of
-# this repository it reaches through its calls, or nothing when the directory holds no ci.yaml.
 ROUTER = WORKFLOWS / "ci.yaml"
 SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(called).is_file()}
          if ROUTER.is_file() else set())
 census = Census()
 
 bad_workflow_yaml = False
-# The workflow files rules 3 and 4 refuse, as ci_workflow_rules.check() reads their paths.
 refused_workflows = set()
 for path in targets:
     size = path.stat().st_size
@@ -883,16 +855,9 @@ for path in targets:
 for path in actions:
     check_action(path)
 
-# Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
     check_upload_action(problem)
 
-# Rules 12 to 14 and 17 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
-# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
-# documents only when every workflow parsed and constructed cleanly, with no refused keys.
-# check() also gets the workflow files rules 3 and 4 refused and the action files rule 11
-# refused: where its read of one of them fails, it adds no second refusal, and a failed read of
-# any other file adds its own.
 preloaded = (
     {path.as_posix(): documents.get(path) for path in targets}
     if not bad_workflow_yaml

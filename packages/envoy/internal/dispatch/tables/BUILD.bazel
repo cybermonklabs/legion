@@ -28,9 +28,6 @@ go_test(
     # the module notes and the workspace and module files (//:go_work), so they run in the sandbox
     # and Bazel can reuse their result.
     data = glob(["testdata/**"]) + [
-        # The tests of the repository (-dispatch-root) read the module notes, walk packages/envoy
-        # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
-        # name, build constraint and imports, and run go list there, in the root Go workspace.
         "//:dispatch_architecture",  # keep
         "//:go_work",  # keep
         "//packages/envoy:tree",  # keep

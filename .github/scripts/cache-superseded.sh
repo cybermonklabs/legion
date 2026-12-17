@@ -64,7 +64,6 @@ esac
 : "${REF:?REF must name the ref whose new entry is kept}"
 : "${KEEP:?KEEP must name the key the fill saved}"
 
-# delete <what> <why>: deletes each id read on stdin, refusing one that is not a number.
 delete() {
   while read -r id; do
     if ! [[ $id =~ ^[0-9]+$ ]]; then
@@ -76,8 +75,6 @@ delete() {
   done
 }
 
-# kept <entries> <what> [<keep>]: whether <keep> (default: $KEEP) is among REF's entries,
-# warning when it is not. Exits on a jq error rather than treating bad JSON as a missing entry.
 kept() {
   local rc=0 keep=${3:-$KEEP}
   jq -e --arg keep "$keep" --arg ref "$REF" 'any(.[]; .key == $keep and .ref == $ref)' <<<"$1" >/dev/null || rc=$?
@@ -109,7 +106,6 @@ supersede() {
 
 case "$mode" in
   commit)
-    # The readers' key: the saved one without the commit the fill put at its end.
     base=${KEEP%"-${SHA:?SHA must name the commit the fill saved under}"}
     if [ "$base-$SHA" != "$KEEP" ]; then
       echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted"
@@ -131,14 +127,12 @@ case "$mode" in
     ;;
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
-    # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
     shape='^dispatch-(previous|first-rollout|base)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
       exit 1
     fi
-    # The build, OS and architecture: the key without its script hash and commit.
     prefix=${KEEP%-*}
     prefix=${prefix%-*}-
     # Every ref's entries, newest first by GitHub's creation order; gh pages past 100 up to the
@@ -163,8 +157,6 @@ case "$mode" in
     keep_commit=${KEEP##*-}
     history=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cache-superseded.XXXXXX")
     trap 'rm -rf "$history"' EXIT
-    # The history repository's state: no (not made yet), yes (main's history and KEEP's build
-    # commit fetched) or failed, which leaves every entry that needs an order kept.
     fetched=no
     # fetch <refspec>: fetches commits without their trees into the history repository. The filter
     # makes origin a promisor remote, from which any read that meets a missing object would fetch
@@ -185,11 +177,7 @@ case "$mode" in
       done
       return "$status"
     }
-    # held <commit>: whether the history repository holds <commit>, fetching it by its SHA, with
-    # the history main's lacks, when it does not.
     held() { git -C "$history" cat-file -e "$1^{commit}" 2>/dev/null || fetch "$1"; }
-    # read_order <commit>: sets order to where <commit> stands to KEEP's build commit: behind (its
-    # ancestor), ahead (its descendant), diverged (neither), or unread when git cannot say.
     read_order() {
       local rc=0
       order=unread

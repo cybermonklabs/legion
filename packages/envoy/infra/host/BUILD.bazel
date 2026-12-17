@@ -28,9 +28,6 @@ go_test(
         "listener_test.go",
         "live_test.go",
     ],
-    # Its plain build constructs the components over Pulumi's in-process mocks and reads nothing
-    # outside the sandbox; the live tests (live_test.go, //go:build pulumilive) are
-    # host_pulumilive_test's.
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":host"],
@@ -81,9 +78,6 @@ go_test_part(
     ],
 )
 
-# The provider plugin pulumitest.Plugin builds with the host go, as its sources
-# (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of host_test compiles nothing
-# of it.
 # keep
 go_srcs(
     name = "commands_go_srcs",

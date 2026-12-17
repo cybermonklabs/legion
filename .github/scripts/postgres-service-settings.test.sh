@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `postgres-service-settings.sh`: the command line every CI Postgres service starts with,
-# and the read-back of it from the running server that each such job's "Read the service's
-# settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
-# /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
-# service and every value that is off; a step that names its data directory's tmpfs passes on a
-# container that mounts one there and fails, naming what docker reported, on one that mounts
-# none or another, and a step that names none asks docker nothing about tmpfs; a read docker
-# cannot make, an empty container id and a wrong call each fail it by name.
-#
-# The step names the workflow revision that defined the service in its own env:, as
-# WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's
-# list. A server started on main's list (A), beside a checkout of a branch whose list adds a
-# setting (B), passes with A named, leaving the checkout at B and shallow, and fails with a value
-# off A's list; with neither variable set, as the step of a workflow file older than them runs
-# it, the read-back holds the server to the checkout's list, so a server on B's list passes and
-# one on A's fails; a revision that is the checkout's own commit takes the checkout's list and
-# fetches nothing; a full-history checkout fetches a revision it lacks and stays full; a copy in
-# no git checkout reads its own list when no revision is named. Each of these fails by name before
-# docker is asked anything: a revision the server does not hold; one whose tree holds no copy of
-# the script; one whose copy exits 3 with --command; one whose copy prints with --command a line
-# of another shape (a first word other than postgres, a setting name that starts with a digit or
-# holds a `;`, a -c without its pair, a word other than -c, two lines, or a carriage return, each
-# line break shown in the one line of the ::error::); a malformed or empty sha; a malformed or
-# empty repository (no slash, two slashes, a character outside the shape, or a `.` or `..` owner
-# or name); either variable set without the other; and a revision named to a copy in no git
-# checkout.
-#
 # Each case runs the script beside this file, or a revision case's copy of it, with a fake
 # `docker` first on PATH, which records every call, and with WORKFLOW_REPOSITORY and WORKFLOW_SHA
 # unset unless the case sets them. The fake docker answers `docker exec <id> psql -U postgres
@@ -38,23 +11,6 @@
 # <id>` answers FAKE_TMPFS, else docker's `null` for a container with no tmpfs mount.
 # FAKE_DOCKER_FAIL=exec or =inspect makes that call fail, and FAKE_PG_LINES=<n> keeps only the
 # first n lines of the exec's answer.
-#
-# The revision cases run on real git repositories in the test's scratch directory, with git's
-# global and system config left out. A bare repository at server/cybermonklabs/legion stands for
-# GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
-# which the script fetches through, are the files beside this file verbatim, and then B, whose
-# copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
-# on A, is on another branch, and each revision whose list the read-back cannot read is a commit
-# on A on a branch of its own, its copy of the script deleted or replaced by one that exits 3 or
-# prints the line its case names. checkout is a `git clone --depth=1` of main, at B and without A
-# or any commit of another branch, as actions/checkout leaves a job's checkout, and full is a
-# full clone of main alone, without C; each revision case runs B's copy from one of them. loose
-# holds the script beside this file in no git checkout. The test stops before its first revision
-# case when a fixture is not so.
-#
-# Run from anywhere: .github/scripts/postgres-service-settings.test.sh
-# CI runs it as //.github/scripts:postgres_service_settings_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -111,9 +67,6 @@ esac
 EOF
 chmod +x "$work/bin/docker"
 
-# run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, with
-# WORKFLOW_REPOSITORY and WORKFLOW_SHA unset unless a VAR=value sets them, its output and status
-# in $out and $status, and what it asked docker in $calls.
 run_script() {
   local under_test=$1 env=()
   shift
@@ -131,7 +84,6 @@ run_script() {
   calls=$(cat "$work/docker.log")
 }
 
-# run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
 all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1039 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
@@ -277,15 +229,11 @@ run -- c0ffee ""
 check "an empty service id exits 1" "$(is "$status" 1)"
 check "asks docker nothing" "$(is "$calls" "")"
 
-# The revision cases' fixtures. fixture_git is git with the machine's own config left out, as
-# the script's runs below have it.
 isolated=(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
 fixture_git() {
   env "${isolated[@]}" git -c user.name=fixture -c user.email=fixture@example.invalid \
     -c init.defaultBranch=main "$@"
 }
-# fixture_broken <what>: a fixture that is not what the cases below assume, so none could pass or
-# fail for the reason it names.
 fixture_broken() {
   echo "FAIL: the fixture: $*"
   exit 1
@@ -309,8 +257,6 @@ fixture_git -C "$source_repo" commit -q -a -m B
 rev_b=$(fixture_git -C "$source_repo" rev-parse HEAD)
 rev_c=$(fixture_git -C "$source_repo" commit-tree -p "$rev_a" -m C "$rev_a^{tree}")
 fixture_git -C "$source_repo" branch other "$rev_c"
-# revision <branch> [<body>]: a commit on A, on a branch of its own as C is, whose copy of the
-# script is a bash script of that body, or which holds no copy where no body is given; its sha.
 self=.github/scripts/postgres-service-settings.sh
 revision() {
   fixture_git -C "$source_repo" checkout -q -b "$1" "$rev_a"
@@ -341,7 +287,6 @@ fixture_git clone -q --single-branch --branch main "file://$work/server/cybermon
 mkdir -p "$work/loose/.github/scripts"
 cp "$script" "$work/loose/.github/scripts/postgres-service-settings.sh"
 
-# holds <clone> <sha>: true when the clone holds that commit.
 holds() { fixture_git -C "$work/$1" cat-file -e "$2^{commit}" 2>/dev/null && echo true || echo false; }
 [ "$(fixture_git -C "$work/checkout" rev-parse HEAD)" = "$rev_b" ] || fixture_broken "checkout is not at B"
 [ "$(holds checkout "$rev_a")" = false ] || fixture_broken "checkout holds A, so no case would fetch it"
@@ -351,9 +296,6 @@ for rev in "${unreadable[@]}"; do
   [ "$(holds checkout "$rev")" = false ] || fixture_broken "checkout holds $rev, so no case would fetch it"
 done
 
-# at <checkout|full|loose> [VAR=value ...] -- <arguments>: run_script with that directory's copy,
-# git kept from the machine's config and from any repository above the scratch directory, and
-# the bare repository as the server.
 at() {
   local copy="$work/$1/.github/scripts/postgres-service-settings.sh"
   shift
@@ -445,9 +387,6 @@ check "names the service, the revision and the status its copy exited with" \
   "$(contains "$out" "^::error::postgres: $self --command at $at_revision@$rev_exits exited 3, so it gives no settings list\$")"
 check "asks docker nothing" "$(is "$calls" "")"
 
-# printed_other <sha> <line>: a run from the checkout with that revision named, whose copy prints
-# <line> with --command, and its checks: it exits 1, an ::error:: names the service, the revision
-# and the line, and docker is asked nothing.
 printed_other() {
   at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$1" -- c0ffee postgres
   check "exits 1" "$(is "$status" 1)"

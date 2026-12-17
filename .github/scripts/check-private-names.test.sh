@@ -1,19 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
-# identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
-# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
-# rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
-# and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
-#
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
 # over that captured log.
-#
-# Run from anywhere: .github/scripts/check-private-names.test.sh
-# CI runs it as //.github/scripts:check_private_names_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.
@@ -318,7 +306,6 @@ PATH="$work/ls-files-fails-bin:$PATH" run_check "$root"
 said=$(contains "$out" "^check-private-names: git ls-files failed, so the repository's files are unknown$")
 check "a repository git ls-files cannot list exits 2" "$(is "$status" 2)"
 check "says its files are unknown" "$said"
-# A failed check prints what the script printed, so a CI log shows which refusal it met.
 [ "$status" = 2 ] && [ "$said" = true ] || printf '    the ls-files run printed:\n%s\n' "$out"
 # A grep that fails as a broken search does (exit 2) whenever it is handed -H, which only the
 # search's own grep is.
@@ -720,9 +707,6 @@ check "does not print the host" "$(is "$(contains "$out" "$private_host_suffix")
 check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
 
 echo "case: a pull request's own text refuses a host that ends in .internal, which the tree passes"
-# Each form of the ending in the body, one a line: a port, a path, a blank, a quote, a bracket, a
-# sentence's full stop, and the end of the line; and one in the title, a commit message, a comment,
-# a review and a review comment.
 bare="wobble.$internal"
 bare_forms=(
   "Point it at $bare:4000 now."
@@ -1023,7 +1007,6 @@ echo "case: a spent GraphQL budget is waited out within the job's limit, and ref
 # This stand-in gh writes no GH_DEBUG log, so gh-read.sh's gh_wait_reset, which every read goes
 # through, has no answer of its own to read: it reads GET /rate_limit, finds the graphql budget the
 # read spends at 0, waits for its reset when that falls inside the job's limit, and calls once more.
-# Here the budget is back 3 s after the refusal, inside a one-minute job.
 clean_pr
 echo "1 3" > "$work/graphql-rate-limited"
 run_pr_text_in_job 1
@@ -1043,7 +1026,6 @@ run_pr_text_in_job 1
 check "a RATE_LIMITED answer whose words name no rate limit is waited out the same way: passes" "$(is "$status" 0)"
 check "and says so" "$(contains "$out" '^::warning::the API budget is spent until ')"
 
-# A later round's read: the first page is kept, and the round is asked again from its cursor.
 clean_pr
 jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"
 items 1101 "fine" 1102 "$company_proper Labs" > "$work/comments.2"
@@ -1054,7 +1036,6 @@ check "a second round that meets a spent budget is waited out, and its refused c
 check "asks that round again from its cursor" \
   "$(is "$(grep -c '^graphql PrText .*"commentsAfter":"1"' "$work/calls")" 2)"
 
-# A reset an hour away does not fit a one-minute job: no wait, and a refusal that names both.
 clean_pr
 echo "1 3600" > "$work/graphql-rate-limited"
 run_pr_text_in_job 1
@@ -1114,7 +1095,6 @@ check "says what the answer lacks" \
 echo "case: only the comments of an App installed here or of the repository's own people count"
 # On a public repository anyone signed in can comment or review, and every run reports the required
 # check, so a run that read a stranger's text would let them turn it red on anyone's head.
-# three_items: a comment, a review and a review comment, each naming something private.
 three_items() {
   items 401 "As $company_proper Labs found." > "$work/comments.1"
   items 402 "Blocking: see $key-7." > "$work/reviews.1"
@@ -1197,7 +1177,6 @@ group_git -C "$group_checkout" fetch -q --no-tags --depth=1 origin "$group_head"
 group_git -C "$group_checkout" checkout -q --detach FETCH_HEAD
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
-# #6, laid out under $work/pr.6 as #7 is under $work.
 write_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 mkdir -p "$work/pr.6" "$work/group-temp"
 for file in compare pr-commits; do mv "$work/$file" "$work/pr.6/$file"; done

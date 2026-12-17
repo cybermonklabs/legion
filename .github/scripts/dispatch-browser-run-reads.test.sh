@@ -1,35 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-run-reads.sh`, the two reads dispatch-browser.yaml's merge job
-# makes of its own run: the jobs of this attempt, which the merge job's readings name legs from,
-# and the line that says a blob download could not be completed.
-#
-# Each case writes the one slurped page a stand-in `gh` answers with - the array of page objects
-# `gh api --paginate --slurp` prints - or the whole job list of an attempt, which the stand-in
-# pages as GitHub does, and how many calls that stand-in refuses first, then runs
-# the real script with the stand-in first on PATH and reads the file it wrote, the arguments the
-# stand-in recorded and the lines the script printed. The ladder's waits are the case's own,
-# `retry_seconds` seconds for the first and twice that for the second, which `fixture` resets to
-# 0. A stand-in `sleep` records each wait the ladder asks for through the `sleep` on PATH, and
-# the cases read those records, not how long the drive took: two cases set the knob to 1 and read
-# the waits 1 s and 2 s, or 1 s. The control runs the drive of a gh answering at once under
-# strace and holds it to none of the calls TIMED_WAITS lists, the census of the kernel's calls
-# that wait out a time their caller gives them, arm a clock their caller sets, or wait for a
-# signal or a lock (a futex, an fcntl or an ioctl counted only where it waits, leases or sets a
-# terminal's attributes or a timed break). A `sleep` by any path, a `read -t`, a timed futex or
-# futex_wait, semtimedop, mq_timedreceive, io_uring, a timerfd, alarm and pause, flock, a lock
-# wait by fcntl, any setsockopt (SO_RCVTIMEO, SO_LINGER and the rest) and a terminal's VTIME set
-# by any of its setters each make one. The waits the comment above TIMED_WAITS names as not
-# seen - a `timeout N cmd` wait, which makes only the calls the drive's own `timeout` bounds
-# make, a blocking call a timer_create timer or a process outside the drive's tree ends, a timer
-# the kernel keeps itself (TCP's SYN and retransmission timers), and a busy loop in user space -
-# make none.
-#
-# NO CASE REACHES THE NETWORK: every case is files, a stand-in gh, a stand-in `timeout` that
-# four cases opt into call by call and that otherwise execs the real one, a stand-in `sleep` that
-# records and returns, and the script.
-#
-# Run from anywhere: .github/scripts/dispatch-browser-run-reads.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_run_reads_test, in a test leg of ci.yaml.
 set -euo pipefail
 # The fixtures are built in command substitutions, and bash does not carry errexit into one on
 # its own: without this, a page that failed to build is read anyway and the case reports on
@@ -45,9 +14,6 @@ trap 'rm -rf "$work"' EXIT
 source "$script_dir/test-lib.sh"
 
 run_attempt=4
-# The id of the job that calls dispatch-browser.yaml, which every `jobs` drive passes: only the
-# jobs named `<caller> / <job>`, or `<outer> / <caller> / <job>` under one outer job's name, are
-# that lane's.
 caller=dispatch-browser
 
 mkdir -p "$work/bin" "$work/calls"
@@ -128,10 +94,6 @@ real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
     exit 1; }
 
-# The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
-# that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
-# newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
 real_strace=$(type -P strace) ||
   { echo "dispatch-browser-run-reads.test.sh needs strace on PATH for its negative control" >&2
     exit 1; }
@@ -249,12 +211,6 @@ timed_waits() {
   grep -E '^[0-9]+[[:space:]]+ioctl\([^,]*, (TCSET[SAX]|TCSBRK|TIOCSSERIAL)' "$1" || true
 }
 
-# The stand-in `timeout`, beside the stand-in `gh` and opted into per call. It records the
-# whole argument list of every call it is given but gh-read.sh's own rate_limit read (the last
-# paragraph here), one file per call, whether or not it stands in for that call, so
-# `timeout_calls` and `timeout_args` read the bound and the command that was wrapped in every
-# drive in this file.
-#
 # Standing in is what is opt-in, and the reason is not the recording: a stand-in every case
 # used would still catch a dropped bound through `timeout_calls`. It is that a call it stands
 # in for exits at once without running gh - with 124, which is what the real timeout exits
@@ -386,14 +342,6 @@ outer_page() {
     "45|approval / nightly / dispatch-browser / shard-share (3)|failure"
 }
 
-# fixture <refused calls> [<stderr of a refused call>]: a fresh call log and no out-file, a
-# stand-in that refuses that many calls and then answers, and the happy page for the answer. It
-# also puts the ladder's wait back to 0, so a case that does not ask for one waits not at all
-# and the three that do set `retry_seconds` themselves after calling it. Any per-call `stderr.<n>`
-# an earlier case wrote goes with it, so one case's faults never answer another's call, and so
-# do the stand-in `timeout`'s per-call `stub-timeout.<n>` and `kill-wrapper.<n>` files and its own
-# call log, and the stand-in `sleep`'s call log, and the job list a case wrote for the stand-in
-# to page, so a later case is answered from its own page.
 fixture() {
   rm -rf "$work/calls" "$work/out.json" "$work/timeout-calls" "$work/sleep-calls" "$work/rate-calls"
   rm -f "$work"/stderr.* "$work"/stub-timeout.* "$work"/kill-wrapper.* "$work/run-jobs.json"
@@ -405,8 +353,6 @@ fixture() {
   happy_page
 }
 
-# drive <argument>...: the real script with the stand-in first on PATH. Sets `out` to its
-# combined output and `status` to its exit code. Not a subshell, so both survive the call.
 drive() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
@@ -415,10 +361,6 @@ drive() {
   set -e
 }
 
-# drive_limited [NAME=value...] -- <argument>...: drive, under a stand-in for the runner's
-# per-job process (bash under the name Runner.Worker, which gh-read.sh reads the job's start
-# off), with the NAME=value pairs set and JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES unset
-# unless a pair sets them, so a case decides the limit gh-read.sh's wait is held to.
 drive_limited() {
   local -a assignments=()
   while [ "$1" != -- ]; do
@@ -572,8 +514,6 @@ check "and a leg named under two outer names" \
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: under the same outer name, the other caller's merge job reads its own jobs alone"
-# The other side of the same page: dispatch-browser-pr's legs are found under `approval / ` too,
-# and none of the full lane's, whose segment `dispatch-browser` only starts that caller's id.
 fixture 0
 outer_page
 drive jobs "$work/out.json" dispatch-browser-pr
@@ -695,8 +635,6 @@ echo "case: an attempt the 30 s bound ended is reported as a timeout and not as 
 # under the real bound would. These count/argument checks fail if the production bound is
 # dropped (the stand-in is never called) or changed (the recorded bound is no longer 30).
 # The gh here would answer, so the bound is the only thing that can fail this drive.
-# The killed-wrapper cases opt into the same timeout boundary, where the stand-in joins the
-# real helper before killing its captured direct parent.
 #
 # All three calls are asked for, so every attempt ends at the bound and the line has one thing
 # to say about all three. That is why this case alone holds nothing about which attempt the
@@ -803,15 +741,6 @@ check "while the two that were answered a status are named with their own number
     'where attempt 1 answered HTTP 502 and attempt 2 answered HTTP 502')"
 
 echo "case: an attempt whose wrapper was killed leaves no exit status on record"
-# The timeout stand-in waits for gh/helper completion, then kills its captured direct parent
-# before the wrapper can record status. The quiet third gh writes an empty stderr file.
-# This holds the missing-status description, not arbitrary death while gh is still running.
-#
-# The kill is held as well: the timeout stand-in captures its direct parent from `$PPID` in
-# `wrapper`, waits for its real timeout/helper child, then calls `kill -9 "$wrapper"`.
-# If that kill fails, the stand-in prints a staging diagnostic and exits 70. The wrapper then
-# records that status, so the missing-status and staging checks fail.
-#
 # The attempt is still counted, because the wrapper counts it before it runs gh, so the line
 # says three attempts and names the two that answered.
 fixture 3 "HTTP 502"
@@ -875,8 +804,6 @@ check "and the attempt the wrapper never finished is still counted" \
 for capture in api-404 pages-json-404-slurp; do
   echo "case: permanent browser read emits one failure with no output ($capture)"
   fixture 1
-  # Route-pairing variant: unchanged captured SDK bytes answer the counted consumer command.
-  # A second command would receive happy_page.
   cp "$script_dir/testdata/gh-read/$capture.stderr" "$work/stderr.0"
   drive jobs "$work/out.json" "$caller"
   check "reader normalizes its result to 1" "$(is "$status" 1)"
@@ -1004,13 +931,6 @@ no|4     <... futex resumed>) = -1 ETIMEDOUT (Connection timed out)
 no|3662081 <... clock_nanosleep resumed>0x7fff1f4bea20) = 0
 TRACE
 
-# RATE_LIMITED: the jobs read refused for the repository's spent API budget, as run 44995550797's
-# merge job was at 07:10:31Z on 2026-11-22 (`gh: API rate limit exceeded for installation (HTTP
-# 403)`), where main's ladder made its three attempts in seconds and decided the read failed. The
-# read goes through gh_read and so through gh-read.sh's gh_wait_reset. A paginated read leaves it
-# no answer of its own to read, so it reads the spent budget and its reset from `gh api
-# rate_limit`, not from gh's words, and waits for the reset when it falls at least 30 s before the
-# job's limit. The stand-in `sleep` records the wait and returns at once, so no case waits it out.
 rate_limited="gh: API rate limit exceeded for installation (HTTP 403)"
 
 echo "case: RATE_LIMITED, the reset before the job's limit: the read waits for it and answers"

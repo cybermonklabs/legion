@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-# Tests for `fetch-depth-if-shallow.sh`: a fetch with a depth deepens a shallow checkout, as
-# actions/checkout leaves a run's tree, and leaves a whole clone whole.
-#
 # The clones are made once, over file:// so git honours --depth, and the cases share them: one
 # commit deep for CI's checkout, whole for a developer's clone. The origin then gets commits the
 # clones lack, and most cases fetch the newest through the script. A control runs the same fetch
 # with plain git in a whole clone and sees the clone made shallow, so the whole-clone cases can see
 # the cut they test for. Other cases give the script a first argument that is not --depth=<n>, a
 # directory that is no repository, and a git whose shallow answer is neither true nor false.
-#
-# Run from anywhere: .github/scripts/fetch-depth-if-shallow.test.sh
-# CI runs it as //.github/scripts:fetch_depth_if_shallow_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -29,13 +29,6 @@ import { z } from "zod";
 // started, so a message the listener kept for a role no session held is handed over inside a turn
 // that is already running rather than ahead of the daemon's task.
 //
-// The worker is the pinned Oh My Pi in RPC mode, as the daemon launches a phase worker, with both
-// plugin entries from this checkout. One stand-in is the model gateway — each Messages request
-// held until the case answers it — the daemon's claim routes and the Envoy listener; the Envoy
-// role claim and the delivery that follows it run over the real NATS server. The stand-in
-// listener does what the real one does with a message published to a role no session holds: it
-// keeps it, records the session that takes the role, and hands the kept message over the moment
-// the claim is granted, as a card forwarded on the role's lane to the session's agent subject.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in this package's
 // other real-binary tests. A run without both skips, except on GitHub Actions, where ci.yaml's
 // test-x86_64 leg supplies both (GITHUB_ACTIONS, not CI: agent harnesses on the devbox export
