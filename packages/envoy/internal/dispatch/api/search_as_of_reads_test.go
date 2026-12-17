@@ -123,7 +123,8 @@ var cutReadsPerWindow = map[string]float64{"issue": 14.4, "document": 9.7, "comm
 // holds. The rest of each of those two walks reads what the oracle's walk (cutMainMeaningQuery)
 // reads, block for block. No plan of graph_nodes moves the other walks.
 //
-// Measured on this corpus on CI's PostgreSQL 18.6 image, the same in every run, on servers that
+// Measured on this corpus on CI's PostgreSQL 18.6 image and on the PostgreSQL 18.7 server CI's
+// api_test runs (//bazel/postgres:server), the same in every run, on servers that
 // allow one backend 14 pins and on servers that allow it 34: 3,482 blocks for the issue arm, 6,674
 // for the document arm, 6,396 for the comment arm, 3,799 for the ask arm and 3,977 for the message
 // arm, where the oracle's walks of the ask and message arms read 3,797 and 3,975 in the same runs:
@@ -302,7 +303,8 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "documen
 // on TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's. Each walk reads every window of the
 // arm's kind that the project searched holds, here by an Index Scan of embeddings using
 // embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
-// no plan of graph_nodes moves it. Measured on this corpus on CI's PostgreSQL 18.6 image, the same
+// no plan of graph_nodes moves it. Measured on this corpus on CI's PostgreSQL 18.6 image and on
+// the PostgreSQL 18.7 server CI's api_test runs (//bazel/postgres:server), the same
 // in every run, on servers that allow one backend 14 pins and on servers that allow it 34
 // (loadCutReadsWindows): 5,780 blocks for the comment arm and 5,939 for the document arm. Each
 // bound is the arm's measure, with nothing on it, as cutReadsWalk's are.
@@ -721,7 +723,10 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 // next, keeping that page in its bulk-insert state: the rows lie in the order they were drawn,
 // whatever the server allows a backend to pin. The settings decide only how many empty pages the
 // last extension leaves at the end, which the rewrite drops. The truncate drops no window: the
-// load fails unless embeddings is empty before it.
+// load fails unless embeddings is empty before it. It also fires embeddings' two TRUNCATE
+// triggers, search_coverage_embeddings_truncate, which zeroes the window kinds' coverage counts
+// and refreshes each issue's, and meaning_vectors_truncate, which empties meaning_vectors; the
+// COPY's own insert triggers count every window again, and meaning_vectors is empty here.
 func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
 	ctx := t.Context()
