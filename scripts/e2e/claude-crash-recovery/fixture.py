@@ -362,6 +362,10 @@ class Case:
         for n in ('home', 'cwd'):
             (self.d / n).mkdir()
         self.mode = 'seam' if name in SEAM_ROWS else 'release'
+        # The bridge each generation runs on: the row's, or the test binary where a release row's
+        # control needs a seam (CONTROLS' name@seam).
+        self.gen_mode = self.mode
+        self.gen_modes = {}
         self.prompt = self.d / 'prompt.txt'
         self.prompt.write_text('You are a Legion phase worker under the crash-recovery fixture.\n')
         if getattr(args, 'plugin_root', None):
@@ -436,7 +440,7 @@ class Case:
 
     def seam(self, name):
         """Records a seam of the helper the row used, which the released bridge lacks."""
-        setup(self.mode == 'seam', f'a release row used the helper seam {name}')
+        setup(self.gen_mode == 'seam', f'a release generation used the helper seam {name}')
         if name not in self.result['seams']:
             self.result['seams'].append(name)
 
@@ -506,14 +510,18 @@ class Case:
         self.event('launcher_restore', resume=resume, files=restored)
         return restored
 
-    def await_save(self):
-        """Waits until the keeper's save holds every complete line of the transcript as it stands now,
-        so the restore brings back what Claude Code wrote, unless the row puts a cut in its place."""
+    def transcript_path(self):
+        """The session's main transcript, the key of its row in the session table."""
         if self.transcript is None:
             found = sorted((self.config / 'projects').glob(f'*/{self.sid}.jsonl'))
             setup(len(found) == 1, 'the transcript is not one file: ' + repr(found))
             self.transcript = found[0]
-        data = self.transcript.read_bytes()
+        return self.transcript
+
+    def await_save(self):
+        """Waits until the keeper's save holds every complete line of the transcript as it stands now,
+        so the restore brings back what Claude Code wrote, unless the row puts a cut in its place."""
+        data = self.transcript_path().read_bytes()
         data = data[:data.rfind(b'\n') + 1]
 
         def saved():
@@ -573,13 +581,16 @@ class Case:
         generation['envoy'] = dict(server=None, why='the native ended before it started the claude-envoy server' if not same_process(native)
                                    else 'no claude-envoy server under the native in 60 s')
 
-    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True):
+    def start(self, seed=False, control=None, env=None, relaunch=False, envoy=True, mode=None):
         """Starts a generation: in a fresh workspace, or with relaunch in the kept one, after the
         launcher's restore. With envoy it returns once the claude-envoy server runs under Claude Code;
-        a row that stops the native at once starts it without."""
+        a row that stops the native at once starts it without. mode names the bridge, where it is not
+        the row's: seam for the test binary with the helper."""
         if self.native is not None:
             require(not same_process(self.native), 'an earlier native process still lives at the replacement start')
         self.gen += 1
+        self.gen_mode = mode or self.mode
+        self.gen_modes[self.gen] = self.gen_mode
         self.g = self.tmp / ('g' + str(self.gen))
         self.g.mkdir()
         self.inboxtmp = self.g / 't'
@@ -612,7 +623,7 @@ class Case:
                        OMP_SESSION_STORAGE='sql', OMP_SESSION_SQL_DSN_FILE=str(self.args.session_dsn_file),
                        ENVOY_URL=self.args.envoy_url, ENVOY_TOKEN_FILE=str(self.args.envoy_token_file),
                        ENVOY_NATS_URL=self.args.nats_url)
-        if self.mode == 'seam':
+        if self.gen_mode == 'seam':
             environ.update(CF_ROLE='bridge', CF_DIR=str(self.g), CF_ARGV=json.dumps(args))
         environ.update(self.env)
         environ.update(env or {})
@@ -620,10 +631,10 @@ class Case:
         if 'CF_MANAGED_DIR' in environ:
             self.seam('CF_MANAGED_DIR')
         if control:
-            binary, digest = self.args.controls[(control, self.mode)]
+            binary, digest = self.args.controls[(control, self.gen_mode)]
         else:
-            binary, digest = (self.args.bridge, self.args.bridge_sha256) if self.mode == 'seam' else (self.args.legion, self.args.legion_sha256)
-        command = [str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'] if self.mode == 'seam' else \
+            binary, digest = (self.args.bridge, self.args.bridge_sha256) if self.gen_mode == 'seam' else (self.args.legion, self.args.legion_sha256)
+        command = [str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'] if self.gen_mode == 'seam' else \
             [str(binary), 'claude-bridge', '--'] + args
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
@@ -631,7 +642,7 @@ class Case:
                                   stdout=self.outfile, stderr=self.errfile, start_new_session=True)
         bridge = identity(self.p.pid)
         self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest)
-        if self.mode == 'seam':
+        if self.gen_mode == 'seam':
             wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
 
@@ -641,8 +652,8 @@ class Case:
         self.native = wait_for(native, 'direct native process identity')
         capture = re.search(r'capture ([0-9a-f]{32}) forwards', self.stderr())
         direct = [l for l in self.stderr().splitlines() if 'model directly' in l]
-        name = control or ('bridge.test' if self.mode == 'seam' else 'legion')
-        generation = dict(generation=self.gen, binary=name, binary_sha256=digest, bridge=bridge, native=self.native,
+        name = control or ('bridge.test' if self.gen_mode == 'seam' else 'legion')
+        generation = dict(generation=self.gen, mode=self.gen_mode, binary=name, binary_sha256=digest, bridge=bridge, native=self.native,
                           capture_id=capture and capture.group(1), capture_off=direct,
                           launcher_restore=dict(resumed=not seed, workspace='kept' if relaunch else 'fresh', files=restored,
                                                 after_restore=acts), envoy=None)
@@ -693,6 +704,21 @@ class Case:
             return None
         data = base64.b64decode(answer.get('data', ''))
         return [json.loads(line) for line in data.splitlines(keepends=True) if line.endswith(b'}\n')]
+
+    def new_attempt(self, marked=True, body=None, rehand=False):
+        """Makes the row's target a new attempt of a new message: a person's Send marked
+        take_receipts, and rehand_uuid with rehand as the current plugin writes it, or with marked
+        False a line with no mark and no message, as an agent's message is; body, where given, is its
+        text around {token}."""
+        self.uuid, self.message = str(uuid.uuid4()), str(uuid.uuid4())
+        self.token = 'CF_' + self.uuid.replace('-', '')
+        self.frame = dict(id='delivery-' + self.uuid, uuid=self.uuid, content=body.format(token=self.token) if body else self.token)
+        if marked:
+            self.frame.update(message=self.message, take_receipts=True)
+            if rehand:
+                self.frame['rehand_uuid'] = True
+        self.event('attempt', frame=self.frame)
+        return self.frame
 
     def send(self, frame=None):
         frame = self.frame if frame is None else frame
@@ -769,7 +795,7 @@ class Case:
         from that file, which the bridge syncs before its store append; every read is kept, so a
         record that the journal's own rewrite later drops is still counted."""
         g = self.gen if generation is None else generation
-        if self.mode == 'seam':
+        if self.gen_modes.get(g, self.mode) == 'seam':
             path = (self.g / 'seams.jsonl') if (g == self.gen and self.p is not None) else (self.d / f'g{g}.seams' / 'seams.jsonl')
             return [event for event in records(path) if event.get('event') == 'sync_committed' and event.get('phase') == 'append']
         seen = self.appended.setdefault(g, {})
@@ -803,16 +829,21 @@ class Case:
         path = self.d / 'effects'
         return path.read_text().splitlines().count(self.token) if path.exists() else 0
 
-    def crash(self, together=False, stored=True):
+    def crash(self, together=False, stored=True, at_once=False):
         """Kills the generation once the keeper's save holds the transcript and, with stored, once the
-        journal's row holds every record the bridge committed; answers the journal's row then."""
-        self.await_save()
+        journal's row holds every record the bridge committed; answers the journal's row then. With
+        at_once it kills at once, as at the moment the fixture saw what the row kills on: the restore
+        then brings back what the session table held at the kill."""
+        if at_once:
+            self.transcript_path()
+        else:
+            self.await_save()
         last = max((r['seq'] for event in self.commits() for r in event.get('added') or []), default=0)
 
         def in_store():
             rows = [json.loads(line) for line in (self.row(self.journal) or b'').splitlines() if line.strip()]
             return max((r['seq'] for r in rows), default=0) >= last
-        if stored:
+        if stored and not at_once:
             wait_for(in_store, "the journal store's append of every committed record", 30)
         keeper = identity(self.keeper.pid)
         self.keeper.kill()
@@ -865,7 +896,7 @@ class Case:
         durable = self.row(self.journal) or b''
         physical = self.journal.read_bytes() if self.journal.exists() else b''
         at_kill = dict(physical_sha256=sha(physical), physical_bytes=len(physical), store_sha256=sha(durable), store_bytes=len(durable))
-        if self.mode == 'seam':
+        if self.gen_mode == 'seam':
             info = self.journal.stat()
             image = self.g / f'durable-{info.st_dev}-{info.st_ino}.jsonl'
             at_kill['seam_image_sha256'] = sha(image.read_bytes()) if image.exists() else None
@@ -2739,6 +2770,104 @@ def refused_fold_identical(c):
     c.fact(restart_log=restart, absent_context_answer=c.last_answer)
 
 
+# Bodies Claude Code 2.1.310 and 2.1.311 write no echo of: such a delivery is taken on its own row or
+# on a result that names it alone.
+TAG_BODIES = {
+    'local-command-stdout': '<local-command-stdout>{token}: the person pasted this block. Reply OK only and call no tools.</local-command-stdout>',
+    'bash-stdout': '<bash-stdout>{token}: the person pasted this output. Reply OK only and call no tools.</bash-stdout>',
+}
+
+
+def seam_events(c, kind):
+    return [e for e in records(c.g / 'seams.jsonl') if e.get('event') == kind]
+
+
+def take_cut(c, at_answer, hold, label):
+    """The cut of both taken-* rows: an agent's message whose body Claude Code writes no echo of is
+    taken on a result that names it alone, after its turn reached the model. hold is the helper's
+    fault: hold_after_take holds the bridge once the store holds the take, before its answer, and the
+    kill comes there; hold_take holds the take's sync, and with at_answer the kill comes at once when
+    the answer reaches the fixture. Answers the journal's row at the kill, the handover and the
+    takes it holds; label names the cut's facts."""
+    c.new_attempt(marked=False, body=TAG_BODIES['local-command-stdout'])
+    if hold:
+        c.control(hold)
+    wire = c.send()
+    if at_answer:
+        answer = c.answer(wire, 90)
+        setup(answer.get('ok') is True, 'the message was not answered taken: ' + repr(answer))
+        durable = c.crash(at_once=True)
+    else:
+        def held():
+            return next((e for e in seam_events(c, 'append_held')
+                         if any(r.get('kind') == 'take' and r.get('uuid') == c.uuid for r in e.get('added') or [])), None)
+        event = wait_for(held, "the store's append of the take, the bridge held before its answer", 90)
+        wire.sock.settimeout(0.5)
+        try:
+            early = wire.file.readline()
+        except socket.timeout:
+            early = b''
+        setup(not early, 'the bridge answered before the hold: ' + repr(early))
+        c.event('take_append_held', added=event.get('added'))
+        durable = c.crash(at_once=True)
+    rows = [json.loads(line) for line in durable.splitlines() if line.strip()]
+    handover = next((r for r in rows if r.get('kind') == 'handover' and r.get('uuid') == c.uuid), None)
+    setup(handover, "the journal's row holds no handover of the message")
+    setup(model_answers(rows, handover['seq']), 'no model answer reached Claude Code after the handover')
+    setup(not c.own(c.baseline), 'the baseline transcript holds the message')
+    takes = [r for r in rows if r.get('kind') == 'take' and r.get('uuid') == c.uuid]
+    c.fact(**{label: dict(attempt=c.uuid, hold=hold, at_answer=at_answer, handover_seq=handover['seq'],
+                          line_sha256=sha(base64.b64decode(handover['line'])), takes=takes)})
+    c.restore_projects(c.baseline)
+    return durable, handover, takes
+
+
+def listed_taken(c, handover):
+    """The claim of both taken-* rows: before any replay or repair, the restart lists the message
+    taken with its row missing, answers its redelivery taken, hands nothing over and starts no turn,
+    and keeps its exact frame and a decision that its row is missing."""
+    restart = first_restart_line(c, 'restart decision of the message')
+    require('takes attempt' in restart and 'with its turn incomplete' in restart and 'the journal holds a take of it' in restart,
+            'the restart did not list the message taken with its row missing: ' + restart)
+    log = c.stderr().splitlines()
+    first = next(i for i, l in enumerate(log) if restart in l)
+    earlier = [l for l in log[:first] if c.uuid in l and ('over once' in l or 'repair' in l)]
+    require(not earlier, 'the restart replayed or repaired the message before it listed it: ' + json.dumps(earlier))
+    answer = c.answer(c.send())
+    c.last_answer = answer
+    require(answer.get('ok') is True, 'the redelivery was not answered taken: ' + repr(answer))
+    require(not c.appended_handovers(), 'the restart handed the message over again')
+    require(c.idle(), 'the restart started a turn')
+    decided = [r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]
+    require(decided and not any(r.get('row_found') for r in decided), 'no decision that the taken row is missing: ' + json.dumps(decided))
+    kept = [r for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid]
+    require(kept and base64.b64decode(kept[-1]['line']) == base64.b64decode(handover['line']), "the journal lost the message's exact frame")
+    return dict(restart=restart, redelivery=answer, decided=decided[-1], own_rows_after=len(c.own_rows()))
+
+
+def taken_rows(c, at_answer):
+    """taken-before-answer and taken-at-answer: a take on a result alone, a kill between the take's
+    record and its answer or as the answer arrives, a restart from the journal the store kept with the
+    message's row absent; then the same under answer-before-take, whose take is answered before its
+    record and whose late record the helper holds, killed at the answer."""
+    c.prepare()
+    durable, handover, takes = take_cut(c, at_answer, None if at_answer else 'hold_after_take', 'cut')
+    setup(len(takes) == 1 and takes[0].get('evidence') == 'result', 'the store does not hold one take from the result: ' + json.dumps(takes))
+    c.start()
+    c.fact(listed=listed_taken(c, handover))
+    c.crash()
+    c.result.update(control_seam='hold_take', control_why_no_release_path=(
+        "the control's take record, which it writes after its answer, must stay unwritten until the kill at that answer, and a "
+        "release bridge's sync of it ends long before any outside kill can be placed in it"))
+    c.start(control='answer-before-take', mode='seam')
+    _, handover, takes = take_cut(c, True, 'hold_take', 'control_cut')
+    c.start()
+    c.last_answer = None
+    refuted(c, 'answer-before-take', 'the bridge answers a take before its record is durable',
+            'the restart lists the message taken with its row missing', lambda: listed_taken(c, handover),
+            lambda: dict(restart_log=c.restart_lines(), replay_handovers=len(c.appended_handovers()), answer=c.last_answer))
+
+
 ROWS = {
     'healthy-replay': healthy,
     'unread-own': unread,
@@ -2769,8 +2898,11 @@ ROWS = {
     'auxiliary-model-answer': lambda c: auxiliary(c, 'model-answer'),
     'auxiliary-rewrite': auxiliary_rewrite,
     'aux-first': aux_first,
+    'taken-before-answer': lambda c: taken_rows(c, at_answer=False),
+    'taken-at-answer': lambda c: taken_rows(c, at_answer=True),
 }
-# The control binaries a row starts, each built from controls/<name>.patch.
+# The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
+# as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
     'unread-own': ('transcript-never-takes',),
     'native-read-failure': ('failed-read-as-empty',),
@@ -2795,6 +2927,8 @@ CONTROLS = {
     'auxiliary-rewrite': ('first-response-kept',),
     'refused-fold': ('output-takes',),
     'abandoned-response-fresh': ('false-take-absent-context',),
+    'taken-before-answer': ('answer-before-take',),
+    'taken-at-answer': ('answer-before-take@seam',),
 }
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
@@ -2831,12 +2965,19 @@ SEAM_ROWS = {
                      'record of them at the kill; ' + HELD_READER),
     'refused-fold-identical': ('arm_pipe', "the held reader keeps P1's lines and the drop unread, so the journal holds no record "
                                'of them at the kill; ' + HELD_READER),
+    'taken-before-answer': ('hold_after_take', "the bridge answers a take in the journal writer's pass that appended its record, "
+                            'so no outside act places a kill after the store holds the take and before the answer'),
 }
 
 
 def controls_for(names):
     """(control, mode) of each control the rows start, mode the bridge it is a change of."""
-    return sorted({(control, 'seam' if name in SEAM_ROWS else 'release') for name in names for control in CONTROLS.get(name, ())})
+    found = set()
+    for name in names:
+        for control in CONTROLS.get(name, ()):
+            base, _, forced = control.partition('@')
+            found.add((base, forced or ('seam' if name in SEAM_ROWS else 'release')))
+    return sorted(found)
 
 
 def self_check():
@@ -2873,6 +3014,7 @@ def self_check():
             'a control has no patch')
     require(controls_for(['healthy-replay', 'capture-off-managed', 'capture-off-provider']) ==
             [('replay-without-capture', 'release'), ('replay-without-capture', 'seam')], 'controls of rows misread')
+    require(controls_for(['taken-at-answer']) == [('answer-before-take', 'seam')], 'a control a row names on the test binary misread')
     try:
         refuted(type('C', (), dict(result=dict(controls=[]), event=lambda *a, **k: None))(), 'x', 'r', 'c', lambda: None)
     except AssertionError as error:

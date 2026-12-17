@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index e20da2837c..db64aa661c 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -825,7 +825,6 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
+ 			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: unpin, unwritable: keepTrying})
+ 			return
+ 		}
+-		b.answerSynced(d)
+ 		unpin()
+ 	}
+ 	op.unwritable = func(err error) bool {
+@@ -841,5 +840,6 @@ func (b *bridge) answerTaken(d delivery, evidence string) {
+ 		b.hold(d, HeldRecordUnsaved)
+ 		return true
+ 	}
++	b.answerSynced(d)
+ 	b.record(op)
+ }

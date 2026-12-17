@@ -29,8 +29,10 @@ def main(root):
                 print('error', r['error'].strip().splitlines()[-1])
             print('  bridge', r.get('bridge'), '| seam', r.get('seam') or 'none', '|', r.get('why_no_release_path') or '')
             print('  seams used', ', '.join(r.get('seams') or []) or 'none')
+            if r.get('control_seam'):
+                print('  control seam', r['control_seam'], '|', r.get('control_why_no_release_path') or '')
             for g in r.get('generations', []):
-                print('  gen', g['generation'], g.get('binary'),
+                print('  gen', g['generation'], g.get('mode'), g.get('binary'),
                       'bridge', (g.get('bridge') or {}).get('pid'), 'native', g['native']['pid'], g['native']['start'],
                       'capture', g.get('capture_id'), 'gone', g.get('native_gone_before_next'))
                 for line in g.get('restart_log', []):

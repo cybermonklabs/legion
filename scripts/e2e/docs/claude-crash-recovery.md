@@ -33,6 +33,7 @@ It copies `claude-crash-recovery/crashfixture_test.go.txt` into `packages/daemon
 The copy's `TestCrashFixtureBridge` runs the bridge's own `Configure` and `Run` over the claude command line the fixture gives it, with the journal's store opened from the environment as `legion claude-bridge` opens it, and with two of `Config`'s test seams wired to a control socket.
 `journalFile` fails or holds the journal's syncs on the fixture's word and keeps a copy of each image a sync committed.
 `pipeRead` holds the bridge's reader of Claude Code's stdout before its syscall, so what Claude Code writes stays unread in the kernel's pipe, and copies those bytes with `tee(2)`, which leaves them there.
+The copy also wraps the journal's store, so it can hold the bridge once the store has appended a take, before the bridge answers on it.
 `CF_MANAGED_DIR` sets one more: where the bridge reads managed settings, since the account a build Job runs the fixture as cannot write `/etc/claude-code`.
 
 It copies `claude-crash-recovery/crashkeeper_test.go.txt` into `packages/daemon/internal/launcher` the same way and builds that package's test binary.
@@ -41,6 +42,7 @@ It also reads one row of the table, and writes one as a save that held those byt
 
 Each negative control that changes the bridge is a patch in `claude-crash-recovery/controls/`.
 For each one a row given needs (`fixture.py --controls-for <rows>`), the script applies the patch, builds the bridge that row runs on, `control-<name>.test` for a seam row or `legion-<name>` for a release row, reverts the patch and checks that the package's files are as they were.
+A control that needs a seam of the helper is built as `control-<name>.test` for a release row too, and that row runs its control's generations on it.
 
 It builds the Envoy listener and `fixturebuckets` from `packages/envoy`, provisions the NATS server with the buckets a listener copies, and starts the listener on it with a token of its own.
 It builds the claude-envoy plugin from the checkout with `packages/claude-envoy/scripts/build.ts`, after `bun install`.
@@ -69,7 +71,7 @@ The fixture decides no recovery itself: it reads the bridge's answers, the journ
 
 ## The bridge each row runs on
 
-Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite` and `aux-first`.
+Every row that needs no injected fault runs on `legion claude-bridge`: `healthy-replay`, `capture-off-provider`, `foreign-hook`, `failed-read-replay`, `failed-read-pending`, `failed-read-subagent`, `failed-read-subagent-agent`, `replay-crash`, the five `auxiliary-` rows of one answer, `auxiliary-rewrite`, `aux-first` and `taken-at-answer`.
 The rest run on the test binary, each for a fault no release path reaches:
 
 - `unread-own` (`arm_pipe`, `snapshot_pipe`): the held reader keeps Claude Code's whole turn unread in the stdout pipe at the kill, as a hand-over record waiting for its sync holds the bridge's loop.
@@ -92,7 +94,11 @@ The rest run on the test binary, each for a fault no release path reaches:
 
 - `refused-fold` (`arm_pipe`, `snapshot_pipe`) and `refused-fold-identical` (`arm_pipe`): the held reader keeps P1's lines and the drop unread, so the journal holds no record of them at the kill.
 
+- `taken-before-answer` (`hold_after_take`): the bridge answers a take in the journal writer's pass that appended its record, so no outside act places a kill after the store holds the take and before the answer.
+
 Wherever the reader is held, a release bridge would read Claude Code's stdout at once and its journal's syncs would end at once, so no outside act keeps the bridge from acting on Claude Code's lines while they are written.
+
+The control `answer-before-take` of `taken-at-answer` runs on the test binary (`hold_take`): its take record, written after its answer, must stay unwritten until the kill at that answer, and a release bridge's sync of it ends long before any outside kill can be placed in it.
 
 ## Rows
 
@@ -173,6 +179,11 @@ Wherever the reader is held, a release bridge would read Claude Code's stdout at
   For each hand-over the row records the answers whose records come after it and before its turn's first model answer, which a healthy cut in that window finds: a model answer there, a title call or a path the capture does not know, bars the replay, and an auxiliary one does not.
   The row passes once each hand-over is classified; its facts give the counts.
 
+- `taken-before-answer` and `taken-at-answer`: an agent's message whose body holds `<local-command-stdout>…</local-command-stdout>`, which Claude Code writes no echo of, is taken on its turn's result, which names it alone, after its turn reached the model.
+  The bridge is killed once the journal's file and the session table hold the take and before the bridge answers (`-before-answer`), or at once when its answer reaches the fixture (`-at-answer`).
+  The restart restores the journal the session table held and a transcript without the message's row.
+  Before it replays or repairs anything of the message, it logs that it takes the message with its turn incomplete on the journal's take, answers its redelivery taken, hands nothing over, starts no turn, records the take decided with its row not found, and keeps the handover's exact line.
+
 ## Negative controls
 
 Each control removes the rule under test inside its row, after the row's claim passed, and the row then requires the claim to fail with the bridge's own outcome.
@@ -222,6 +233,8 @@ Each control removes the rule under test inside its row, after the row's claim p
 - `first-response-kept`, in `auxiliary-rewrite`: the journal's rewrite keeps the first response record after a hand-over whatever its kind, so it keeps the token count's and drops the model answer's, and the restart after the rewrite hands the frame over.
 
 - `output-takes`, in `refused-fold`: a restart takes an attempt after whose hand-over the journal holds output or a model answer, and the claim of `undecided` fails.
+
+- `answer-before-take`, in both `taken-` rows: the bridge answers a take before its record is durable; with that record's sync held, the kill comes at the answer, so the journal holds no take, the restart does not list the message taken, and the claim fails.
 
 ## Evidence and exit
 
