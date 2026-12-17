@@ -57,8 +57,10 @@ func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 	// The hold may outlast the durable's own AckWait: a NAK with a delay that reaches the server
 	// sets the message's redelivery to that delay from the NAK, whatever the AckWait is
 	// (nats-server's processNak sets its pending timestamp to now - AckWait + delay). Only a NAK
-	// lost on the wire leaves the AckWait to redeliver the copy, so early; that delivery finds its
-	// mark and decides the copy on a consumer read made before the hold passed. A session that
+	// lost on the wire, or an InProgress the receive loop's ticker had already begun to send when
+	// the handler NAKed and that reaches the server after the NAK, leaves the AckWait to redeliver
+	// the copy, so early; that delivery finds its mark and decides the copy on a consumer read made
+	// before the hold passed. A session that
 	// takes its frame inside the relay's first receipt wait has acknowledged it by then, so the
 	// AckWait must exceed that wait: at or below it, a lost NAK would wake a session that read
 	// its first frame. A session that missed one frame and takes it on the relay's second send can
