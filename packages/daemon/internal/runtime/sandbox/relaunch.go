@@ -625,8 +625,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
-	defer cancel()
 	if ended {
 		// The pod this launch waited on has ended — gone, replaced, terminal, or its init container
 		// failed — so no role could start in it. Return its recorded pod: the supervisor's next
@@ -656,14 +654,21 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
 		// The stop's answer can wait past the grace for role-init's removal of the session's
-		// copies (stopBound), which the start's own deadline does not hold.
+		// copies (stopBound), which the start's own deadline does not hold. That wait is the
+		// stop's: the start's deadline moves later by what the stop took, so every step after it
+		// keeps its whole bound, and a start the launcher never answers still ends one grace past
+		// its own deadline.
+		began := r.clock.Now()
 		stopping, stopped := r.clock.WithDeadline(bounded, deadline.Add(r.stopBound()))
 		err := r.launchers.stop(stopping, spec.Claim, string(pod.UID), r.stopFrame(stale))
 		stopped()
 		if err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
+		deadline = deadline.Add(r.clock.Now().Sub(began))
 	}
+	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
+	defer cancel()
 	// Whether the start carries a Dispatch token is the launch's own decision (prepare's bearer,
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
 	// restarted daemon counts it too (Runtime.DispatchTokens), and so is the role profile the
