@@ -21,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -123,10 +124,18 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// startBase runs the archived executable on an empty database of r's own, which its boot migrates
+// to its release's schema, as a daemon of that release does. The clone the project began with holds
+// this build's schema, which the archived statements need not read: every daemon of one database
+// moves to a release together (docs/rollbacks/20261207052831_step_runs.md), and that release drops
+// plan_tasks columns the archived build reads. A step that boots this build on r after the archived
+// one stops upgrades that database, as a deployment's roll does. An isolated tmux server runs the
+// repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	if p.baseLegion == "" || p.baseStandin == "" {
 		p.t.Fatalf("this step requires DELIVERY_RANK_BASE_LEGION and %s, both prebuilt", admissionStandinEnv)
 	}
+	r.useDatabase(testdb.Database(p.t, "legion_rank_base"))
 	launcher := releasedDaemon{t: p.t, baseLegion: p.baseLegion, baseStandin: p.baseStandin,
 		baseContract: p.baseContract,
 		broker:       p.broker, daemonLog: p.daemonLog}

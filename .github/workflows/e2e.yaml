@@ -57,8 +57,11 @@ on:
         required: false
         default: ""
   schedule:
-    # Nightly, hours away from dispatch-browser-nightly.yaml's full lane at 02:17, so the two
-    # nightlies do not contend for runners.
+    # Nightly at 04:41 UTC, hours from the crons of dispatch-browser-nightly.yaml's full lane
+    # (02:17 daily), ci.yaml (16:37 daily) and dispatch-unit-repeat.yaml (09:23 on Saturdays),
+    # whose runs also start many machines at once, so that two such runs do not start together.
+    # GitHub can start a scheduled run hours late, and pull requests and merge groups use the
+    # account's runners too, so the spacing does not prevent a run from waiting for a runner.
     - cron: "41 4 * * *"
 
 # The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.
@@ -70,7 +73,7 @@ permissions:
 # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
 # go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
 # straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check. Each proof here builds Go binaries and installs a pinned nats-server.
+# check. Each proof here builds Go binaries, a pinned nats-server among them.
 env:
   GOPROXY: https://proxy.golang.org|direct
 
