@@ -654,10 +654,12 @@ async function measureSettledPage(page: Page, column: boolean): Promise<LayoutRe
 
 /** Where a column of the page runs past the room the shell leaves it: the content box of the
  *  page's own region, less its inset. A column is a drawn, in-flow, block-level box of that region
- *  and, in turn, of each such column with no inset of its own and no sideways scroll, as the
- *  column rule walks them (`capped-column` in `e2e/layout-measure.ts`); a wrapper that draws no
- *  box hands its children on. Only the outermost column past the room is named. Runs in the page,
- *  so it closes over nothing. */
+ *  and, in turn, of each such column with no inset of its own, as the column rule walks them
+ *  (`capped-column` in `e2e/layout-measure.ts`); a wrapper that draws no box hands its children
+ *  on. A column that scrolls is walked too: Delivery's page section scrolls down from 1280 px,
+ *  which makes it a sideways scroll box as well, and a column past the room inside it is still
+ *  past the room. Only the outermost column past the room is named. Runs in the page, so it
+ *  closes over nothing. */
 function columnsPastTheRoom(): string[] {
   const main = document.querySelector("[data-testid='main-content']");
   if (main === null) return ["no [data-testid='main-content'] to read the room in"];
@@ -692,7 +694,7 @@ function columnsPastTheRoom(): string[] {
         px(own.paddingRight) +
         px(own.borderLeftWidth) +
         px(own.borderRightWidth);
-      if (inset === 0 && own.overflowX === "visible") walk(child.children, where);
+      if (inset === 0) walk(child.children, where);
     }
   };
   walk(main.children, "main");
