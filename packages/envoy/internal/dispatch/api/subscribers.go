@@ -167,10 +167,10 @@ func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 // pathDocument is the artifact the path's {id} names for a document's subscriber list or removal,
 // on either version, and ok is false once it has written the refusal: the caller's authentication
 // refusal, 404 ARTIFACT_NOT_FOUND for an artifact that does not exist and 410 ARTIFACT_DELETED for a
-// document its delete marked. A document of a project the caller does not read was answered as one
-// that does not exist before the handler ran (withinSeenDocument), so neither the deleted mark nor a
-// later refusal names such a document's issue to its caller. Each route refuses an artifact that is
-// no project document only after it (requireProjectDocument), before the listener is asked.
+// document its delete marked. A document hidden from the caller answers as one that does not exist
+// (withinSeenDocument), so neither the deleted mark nor a later refusal names such a document's
+// issue to its caller. Each route refuses an artifact that is no project document only after it
+// (requireProjectDocument), before the listener is asked.
 func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
 	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -312,9 +312,9 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 // browser, or a credential holding the person scope, which subscriptionRemover admits to the
 // removal of any session's subscription. Such a caller's removal of an issue's subscriber is held
 // to no project, whatever projects its credential lists; every other caller's issue is held first to
-// the projects it sees (requireSeenIssue). A document's subscriber removal holds every caller to the
-// document's project before the handler runs (withinSeenDocument). ok is false once it has written
-// the caller's authentication refusal.
+// the projects it sees (requireSeenIssue). A document's subscriber removal answers a document
+// hidden from its caller as one that does not exist (withinSeenDocument). ok is false once it
+// has written the caller's authentication refusal.
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
@@ -385,8 +385,8 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // DELETEs hold the issue to the projects the caller sees (requireSeenIssue). For a person
 // (removesAsPerson), the /api/v1 issue DELETE reads its project after resolving the actor, without
 // refusing an absent issue; the /api/v2 issue DELETE holds it to exist through that project read
-// (subscriberIssueProject). Both document DELETEs read the document by its id (pathDocument), once
-// the route has held every caller to the document's project (withinSeenDocument).
+// (subscriberIssueProject). Both document DELETEs read the document by its id (pathDocument), which
+// answers a document hidden from the caller as one that does not exist (withinSeenDocument).
 // named is the actor of the request's optional body actorInput, which each
 // version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
 // resolves for an ask's follower, with another refusal.

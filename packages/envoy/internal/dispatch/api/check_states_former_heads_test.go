@@ -91,7 +91,8 @@ func writeHeadOf(t *testing.T, database *store.Store, repo string, number int, i
 
 // newSettlingMarksRig is newMarksRig whose issues each hold marksVerification as their
 // Verification document, with a settler built of the deps of a second server on its database
-// (newSettlerServer), settled once, so the first settle a case runs is of its own writes.
+// (newSettlerServer), settled once, so the first settle a case runs is of its own writes; its
+// settles tell the rig's stored what they stored.
 func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	t.Helper()
 	r := newMarksRig(t, issues)
@@ -99,7 +100,8 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 		uploadDocument(t, r.handler, fmt.Sprintf("/api/v1/issues/%s-%d", marksProject, n), "verification.md", marksVerification)
 	}
 	awaitSettledDocuments(t, r.database)
-	served, _ := newSettlerServer(t, r.database, settlerServerOptions{})
+	served, _, stored := newSettlerServer(t, r.database, settlerServerOptions{})
+	r.stored = stored
 	callers, err := r.database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -108,15 +110,15 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, r.stored.hooks())
 	r.settle(t)
 	return r
 }
 
-// settle runs the rig's settler until no mark is due and answers the events it published.
+// settle runs the rig's settler until no mark is due and answers the changes it stored.
 func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 	t.Helper()
-	return settleOwedBy(t, r.database, r.settler)
+	return settleOwedBy(t, r.database, r.stored, r.settler)
 }
 
 // subjects is each head a fresh compute of issue's states holds, as commit, with the pull requests
