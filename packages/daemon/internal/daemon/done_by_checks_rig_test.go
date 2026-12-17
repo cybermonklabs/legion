@@ -202,6 +202,11 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.cfg.DispatchURL = r.dispatch.base
 	if options.dispatchURL != nil {
 		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
+		// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once
+		// told; without it the boot waits on its whoami (BROKER_TOKEN_PROOF_INVALID).
+		if r.cfg.DispatchURL != r.dispatch.base {
+			r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
+		}
 	}
 	r.tune = options.tune
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
