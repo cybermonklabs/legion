@@ -597,8 +597,8 @@ func (u *Upkeep) startNext(ctx context.Context, r *passReadings, catalog map[str
 // for half the cycle deadline (half_deadline), or the want's rebuild, at its expected duration,
 // would leave the cycle less time than its expected remainder before its deadline
 // (deadline_room). The cycle's remainder is the expected duration of each of its graphs not yet
-// rebuilt and of its cleanup (Expected: a duration the record holds, or UnrecordedFraction of the
-// deadline).
+// rebuilt and of its cleanup (Expected: a duration the record holds, or UnrecordedRebuild and
+// UnrecordedCleanup).
 type wantCut struct {
 	applies          bool
 	reason           string
@@ -621,14 +621,14 @@ func (u *Upkeep) wantCut(now time.Time, catalog map[string]*catalogTable, tables
 		if index, ok := indexes[graph.qualified()]; ok {
 			seconds = index.rebuildSeconds
 		}
-		remaining += Expected(seconds, deadline)
+		remaining += Expected(seconds, UnrecordedRebuild)
 	}
-	remaining += Expected(row.cleanupSeconds, deadline)
+	remaining += Expected(row.cleanupSeconds, UnrecordedCleanup)
 	var seconds *float64
 	if index, ok := indexes[want.step.Target]; ok {
 		seconds = index.rebuildSeconds
 	}
-	cut := wantCut{remaining: remaining, taken: Expected(seconds, deadline), room: cycle.dueAt.Add(deadline).Sub(now)}
+	cut := wantCut{remaining: remaining, taken: Expected(seconds, UnrecordedRebuild), room: cycle.dueAt.Add(deadline).Sub(now)}
 	switch {
 	case CycleTakesEveryTurn(cycle.dueAt, now, deadline):
 		cut.applies, cut.reason = true, "half_deadline"

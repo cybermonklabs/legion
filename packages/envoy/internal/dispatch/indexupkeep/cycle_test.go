@@ -154,17 +154,17 @@ func TestACycleTakesEveryTurnFromHalfItsDeadline(t *testing.T) {
 	}
 }
 
-// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a statement with no recorded duration counts
-// as 0.15 of the deadline, 3 h of the default 20 h, and a recorded one as its seconds; a want fits
-// while the time left to the cycle's deadline covers the cycle's remainder and the want, the two
-// equal included, and not a second less.
+// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a rebuild with no recorded duration counts as
+// 2,100 s and a cleanup as 1,550 s, and a recorded one as its seconds; a want fits while the time
+// left to the cycle's deadline covers the cycle's remainder and the want, the two equal included,
+// and not a second less.
 func TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish(t *testing.T) {
 	t.Parallel()
-	if got := Expected(nil, DefaultCycleDeadline); got != 3*time.Hour {
-		t.Errorf("Expected(unrecorded, 20h) = %s, want 3h", got)
+	if rebuild, cleanup := Expected(nil, UnrecordedRebuild), Expected(nil, UnrecordedCleanup); rebuild != 2100*time.Second || cleanup != 1550*time.Second {
+		t.Errorf("unrecorded, a rebuild counts as %s and a cleanup as %s, want 35m0s and 25m50s", rebuild, cleanup)
 	}
 	seconds := 2043.5
-	if got := Expected(&seconds, DefaultCycleDeadline); got != 2043500*time.Millisecond {
+	if got := Expected(&seconds, UnrecordedRebuild); got != 2043500*time.Millisecond {
 		t.Errorf("Expected(2043.5 s) = %s, want 34m3.5s", got)
 	}
 	now := cycleDue.Add(4 * time.Hour)

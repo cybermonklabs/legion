@@ -808,15 +808,16 @@ func TestARefusedCycleKeepsItsGuardAsWhatHeldIt(t *testing.T) {
 	}
 }
 
-// TestWantsAlternateUntilHalfTheDeadlineThenWait (cf-want): with a cycle deadline of 1 h, a want and
-// a cycle of three graphs take turns while the cycle has been due for less than 30 min. Once it has
-// been due for 31 min, the cycle takes every turn: its two other graphs and its cleanup go before a
-// pending want, which the pass logs held once, naming the cycle; the want's rebuild follows the
-// cycle's end.
+// TestWantsAlternateUntilHalfTheDeadlineThenWait (cf-want): with a cycle deadline of 10 h, room for
+// the unrecorded remainder, a want and a cycle of three graphs take turns while the cycle has been
+// due for less than 5 h. Once it has been due for 5 h 1 min, the cycle takes every turn though the
+// room cut would still admit the want: its two other graphs and its cleanup go before a pending
+// want, which the pass logs held once, naming the cycle and the cut half_deadline; the want's
+// rebuild follows the cycle's end.
 func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	// Not parallel: each want has priority only while no older transaction runs on the server.
 	h := newHarness(t, Config{})
-	h.upkeep = h.buildWith(Config{Tables: named(t, "public.hd_due", "public.hd_want"), CycleDeadline: time.Hour})
+	h.upkeep = h.buildWith(Config{Tables: named(t, "public.hd_due", "public.hd_want"), CycleDeadline: 10 * time.Hour})
 	h.graphTable("hd_due", true, "a", "b", "all")
 	h.graphTable("hd_want", false, "a")
 	h.record()
@@ -828,7 +829,7 @@ func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	}
 	wanted := h.want("hd_want")
 	h.noOlderTransaction(wanted)
-	h.exec(`update index_upkeep_tables set cycle_due_at = now() - interval '31 minutes' where table_name = 'public.hd_due'`)
+	h.exec(`update index_upkeep_tables set cycle_due_at = now() - interval '5 hours 1 minute' where table_name = 'public.hd_due'`)
 	h.passAndSettle()
 	h.passAndSettle()
 	if got := h.started(StatementRebuild); !slices.Equal(got, []string{"public.hd_want_a", "public.hd_due_a", "public.hd_due_b", "public.hd_due_all"}) {
@@ -836,8 +837,9 @@ func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	}
 	held := h.lines(LineWantHeld)
 	if len(held) != 1 || h.field(held[0], "table") != "public.hd_want" || h.field(held[0], "cycle") != "public.hd_due" ||
-		h.field(held[0], "wanted_xid") != strconv.FormatUint(wanted, 10) || h.field(held[0], "half_deadline") != "30m0s" {
-		t.Errorf("the want-held lines are %q, want one naming the wanted table, the cycle, the want's transaction ID and 30m0s", held)
+		h.field(held[0], "wanted_xid") != strconv.FormatUint(wanted, 10) || h.field(held[0], "cut") != "half_deadline" ||
+		h.field(held[0], "half_deadline") != "5h0m0s" {
+		t.Errorf("the want-held lines are %q, want one naming the wanted table, the cycle, the want's transaction ID, the cut half_deadline and 5h0m0s", held)
 	}
 	h.passAndSettle()
 	h.passAndSettle()
