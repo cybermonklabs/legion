@@ -132,25 +132,18 @@ func storableArgs(args []any) []any {
 	var storable []any
 	for i, arg := range args {
 		var replaced any
+		changed := false
 		switch arg := arg.(type) {
 		case string:
-			if !storetext.Changes(arg) {
-				continue
+			if changed = storetext.Changes(arg); changed {
+				replaced = new(arg)
 			}
-			replaced = new(arg)
 		case pgx.NamedArgs:
-			named, changed := storableNamed(arg)
-			if !changed {
-				continue
-			}
-			replaced = named
+			replaced, changed = storableNamed(arg)
 		case pgx.StrictNamedArgs:
-			named, changed := storableNamed(arg)
-			if !changed {
-				continue
-			}
-			replaced = named
-		default:
+			replaced, changed = storableNamed(arg)
+		}
+		if !changed {
 			continue
 		}
 		if storable == nil {

@@ -27,9 +27,6 @@ type Tx interface {
 	// Savepoint runs fn under a savepoint of the transaction. A fn that fails is rolled back to the
 	// savepoint, and the hooks it registered with OnCommit are cut; one that succeeds releases it.
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
-	// Class is the class named by this call. A joined transaction keeps its outer connection's
-	// accounting class, which can differ.
-	Class() Class
 	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
 	// transaction refuses all operations and reports false.
 	ReadOnly() bool
@@ -82,9 +79,8 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 }
 
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	class := ClassOf(ctx)
 	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, class: class, readOnly: options.AccessMode == pgx.ReadOnly})
+		return fn(ctx, &typedTx{raw: raw, readOnly: options.AccessMode == pgx.ReadOnly})
 	})
 }
 
@@ -101,33 +97,31 @@ func (b begins) PG() *Pool { return b.pool }
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
-// FromRaw gives the typed API over a raw transaction, naming class for the call; class does not
-// change the connection's accounting. Only a transaction opened by this layer records its mode.
-// An unrecognized or nil raw transaction refuses every statement and savepoint before sending.
-// In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go) is
-// unrecognized until that slot opens through the layer's session form.
+// FromRaw gives the typed API over a raw transaction. Only a transaction opened by this layer
+// records its mode; an unrecognized or nil one refuses every statement and savepoint before
+// sending. In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go)
+// is unrecognized until that slot opens through the layer's session form.
+//
+// class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
+// changes the connection's accounting, and nothing reads it yet.
 func FromRaw(tx pgx.Tx, class Class) Tx {
+	_ = class // dispatch://INFRA-8409/spec gives this call the class; nothing reads it yet.
 	own, ok := tx.(*storeTx)
 	if !ok || own == nil {
-		return &typedTx{class: class, unrecognized: true}
+		return &typedTx{unrecognized: true}
 	}
-	return &typedTx{raw: tx, class: class, readOnly: own.readOnly}
+	return &typedTx{raw: tx, readOnly: own.readOnly}
 }
 
 // typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
 // FromRaw was given that this layer did not open, which refuses every statement and savepoint.
 type typedTx struct {
 	raw          pgx.Tx
-	class        Class
 	readOnly     bool
 	unrecognized bool
 }
 
-// admit is the one rule a statement, a batch and a copy pass before anything of them is sent. It
-// refuses each on a transaction this layer did not open; then for refused, a refusal found before
-// (a Statement no constructor made, its constructor's refusal, or a batch's first such); then the
-// fact lock (fact) on a connection that does not count in facts; and in a read-only transaction a
-// Write or a Copy, naming what was refused.
+// admit is the one rule a statement, a batch and a copy pass before anything of them is sent.
 func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error {
 	switch {
 	case t.unrecognized:
@@ -192,11 +186,9 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 		scope = nil
 	}
 	return inSavepoint(ctx, scope, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, class: t.class, readOnly: t.readOnly})
+		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly})
 	})
 }
-
-func (t *typedTx) Class() Class { return t.class }
 
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
 

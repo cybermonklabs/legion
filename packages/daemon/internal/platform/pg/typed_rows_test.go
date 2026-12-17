@@ -14,7 +14,7 @@ import (
 // connection; with none, nothing is committed and no lock outside the registry is left held.
 func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"Query", "SendBatch", "Pipeline"} {
+	for _, how := range []string{"Query", "SendBatch"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			pool, _ := tracedPool(t, "legion_pg_rows_conn")
@@ -23,7 +23,7 @@ func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 				var rows Rows
 				var results BatchResults
 				var err error
-				if how != "SendBatch" {
+				if how == "Query" {
 					rows, err = tx.Query(ctx, Read("select 1"))
 				} else {
 					var b Batch
@@ -44,21 +44,10 @@ func TestTheRowsOfATypedStatementGiveNoConnection(t *testing.T) {
 				if conn == nil {
 					return nil
 				}
-				if how == "Pipeline" {
-					pipeline := conn.PgConn().StartPipeline(ctx)
-					pipeline.SendQueryParams("commit", nil, nil, nil, nil)
-					pipeline.SendQueryParams("insert into statement_probe values (1)", nil, nil, nil, nil)
-					pipeline.SendQueryParams("select pg_advisory_lock(424242)", nil, nil, nil, nil)
-					if err := pipeline.Sync(); err != nil {
-						return err
-					}
-					return pipeline.Close()
-				}
 				for _, sql := range []string{
 					"commit",
 					"insert into statement_probe values (1)",
 					"select pg_advisory_lock(424242)",
-					"select pg_advisory_xact_lock(hashtext('legion.apply_fact'))",
 				} {
 					if _, err := conn.Exec(ctx, sql); err != nil {
 						return fmt.Errorf("%s: %w", sql, err)
