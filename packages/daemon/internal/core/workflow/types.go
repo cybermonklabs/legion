@@ -310,10 +310,15 @@ type Event struct {
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
 // in force: its Task and its Place, 0 for a place that line does not hold (the retro beside the
-// merge among them).
+// merge among them). Entry and Role are the entry and role of the run the start runs again where
+// it starts a run's own entry once more (the engine's startAgainAt, a relaunch on another role
+// profile; LEGION accepted the rule at 2026-12-17T02:45Z), Entry 0 and Role "" for a start of an
+// entry no run of the place holds: the run of the place it ends keeps the task owed for that entry.
 type StartPlace struct {
 	Task  string
 	Place int64
+	Entry int64
+	Role  string
 }
 
 // WorkPoint names the obligation, opened by this core, whose work point the composed step reached.
@@ -388,6 +393,12 @@ func NewSettle(at core.Time) Event {
 // it ends the issue's own runs that are over, the run of that place among them.
 func NewSettleStart(at core.Time, task string, place int64) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
+}
+
+// NewSettleStartAgain is NewSettleStart before a start that runs the run of entry and role again
+// at place (the engine's startAgainAt).
+func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
+	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.

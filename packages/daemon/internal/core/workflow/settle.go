@@ -60,7 +60,10 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 //
 // Obligations (C5): it withdraws, as run end (core.RunEnd), the step obligation of each task Owed
 // still holds for a run it ends, before that run's end_step, since the run the task was owed for is
-// over; it opens and closes none.
+// over, but for the run starting again at its own entry (starting.Entry not 0, of starting's Task,
+// Place, Role and Entry: the engine's startAgainAt, the rule LEGION accepted at
+// 2026-12-17T02:45Z): the new run carries that entry, so the task owed for it stays owed; it opens
+// and closes none.
 func (st *stepping) endOverRuns(starting *StartPlace) {
 	// Effects already written before this pass: an end_step among them is a move's, so a run it
 	// names is one a move already ended. The end_steps this pass writes come after, and are not read
@@ -75,7 +78,9 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 		if st.endedInStep(r, settled) {
 			continue
 		}
-		if r.Entry > 0 {
+		restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
+			r.Role == starting.Role && r.Entry == starting.Entry
+		if r.Entry > 0 && !restarts {
 			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
 		}
 		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,

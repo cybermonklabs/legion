@@ -108,6 +108,8 @@ import Cores.Workflow.Faults.StartWhileBusy
 import Cores.Workflow.StartRunFrame
 import Cores.Workflow.StartRunOnce
 import Cores.Workflow.Faults.HandOffOpensRun
+import Cores.Workflow.SettleRerun
+import Cores.Workflow.Faults.RerunWithdrawsOwe
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

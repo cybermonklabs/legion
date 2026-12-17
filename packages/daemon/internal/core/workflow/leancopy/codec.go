@@ -697,13 +697,15 @@ func PutEvent(w *leancodec.Writer, e workflow.Event) {
 	PutOwe(w, e.AgentStart)
 	w.String(e.Starting.Task)
 	w.Int64(e.Starting.Place)
+	w.Int64(e.Starting.Entry)
+	w.String(e.Starting.Role)
 }
 
 func GetEvent(r *leancodec.Reader) workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(r.String()), At: core.Time(r.Int64()), Report: GetReport(r),
 		Effect: core.EffectID(r.Int64()), Point: GetWorkPoint(r), PullRequest: GetPullRequestEvent(r),
 		AgentGeneration: r.Int64(), AgentStart: GetOwe(r),
-		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64()}}
+		Starting: workflow.StartPlace{Task: r.String(), Place: r.Int64(), Entry: r.Int64(), Role: r.String()}}
 }
 
 func MarkEvent(at int64, e workflow.Event) workflow.Event {
@@ -713,7 +715,8 @@ func MarkEvent(at int64, e workflow.Event) workflow.Event {
 		PullRequest: MarkPullRequestEvent(at+6, e.PullRequest), AgentGeneration: leancodec.MarkInt64(at+7, e.AgentGeneration),
 		AgentStart: MarkOwe(at+8, e.AgentStart),
 		Starting: workflow.StartPlace{Task: leancodec.MarkString(at+10, e.Starting.Task),
-			Place: leancodec.MarkInt64(at+11, e.Starting.Place)}}
+			Place: leancodec.MarkInt64(at+11, e.Starting.Place), Entry: leancodec.MarkInt64(at+12, e.Starting.Entry),
+			Role: leancodec.MarkString(at+13, e.Starting.Role)}}
 }
 
 func PutWorkPoint(w *leancodec.Writer, p workflow.WorkPoint) {

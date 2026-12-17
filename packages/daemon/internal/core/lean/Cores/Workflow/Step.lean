@@ -787,6 +787,13 @@ def endedInStep (st : Stepping) (r : OpenRun) (settled : Nat) : Bool :=
   r.generation == st.s.generation && (st.effects.take settled).any fun e =>
     e.kind == EffectEndStep && e.step.task == r.task && e.step.place == r.place
 
+/-- Go's `restarts` in `endOverRuns` (`settle.go`): `r` is the run a start of `starting` runs again at its own entry
+(the engine's `startAgainAt`, the rule LEGION accepted at 2026-12-17T02:45Z): of `starting`'s task, place, role and
+entry, that entry not 0. The new run carries the entry, so its owed task stays owed. -/
+def restartsEntry (starting : Option StartPlace) (r : OpenRun) : Bool :=
+  starting.any fun p =>
+    p.entry != 0 && r.task == p.task && r.place == p.place && r.role == p.role && r.entry == p.entry
+
 /-- Go's `endOverRuns` (`settle.go`). -/
 def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
   let settled := st.effects.length
@@ -798,7 +805,7 @@ def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.
       continue
     if endedInStep st r settled then
       continue
-    if r.entry > 0 then
+    if r.entry > 0 && !restartsEntry starting r then
       st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
     st := (emit st { (default : Effect) with
       kind := EffectEndStep

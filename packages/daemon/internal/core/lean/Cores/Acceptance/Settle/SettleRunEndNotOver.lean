@@ -132,7 +132,7 @@ theorem only_ends : SettleStartOnlyEnds broken := by
 
 /-- `broken` meets `SettleStartLeavesNothingOwed`: no task stays owed for a run it ended. -/
 theorem nothing_owed : SettleStartLeavesNothingOwed broken := by
-  intro s e he g hg hk hpos o ho
+  intro s e he g hg hk hpos hnr o ho
   by_cases h : s = s0 ∧ (e = e0 ∨ e = eS)
   · obtain ⟨rfl, hev⟩ := h
     rcases hev with rfl | rfl
@@ -140,7 +140,7 @@ theorem nothing_owed : SettleStartLeavesNothingOwed broken := by
       simp at ho
     · exact absurd he (by decide)
   · rw [broken_other h] at hg ho
-    exact settle_start_leaves_nothing_owed s e he g hg hk hpos o ho
+    exact settle_start_leaves_nothing_owed s e he g hg hk hpos hnr o ho
 
 /-- `broken` meets `SettleRunEndOwes`: after its `Settle` no task is owed for a run it ended. -/
 theorem run_end_owes : SettleRunEndOwes broken := by
@@ -161,11 +161,11 @@ theorem run_end_owes : SettleRunEndOwes broken := by
 `broken` five. -/
 theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   intro h
-  obtain ⟨B, hB, hS⟩ := h.at_newSettleStart s0 300 ⟨"a", 2⟩
-  have he : NewSettleStart 300 (⟨"a", 2⟩ : StartPlace).task (⟨"a", 2⟩ : StartPlace).place = e0 := rfl
+  obtain ⟨B, hB, hS⟩ := h.at_newSettleStart s0 300 "a" 2
+  have he : NewSettleStart 300 "a" 2 = e0 := rfl
   rw [he, broken_at (Or.inl rfl)] at hS
   have h1 : (endsB e0).2.length = 5 := by decide +kernel
-  have h2 : (runEnds s0 [] (some ⟨"a", 2⟩)).1.length = 3 := by decide +kernel
+  have h2 : (runEnds s0 [] (some { task := "a", place := 2 })).1.length = 3 := by decide +kernel
   have h3 := congrArg (fun p => p.2.length) hS
   simp only at h3
   rw [hB] at h3

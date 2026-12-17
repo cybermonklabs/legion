@@ -559,6 +559,22 @@ func settleSequences() []sequence {
 			steps:   []step{{NewSettleStart(300, "a", 4), owedEnded(owedStands), owedEndEffects}},
 		},
 		{
+			name: "a relaunch's settle (the engine's startAgainAt) ends the run it starts again at that run's own entry and role, " +
+				"and keeps the task owed for it: the new run carries that entry (the rule LEGION accepted at 2026-12-17T02:45Z)",
+			control: "the relaunch's settle withdraws the run's owed task as run end, the lost start",
+			start:   owedStands,
+			steps: []step{{NewSettleStartAgain(300, "a", 4, 1, Reviewer), with(owedStands, func(s *State) {
+				s.OpenRuns = nil
+				s.LastEffect = 5
+			}), []Effect{stoppedEnd(5, reviewerStands)}}},
+		},
+		{
+			name:    "a relaunch's settle that names another role than the run's withdraws the run's owed task as run end first",
+			control: "the relaunch's settle keeps an owed task of a run it does not start again",
+			start:   owedStands,
+			steps:   []step{{NewSettleStartAgain(300, "a", 4, 1, Tester), owedEnded(owedStands), owedEndEffects}},
+		},
+		{
 			name:    "the linger ends the issue's run whose task is still owed, withdrawing that task as run end first",
 			control: "a run the linger ends keeps its owed task's obligation open",
 			start:   owedLingering,

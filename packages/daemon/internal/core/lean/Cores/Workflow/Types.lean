@@ -414,10 +414,15 @@ def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
 
-/-- `workflow.StartPlace`: the task and place a start runs again. -/
+/-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
+more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
+`entry` and `role`, that run's entry and role; `entry` 0 and `role` "" for a start of an entry no run of the place
+holds. -/
 structure StartPlace where
   task : String
   place : Int64
+  entry : Int64 := 0
+  role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Write`. -/
@@ -537,6 +542,11 @@ def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
 def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
+
+/-- `workflow.NewSettleStartAgain`: the settle before a start that runs `entry` again at `place`, in `role`. -/
+def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
+  { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place, entry, role } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

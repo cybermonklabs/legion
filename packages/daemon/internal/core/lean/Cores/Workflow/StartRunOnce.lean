@@ -273,13 +273,20 @@ theorem runEnds_names (s : State) (before : List Effect) (starting : Option Star
     refine runEnds_names s before starting l _ (fun x hx => hl x (List.mem_cons_of_mem _ hx)) ?_
     unfold SettleRules.stepRun
     split
-    · intro g hg hk
-      unfold SettleRules.endRun at hg
-      simp only [List.mem_append, List.mem_singleton] at hg
-      rcases hg with (hg | hg) | rfl
-      · exact hacc g hg hk
-      · exact absurd ((mem_emitted_moot hg).1.symm.trans hk) (by decide)
-      · exact ⟨r, hl r List.mem_cons_self, rfl, rfl, rfl⟩
+    · split
+      · intro g hg hk
+        unfold SettleRules.restartRun at hg
+        simp only [List.mem_append, List.mem_singleton] at hg
+        rcases hg with hg | rfl
+        · exact hacc g hg hk
+        · exact ⟨r, hl r List.mem_cons_self, rfl, rfl, rfl⟩
+      · intro g hg hk
+        unfold SettleRules.endRun at hg
+        simp only [List.mem_append, List.mem_singleton] at hg
+        rcases hg with (hg | hg) | rfl
+        · exact hacc g hg hk
+        · exact absurd ((mem_emitted_moot hg).1.symm.trans hk) (by decide)
+        · exact ⟨r, hl r List.mem_cons_self, rfl, rfl, rfl⟩
     · exact hacc
 
 end RunOnce
@@ -287,15 +294,17 @@ end RunOnce
 /-- Under the hand-off's contract the settle before it ends no run of the issue's generation at the start's task and
 place: each `end_step` of that task and place is of another generation. -/
 theorem settle_start_ends_none (s : State) (at_ : Core.Time) (start : Owe) (hu : HandOffUnopened s start) :
-    ∀ g ∈ (settleStart s at_ ⟨start.task, start.place⟩).2, g.kind = EffectEndStep → g.step.task = start.task →
+    ∀ g ∈ (settleStart s at_ { task := start.task, place := start.place }).2, g.kind = EffectEndStep →
+      g.step.task = start.task →
       g.step.place = start.place → g.step.generation ≠ s.generation := by
-  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s at_ ⟨start.task, start.place⟩
+  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s at_ { task := start.task, place := start.place }
   rw [hS]
   unfold SettleRules.RunsEnded at hB
   rw [hB]
   intro g hg hk ht hp hgen
   simp only [List.nil_append] at hg
-  obtain ⟨r, hr, hrt, hrp, hrg⟩ := RunOnce.runEnds_names s [] (some ⟨start.task, start.place⟩) s.openRuns
+  obtain ⟨r, hr, hrt, hrp, hrg⟩ := RunOnce.runEnds_names s [] (some { task := start.task, place := start.place })
+    s.openRuns
     ([], s.owed, s.lastEffect) (fun _ h => h) (by simp) g hg hk
   exact hu r hr (hrg ▸ hgen) (hrt ▸ ht) (hrp ▸ hp)
 
@@ -304,27 +313,28 @@ settle of the place before its run): the core holds at most one run per task, pl
 and opens at most one; under the hand-off's contract the first settle ends no run of the issue's generation at the
 place; and the carrier's settle ends no run there at all. One start, one run. -/
 theorem handoff_one_run (s : State) (at_ : Core.Time) (start : Owe) (hap : OpenRunsApart s) :
-    let settled := settleStart s at_ ⟨start.task, start.place⟩
+    let settled := settleStart s at_ { task := start.task, place := start.place }
     let out := step settled.1 (NewAwaitAgent at_ start)
     OpenRunsApart (withOwedRuns settled.1 out) ∧ (owedRuns settled.1 out.2).length ≤ 1 ∧
-      (∀ g ∈ (settleStart out.1 at_ ⟨start.task, start.place⟩).2, g.kind = EffectEndStep →
+      (∀ g ∈ (settleStart out.1 at_ { task := start.task, place := start.place }).2, g.kind = EffectEndStep →
         ¬ (g.step.task = start.task ∧ g.step.place = start.place)) ∧
       (HandOffUnopened s start → ∀ g ∈ settled.2, g.kind = EffectEndStep → g.step.task = start.task →
         g.step.place = start.place → g.step.generation ≠ s.generation) := by
   intro settled out
-  have hk1 := settleStart_runsKept s at_ ⟨start.task, start.place⟩
+  have hk1 := settleStart_runsKept s at_ { task := start.task, place := start.place }
   have hap1 : OpenRunsApart settled.1 := hap.sublist hk1.1 hk1.2
-  have hclear := settle_start_clears s at_ ⟨start.task, start.place⟩
+  have hclear := settle_start_clears s at_ { task := start.task, place := start.place }
   have hu1 : HandOffUnopened settled.1 start := fun r hr _ ht hp => hclear r hr ⟨ht, hp⟩
   obtain ⟨h1, h2, -⟩ := handoff_opens_one_run settled.1 (NewAwaitAgent at_ start) rfl hap1 hu1
   refine ⟨h1, h2, ?_, settle_start_ends_none s at_ start⟩
   intro g hg hk hgp
-  obtain ⟨B, hB, hS⟩ := settle_start_runs_end out.1 at_ ⟨start.task, start.place⟩
+  obtain ⟨B, hB, hS⟩ := settle_start_runs_end out.1 at_ { task := start.task, place := start.place }
   rw [hS] at hg
   unfold SettleRules.RunsEnded at hB
   rw [hB] at hg
   simp only [List.nil_append] at hg
-  obtain ⟨r, hr, hrt, hrp, -⟩ := RunOnce.runEnds_names out.1 [] (some ⟨start.task, start.place⟩) out.1.openRuns
+  obtain ⟨r, hr, hrt, hrp, -⟩ := RunOnce.runEnds_names out.1 [] (some { task := start.task, place := start.place })
+    out.1.openRuns
     ([], out.1.owed, out.1.lastEffect) (fun _ h => h) (by simp) g hg hk
   have hk2 := step_runs_sublist settled.1 (NewAwaitAgent at_ start)
   exact hclear r (hk2.1.subset hr) ⟨hrt ▸ hgp.1, hrp ▸ hgp.2⟩
@@ -340,6 +350,9 @@ def handed : Owe :=
   { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 2, phase := Implementing }
 
 def handOff : Event := NewAwaitAgent 300 handed
+
+/-- Task `a`'s place 2, a start of no entry run again. -/
+def a2 : StartPlace := { task := "a", place := 2 }
 
 /-- Member `L-7` admitted again: generation 3, no run of it (`runs := []`), its implementer's entries raised up to 4
 (`entries`), task `a` running at its implementer step (place 2) and listed in the running snapshot. -/
@@ -367,14 +380,14 @@ generation 2); the hand-off owes the implementer's start at once at the role's n
 agent's wait; the carrier's settle ends nothing; and the one run the owe opens is the only run of the place. -/
 theorem starts_once :
     HandOffUnopened handedOver handed ∧ OpenRunsApart handedOver ∧
-    (settleStart handedOver 300 ⟨"a", 2⟩).2.map (fun g => (g.kind, g.step.task, g.step.place, g.step.result,
+    (settleStart handedOver 300 a2).2.map (fun g => (g.kind, g.step.task, g.step.place, g.step.result,
       g.step.generation, g.step.entry)) = [(EffectEndStep, "a", 2, ResultStopped, 2, 4)] ∧
-    (step (settleStart handedOver 300 ⟨"a", 2⟩).1 handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    (((step (settleStart handedOver 300 ⟨"a", 2⟩).1 handOff).2.headD default).owe.entry,
-      ((step (settleStart handedOver 300 ⟨"a", 2⟩).1 handOff).2.headD default).owe.fromAgentWait) = (5, true) ∧
-    (settleStart (step (settleStart handedOver 300 ⟨"a", 2⟩).1 handOff).1 300 ⟨"a", 2⟩).2 = [] ∧
-    (withOwedRuns (settleStart handedOver 300 ⟨"a", 2⟩).1
-      (step (settleStart handedOver 300 ⟨"a", 2⟩).1 handOff)).openRuns = [promotedRun] := by
+    (step (settleStart handedOver 300 a2).1 handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
+    (((step (settleStart handedOver 300 a2).1 handOff).2.headD default).owe.entry,
+      ((step (settleStart handedOver 300 a2).1 handOff).2.headD default).owe.fromAgentWait) = (5, true) ∧
+    (settleStart (step (settleStart handedOver 300 a2).1 handOff).1 300 a2).2 = [] ∧
+    (withOwedRuns (settleStart handedOver 300 a2).1
+      (step (settleStart handedOver 300 a2).1 handOff)).openRuns = [promotedRun] := by
   decide +kernel
 
 end PromotionStart
@@ -409,9 +422,9 @@ theorem caller_run_breaks :
     OpenRunsApart withCallerRun ∧ ¬ HandOffUnopened withCallerRun handed ∧
     (step withCallerRun handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     ¬ OpenRunsApart (withOwedRuns withCallerRun (step withCallerRun handOff)) ∧
-    (settleStart withCallerRun 300 ⟨"a", 2⟩).2.map (fun g => (g.kind, g.step.result, g.step.generation, g.step.entry)) =
+    (settleStart withCallerRun 300 a2).2.map (fun g => (g.kind, g.step.result, g.step.generation, g.step.entry)) =
       [(EffectEndStep, ResultStopped, 3, 0)] ∧
-    ((step (settleStart withCallerRun 300 ⟨"a", 2⟩).1 handOff).2.headD default).owe.entry = 5 := by
+    ((step (settleStart withCallerRun 300 a2).1 handOff).2.headD default).owe.entry = 5 := by
   decide +kernel
 
 /-- The statement without the contract: a hand-off from a state with at most one open run per task, place and role
@@ -425,7 +438,7 @@ theorem handoff_needs_the_contract : ¬ HandOffKeepsRunsApart := fun h =>
 /-- The control: with no run open at the place the contract holds, the settle ends nothing, the hand-off owes the
 start at entry 5, and one run stands at the place once it is carried. -/
 theorem unopened_holds :
-    OpenRunsApart unopened ∧ HandOffUnopened unopened handed ∧ (settleStart unopened 300 ⟨"a", 2⟩).2 = [] ∧
+    OpenRunsApart unopened ∧ HandOffUnopened unopened handed ∧ (settleStart unopened 300 a2).2 = [] ∧
     (step unopened handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     ((step unopened handOff).2.headD default).owe.entry = 5 ∧
     OpenRunsApart (withOwedRuns unopened (step unopened handOff)) := by
