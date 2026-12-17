@@ -5,11 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -238,7 +238,7 @@
+@@ -238,7 +238,8 @@
  		if c.held == nil {
  			c.held = map[scopeKey]*scopeToken{}
  		}
 -		c.held[key] = &scopeToken{minted: minted, names: fill.names, quietUntil: mintedAt.Add(MintedGrace)}
++		_ = mintedAt
 +		c.held[key] = &scopeToken{minted: minted, names: fill.names, quietUntil: now.Add(MintedGrace)} // MUTANT: grace from the arrival.
  	}
  	c.mu.Unlock()
