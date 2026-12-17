@@ -56,10 +56,12 @@ var (
 	// a project's for a project-owned event, a document's for a document-owned one.
 	identifierProjectEventWrites  = []string{"projects"}
 	identifierDocumentEventWrites = []string{"artifacts"}
-	// The search index (api.RunSearchItemsWorker) rewrites the search_items row of each row the
-	// search_items_queue triggers of artifacts, asks, comments, issues, messages and
-	// document_search queue.
-	identifierSearchIndexWrites = []string{"search_items"}
+	// The search_items_queue triggers of artifacts, asks, comments, issues, messages and
+	// document_search queue a row for each row a write changes (migration
+	// 20261201082432_search_items_queue.up.sql), and the search index (api.RunSearchItemsWorker)
+	// drains it and rewrites that row's search_items row. A snapshot taken right after an accepted
+	// write, with no settle between, holds the queue row.
+	identifierSearchIndexWrites = []string{"search_items_queue", "search_items"}
 	// The queue rows the search_term_queue triggers of asks, comments, issues, messages and
 	// document_search write for the term statistics.
 	identifierTermQueueWrites = []string{"search_term_queue"}
