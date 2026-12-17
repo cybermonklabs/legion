@@ -11617,6 +11617,14 @@ type identifierRequestEffectDelta struct {
 	// capture's finishInventoryEffectCapture): a value a row or a call derives from one binds through
 	// its own side's, and only where both sides carry them.
 	Settings map[string]string `json:"-"`
+	// Tokens is each personal token row of agent_tokens and agent_read_tokens the snapshot before
+	// the window held, from which B derives the credential of a request presenting the token
+	// (personalTokenActor, api/agent_tokens.go:417-461 at B b8d58194), and Projects is, by issue key
+	// and by ask id, the project of the issue's row, or of the ask's issue's row, there: an events
+	// row's actor and project are held to the act B records for the request and the project of what
+	// it named (identifierActedEvent).
+	Tokens   []identifierWindowToken `json:"-"`
+	Projects map[string]string       `json:"-"`
 }
 
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
@@ -11629,8 +11637,10 @@ func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
 	return d != nil && d.Failure == nil && d.Tables != nil && d.Probes != nil && d.Calls != nil
 }
 
-// Only changed rows survive collection. Table digests never establish cross-build equality.
-// Snapshot closures and unchanged rows are not referenced by the returned delta.
+// Only changed rows survive collection, and of the rest the personal tokens and the issues' and
+// asks' projects (identifierWindowTokensOf, identifierWindowProjectsOf). Table digests never
+// establish cross-build equality. Snapshot closures and unchanged rows are not referenced by the
+// returned delta.
 func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*identifierRequestEffectDelta, error) {
 	d := &identifierRequestEffectDelta{
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
@@ -11638,6 +11648,8 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		Transactions: identifierXactWindow{Before: before.XactEnd, After: after.XactStart},
 		FillTokens:   map[string]string{"before": before.FillToken, "after": after.FillToken},
 		Minted:       after.Minted,
+		Tokens:       identifierWindowTokensOf(before),
+		Projects:     identifierWindowProjectsOf(before),
 	}
 	for _, row := range before.Rows["delivery_changes"].Rows {
 		if seq, err := strconv.ParseInt(string(row["seq"]), 10, 64); err == nil && seq > d.DeliveryChangesSeqBefore {
@@ -11765,6 +11777,53 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		return nil, fmt.Errorf("NATS message reader unavailable")
 	}
 	return d, nil
+}
+
+// identifierWindowToken is a personal token row as a snapshot read it: its id, owner, name, hash
+// (token_hash as Postgres writes a bytea, \x and hex) and scopes, and whether it is a read-only
+// token's, of agent_read_tokens.
+type identifierWindowToken struct {
+	ID, Owner, Name, Hash string
+	Scopes                []string
+	ReadOnly              bool
+}
+
+// identifierWindowTokensOf is each personal token row snapshot holds (identifierWindowToken).
+func identifierWindowTokensOf(snapshot identifierEffectSnapshot) []identifierWindowToken {
+	var tokens []identifierWindowToken
+	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
+		for _, key := range slices.Sorted(maps.Keys(snapshot.Rows[table].Rows)) {
+			row := snapshot.Rows[table].Rows[key]
+			token := identifierWindowToken{ReadOnly: table == "agent_read_tokens"}
+			for column, into := range map[string]any{"id": &token.ID, "owner": &token.Owner, "name": &token.Name, "token_hash": &token.Hash, "scopes": &token.Scopes} {
+				_ = json.Unmarshal(row[column], into)
+			}
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
+}
+
+// identifierWindowProjectsOf is, by issue key and by ask id, the project snapshot's issues row of
+// the issue, or of the ask's issue, names.
+func identifierWindowProjectsOf(snapshot identifierEffectSnapshot) map[string]string {
+	text := func(row map[string]json.RawMessage, column string) string {
+		var value string
+		_ = json.Unmarshal(row[column], &value)
+		return value
+	}
+	projects := map[string]string{}
+	for _, row := range snapshot.Rows["issues"].Rows {
+		if key, project := text(row, "key"), text(row, "project_key"); key != "" && project != "" {
+			projects[key] = project
+		}
+	}
+	for _, row := range snapshot.Rows["asks"].Rows {
+		if project := projects[text(row, "issue_key")]; project != "" {
+			projects[text(row, "id")] = project
+		}
+	}
+	return projects
 }
 
 // identifierEffectPlace is where an effect value was read: a call the request made its stack send,

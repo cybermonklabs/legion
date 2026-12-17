@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -39,6 +40,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -1793,18 +1795,30 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 // identifierRequestFacts is what one request and its answer name, which a window judged on its own
 // reads its rows against: identifiers, each resource segment of the request's path, each value of
 // one of its route's parameters and what B derives from them (identifierRouteIdentifiers), each
-// value it sent in one of its route's identifier slots (slots), its Idempotency-Key and each answer
-// value that names a resource (identifierNamesResource); input, each value of the request's body,
-// query, path and headers and each identity its credential carries; sent, each value of its own
-// path, query and body alone; logins, each identity its credential carries; answered, each value of
-// the answer's status, body and headers; and slots, each value the request sent in one of its
-// route's identifier slots (identifierSlotValues).
+// value it sent in one of its route's identifier slots (slots), each session B's act records for
+// it (sessions), its Idempotency-Key and each answer value that names a resource
+// (identifierNamesResource); input, each value of the request's body, query, path and headers and
+// each identity its credential carries; sent, each value of its own path, query and body alone;
+// logins, each identity its credential carries; answered, each value of the answer's status, body
+// and headers; and slots, each value the request sent in one of its route's identifier slots
+// (identifierSlotValues). credential and bearer are the request's credential and the bearer token
+// its own headers carry, and actors and projects each act B records for the request where its
+// credential is a personal token and the project of each issue or ask it named, which a window's
+// images give (identifierActedAs).
 type identifierRequestFacts struct {
 	identifiers, input, sent, logins, answered, slots map[string]bool
+	sessions                                          []string
+	credential                                        identifierCredentialKind
+	bearer                                            string
+	actors                                            []map[string]any
+	projects                                          map[string]bool
 }
 
 func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, ans httpAnswer) (identifierRequestFacts, error) {
-	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, sent: map[string]bool{}, logins: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory())}
+	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, sent: map[string]bool{}, logins: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory()),
+		credential: req.Credential}
+	facts.bearer, _ = strings.CutPrefix(req.Headers.Get("Authorization"), "Bearer ")
+	facts.sessions = identifierActSessions(req, actorRowLoadInventory(), r4CredentialSession(req.Credential), identifierRecordsAct(req))
 	target, err := url.Parse(req.Path)
 	if err != nil {
 		return facts, fmt.Errorf("parse the request's path: %w", err)
@@ -1822,6 +1836,9 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	}
 	for value := range facts.slots {
 		facts.identifiers[value] = true
+	}
+	for _, session := range facts.sessions {
+		facts.identifiers[session] = true
 	}
 	for _, value := range credential {
 		facts.input[value], facts.logins[value] = true, true
@@ -1959,6 +1976,61 @@ func identifierSlotValues(req identifierBuiltRequest, entries map[string]identif
 	return values
 }
 
+// identifierActSessions is each session B's act records for req where it records one (acts,
+// identifierRecordsAct), as B derives it from what req sent in a session slot of its route: the
+// ?session parameter's first value trimmed, or, where that is empty or absent, own, the session
+// req's credential proves itself (actingPerson, api/server.go:2524-2541 at B b8d58194), and for a
+// body actor of kind session at an actor.id slot, its id trimmed, or that session again where the
+// trim is empty (actSessionFromBody, :2571-2591). A route with no session slot gets none.
+func identifierActSessions(req identifierBuiltRequest, entries map[string]identifierInventoryEntry, own string, acts bool) []string {
+	route, _, target, ok := identifierRouteOf(req, entries)
+	if !acts || !ok {
+		return nil
+	}
+	base := own
+	if values := target.Query()["session"]; len(values) > 0 && strings.TrimSpace(values[0]) != "" {
+		base = strings.TrimSpace(values[0])
+	}
+	var sessions []string
+	add := func(session string) {
+		if session != "" && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	var body any
+	for _, entry := range route {
+		switch field := entry.Field; {
+		case field == "?session":
+			add(base)
+		case field == "actor.id" || strings.HasSuffix(field, ".actor.id"):
+			if body == nil {
+				body, _ = decodeStrictJSON([]byte(req.Body))
+			}
+			identifierJSONFieldNodes(body, strings.Split(strings.TrimSuffix(field, ".id"), "."), func(node any) {
+				actor, _ := node.(map[string]any)
+				if id, _ := actor["id"].(string); actor["kind"] == "session" {
+					add(cmp.Or(strings.TrimSpace(id), base))
+				}
+			})
+		}
+	}
+	return sessions
+}
+
+// identifierRecordsAct reports whether B records an act for req's credential: one carrying a token
+// or proving a session does, a person's browser cookie does not (actingPerson,
+// api/server.go:2524 at B b8d58194), and a request sent with no credential of the stack's does
+// where its own headers carry one.
+func identifierRecordsAct(req identifierBuiltRequest) bool {
+	switch req.Credential {
+	case credPersonCookie:
+		return false
+	case credUnauthenticated:
+		return req.Headers.Get("Authorization") != ""
+	}
+	return true
+}
+
 // identifierPatternMatch reports whether segments, a path's unescaped segments, match pattern's,
 // a {name} segment matching any one that is not empty, and how many of pattern's segments are
 // literal.
@@ -1985,10 +2057,18 @@ func identifierPatternMatch(pattern string, segments []string) (literal int, ok 
 // identifierJSONFieldValues calls found with each string node holds at the member path steps, a
 // step ending in [] stepping into each element of that member's array.
 func identifierJSONFieldValues(node any, steps []string, found func(string)) {
-	if len(steps) == 0 {
-		if text, ok := node.(string); ok {
+	identifierJSONFieldNodes(node, steps, func(leaf any) {
+		if text, ok := leaf.(string); ok {
 			found(text)
 		}
+	})
+}
+
+// identifierJSONFieldNodes calls found with each node node holds at the member path steps, as
+// identifierJSONFieldValues walks them.
+func identifierJSONFieldNodes(node any, steps []string, found func(any)) {
+	if len(steps) == 0 {
+		found(node)
 		return
 	}
 	object, ok := node.(map[string]any)
@@ -1997,12 +2077,12 @@ func identifierJSONFieldValues(node any, steps []string, found func(string)) {
 	}
 	name, each := strings.CutSuffix(steps[0], "[]")
 	if !each {
-		identifierJSONFieldValues(object[name], steps[1:], found)
+		identifierJSONFieldNodes(object[name], steps[1:], found)
 		return
 	}
 	items, _ := object[name].([]any)
 	for _, item := range items {
-		identifierJSONFieldValues(item, steps[1:], found)
+		identifierJSONFieldNodes(item, steps[1:], found)
 	}
 }
 
@@ -2067,6 +2147,7 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			})
 		}
 	}
+	identifierActedAs(&facts, delta)
 	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
 		switch {
 		case own:
@@ -2149,7 +2230,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 		for _, image := range []map[string]any{row.before, row.after} {
 			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
 		}
-		if holds || identifierKeyOfRequest(row, facts) {
+		if holds || identifierKeyOfRequest(row, facts) || identifierActedEvent(row, facts) {
 			take(i)
 		}
 	}
@@ -2191,6 +2272,91 @@ func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFac
 	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
 		return !facts.identifiers[part.value] && !facts.sent[part.value] && !facts.logins[part.value]
 	})
+}
+
+// identifierActedEvent reports whether row is an events row the window added whose actor is,
+// field for field, an act B records for the request (facts.actors) and whose project is the project
+// of an issue or ask the request named (facts.projects): the event of a write a personal token made
+// with no session to record, as a me-marks write's user_state.updated (api/v2_me.go:1092-1113 at B
+// b8d58194), which names neither the request's issue nor any value it sent.
+func identifierActedEvent(row identifierChangedRow, facts identifierRequestFacts) bool {
+	if row.table != "events" || row.before != nil || row.after == nil {
+		return false
+	}
+	project, _ := row.after["project_key"].(string)
+	return facts.projects[project] && slices.ContainsFunc(facts.actors, func(actor map[string]any) bool { return jsonEqualExact(actor, row.after["actor"]) })
+}
+
+// identifierActedAs gives facts the project of each issue or ask the request named, as the
+// window's images hold it (identifierRequestEffectDelta.Projects), and, where its credential is a
+// personal token whose row those images hold (identifierPresentedToken), the act B records for it
+// with each session it records, or with none (identifierPersonalAct).
+func identifierActedAs(facts *identifierRequestFacts, delta *identifierRequestEffectDelta) {
+	facts.projects = map[string]bool{}
+	for _, named := range []map[string]bool{facts.identifiers, facts.sent} {
+		for value := range named {
+			if project := delta.Projects[value]; project != "" {
+				facts.projects[project] = true
+			}
+		}
+	}
+	token, ok := identifierPresentedToken(*facts, delta.Tokens)
+	if !ok {
+		return
+	}
+	sessions := facts.sessions
+	if len(sessions) == 0 {
+		sessions = []string{""}
+	}
+	for _, session := range sessions {
+		facts.actors = append(facts.actors, identifierPersonalAct(token, session))
+	}
+}
+
+// identifierPresentedToken is the personal token row of tokens the request presented: the one whose
+// hash is that of the bearer token its own headers carry, else the token of idRefPersonEmail the
+// stack minted at its start for its personal credential, under the name its scope gives
+// (signInAndMintTokens): idref-person, and idref-read.
+func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierWindowToken) (identifierWindowToken, bool) {
+	sum := sha256.Sum256([]byte(facts.bearer))
+	name := map[identifierCredentialKind]string{credPersonalPerson: "idref-person", credPersonalRead: "idref-read"}[facts.credential]
+	i := slices.IndexFunc(tokens, func(token identifierWindowToken) bool {
+		if facts.bearer != "" {
+			return token.Hash == `\x`+hex.EncodeToString(sum[:])
+		}
+		return name != "" && token.Owner == idRefPersonEmail && token.Name == name
+	})
+	if i < 0 {
+		return identifierWindowToken{}, false
+	}
+	return tokens[i], true
+}
+
+// identifierPersonalAct is, field for field, the actor B records for a request a personal token's
+// credential sent: the person the token's row names, proven, acting with the token's id, name and
+// scopes, a read-only token's without read and none for a credential holding legion-status
+// (personalTokenActor, api/agent_tokens.go:451-460, actScopes, api/server.go:1920-1925, and
+// actingPerson, :2518-2549, at B b8d58194), and session where B records one, which a personal
+// token never proves itself.
+func identifierPersonalAct(token identifierWindowToken, session string) map[string]any {
+	scopes := token.Scopes
+	if token.ReadOnly {
+		scopes = slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == model.ScopeRead })
+	}
+	act := map[string]any{}
+	if len(scopes) > 0 && !slices.Contains(scopes, model.ScopeLegionStatus) {
+		held := make([]any, len(scopes))
+		for i, scope := range scopes {
+			held[i] = scope
+		}
+		act["scopes"] = held
+	}
+	for member, value := range map[string]string{"session": session, "token_id": token.ID, "token_name": token.Name} {
+		if value != "" {
+			act[member] = value
+		}
+	}
+	return map[string]any{"kind": "user", "id": model.CanonicalLogin(token.Owner), "proven": true, "act": act}
 }
 
 // identifierQualifierColumns are the primary-key columns, by table, that qualify the resource
@@ -3136,9 +3302,12 @@ func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 // a document_version counter moved by the request's one own version, but not by two, nor with no
 // own version, nor with another column moved, and the settings change row of the request's own
 // settings change, but not two, nor one for a freshness-only update (e); an event holding the
-// request's own session slot and the project it names, but not another session's event (f); and a
+// request's own session slot and the project it names, but not another session's event (f); a
 // user_issue_state row keyed by the credential's login and the issue the body sent, but not another
-// login's or an issue the request never sent (g).
+// login's or an issue the request never sent (g); an event holding the session B's act records,
+// trimmed from ?session or else the credential's own, but not another session's (h); and an event
+// of the act with no session a personal token's request records, in the project of the issue it
+// named, but not in another project nor with another token's id (i).
 func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 	t.Parallel()
 	row := func(key string, before, after map[string]any) r4TableRow {
@@ -3349,6 +3518,52 @@ func TestIdentifierMainControlRulesJoinTheRequestsOwnRows(t *testing.T) {
 			t.Errorf("the event of the request's own session and the project it names must pass: %v", problems)
 		}
 		failsOnly(t, "another session's event", marks("sess-other", "IDRF8"), named("events", "id=100"), named("projects", "key=IDRF8"))
+
+		// B's act records the session it trims from ?session, or, where the trim is empty, the
+		// session the credential proves, and a personal token's act records none of its own.
+		acted := func(sent string, credential identifierCredentialKind) identifierBuiltRequest {
+			return identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v2/me/marks?session=" + url.QueryEscape(sent), Credential: credential,
+				Body:        body(t, map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "IDRF7-1", "pinned": true}}}),
+				ExtraTables: []string{"events", "projects", "user_issue_state"}}
+		}
+		event := func(actor map[string]any, project string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{
+				"events": {row("id=101", nil, map[string]any{"id": json.Number("101"), "project_key": project, "type": "user_state.updated",
+					"actor": actor, "payload": map[string]any{"changed": []any{"pinned"}, "login": idRefPersonEmail}})},
+				"projects": {row("key="+project, map[string]any{"key": project, "last_seq": json.Number("1")}, map[string]any{"key": project, "last_seq": json.Number("2")})},
+			}
+		}
+		sessionActor := func(session string) map[string]any {
+			return map[string]any{"kind": "user", "id": idRefPersonEmail, "proven": true, "act": map[string]any{"scopes": []any{"person"}, "session": session}}
+		}
+		token := identifierWindowToken{ID: "0195d1a0-3242-7000-8000-0000000000t1", Owner: idRefPersonEmail, Name: "idref-person", Scopes: []string{"person"}}
+		tokenActor := func(id string) map[string]any {
+			return map[string]any{"kind": "user", "id": idRefPersonEmail, "proven": true, "act": map[string]any{"scopes": []any{"person"}, "token_id": id, "token_name": "idref-person"}}
+		}
+		judgeIn := func(req identifierBuiltRequest, tables map[string][]r4TableRow) []string {
+			ans := httpAnswer{status: http.StatusOK, header: http.Header{}}
+			delta := &identifierRequestEffectDelta{Tables: tables, Tokens: []identifierWindowToken{token}, Projects: map[string]string{"IDRF7-1": "IDRF7"}}
+			return identifierOwnRowProblems(req, ans, delta, identifierMayChange(req, ans, false))
+		}
+		for name, tc := range map[string]struct {
+			req    identifierBuiltRequest
+			tables map[string][]r4TableRow
+		}{
+			"a-broker-token's-own-session-sent-with-a-line-feed":         {acted(idRefBrokerSession+"\n", credBrokerPerson), event(sessionActor(idRefBrokerSession), "IDRF7")},
+			"a-broker-token's-session-sent-as-a-lone-carriage-return":    {acted("\r", credBrokerPerson), event(sessionActor(idRefBrokerSession), "IDRF7")},
+			"a-personal-token's-session-after-a-leading-carriage-return": {acted("\rsess-m", credPersonalPerson), event(sessionActor("sess-m"), "IDRF7")},
+			"a-personal-token's-act-with-no-session":                     {acted("\r", credPersonalPerson), event(tokenActor(token.ID), "IDRF7")},
+		} {
+			if problems := judgeIn(tc.req, tc.tables); len(problems) != 0 {
+				t.Errorf("%s: the event of the act B records must pass: %v", name, problems)
+			}
+		}
+		failsOnly(t, "an event of another session than the one B's act records", judgeIn(acted(idRefBrokerSession+"\n", credBrokerPerson), event(sessionActor("0195d1a0-3242-7000-8000-00000000ffff"), "IDRF7")),
+			named("events", "id=101"), named("projects", "key=IDRF7"))
+		failsOnly(t, "the act with no session in another project", judgeIn(acted("\r", credPersonalPerson), event(tokenActor(token.ID), "IDRF8")),
+			named("events", "id=101"), named("projects", "key=IDRF8"))
+		failsOnly(t, "the act with no session and another token's id", judgeIn(acted("\r", credPersonalPerson), event(tokenActor("0195d1a0-3242-7000-8000-0000000000t2"), "IDRF7")),
+			named("events", "id=101"), named("projects", "key=IDRF7"))
 
 		states := func(login, issue string) []string {
 			key := "login=" + login + ",issue_key=" + issue

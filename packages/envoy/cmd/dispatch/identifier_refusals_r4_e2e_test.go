@@ -201,6 +201,20 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 	return nil
 }
 
+// r4CredentialSession is the session a credential proves itself, which B's act records where a
+// request names none (model.Credential.Session, read by actingPerson, api/server.go:2527 at B
+// b8d58194): a broker token's and the shared agent token's; a personal token or a cookie proves
+// none.
+func r4CredentialSession(kind identifierCredentialKind) string {
+	switch kind {
+	case credBrokerPerson:
+		return idRefBrokerSession
+	case credSharedAgent:
+		return idRefSharedAgentSess
+	}
+	return ""
+}
+
 func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, family string) {
 	base := h.ensureBaseStack(t)
 
