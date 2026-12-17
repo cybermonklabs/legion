@@ -84,7 +84,7 @@ func (startup *startupState) openLeasePool() {
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
-	//     no lease and no record of its passes: at start and every minute, and on no event, since
+	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
