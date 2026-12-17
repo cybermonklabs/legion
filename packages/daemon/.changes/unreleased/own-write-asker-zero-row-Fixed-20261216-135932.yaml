@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A status write whose record of its row waits on another transaction's uncommitted row at the
+  same reading now reads the row that holds the reading once its insert ends. Before, the record
+  read the rows as they stood when it began: it answered no row at all where that transaction
+  recorded a row, and a deleted row where that transaction deleted the row and another write's row
+  took the reading before the insert went on. Two identical `set_status` calls at one reading could
+  meet the first way, and the second was refused `409 ISSUE_CHANGED` with nothing sent; it is the
+  same write, and now goes again under the first call's key. An outbox row's status write and an
+  acceptance's request each spent one of their attempts on that empty answer and fenced nothing;
+  they now get the row that holds the reading on that attempt, and fence it, or send again under it
+  where it is the outbox row's own earlier attempt. The record's transaction now names read
+  committed, so a database whose transactions default to repeatable read no longer answers such a
+  write `500 RECORD_UNAVAILABLE`.
+time: 2026-12-16T13:59:32Z
+custom:
+    Issue: own-write-asker-zero-row
