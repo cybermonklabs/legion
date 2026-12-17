@@ -108,6 +108,9 @@ curl -fsSL --retry 5 "https://github.com/mikefarah/yq/releases/download/v$YQ_VER
 printf '%s  %s\n' "$yq_sha" "$scratch/yq" | sha256sum --check --strict
 install -m 0755 "$scratch/yq" /usr/bin/yq
 rm -rf "$scratch"
+# The name of this userland, which //.github/actions/host-userland:env_probe_test reads to show that
+# its action and its test ran in the container and not on the runner.
+printf 'host-leg\n' > /etc/legion-userland
 SH
 
 # The runner's locale, for a command the container runs with no environment of the leg's.
