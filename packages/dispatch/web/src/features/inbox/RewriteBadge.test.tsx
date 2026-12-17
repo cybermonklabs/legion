@@ -109,6 +109,30 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
   }
 });
 
+test("a failed rewrite of the person's instructions offers them again to change in place of Try again", async () => {
+  const user = userEvent.setup();
+  const onRetry = mock(() => {});
+  const reason = "A rewrite keeps each option's label. Option 1 has the label “Go” in the rewrite.";
+  const view = render(
+    <RewriteBadge
+      changesInstructions
+      onRetry={onRetry}
+      onToggle={() => {}}
+      rewrite={{ reason, state: "failed" }}
+      showingOriginal={false}
+      toggleKey="w"
+    />
+  );
+  try {
+    const badge = screen.getByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("title", `${reason} Change the instructions (Shift+R)`);
+    await user.click(badge);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("no rewrite, and a state this release does not know, draw nothing", () => {
   for (const rewrite of [undefined, { state: "queued" }]) {
     const view = render(
