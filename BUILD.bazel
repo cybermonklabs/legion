@@ -783,6 +783,7 @@ filegroup(
         "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
+        "//packages/envoy/infra/consumerage:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
