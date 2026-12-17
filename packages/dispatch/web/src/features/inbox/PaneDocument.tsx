@@ -1871,6 +1871,19 @@ const WAITING_STYLE = {
   "overflow-clip-margin": "8px",
 } as const;
 
+/** Takes a block of the retired text out of waiting for the view (`waitForView`). */
+function stopWaiting(block: HTMLElement): void {
+  for (const property of Object.keys(WAITING_STYLE)) block.style.removeProperty(property);
+  block.removeEventListener("contentvisibilityautostatechange", stopWaitingOnceDrawn);
+}
+
+/** A waiting block's listener, which takes it out of waiting the first time the browser draws it
+ *  (`waitForView`). */
+function stopWaitingOnceDrawn(event: Event): void {
+  const drawn = (event as Event & { readonly skipped?: boolean }).skipped === false;
+  if (drawn && event.currentTarget instanceof HTMLElement) stopWaiting(event.currentTarget);
+}
+
 /**
  * Leaves the blocks of `root`, the retired text, that the open does not show out of layout until
  * they near the view (`content-visibility: auto`), so a long text's open lays out the decision's
@@ -1889,22 +1902,19 @@ const WAITING_STYLE = {
  *
  * A waiting block stands at one line's height, never above its own, so one that comes into layout
  * as the reader scrolls down never pulls a block the browser judged far from view into it
- * unpainted. The containment that waiting brings clips what a block paints to its box, which would
- * cut a focus ring round a link that starts a line, so the clip edge stands clear of the box; and
- * it keeps a block's overflow out of the column's scroll, so a block holding preformatted text,
- * whose lines do not wrap, never waits.
+ * unpainted. The containment that waiting brings stays on a block while it is drawn, and would clip
+ * what it paints to its box, a long unbroken word past the column's edge among it, and keep its
+ * overflow out of the column's scroll. So a block stops waiting the first time the browser draws
+ * it, which is while it nears the view, and from then draws as it would have, at the height it was
+ * drawn at, so nothing moves; its clip edge stands clear of its box for a frame drawn before that,
+ * so a focus ring round a link that starts a line is not cut. A block holding preformatted text,
+ * whose lines do not wrap, never waits, so its lines widen the column's scroll from the first frame.
  */
 function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): void {
   const topLevel = (element: HTMLElement): HTMLElement => {
     let top = element;
     while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
     return top;
-  };
-  const setWaiting = (element: HTMLElement, waits: boolean) => {
-    for (const [property, value] of Object.entries(WAITING_STYLE)) {
-      if (waits) element.style.setProperty(property, value);
-      else element.style.removeProperty(property);
-    }
   };
   /** Every block from `from` on, nearest first, set waiting, but one holding preformatted text. */
   const waiting = (from: Element | null, step: (each: Element) => Element | null) => {
@@ -1915,7 +1925,10 @@ function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): vo
         !each.matches("pre") &&
         each.querySelector("pre") === null
       ) {
-        setWaiting(each, true);
+        for (const [property, value] of Object.entries(WAITING_STYLE)) {
+          each.style.setProperty(property, value);
+        }
+        each.addEventListener("contentvisibilityautostatechange", stopWaitingOnceDrawn);
         blocks.push(each);
       }
     }
@@ -1949,7 +1962,7 @@ function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): vo
   for (let batch = 4, open = sides; open.length > 0; batch *= 2) {
     for (const side of open) {
       const end = Math.min(side.blocks.length, side.near + batch);
-      for (const each of side.blocks.slice(side.near, end)) setWaiting(each, false);
+      for (const each of side.blocks.slice(side.near, end)) stopWaiting(each);
       side.near = end;
     }
     open = open.filter(

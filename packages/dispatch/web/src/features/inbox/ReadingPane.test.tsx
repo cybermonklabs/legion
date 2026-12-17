@@ -4569,10 +4569,9 @@ test("a decision in a retired document is placed at its block in the document's 
   }
 });
 
-/** Each top-level block of a retired document's drawn text, in order, with whether it waits for
- *  the column's view before it is laid out, drawn with every block a screen tall: the decision's
- *  own block by that name, and any other by its words. */
-async function retiredBlocksWaiting(markdown: string): Promise<(string | boolean)[][]> {
+/** What `look` reads of a retired document's drawn text, drawn with every block a screen tall,
+ *  given the decision's own block once it is placed there. */
+async function withRetiredText<T>(markdown: string, look: (placed: HTMLElement) => T): Promise<T> {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
     readinessOf(retired("writable"))
@@ -4598,10 +4597,7 @@ async function retiredBlocksWaiting(markdown: string): Promise<(string | boolean
       if (placed === null) throw new Error("the decision is not placed in the current text");
       return placed;
     });
-    return [...(block.parentElement?.children ?? [])].map((each) => [
-      each === block ? "the decision's block" : (each.textContent ?? "").trim(),
-      getComputedStyle(each).contentVisibility === "auto",
-    ]);
+    return look(block);
   } finally {
     view.unmount();
     rect.mockRestore();
@@ -4610,6 +4606,52 @@ async function retiredBlocksWaiting(markdown: string): Promise<(string | boolean
     asks.mockRestore();
   }
 }
+
+/** Each top-level block of a retired document's drawn text, in order, with whether it waits for
+ *  the column's view before it is laid out: the decision's own block by that name, and any other
+ *  by its words. */
+function retiredBlocksWaiting(markdown: string): Promise<(string | boolean)[][]> {
+  return withRetiredText(markdown, (placed) =>
+    [...(placed.parentElement?.children ?? [])].map((each) => [
+      each === placed ? "the decision's block" : (each.textContent ?? "").trim(),
+      getComputedStyle(each).contentVisibility === "auto",
+    ])
+  );
+}
+
+// A waiting block keeps the containment of `content-visibility` while it is drawn, which would
+// clip a long unbroken word at its edge where the text without it overflows. So the first time
+// the browser draws it, it stops waiting, and draws as it would have.
+test("a block of a retired document's current text that waits for the column's view stops waiting the first time the browser draws it", async () => {
+  const waitingStyle = (block: HTMLElement) =>
+    ["content-visibility", "contain-intrinsic-block-size", "overflow-clip-margin"].map(
+      (property) => block.style.getPropertyValue(property) !== ""
+    );
+  const states = await withRetiredText(
+    `# Plan\n\n${SHIP_IT_BLOCK}\nNext one.\n\nNext two.\n\nNext three.\n\nNext four.\n\nLater one.\n`,
+    (placed) => {
+      const later = [...(placed.parentElement?.children ?? [])].find(
+        (each): each is HTMLElement =>
+          each instanceof HTMLElement && each.textContent?.trim() === "Later one."
+      );
+      if (later === undefined) throw new Error("the text draws no later block");
+      const drawn = (skipped: boolean) =>
+        later.dispatchEvent(
+          Object.assign(new Event("contentvisibilityautostatechange"), { skipped })
+        );
+      const waiting = waitingStyle(later);
+      drawn(true);
+      const stillSkipped = waitingStyle(later);
+      drawn(false);
+      return { drawnOnce: waitingStyle(later), stillSkipped, waiting };
+    }
+  );
+  expect(states).toEqual({
+    drawnOnce: [false, false, false],
+    stillSkipped: [true, true, true],
+    waiting: [true, true, true],
+  });
+});
 
 // The text more than four screens past the decision's block waits for the column's view before
 // the browser lays it out, so a long document's open lays out little more than the block's
