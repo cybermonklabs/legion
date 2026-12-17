@@ -634,8 +634,11 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			requireClosedBeforeAnySync(t, stale, documentAdmissionRevokedCloseCode)
 
 			release()
-			// Every frame the socket reads until the close is read, and none may answer the seeded
-			// row 1: the gate refused it, and a 1 would tell the page the row is stored.
+			// Every frame the socket reads until the close is read, and none may be a SyncStatus 1.
+			// The socket reads no answer for the seeded row at all here: its SyncStatus waits in ygo
+			// behind the held relay of the writer's refused keystroke, which never goes, and the
+			// close drops both. So the store check below, not this read, is what shows the gate
+			// refused the row; this read catches a 1 only for an update the socket sent earlier.
 			if positive := readSyncStatusesUntilClose(t, socket); positive > 0 {
 				t.Fatalf("the room answered %d of the socket's updates with SyncStatus 1 before the refusal's close, the seeded row the gate refused among them", positive)
 			}
