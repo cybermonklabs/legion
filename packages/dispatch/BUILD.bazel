@@ -378,8 +378,7 @@ bun_script_test(
     script = "census:structure",
 )
 
-# The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises and
-# the history step's script, which it runs in the checkout it makes as a CI job does.
+# The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
     command = [
@@ -389,7 +388,6 @@ bun_script_test(
     data = [
         "scripts/check-clones-ci.sh",
         "scripts/check-clones-ci.test.sh",
-        "//.github/scripts:fetch-main-history.sh",
     ],
     directory = ".",
     install = False,
