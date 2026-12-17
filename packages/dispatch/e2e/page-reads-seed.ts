@@ -360,6 +360,18 @@ const LINKING_PARAGRAPH = 700;
  *  write indexes in its own request (`deferBlockIndexBlocks`); four of them hold 4,612. */
 const CITING_BLOCKS = 1_153;
 
+/** The lengths the first seed run (2026-12-17, 14:19Z) showed each read needs to reach
+ *  production's bytes: a requirement's text, which coverage reads with its tree; an older
+ *  version's summary, which the issue read and the artifact list carry for every version; a
+ *  comment's body against production's lengths, the newest 200 longer still; an answer, which
+ *  the decisions read quotes; a result's observed words. */
+const REQUIREMENT_LENGTH = 2_800;
+const VERSION_SUMMARY_LENGTH = 420;
+const COMMENT_SCALE = 1.25;
+const NEWEST_COMMENT_SCALE = 2.3;
+const ANSWER_LENGTH = 1_000;
+const OBSERVED_LENGTH = 1_450;
+
 const FIGURE_BYTES = new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64"));
 
 function paragraphs(count: number, seed: number, length: number): string[] {
@@ -371,7 +383,7 @@ function sizedSpec(requirements: number, blocks: number, seed: number): string {
   const parts = Array.from(
     { length: requirements },
     (_value, index) =>
-      `:::requirement{#r-${index + 1}}\n**R${index + 1}.** ${wordsOf(420, seed + index)}\n:::`
+      `:::requirement{#r-${index + 1}}\n**R${index + 1}.** ${wordsOf(REQUIREMENT_LENGTH, seed + index)}\n:::`
   );
   parts.push(...paragraphs(blocks - requirements, seed, 320));
   return `${parts.join("\n\n")}\n`;
@@ -413,7 +425,7 @@ function olderVersions(artifact: string, older: number, binary: boolean): string
     `insert into artifact_versions (artifact_id, number, markdown, content, mime, size, sha256, authors, named, summary, created_at)
      select v.artifact_id, g, ${binary ? "null" : `'Version ' || g || '.'`}, ${binary ? "v.content" : "null"},
             v.mime, v.size, v.sha256, ${authors}::jsonb, g % 5 = 0,
-            'Version ' || g || ': ' || ${sqlLiteral(wordsOf(230, older))},
+            'Version ' || g || ': ' || ${sqlLiteral(wordsOf(VERSION_SUMMARY_LENGTH, older))},
             now() - (${older} - g + 1) * interval '1 hour'
      from generate_series(1, ${older}) g
      cross join (select * from artifact_versions where artifact_id = ${id} order by number desc limit 1) v`,
@@ -440,8 +452,14 @@ async function writeWorkloadComments(
 ) {
   const { count, lengths, onAsks, replies } = ISSUE_1196.comments;
   const rows = Array.from({ length: count }, (_value, index) => {
-    const length = lengthAt(lengths, ((index * 7_919) % count) / count);
-    const link = index % 6 === 0 ? ` See dispatch://${children[index % children.length]}.` : "";
+    // The newest 200 are the events read's page (`events?limit=200`), whose events carry the
+    // comments' bodies: they are the longest, as the events of INFRA-1196's newest page are.
+    const scale = index >= count - 200 ? NEWEST_COMMENT_SCALE : COMMENT_SCALE;
+    const length = Math.round(lengthAt(lengths, ((index * 7_919) % count) / count) * scale);
+    const link =
+      index % 6 === 0
+        ? ` See [part ${index}](dispatch://${children[index % children.length]}).`
+        : "";
     const body = `${wordsOf(Math.max(1, length), index)}${link}`;
     const author =
       index % 3 === 0
@@ -530,7 +548,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
     const body = Array.from(
       { length: count },
       (_value, offset) =>
-        `${wordsOf(LINKING_PARAGRAPH, from + offset)} See ${targets[(from + offset) % targets.length]}.`
+        `${wordsOf(LINKING_PARAGRAPH, from + offset)} See [this part](${targets[(from + offset) % targets.length]}).`
     );
     return createIssueArtifact(key, {
       content: `${body.join("\n\n") || wordsOf(320, index)}\n`,
@@ -558,7 +576,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
           (part * CITING_BLOCKS + index) % 2 === 0
             ? `dispatch://${key}`
             : `dispatch://${key}/spec#b-r-${(index % ISSUE_1196.requirements) + 1}`;
-        return `${wordsOf(LINKING_PARAGRAPH, part * CITING_BLOCKS + index)} Cites ${target}.`;
+        return `${wordsOf(LINKING_PARAGRAPH, part * CITING_BLOCKS + index)} Cites [the measure](${target}).`;
       }).join("\n\n")}\n`,
       name: `citations-${part + 1}.md`,
     })
@@ -602,7 +620,7 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
       await answerAsk(ask.id, {
         expected_edited_at: null,
         selected: ["Ship"],
-        text: wordsOf(400, index),
+        text: wordsOf(ANSWER_LENGTH, index),
       });
     else if (index < answered + declined) await declineAsk(ask.id, { note: wordsOf(200, index) });
     else await resolveAsk(ask.id, { kind: "resolved", reason: wordsOf(200, index) }, asPlanner);
@@ -617,8 +635,8 @@ export async function seedIssue1196Workload(project = "LOAD"): Promise<{ key: st
       await recordCheckResult(key, {
         check: `c-${check + 1}`,
         commit: (check * 100 + result + 1).toString(16).padStart(40, "a"),
-        negative_control: wordsOf(350, check + result),
-        observed: wordsOf(1_080, check * 7 + result),
+        negative_control: wordsOf(450, check + result),
+        observed: wordsOf(OBSERVED_LENGTH, check * 7 + result),
         role: "tester",
         run: `bun run test:web web/src/load-${check + 1}.test.ts ${wordsOf(150, result)}`,
         surface: "cli",
