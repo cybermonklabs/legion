@@ -14,21 +14,22 @@
 # the workspace the tree carries, whose version choice can be higher than any one module's
 # requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
 #
-# <mode> is workspace, the default, for a tree whose sums the caller can fix (go_module_proxy, over
-# this repository's own files): a download that changes a sums file is a defect it refuses, and so
-# is a kept zip no sums file pins. It is released for the tree of a commit already released
-# (dispatch_release_source), whose sums nobody can change now: there a sums file the download
-# writes is reported, and a zip the commit's sums do not pin is dropped rather than kept, since
-# the workspace download of an old tree reaches every module of that tree and its checked-in sums
-# pin what its own builds read. Either way the tree this script writes holds only modules those
-# sums pin.
+# <mode> is workspace, the default, for a tree whose module files the caller can fix
+# (go_module_proxy, over this repository's own files): a download that changes a go.mod, go.work,
+# go.sum or go.work.sum is a defect it refuses (`go mod download` in module mode still fixes an
+# inconsistent go.mod, cmd/go/internal/modcmd/download.go), and so is a kept zip no sums file
+# pins. It is released for the tree of a commit already released (dispatch_release_source), whose
+# files nobody can change now: there a module file the download writes is reported, and a zip the
+# commit's sums do not pin is dropped rather than kept, since the workspace download of an old
+# tree reaches every module of that tree and its checked-in sums pin what its own builds read.
+# Either way the tree this script writes holds only modules those sums pin.
 #
 # Either way it takes the sums as the tree holds them before the download: `go mod download` in
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file
 # records (cmd/go/internal/modcmd/download.go, "If we're in workspace mode, update go.work.sum"),
 # so sums read after the download would pin whatever was downloaded. The zip check is what holds
 # the tree to the commit's own pins: go in module mode verifies a zip against sum.golang.org and
-# writes no sum, so the sums diff alone cannot see it.
+# writes no sum, so the module files' diff alone cannot see it.
 set -euo pipefail
 
 go=$1
@@ -49,12 +50,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 # Go's module cache holds directories without their write bit, which rm needs.
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
-# The sums as they stand, before any download: their paths and their bytes.
-sums_of() {
-  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
+# The module files as they stand, before any download: their paths and their bytes.
+module_files_of() {
+  (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
     LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
-sums_of > "$work/sums-before"
+module_files_of > "$work/files-before"
 (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
   xargs -0 -r cat) > "$work/sums"
 
@@ -73,15 +74,15 @@ while IFS= read -r mod; do
   (cd "${mod%/go.mod}" && GOWORK=off "$go" mod download)
 done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort)
 
-sums_of > "$work/sums-after"
-if ! diff "$work/sums-before" "$work/sums-after" >&2; then
+module_files_of > "$work/files-after"
+if ! diff "$work/files-before" "$work/files-after" >&2; then
   if [ "$mode" = workspace ]; then
-    echo "$who: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+    echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
     exit 1
   fi
-  # A released commit: the sums it carries are what they are, and the check below holds every kept
-  # zip to them as they stood before this download.
-  echo "$who: go mod download wrote the sums above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
+  # A released commit: the files it carries are what they are, and the check below holds every
+  # kept zip to its sums as they stood before this download.
+  echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
 fi
 
 download=$GOMODCACHE/cache/download
