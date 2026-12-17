@@ -62,6 +62,19 @@ export interface LoggedPlace {
 }
 
 /**
+ * Characters or inline nodes of a unit that were not visible before the transaction, deleted
+ * earlier or by a compensating delete not written yet: `length` code units from `client` at
+ * `clock`, with `at` tokens of the unit before them. A logged character whose neighbour is among
+ * them stood there.
+ */
+export interface GoneRun {
+  readonly client: number;
+  readonly clock: number;
+  readonly length: number;
+  readonly at: number;
+}
+
+/**
  * The replacer's characters the page's logged deletes in a unit explain, aligned once every
  * visible character is: a logged character stands where its neighbours put it among the unit's
  * characters, or anywhere in the run of characters equal to it there, which no reader can tell
@@ -70,13 +83,15 @@ export interface LoggedPlace {
  * character is deleted by its id (case 8). A character the update kept explains nothing (case
  * 7), and a copy that already lacks the logged character leaves nothing over to explain. Answers
  * each explained character with the logged one that explains it and its index in `target`.
+ * `gone` places a logged character whose neighbours both left the unit before the transaction.
  */
 export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   matches: Int32Array,
   replacer: number | undefined,
-  logged: readonly Logged[]
+  logged: readonly Logged[],
+  gone: readonly GoneRun[] = []
 ): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
   const count = unit.length;
@@ -97,7 +112,7 @@ export function explainLogged<Logged extends LoggedPlace>(
   }
   const placed = logged
     .flatMap((character, order) => {
-      const gap = gapOf(character, index, count);
+      const gap = gapOf(character, index, count, gone);
       return gap === undefined ? [] : [{ character, gap, order }];
     })
     .sort((a, b) => a.gap - b.gap || a.order - b.order);
@@ -123,12 +138,14 @@ export function explainLogged<Logged extends LoggedPlace>(
 /**
  * The gap among a unit's characters, `index` by id, where a logged character stood: after the
  * neighbour before it, or before the one after it, or at the unit's start or end where it stood
- * there. Undefined where neither neighbour is in the unit any longer.
+ * there; where neither neighbour is a character of the unit any longer, where `gone` puts the one
+ * before it, or else the one after it. Undefined where `gone` holds neither.
  */
 function gapOf(
   character: LoggedPlace,
   index: ReadonlyMap<string, number>,
-  count: number
+  count: number,
+  gone: readonly GoneRun[]
 ): number | undefined {
   const { before, after } = character;
   const left = before === null ? undefined : index.get(`${before.client}:${before.clock}`);
@@ -136,7 +153,17 @@ function gapOf(
   const right = after === null ? undefined : index.get(`${after.client}:${after.clock}`);
   if (right !== undefined) return right;
   if (before === null) return 0;
-  return after === null ? count : undefined;
+  if (after === null) return count;
+  return goneAt(gone, before) ?? goneAt(gone, after);
+}
+
+/** How many tokens of the unit stand before `id`, where `gone` holds it. */
+function goneAt(gone: readonly GoneRun[], { client, clock }: ItemId): number | undefined {
+  for (const run of gone) {
+    if (run.client === client && clock >= run.clock && clock < run.clock + run.length)
+      return run.at;
+  }
+  return undefined;
 }
 
 /** Which of the three moves a cell of the alignment took. */

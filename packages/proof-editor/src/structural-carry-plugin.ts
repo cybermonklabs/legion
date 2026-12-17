@@ -170,15 +170,21 @@ export class StructuralCarry {
   readonly marker: WriteMarker;
   /** Every client id the document has had since the carry was installed; the yield reads it. */
   readonly ownClients: Set<number>;
+  /** Plans waiting for the microtask that writes them; a later plan reads their deletes as made. */
   private queue: Queued[] = [];
   private flushQueued = false;
   private isAdopted = false;
   private destroyed = false;
-  /** Compensating deletes held while the progressive build draws the document. */
+  /**
+   * Compensating deletes held while the progressive build draws the document; a later plan reads
+   * them as made.
+   */
   private waitingDeletes: CarryDelete[] = [];
   /** Work whose target the progressive build has not drawn yet. */
   private waitingWork: CarryWork[] = [];
   private readonly carets = new WeakMap<Y.Transaction, Caret>();
+  /** The compensating deletes planned and not written yet, as `planCarry` reads them. */
+  private readonly unwritten = (): Iterable<CarryDelete> => this.unwrittenDeletes();
 
   constructor(
     readonly view: EditorView,
@@ -304,11 +310,13 @@ export class StructuralCarry {
     }
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
-    const unwritten =
-      this.queue.length === 0
-        ? this.waitingDeletes
-        : [...this.queue.flatMap(({ deletes }) => deletes), ...this.waitingDeletes];
-    const plan = planCarry(transaction, this.ownClients, this.log, this.pendingMoves, unwritten);
+    const plan = planCarry(
+      transaction,
+      this.ownClients,
+      this.log,
+      this.pendingMoves,
+      this.unwritten
+    );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {
       console.warn(
@@ -330,6 +338,12 @@ export class StructuralCarry {
       this.flushQueued = false;
       this.flush();
     });
+  }
+
+  /** The deletes of the queued plans, then those waiting for the adoption. */
+  private *unwrittenDeletes(): Generator<CarryDelete> {
+    for (const { deletes } of this.queue) yield* deletes;
+    yield* this.waitingDeletes;
   }
 
   private delete(deletes: readonly CarryDelete[]): void {

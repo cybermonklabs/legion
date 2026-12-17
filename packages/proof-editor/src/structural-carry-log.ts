@@ -17,7 +17,7 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import type { ItemId, ItemRange } from "./item-ranges";
+import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
 import {
   addedBy,
   blockIdBefore,
@@ -43,12 +43,8 @@ export const PENDING_MOVE_WINDOW_MS = 60_000;
 /** How many pending records the page keeps. */
 export const PENDING_MOVE_BOUND = 200;
 
-/** Whether `ranges` holds the code unit of `client` at `clock`. */
-function holdsItem(ranges: readonly ItemRange[], client: number, clock: number): boolean {
-  return ranges.some(
-    ({ id, length }) => id.client === client && clock >= id.clock && clock < id.clock + length
-  );
-}
+/** The excluded items of a transaction that excludes none: most local transactions. */
+const NO_ITEMS = new ItemRangeSet([]);
 
 type Entry =
   | { readonly kind: "element"; readonly value: LoggedElement }
@@ -102,6 +98,8 @@ export class DeliberateDeleteLog implements DeletionLog {
   private readonly elements = new Map<string, number>();
   private readonly characterEntries = new Map<string, Map<number, LoggedCharacter>>();
   private readonly unitItems = new Map<string, { readonly id: ItemId; count: number }>();
+  /** Each character entry's number, by the entry: `follow` finds a plan's entry by it. */
+  private readonly numbers = new Map<LoggedCharacter, number>();
 
   constructor(private readonly now: () => number) {}
 
@@ -161,8 +159,10 @@ export class DeliberateDeleteLog implements DeletionLog {
   recordLocalDeletes(transaction: Y.Transaction, excluded: readonly ItemRange[] = []): void {
     this.prune();
     if (!transaction.local) return;
-    const { written, elements, units } = readLocalTransaction(transaction, excluded, (blockId) =>
-      this.characterEntries.has(blockId)
+    const { written, elements, units } = readLocalTransaction(
+      transaction,
+      excluded.length === 0 ? NO_ITEMS : new ItemRangeSet(excluded),
+      (blockId) => this.characterEntries.has(blockId)
     );
     for (const blockId of written) {
       const number = this.elements.get(blockId);
@@ -210,20 +210,13 @@ export class DeliberateDeleteLog implements DeletionLog {
    */
   follow(moves: readonly CharacterMove[]): void {
     for (const { after, before, entry, unit, unitBlockId } of moves) {
-      const number = this.numberOf(entry);
+      const number = this.numbers.get(entry);
       if (number === undefined) continue;
       this.unindex(number, entry);
       const value: LoggedCharacter = { ...entry, after, before, unit, unitBlockId };
       this.entries.set(number, { kind: "character", value });
       this.index(number, value);
     }
-  }
-
-  private numberOf(entry: LoggedCharacter): number | undefined {
-    for (const [number, value] of this.characterEntries.get(entry.unitBlockId) ?? []) {
-      if (value === entry) return number;
-    }
-    return undefined;
   }
 
   private add(entry: Entry): void {
@@ -250,6 +243,7 @@ export class DeliberateDeleteLog implements DeletionLog {
     const { unit, unitBlockId } = value;
     const characters = this.characterEntries.get(unitBlockId) ?? new Map<number, LoggedCharacter>();
     characters.set(number, value);
+    this.numbers.set(value, number);
     this.characterEntries.set(unitBlockId, characters);
     const item = this.unitItems.get(idKey(unit));
     if (item === undefined) this.unitItems.set(idKey(unit), { count: 1, id: unit });
@@ -261,6 +255,7 @@ export class DeliberateDeleteLog implements DeletionLog {
     const { unit, unitBlockId } = value;
     const characters = this.characterEntries.get(unitBlockId);
     characters?.delete(number);
+    this.numbers.delete(value);
     if (characters?.size === 0) this.characterEntries.delete(unitBlockId);
     const item = this.unitItems.get(idKey(unit));
     if (item !== undefined && --item.count === 0) this.unitItems.delete(idKey(unit));
@@ -298,7 +293,7 @@ function restores(character: Restored, deleted: Deleted): boolean {
  */
 function readLocalTransaction(
   transaction: Y.Transaction,
-  excluded: readonly ItemRange[],
+  excluded: ItemRangeSet,
   holdsCharacters: (blockId: string) => boolean
 ) {
   const { deleteSet, doc } = transaction;
@@ -361,7 +356,7 @@ function readLocalTransaction(
               !kept.deleted &&
               isCarryContainer(owner) &&
               !addedBy(transaction, kept) &&
-              !holdsItem(excluded, kept.id.client, kept.id.clock)
+              !excluded.has(kept.id.client, kept.id.clock)
             ) {
               relabeled.push({ blockId: before, owner });
             }
@@ -375,7 +370,7 @@ function readLocalTransaction(
         if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlElement))
           continue;
         const { client: itemClient, clock: itemClock } = struct.id;
-        if (!isCarryContainer(content.type) || holdsItem(excluded, itemClient, itemClock)) continue;
+        if (!isCarryContainer(content.type) || excluded.has(itemClient, itemClock)) continue;
         const blockId = blockIdBefore(transaction, content.type);
         if (blockId === undefined) continue;
         handed.add(blockId);
@@ -428,7 +423,7 @@ function readTextblock(
   textblock: Y.XmlElement,
   blockId: string,
   unit: ItemId,
-  excluded: readonly ItemRange[]
+  excluded: ItemRangeSet
 ): UnitReading {
   const tokens: Token[] = [];
   for (let child = textblock._start; child !== null; child = child.right) {
@@ -456,7 +451,7 @@ function readTextblock(
           if (!item.deleted) tokens.push({ content: character, kind: "inserted" });
         } else if (!item.deleted) {
           tokens.push({ id, key: character, kind: "visible" });
-        } else if (deletedHere && !holdsItem(excluded, id.client, id.clock)) {
+        } else if (deletedHere && !excluded.has(id.client, id.clock)) {
           tokens.push({ content: character, kind: "deleted" });
         }
       }

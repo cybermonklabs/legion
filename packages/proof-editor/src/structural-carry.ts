@@ -13,7 +13,8 @@
  * whether or not the writer saw it.
  *
  * The page writes the plan itself (inserts as a ProseMirror transaction, deletes by item id) in a
- * transaction of its own after this one ends; this module only reads. The books it reads between
+ * transaction of its own after this one ends; this module only reads. A plan made before the
+ * page wrote an earlier plan's deletes reads those deletes as made. The books it reads between
  * transactions, the log of the page's deliberate deletes and the pending records of a move in two
  * transactions, are kept by ./structural-carry-log.ts, and the token alignment it runs on what it
  * read is ./structural-carry-alignment.ts.
@@ -21,12 +22,13 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import type { ItemId, ItemRange } from "./item-ranges";
+import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
 import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
   explainLogged,
+  type GoneRun,
   type TargetToken,
   type UnitToken,
   WILDCARD,
@@ -227,24 +229,27 @@ export function resetCarryWork(): void {
   carryWork.walked = 0;
 }
 
+/** The unwritten deletes of a page that has none. */
+const NOTHING_UNWRITTEN = (): Iterable<ItemRange> => [];
+
 /**
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
  * Yjs collects what it deleted. `ownClients` holds every client id the page's document has had,
- * since Yjs gives a document a new one while it stays open. `unwritten` holds the compensating
- * deletes the page planned for earlier transactions and has not written yet: the plan reads
- * their items as deleted before `transaction`, as the page will leave them, so a second
- * replacement that arrives before they are written finds the copy without them. Answers
- * undefined when the transaction took nothing from the page, touched none of its books and sent
- * no element to the fallback above the alignment's size bound; a plan whose `pending` or `taken`
- * is not empty changes the pending records (`PendingMoveStore.settle`) even when it carries
- * nothing.
+ * since Yjs gives a document a new one while it stays open. `unwritten` answers the compensating
+ * deletes the page planned for earlier transactions and has not written yet, read only past the
+ * fast path: the plan reads their items as deleted before `transaction`, as the page will leave
+ * them, so a second replacement that arrives before they are written finds the copy without
+ * them. Answers undefined when the transaction took nothing from the page, touched none of its
+ * books and sent no element to the fallback above the alignment's size bound; a plan whose
+ * `pending` or `taken` is not empty changes the pending records (`PendingMoveStore.settle`) even
+ * when it carries nothing.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves,
-  unwritten: readonly ItemRange[] = []
+  unwritten: () => Iterable<ItemRange> = NOTHING_UNWRITTEN
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -256,7 +261,8 @@ export function planCarry(
   }
   if (!deletesOwn && !touchesTheRecords(transaction, deletionLog, pendingMoves)) return undefined;
   carryWork.passed += 1;
-  return new Carry(transaction, ownClients, deletionLog, pendingMoves, unwritten).plan();
+  const unwrittenItems = new ItemRangeSet(unwritten());
+  return new Carry(transaction, ownClients, deletionLog, pendingMoves, unwrittenItems).plan();
 }
 
 /**
@@ -401,6 +407,8 @@ interface AlignmentInput {
   readonly targetTokens: readonly TargetToken[];
   /** The page's logged deletes of characters in the unit. */
   readonly logged: readonly LoggedCharacter[];
+  /** Where the unit's characters that were not visible before the transaction stood. */
+  readonly gone: readonly GoneRun[];
 }
 
 /** A replaced unit and its alignment. */
@@ -451,7 +459,7 @@ class Carry {
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     private readonly pending: PendingMoves,
-    private readonly unwritten: readonly ItemRange[]
+    private readonly unwritten: ItemRangeSet
   ) {}
 
   plan(): CarryPlan | undefined {
@@ -496,19 +504,12 @@ class Carry {
 
   /**
    * Whether `item` was visible before the transaction. An element or a text an unwritten delete
-   * names was not; a character of a string item is read one at a time (`unwrittenAt`).
+   * names was not; a character of a string item is read one at a time (`textBefore`).
    */
   private visibleBefore(item: Y.Item): boolean {
     if (!visibleBefore(this.transaction, item)) return false;
-    if (this.unwritten.length === 0 || !(item.content instanceof Y.ContentType)) return true;
-    return !this.unwrittenAt(item.id.client, item.id.clock);
-  }
-
-  /** Whether an unwritten delete names the item, or the character, of `client` at `clock`. */
-  private unwrittenAt(client: number, clock: number): boolean {
-    return this.unwritten.some(
-      ({ id, length }) => id.client === client && clock >= id.clock && clock < id.clock + length
-    );
+    if (this.unwritten.empty || !(item.content instanceof Y.ContentType)) return true;
+    return !this.unwritten.has(item.id.client, item.id.clock);
   }
 
   /** Whether this transaction deleted `type`, which was visible before it. */
@@ -725,24 +726,29 @@ class Carry {
     if (!this.heldByContainer(element)) return undefined;
     const target = this.twin(targetBlockId, element);
     if (target === undefined) return undefined;
-    const tokens = this.unitTokens(element);
     const logged = this.log.characters(targetBlockId);
+    const gone: GoneRun[] = [];
+    const tokens = this.unitTokens(element, logged.length > 0 ? gone : undefined);
     if (tokens === undefined || (!tokens.some(({ own }) => own) && logged.length === 0)) return;
-    return this.input(element, undefined, targetBlockId, tokens, target, logged);
+    return this.input(element, undefined, targetBlockId, tokens, target, logged, gone);
   }
 
-  /** An alignment's input: the unit's tokens, and the target's after the transaction. */
+  /**
+   * An alignment's input: the unit's tokens, where its characters that were not visible before
+   * the transaction stood, and the target's tokens after the transaction.
+   */
   private input(
     element: Y.XmlElement | undefined,
     record: PendingMoveRecord | undefined,
     targetBlockId: string,
     tokens: readonly UnitCharacter[],
     target: Y.XmlElement,
-    logged: readonly LoggedCharacter[]
+    logged: readonly LoggedCharacter[],
+    gone: readonly GoneRun[] = []
   ): AlignmentInput {
     const targetTokens = this.targetTokens(target);
     const replacer = this.replacer(target);
-    return { element, logged, record, replacer, target, targetBlockId, targetTokens, tokens };
+    return { element, gone, logged, record, replacer, target, targetBlockId, targetTokens, tokens };
   }
 
   /**
@@ -790,7 +796,7 @@ class Carry {
     }
     const explained = fallback
       ? []
-      : explainLogged(tokens, targetTokens, matches, replacer, logged);
+      : explainLogged(tokens, targetTokens, matches, replacer, logged, input.gone);
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
     );
@@ -1009,10 +1015,18 @@ class Carry {
 
   /**
    * `element`'s characters and inline nodes as they stood before the transaction, or undefined
-   * for an element that holds a block (every block holds a block id), which is no textblock.
+   * for an element that holds a block (every block holds a block id), which is no textblock. With
+   * `gone`, each run of its characters and inline nodes that were not visible before it goes there
+   * with the count of tokens read before it.
    */
-  private unitTokens(element: Y.XmlElement): UnitCharacter[] | undefined {
+  private unitTokens(element: Y.XmlElement, gone?: GoneRun[]): UnitCharacter[] | undefined {
     const tokens: UnitCharacter[] = [];
+    const skip =
+      gone === undefined
+        ? undefined
+        : (client: number, clock: number, length: number) => {
+            gone.push({ at: tokens.length, client, clock, length });
+          };
     const read = this.contentBefore(
       element,
       (text, client, clock, marks) => {
@@ -1037,7 +1051,8 @@ class Carry {
           own: this.own.has(id.client),
         });
         return true;
-      }
+      },
+      skip
     );
     return read ? tokens : undefined;
   }
@@ -1045,17 +1060,23 @@ class Carry {
   /**
    * Hands `text` each character of `element`'s texts as it stood before the transaction, as
    * `textBefore` reads them, and `inline` each child element visible before it, in order, until
-   * `inline` answers false. Answers whether it read every child.
+   * `inline` answers false, and `skip` each run of characters and each inline node that was not
+   * visible before it. Answers whether it read every child.
    */
   private contentBefore(
     element: Y.XmlElement,
     text: (character: string, client: number, clock: number, marks: Marks) => void,
-    inline: (type: Y.XmlElement, item: Y.Item) => boolean
+    inline: (type: Y.XmlElement, item: Y.Item) => boolean,
+    skip?: Skip
   ): boolean {
     for (let child = element._start; child !== null; child = child.right) {
       const type = this.typeBefore(child);
-      if (type instanceof Y.XmlText) this.textBefore(type, text);
-      else if (type instanceof Y.XmlElement && !inline(type, child)) return false;
+      if (type instanceof Y.XmlText) this.textBefore(type, text, skip);
+      else if (type instanceof Y.XmlElement) {
+        if (!inline(type, child)) return false;
+      } else if (skip !== undefined) {
+        skipped(child, skip);
+      }
     }
     return true;
   }
@@ -1070,18 +1091,24 @@ class Carry {
   /**
    * Hands `visit` each character of `text` that was visible before the transaction, a code point
    * at a time (Yjs never keeps half of a surrogate pair in an item), with the marks the format
-   * items visible before it gave it, read as `YText.toDelta` reads formatting.
+   * items visible before it gave it, read as `YText.toDelta` reads formatting, and `skip` each run
+   * of characters that was not.
    */
   private textBefore(
     text: Y.XmlText,
-    visit: (character: string, client: number, clock: number, marks: Marks) => void
+    visit: (character: string, client: number, clock: number, marks: Marks) => void,
+    skip?: Skip
   ): void {
     const current = new Map<string, unknown>();
     let marks: Marks = {};
     for (let item = text._start; item !== null; item = item.right) {
       carryWork.walked += 1;
-      if (!this.visibleBefore(item)) continue;
       const content = item.content;
+      if (!this.visibleBefore(item)) {
+        if (!(content instanceof Y.ContentFormat))
+          skip?.(item.id.client, item.id.clock, item.length);
+        continue;
+      }
       if (content instanceof Y.ContentFormat) {
         const value: unknown = content.value;
         if (value === null) current.delete(content.key);
@@ -1089,10 +1116,12 @@ class Carry {
         marks = Object.fromEntries(current);
       } else if (content instanceof Y.ContentString) {
         const { client, clock } = item.id;
-        const named = this.unwritten.length > 0;
+        const named = !this.unwritten.empty;
         let offset = 0;
         for (const character of content.str) {
-          if (!named || !this.unwrittenAt(client, clock + offset)) {
+          if (named && this.unwritten.has(client, clock + offset)) {
+            skip?.(client, clock + offset, character.length);
+          } else {
             visit(character, client, clock + offset, marks);
           }
           offset += character.length;
@@ -1408,6 +1437,25 @@ class Carry {
       if (this.holdsLiveBlockId(type)) return true;
     }
     return false;
+  }
+}
+
+/** Takes a run of a unit's characters or inline nodes that were not visible before a transaction. */
+type Skip = (client: number, clock: number, length: number) => void;
+
+/**
+ * Hands `skip` what `item`, a child of a textblock not visible before the transaction, held: each
+ * run of a text's characters, or the item itself for an inline node.
+ */
+function skipped(item: Y.Item, skip: Skip): void {
+  const { content } = item;
+  if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlText)) {
+    skip(item.id.client, item.id.clock, item.length);
+    return;
+  }
+  for (let inner = content.type._start; inner !== null; inner = inner.right) {
+    if (!(inner.content instanceof Y.ContentFormat))
+      skip(inner.id.client, inner.id.clock, inner.length);
   }
 }
 

@@ -19,6 +19,32 @@ export interface ItemRange {
   readonly length: number;
 }
 
+/** The code units some item ranges name, read by id; built once from the ranges. */
+export class ItemRangeSet {
+  private readonly clocks = new Map<number, Set<number>>();
+
+  constructor(ranges: Iterable<ItemRange>) {
+    for (const { id, length } of ranges) {
+      let clocks = this.clocks.get(id.client);
+      if (clocks === undefined) {
+        clocks = new Set();
+        this.clocks.set(id.client, clocks);
+      }
+      for (let clock = id.clock; clock < id.clock + length; clock++) clocks.add(clock);
+    }
+  }
+
+  /** Whether the ranges name nothing. */
+  get empty(): boolean {
+    return this.clocks.size === 0;
+  }
+
+  /** Whether a range names the code unit of `client` at `clock`. */
+  has(client: number, clock: number): boolean {
+    return this.clocks.get(client)?.has(clock) === true;
+  }
+}
+
 /**
  * Deletes in `transaction` each live item of `ranges` that `accepts` takes, by id, as Yjs's
  * UndoManager does (yjs `UndoManager.js`, `popStackItem`): it splits the items at both ends of each

@@ -1036,8 +1036,12 @@ function deletesTheItem(view: EditorView, unitId: string): void {
   view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize));
 }
 
+/** One write of Alice's that replaces the item holding `unitId`. */
+type Replace = (room: Room, unitId: string) => void;
+
 /**
- * Bob deletes, inserting nothing, while Alice Tabs the item unseen, in `order`, delivered as
+ * Bob deletes with `remove`, inserting nothing, while Alice replaces the item unseen with each of
+ * `replace` in turn (a Tab by default), with no task between them, in `order`, delivered as
  * `delivery` says; the room then settles.
  */
 async function deleteBesideATab(
@@ -1045,23 +1049,23 @@ async function deleteBesideATab(
   remove: (view: EditorView, unitId: string) => void,
   unitText: string,
   delivery: Delivery,
-  order: Order
+  order: Order,
+  replace: readonly Replace[] = [alicePresses("Tab")]
 ): Promise<string> {
   const { alice, bob } = room;
   const unitId = textblockId(bob.view.state.doc, unitText);
   if (delivery === "a reconnect") room.disconnect(bob);
-  const tab = () => {
-    caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
-    expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+  const replaceAll = () => {
+    for (const each of replace) each(room, unitId);
   };
-  if (order === "the edit first") tab();
+  if (order === "the edit first") replaceAll();
   remove(bob.view, unitId);
-  if (order === "the typing first") tab();
+  if (order === "the typing first") replaceAll();
   if (delivery === "a reconnect") {
     room.sync();
     room.reconnect(bob);
   } else if (order === "the typing first") {
-    // Bob's delete reaches the room first, then Alice's Tab reaches Bob.
+    // Bob's delete reaches the room first, then Alice's writes reach Bob.
     room.send(bob);
     room.send(alice);
   } else {
@@ -1072,6 +1076,38 @@ async function deleteBesideATab(
   return unitId;
 }
 
+/**
+ * What a deliberate delete leaves once the room converged, on every page and the server: the
+ * unit reads `text`, or, where the page deleted the item, no element holds its block id and no
+ * page's Markdown holds `gone`.
+ */
+type Held = { readonly text: string } | { readonly gone: string };
+
+function expectHeld(room: Room, unitId: string, held: Held): void {
+  expectConverged(room);
+  if ("text" in held) {
+    for (const doc of [...room.pages.map(({ doc }) => doc), room.server]) {
+      expect(textOf(elementById(doc, unitId))).toBe(held.text);
+    }
+    return;
+  }
+  for (const page of room.pages) {
+    expect(markdownOf(page)).not.toContain(held.gone);
+    expect(findElement(page.doc, unitId)).toBeUndefined();
+  }
+  expect(findElement(room.server, unitId)).toBeUndefined();
+}
+
+/** Bob's two deletes in the `azb` item, and what each leaves. */
+const AZB_REMOVALS: readonly (readonly [
+  string,
+  (view: EditorView, unitId: string) => void,
+  Held,
+])[] = [
+  ["z", deletesTheZ, { text: "ab" }],
+  ["item", deletesTheItem, { gone: "azb" }],
+];
+
 describe("the page's own deletes", () => {
   for (const delivery of DELIVERIES) {
     for (const order of ORDERS) {
@@ -1081,10 +1117,7 @@ describe("the page's own deletes", () => {
           { relay: delivery === "the sender relay" ? "sender" : "room" },
           async (room) => {
             const unitId = await deleteBesideATab(room, deletesTheZ, "azb", delivery, order);
-            expectConverged(room);
-            for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
-              expect(textOf(elementById(doc, unitId))).toBe("ab");
-            }
+            expectHeld(room, unitId, { text: "ab" });
           }
         );
       });
@@ -1101,12 +1134,7 @@ describe("a copy of a deliberately deleted list item stays deleted", () => {
           { relay: delivery === "the sender relay" ? "sender" : "room" },
           async (room) => {
             const unitId = await deleteBesideATab(room, deletesTheItem, "azb", delivery, order);
-            expectConverged(room);
-            for (const page of room.pages) {
-              expect(markdownOf(page)).not.toContain("azb");
-              expect(findElement(page.doc, unitId)).toBeUndefined();
-            }
-            expect(findElement(room.server, unitId)).toBeUndefined();
+            expectHeld(room, unitId, { gone: "azb" });
           }
         );
       });
@@ -1189,11 +1217,8 @@ function aliceUnnumbersTheList(room: Room): void {
   expect(view.state.doc.child(0).type.name).toBe("bullet_list");
 }
 
-const SECOND_REPLACEMENTS: readonly (readonly [
-  string,
-  (room: Room, unitId: string) => void,
-  (room: Room, unitId: string) => void,
-])[] = [
+/** Two writes of Alice's that each replace the item, the second from the view the first left. */
+const SECOND_REPLACEMENTS: readonly (readonly [string, Replace, Replace])[] = [
   ["Alice Tabs, then Shift-Tabs", alicePresses("Tab"), alicePresses("Shift-Tab")],
   [
     "Alice's list-order plugin numbers the list, then Alice makes it a bullet list again",
@@ -1219,53 +1244,12 @@ describe("a deliberate delete holds through a second stale replacement of the co
           await endOfTask();
           expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
           await room.settle();
-          expectConverged(room);
-          for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
-          expect(textOf(elementById(room.server, unitId))).toBe("ab");
+          expectHeld(room, unitId, { text: "ab" });
         });
       });
     }
   }
 });
-
-/**
- * Bob removes with `remove` in the `azb` item while Alice, who has not seen it, replaces the item
- * twice, `first` then `second`, with no task between them: both of her frames reach Bob before
- * the carry has written what it planned for the first.
- */
-async function deleteBesideTwoReplacements(
-  room: Room,
-  remove: (view: EditorView, unitId: string) => void,
-  [first, second]: readonly [
-    (room: Room, unitId: string) => void,
-    (room: Room, unitId: string) => void,
-  ],
-  delivery: Delivery,
-  order: Order
-): Promise<string> {
-  const { alice, bob } = room;
-  const unitId = textblockId(bob.view.state.doc, "azb");
-  if (delivery === "a reconnect") room.disconnect(bob);
-  const replaceTwice = () => {
-    first(room, unitId);
-    second(room, unitId);
-  };
-  if (order === "the edit first") replaceTwice();
-  remove(bob.view, unitId);
-  if (order === "the typing first") replaceTwice();
-  if (delivery === "a reconnect") {
-    room.sync();
-    room.reconnect(bob);
-  } else if (order === "the typing first") {
-    room.send(bob);
-    room.send(alice);
-  } else {
-    room.send(alice);
-    room.send(bob);
-  }
-  await room.settle();
-  return unitId;
-}
 
 describe("a deliberate delete holds through two stale replacements whose frames arrive together", () => {
   for (const [name, first, second] of SECOND_REPLACEMENTS) {
@@ -1273,88 +1257,127 @@ describe("a deliberate delete holds through two stale replacements whose frames 
       const relay = delivery === "the sender relay" ? "sender" : "room";
       for (const order of ORDERS) {
         const which = order === "the typing first" ? "the delete" : "the replacements";
-        test(`${name}: Bob's deleted z stays deleted, ${which} first, through ${delivery}`, async () => {
-          await withRoom(AZB_LIST, { relay }, async (room) => {
-            const unitId = await deleteBesideTwoReplacements(
-              room,
-              deletesTheZ,
-              [first, second],
-              delivery,
-              order
-            );
-            expectConverged(room);
-            for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
-            expect(textOf(elementById(room.server, unitId))).toBe("ab");
+        for (const [what, remove, held] of AZB_REMOVALS) {
+          test(`${name}: Bob's deleted ${what} stays deleted, ${which} first, through ${delivery}`, async () => {
+            await withRoom(AZB_LIST, { relay }, async (room) => {
+              const unitId = await deleteBesideATab(room, remove, "azb", delivery, order, [
+                first,
+                second,
+              ]);
+              expectHeld(room, unitId, held);
+            });
           });
-        });
-        test(`${name}: Bob's deleted item stays deleted, ${which} first, through ${delivery}`, async () => {
-          await withRoom(AZB_LIST, { relay }, async (room) => {
-            const unitId = await deleteBesideTwoReplacements(
-              room,
-              deletesTheItem,
-              [first, second],
-              delivery,
-              order
-            );
-            expectConverged(room);
-            for (const page of room.pages) {
-              expect(markdownOf(page)).not.toContain("azb");
-              expect(findElement(page.doc, unitId)).toBeUndefined();
-            }
-            expect(findElement(room.server, unitId)).toBeUndefined();
-          });
+        }
+      }
+    }
+  }
+});
+
+/**
+ * Runs `steps` in a room where Bob builds `markdown` progressively and his build is held after
+ * its first batch; then Bob's frames go, his build adopts the document, and `held` must stand.
+ */
+async function whileBobsBuildIsHeld(
+  markdown: string,
+  relay: Relay,
+  steps: (room: Room) => Promise<string>,
+  held: Held
+): Promise<void> {
+  const build = heldBuild();
+  await withRoom(
+    markdown,
+    { bob: { betweenBatches: build.betweenBatches }, relay },
+    async (room) => {
+      await endOfTask();
+      expect(room.bob.handle).toBeUndefined();
+      const unitId = await steps(room);
+      room.send(room.bob);
+      await room.settle();
+      build.release();
+      await room.bob.bound;
+      await room.settle();
+      expectHeld(room, unitId, held);
+    }
+  );
+}
+
+describe("a deliberate delete holds through two stale replacements while the page's build is held", () => {
+  for (const [name, first, second] of SECOND_REPLACEMENTS) {
+    for (const relay of ["sender", "room"] as const) {
+      for (const [what, remove, held] of AZB_REMOVALS) {
+        test(`${name}, each in a task of its own: Bob's deleted ${what} stays deleted, through the ${relay} relay`, async () => {
+          await whileBobsBuildIsHeld(
+            LONG_AZB,
+            relay,
+            async (room) => {
+              const unitId = textblockId(room.bob.view.state.doc, "azb");
+              remove(room.bob.view, unitId);
+              first(room, unitId);
+              room.send(room.alice);
+              await endOfTask();
+              second(room, unitId);
+              room.send(room.alice);
+              await endOfTask();
+              return unitId;
+            },
+            held
+          );
         });
       }
     }
   }
 });
 
-describe("a deliberate delete holds through two stale replacements while the page's build is held", () => {
-  for (const [name, first, second] of SECOND_REPLACEMENTS) {
-    for (const relay of ["sender", "room"] as const) {
-      for (const [what, remove] of [
-        ["z", deletesTheZ],
-        ["item", deletesTheItem],
-      ] as const) {
-        test(`${name}, each in a task of its own: Bob's deleted ${what} stays deleted, through the ${relay} relay`, async () => {
-          const held = heldBuild();
-          await withRoom(
-            LONG_AZB,
-            { bob: { betweenBatches: held.betweenBatches }, relay },
-            async (room) => {
-              const { alice, bob } = room;
-              await endOfTask();
-              expect(bob.handle).toBeUndefined();
-              const unitId = textblockId(bob.view.state.doc, "azb");
-              remove(bob.view, unitId);
-              first(room, unitId);
-              room.send(alice);
-              await endOfTask();
-              second(room, unitId);
-              room.send(alice);
-              await endOfTask();
-              room.send(bob);
-              await room.settle();
-              held.release();
-              await bob.bound;
-              await room.settle();
-              expectConverged(room);
-              if (what === "z") {
-                for (const doc of [alice.doc, bob.doc, room.server]) {
-                  expect(textOf(elementById(doc, unitId))).toBe("ab");
-                }
-                return;
-              }
-              for (const page of room.pages) {
-                expect(markdownOf(page)).not.toContain("azb");
-                expect(findElement(page.doc, unitId)).toBeUndefined();
-              }
-              expect(findElement(room.server, unitId)).toBeUndefined();
-            }
-          );
+/** Bob deletes the character at `index` of the textblock holding `unitId`. */
+function deletesAt(view: EditorView, unitId: string, index: number): void {
+  const at = positionIn(view.state.doc, unitId, index);
+  view.dispatch(view.state.tr.delete(at, at + 1));
+}
+
+describe("a deleted character whose logged neighbours both left the unit stays deleted", () => {
+  for (const delivery of DELIVERIES) {
+    const relay = delivery === "the sender relay" ? "sender" : "room";
+    for (const order of ORDERS) {
+      const which = order === "the typing first" ? "the deletes" : "the Tab";
+      test(`in xyazw Bob deletes a, then y, then z, beside a stale Tab, ${which} first, through ${delivery}: xw`, async () => {
+        await withRoom("- first\n- xyazw\n- last\n", { relay }, async (room) => {
+          const removeAYZ = (view: EditorView, unitId: string) => {
+            deletesAt(view, unitId, 2);
+            deletesAt(view, unitId, 1);
+            deletesAt(view, unitId, 1);
+            expect(textOf(elementById(room.bob.doc, unitId))).toBe("xw");
+          };
+          const unitId = await deleteBesideATab(room, removeAYZ, "xyazw", delivery, order);
+          expectHeld(room, unitId, { text: "xw" });
         });
-      }
+      });
     }
+  }
+  const LONG_YZAZW = `- first\n- yzazw\n- last\n\n${Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.`).join("\n\n")}\n`;
+  for (const relay of ["sender", "room"] as const) {
+    test(`in yzazw Bob deletes both z's, Alice's Tab arrives while his build is held, Bob deletes a beside the z's the carry has not deleted yet, then Alice's Shift-Tab arrives, through the ${relay} relay: yw`, async () => {
+      await whileBobsBuildIsHeld(
+        LONG_YZAZW,
+        relay,
+        async (room) => {
+          const { alice, bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "yzazw");
+          deletesAt(bob.view, unitId, 1);
+          deletesAt(bob.view, unitId, 2);
+          alicePresses("Tab")(room, unitId);
+          room.send(alice);
+          await endOfTask();
+          expect(textOf(elementById(bob.doc, unitId))).toBe("yzazw");
+          deletesAt(bob.view, unitId, 2);
+          expect(textOf(elementById(bob.doc, unitId))).toBe("yzzw");
+          alicePresses("Shift-Tab")(room, unitId);
+          room.send(alice);
+          await endOfTask();
+          return unitId;
+        },
+        { text: "yw" }
+      );
+    });
   }
 });
 
