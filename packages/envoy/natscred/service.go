@@ -184,6 +184,11 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 // it discards (nats.go, ensureConnWithContext), so a whole copy would race with those writes and
 // these field reads do not.
 //
+// When nc's dialer has a probe view (ForProbe), the probe dials through the view: internal/bus's
+// dialer moves a loss epoch of nc at each close of a socket it handed out, which a call on nc reads
+// as nc's loss (internal/bus, severableDialer), and the view dials the same way without moving it,
+// so the probe's own close ends no call of nc's.
+//
 // Everything else is nats.go's default, so the probe presents no other credential, never
 // reconnects, and has no callbacks: nc's ConnectedCB starts a Keeper beside the connection it
 // makes (internal/bus, keepAlongside), and its handlers would report the probe's connect and close
@@ -197,6 +202,9 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
+	if viewed, ok := from.CustomDialer.(interface{ ForProbe() nats.CustomDialer }); ok {
+		opts.CustomDialer = viewed.ForProbe()
+	}
 	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
 	opts.User, opts.Password = user, token

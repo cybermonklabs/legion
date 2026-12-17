@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A JetStream or KV call made while its NATS connection reconnects, such as a legacy JetStream
+    context's `KeyValue` lookup, now returns nats.go's own refusal, `bus: NATS is reconnecting`,
+    where it could return `bus: a JetStream call: bus: the request was lost with its NATS
+    connection`: when the bus learned of the drop only after the call had started. The bus now
+    tells a drop after the call started from one before it by the closes of the connection's own
+    sockets, counted before the call. A call whose connection drops after it started still
+    returns the loss, also one nats.go took into the buffer of a socket it had already closed at
+    a write that broke part way. The credential probe's own connection does not count.
+time: 2026-12-16T08:16:27Z
+custom:
+    Issue: INFRA-6469
