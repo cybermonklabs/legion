@@ -399,6 +399,7 @@ go_test(
         "lease_receive_test.go",
         "lease_record_test.go",
         "lease_recovery_test.go",
+        "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
         "legacy_record_test.go",

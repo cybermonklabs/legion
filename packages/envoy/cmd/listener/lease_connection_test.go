@@ -15,7 +15,7 @@ import (
 // instance, starts it, and waits until it holds the lease. Its log goes to logs.
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
 	t.Helper()
-	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs))
+	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
 	if l == nil {
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}

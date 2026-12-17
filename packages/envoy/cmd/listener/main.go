@@ -1987,21 +1987,43 @@ func bucketSubject(subject, bucket string) bool {
 // replace its connection after a close, and a handle on the replaced one would never renew the
 // lease again; this connection is the lease's to dial again instead: once nats.go has closed it
 // for good, or the bucket is gone, the lease opens the bucket again, on a connection dialled again
-// when the old one has closed (lease.SetReopen, lease.bucketLost). By the start rule
-// (cmd/listener/README.md, "Start"), an open the server cannot take in its cluster's present state
-// is tried again after waitOutClusterState, and an open that fails for want of a connection, or
-// for any other cause, every startRetry, so a NATS that answers late does not end the start. An
-// open the NATS user's grant refuses (errListenerStateRefused) returns no lease, and closes the
-// connection, after one ERROR naming the bucket and the missing grant: the listener then delivers
-// without a lease, as the machine's one deliverer receiving only while no other subscriber holds
-// the durable, and says so in /healthz. ctx is the start's (openListenerState).
-func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger) *lease {
+// when the old one has closed (lease.SetReopen, lease.bucketLost). It follows the start rule
+// (cmd/listener/README.md, "Start"), and each try that fails is judged by its own error:
+//   - an open the NATS user's grant refuses (errListenerStateRefused) returns no lease, and closes
+//     the connection, after one ERROR naming the bucket and the missing grant: the listener then
+//     delivers without a lease, as the machine's one deliverer receiving only while no other
+//     subscriber holds the durable, and says so in /healthz;
+//   - an open the server cannot take in its cluster's present state is tried again after
+//     waitOutClusterState;
+//   - a dial whose credential the server refuses (bus.AuthorizationRefused) is tried again while the
+//     start's wait out of a refused credential lasts (natsStart.waitLeft), as the start's other
+//     connects wait it out, each try logging listenerStateCredentialRefusedLine at WARN and the
+//     start's /healthz naming the refusal (natsStart.refused); a refusal that outlasts that wait
+//     ends the start, its ERROR naming the credential (natsStart.stepFailed), exit 1. bus.Dial
+//     takes no credential wait of its own, so the wait is read here between its tries;
+//   - a dial a connection limit refuses, the server's own or the account's (connectionLimitRefusal),
+//     is tried again after the wait a grant's refusal makes, logging listenerStateOpenFailedLine at
+//     ERROR;
+//   - an open or a dial that fails for want of NATS (natsConnectionError) is tried again every
+//     startRetry, logging listenerStateOpenFailedLine at WARN;
+//   - an open the account's JetStream limits or the server's own failure refuses
+//     (bus.AccountStateAnswer, where the bucket's byte limit is the listener's code and no setting)
+//     is tried again after waitOutAccountState, logging listenerStateAccountStateLine at ERROR;
+//   - any other failure is the listener's own configuration, which no try gets past, a NATS URL
+//     the connect refuses before it dials among them, and ends the start after one ERROR naming
+//     it, exit 1.
+//
+// ctx is the start's (openListenerState).
+func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) *lease {
 	var conn *nats.Conn
 	clusterWait := clusterStateWait{next: durableBindPoll}
+	credentialWait, limitWait, stateWait := durableBindPoll, durableBindPoll, durableBindPoll
 	for {
 		var err error
 		if conn == nil {
-			conn, err = dialLease(urls, instance)
+			if conn, err = dialLease(urls, instance); err == nil {
+				start.admitted()
+			}
 		}
 		if err == nil {
 			var kv bus.KeyValue
@@ -2022,7 +2044,10 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 				return l
 			}
 		}
-		if errors.Is(err, errListenerStateRefused) {
+		code, accountState := bus.AccountStateAnswer(err, true)
+		clusterCode, clusterState := bus.ClusterStateAnswer(err)
+		switch {
+		case errors.Is(err, errListenerStateRefused):
 			logger.Error("listener lease unavailable: the NATS user lacks the grant for KV bucket "+bus.ListenerStateBucket+"; delivering without a lease",
 				slog.String("bucket", bus.ListenerStateBucket),
 				slog.String("grant", listenerGrant),
@@ -2030,17 +2055,47 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 			)
 			conn.Close()
 			return nil
+		case clusterState:
+			waitOutClusterState(logger, &clusterWait, slog.String("bucket", bus.ListenerStateBucket), replicas, clusterCode, err)
+		case bus.AuthorizationRefused(err):
+			start.refused(err)
+			left := start.waitLeft()
+			if left <= 0 {
+				start.stepFailed(logger, listenerStateEndedLine, err, os.LookupEnv)
+				os.Exit(1)
+			}
+			wait := min(credentialWait, left)
+			logger.Warn(listenerStateCredentialRefusedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", wait.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(wait)
+			credentialWait = nextRefusedWait(credentialWait)
+		case connectionLimitRefusal(err):
+			logger.Error(listenerStateOpenFailedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", limitWait.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(limitWait)
+			limitWait = nextRefusedWait(limitWait)
+		case natsConnectionError(err):
+			logger.Warn(listenerStateOpenFailedLine,
+				slog.String("bucket", bus.ListenerStateBucket),
+				slog.String("retry_in", startRetry.String()),
+				slog.String("error", err.Error()),
+			)
+			time.Sleep(startRetry)
+		case accountState:
+			waitOutAccountState(logger, &stateWait, listenerStateAccountStateLine, code, err, slog.String("bucket", bus.ListenerStateBucket))
+		default:
+			logger.Error("listener state bucket open failed", slog.String("bucket", bus.ListenerStateBucket), slog.String("error", err.Error()))
+			if conn != nil {
+				conn.Close()
+			}
+			os.Exit(1)
 		}
-		if code, ok := bus.ClusterStateAnswer(err); ok {
-			waitOutClusterState(logger, &clusterWait, slog.String("bucket", bus.ListenerStateBucket), replicas, code, err)
-			continue
-		}
-		logger.Warn(listenerStateOpenFailedLine,
-			slog.String("bucket", bus.ListenerStateBucket),
-			slog.String("retry_in", startRetry.String()),
-			slog.String("error", err.Error()),
-		)
-		time.Sleep(startRetry)
 	}
 }
 
@@ -2055,11 +2110,23 @@ func dialLease(urls []string, instance string) (*nats.Conn, error) {
 	return bus.Dial("envoy-listener-lease "+instance, urls, os.LookupEnv, options...)
 }
 
-// listenerStateOpenFailedLine is the WARN a listener logs at each try of the listener state bucket
-// that failed neither by the NATS grant's refusal nor by an answer from the cluster's state, an
-// open no answer came to included, with the bucket, the wait before the next try (startRetry) and
-// the error: at the start (openDeliveryLease).
-const listenerStateOpenFailedLine = "listener state bucket open failed; retrying"
+// The lines the start logs as it opens the listener state bucket (openDeliveryLease), each with the
+// bucket and the error, and the tries' with the wait before the next try.
+const (
+	// listenerStateOpenFailedLine is a try that failed for want of NATS, at WARN, or that a
+	// connection limit refused, at ERROR.
+	listenerStateOpenFailedLine = "listener state bucket open failed; retrying"
+	// listenerStateAccountStateLine is a try the account's JetStream limits or the server's own
+	// failure refused, at ERROR, with the answer's code, as the start's other steps log one
+	// (waitOutAccountState).
+	listenerStateAccountStateLine = "listener state bucket refused by the NATS account's limits or the server's state; retrying"
+	// listenerStateCredentialRefusedLine is a dial whose credential the server refused while the
+	// start's wait out of a refused credential lasts, at WARN.
+	listenerStateCredentialRefusedLine = "listener state bucket connection's credential refused at start; trying again"
+	// listenerStateEndedLine is the ERROR that ends the start once a refusal of the credential has
+	// outlasted that wait, naming the credential (natsStart.stepFailed).
+	listenerStateEndedLine = "listener state bucket connection failed"
+)
 
 // natsReleaseRefusedLine is the ERROR the start logs at each try of the session consumers'
 // connection whose server is a nats-server release the listener refuses (natsversion's floor,
@@ -2712,7 +2779,7 @@ func main() {
 	// the durable only while no other subscriber holds it: one edge pod runs per machine id.
 	var deliveryLease *lease
 	if edge == nil {
-		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger)
+		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))

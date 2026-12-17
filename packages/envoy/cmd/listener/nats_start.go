@@ -80,9 +80,17 @@ func newNATSStart(wait time.Duration) *natsStart {
 // route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
 // later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
-	s.once.Do(func() { s.began = s.clock.Now() })
 	wait := storeRequestWait()
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.waitLeft(), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
+}
+
+// waitLeft is what is left of the start's wait out of a refused credential, counted from the first
+// connect's first try, which the first call of it or of options marks: zero or less once the bound
+// has passed. A connect that bus.Dial makes, which takes no credential wait of its own, reads it
+// between its tries (openDeliveryLease).
+func (s *natsStart) waitLeft() time.Duration {
+	s.once.Do(func() { s.began = s.clock.Now() })
+	return s.wait - s.clock.Now().Sub(s.began)
 }
 
 // refused records err as the last refusal of the credential.
