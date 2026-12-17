@@ -16,6 +16,7 @@ import {
   type Har,
   type HarEntry,
   normalise,
+  readsInAnotherOrder,
   refuseACredential,
   retargeted,
   statusDrift,
@@ -269,5 +270,40 @@ describe("the drift the nightly judges", () => {
       normalise(recorded({ url: "/api/v1/artifacts/42017c43-4482-482a-8604-f183face92e3" }), from)
     );
     expect([...one.keys()]).toEqual(["GET /api/v1/artifacts/<uuid>"]);
+  });
+});
+
+// The page packs a request's reads in the order its surfaces asked them, and the margin's ask card
+// and a document's link titles ask in either order. A replay that met the order the recording does
+// not hold aborted the request, and the issue page drew its plan's bare issue key with no status:
+// a replay answers the same records in any order, each member where the request names it.
+describe("a read of several records", () => {
+  const ask = "/api/v1/asks/fd09";
+  const summary = "/api/v1/issues/CORE-1/summary";
+  const address = (...reads: string[]) =>
+    `/api/v1/reference-reads?${reads.map((read) => new URLSearchParams({ read })).join("&")}`;
+  const recording = recorded({
+    body: JSON.stringify({
+      items: [
+        { body: { ask: { id: "fd09" } }, read: ask, status: 200 },
+        { body: { key: "CORE-1", status: "in_progress" }, read: summary, status: 200 },
+      ],
+    }),
+    url: address(ask, summary),
+  });
+
+  test("is answered from the recording when the page names its reads in another order", () => {
+    const answer = readsInAnotherOrder(recording, `${from}${address(summary, ask)}`);
+    expect(answer?.status).toBe(200);
+    const members: unknown = JSON.parse(answer?.body ?? "{}");
+    expect(members).toMatchObject({ items: [{ read: summary }, { read: ask }] });
+  });
+
+  test("in the recording's own order, and for other records, is left to the HAR router", () => {
+    expect(readsInAnotherOrder(recording, `${from}${address(ask, summary)}`)).toBeUndefined();
+    expect(readsInAnotherOrder(recording, `${from}${address(summary)}`)).toBeUndefined();
+    expect(
+      readsInAnotherOrder(recording, `${from}${address(summary, "/api/v1/issues/CORE-2/summary")}`)
+    ).toBeUndefined();
   });
 });

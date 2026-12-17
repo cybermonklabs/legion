@@ -349,6 +349,63 @@ export function retargeted(text: string, origin: string): string {
   return text.replaceAll(recordedOrigin, origin);
 }
 
+/** The route of a read of several records, which the replay answers in any order of its reads
+ *  (`readsInAnotherOrder`). */
+export const READS_ROUTE = "/api/v1/reference-reads";
+
+/** A read of several records the recording holds, answered for `url`, which names the same reads
+ *  in another order: the recorded status and headers, and its members put in the order `url`
+ *  names them. Undefined where the recording holds a read in `url`'s own order, which
+ *  `routeFromHAR` answers itself, or holds no read of exactly these records.
+ *
+ *  A page packs a request's reads in the order its surfaces asked them (`ReadsTogether` in
+ *  `web/src/features/refs/reference-reads-together.ts`), and two surfaces of one page can ask in
+ *  either order: the margin's ask card asks once it is on screen, a document's link titles once
+ *  its text has built. `routeFromHAR` matches the whole URL, so a replay that met the other order
+ *  aborted the request, and the page drew what that read names as if it did not exist. The
+ *  members are matched by the `read` each one names, as the page itself matches them. */
+export function readsInAnotherOrder(
+  har: Har,
+  url: string
+): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const asked = new URL(url);
+  if (asked.pathname !== READS_ROUTE) return undefined;
+  const reads = asked.searchParams.getAll("read");
+  const recorded = har.log.entries.flatMap((entry) => {
+    const address = new URL(entry.request.url);
+    return entry.request.method === "GET" && address.pathname === READS_ROUTE
+      ? [{ entry, reads: address.searchParams.getAll("read") }]
+      : [];
+  });
+  if (recorded.some((one) => one.reads.join("\n") === reads.join("\n"))) return undefined;
+  const set = [...reads].sort().join("\n");
+  for (const { entry, reads: held } of recorded) {
+    if ([...held].sort().join("\n") !== set) continue;
+    const { content } = entry.response;
+    const text =
+      content.encoding === "base64"
+        ? Buffer.from(content.text ?? "", "base64").toString("utf8")
+        : (content.text ?? "");
+    const answer: unknown = JSON.parse(text);
+    if (answer === null || typeof answer !== "object" || !("items" in answer)) continue;
+    const members = Array.isArray(answer.items) ? answer.items : [];
+    const byRead = new Map<unknown, unknown>(
+      members.map((member: unknown) => [
+        member !== null && typeof member === "object" && "read" in member ? member.read : undefined,
+        member,
+      ])
+    );
+    const items = reads.map((read) => byRead.get(read));
+    if (items.some((item) => item === undefined)) continue;
+    return {
+      body: JSON.stringify({ ...answer, items }),
+      headers: entry.response.headers,
+      status: entry.response.status,
+    };
+  }
+  return undefined;
+}
+
 /** A recording as it is written to disk: two spaces and a trailing newline, so a diff reads. */
 export function written(har: Har): string {
   return `${JSON.stringify(har, null, 2)}\n`;
