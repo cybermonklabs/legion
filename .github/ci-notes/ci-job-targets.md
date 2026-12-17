@@ -45,20 +45,21 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `group` | Authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
-Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
-The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups.
+Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not on the group route (a train or the merge bot's dispatch) or a manual-main full dispatch.
+The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on the group route.
 
+ci.yaml runs on `pull_request`, `schedule` and `workflow_dispatch`; ci-route.sh refuses any other event by name.
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 A draft pull request skips `targets` and its dependent test jobs; `ci-ok` runs and fails rather than passing an untested draft.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-There is no push trigger because the merge queue tests the tree it merges.
+There is no push trigger: main takes only a tree the merge bot tested, or a train group whose run passed.
 The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
@@ -67,9 +68,10 @@ An off-main dispatch must name a work job or `two-builds-previous`, unless it is
 The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a UUID), naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
 ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
-The run's title is `merge-bot check <intent>`, which the bot binds its run by; every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
+The run's title is `merge-bot check <intent>`, which the bot binds its run by; another dispatch with a `request_id` is titled `CI · <request_id>` ([docs/deployment.md](../../docs/deployment.md)), and every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
 The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
-The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
+There is no `merge_group` trigger, so a merge group starts no run of ci.yaml: the merge bot tests each group on its own dispatch.
+A run of ci.yaml on each of a group's cumulative merge groups would run the full suite once for each of them.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
@@ -78,7 +80,7 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+The train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 On a pull request an empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
@@ -119,17 +121,17 @@ That leg's part is empty: `ci-leg.sh restores`, its first step after the downloa
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
 A tiny pull request starts 6 jobs: `targets`, `pr-title`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (37 on a pull request, 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (37 on a pull request, 37 on the merge bot's first attempt), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
-The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
+The graph's `slow` tag keeps a test out of pull requests; the group route (the merge bot's dispatch and the train) and the daily run still request it.
 A suite leaves pull requests only when it runs longer than ten minutes (developing-ci's bar); its author tags it `slow` from a measurement, such as its `uncached_seconds` row in `.github/ci/test-times.json`.
 The table never places a test and no step holds the tag to it: the selector reads the tags alone.
 `merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
-The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
-The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
+The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the group route and the daily run rather than on pull requests.
+The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from the group route (trains and the merge bot's dispatch) and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
@@ -157,7 +159,7 @@ Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
 Both workflow placements read `ci-executed.json`, which `targets` wrote before its selection and keeps in the `ci-targets` artifact.
 `.github/scripts/ci-route.test.sh` reuses every route and refusal fixture and the shared workflow-expression evaluator to check job admission, actual matrix rows and exactly one invocation in the correct job and leg.
-Its controls remove or duplicate either placement, remove job and leg gates, omit merge-group admission, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
+Its controls remove or duplicate either placement, remove job and leg gates, duplicate the `targets` gate only on release, and gate the checks on a leg a one-leg selection does not start; each changes the observed invocation list.
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
@@ -190,14 +192,14 @@ The 360 seconds stay a wall-clock bound: a check that hangs is stopped there (SI
 ## The comparison base
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
-`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group, or the dispatch's `migration-base` or merge base with main.
+`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base on a dispatch of a merge group's ref, or the dispatch's `migration-base` or merge base with main.
 The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
-Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
+Main can move between `targets` and a leg, and on a merge group's ref whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
 pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
@@ -227,7 +229,7 @@ They refuse any other value, or that fact together with an explicit base.
 
 A newer pull-request push cancels the older run by pull-request number; tests-closed.yaml uses that same key when the pull request closes.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
+A main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
@@ -237,7 +239,7 @@ A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
 On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
 On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
+The independent private-names check keeps [a check name of its own](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; it runs on the daily run as `private-names (schedule)` and, on its first attempt alone, on the merge bot's dispatch as `private-names (dispatch)`.
 
 ## Reading a scheduled run's coverage
 
@@ -263,9 +265,9 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 ## The selection and the verdict
 
 The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate; it needs `daily-report` too, which runs only on a run that owes the daily pair, so the scheduled run's verdict holds the daily comparison's.
-It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on a merge group whose failures the group did not cause (below).
+It fails when `targets` fails or is skipped, or any needed job fails or is cancelled, but for a failed test job on the merge bot's staging run whose failures the group did not cause (below).
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
-Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
+Its first step fails it on any attempt but the first of the merge bot's dispatch: a failed-only re-run keeps the jobs attempt 1 passed, and the bot reads attempt 1.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
 Except on drafts, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts.
@@ -277,9 +279,9 @@ The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `always()` so a 
 
 ## A failure the group did not cause
 
-On a merge group, a test that fails while no pull request of the group changes any of its inputs does not hold the group: the group did not cause the failure (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy).
-ci-ok's step `Judge the failed test legs against the group's change` (`.github/actions/untouched-failures`) runs on the first attempt of a merge group, and of the merge bot's staging run, when a test job failed.
-Only a merge group lands on its pass: the staging run's `ci-ok (dispatch)` gets the same verdict, but the merge bot still splits a staging group whose run concluded failure (`dispatchFailed` in `packages/envoy/internal/dispatch/mergebot/staging.go`), so a staging group is still held.
+On the merge bot's staging run, a test that fails while no pull request of the group changes any of its inputs does not fail `ci-ok (dispatch)`: the group did not cause the failure (root spec INFRA-6469 R14, INFRA-7800 R11's verdict policy).
+ci-ok's step `Judge the failed test legs against the group's change` (`.github/actions/untouched-failures`) runs on the first attempt of the merge bot's staging run when a test job failed.
+ci.yaml runs on no merge group, so no group lands on that pass alone: the merge bot still splits a staging group whose run concluded failure (`dispatchFailed` in `packages/envoy/internal/dispatch/mergebot/staging.go`), so a staging group is still held.
 It runs `merge-bot-check untouched` through Bazel, which reads the R2 remote cache the legs fill: the run's attempt-1 jobs and their steps, leaving out ci-ok's own, each failed leg's failed-target file ([the failed targets](ci-job-test-arm64.md#the-failed-targets)), and the group's change, `git diff` from `base.txt`'s commit to the tested commit.
 It reads the jobs as the merge bot reads a red group (`mergebotgithub.RunFailuresOf`, then `mergebot.FindCause`), and says pass only when every failed job is a test leg whose verdict was its one failed step, every file is complete, no job was cancelled beside them, and the change reaches no failed target: not through an input, a file ci.yaml executes, a global file, or a package whose BUILD file a target reads.
 On pass, `ci-ok-judge.sh` accepts the failed test jobs, and only them; on fail or unknown it fails as before.

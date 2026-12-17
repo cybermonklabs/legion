@@ -294,12 +294,12 @@ check "it exits 2" "$(is "$status" 2)"
 check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \[--withhold\]')"
 
 # The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
-# pr-title before its text check, private-names before its scan, each test leg before its first
-# setup step and again right before its ordinary bazel test, and ci-ok, with --withhold under
-# always(), right before it judges, holding actions: write. A check that cannot stop its job is a
-# fault too: one with continue-on-error, or with an if: other than pr-title's checkout's own (no
-# schedule), and a test step that a status function (always(), failure(), cancelled()) lets run
-# after a stop.
+# private-names before its scan, each test leg before its first setup step and again right before
+# its ordinary bazel test, and ci-ok, with --withhold under always(), right before it judges,
+# holding actions: write. pr-title runs on no group (ci.yaml runs on no merge group, and no
+# dispatch starts pr-title), so it runs no check. A check that cannot stop its job is a fault too:
+# one with continue-on-error or an if:, and a test step that a status function (always(),
+# failure(), cancelled()) lets run after a stop.
 # wiring prints one fault a line, nothing when every step is in place.
 wiring() {
   python3 - "$1" <<'PY'
@@ -325,7 +325,7 @@ def before(job, steps, first, then, what):
 
 def stops(job, steps):
     for step in steps:
-        if held(step) and (step.get("continue-on-error") or str(step.get("if", "")) not in ("", "github.event_name != 'schedule'")):
+        if held(step) and (step.get("continue-on-error") or str(step.get("if", "")) != ""):
             faults.append(f"{job}'s check can let its work go on (if: {step.get('if', '')!r}, continue-on-error: {step.get('continue-on-error', False)!r})")
 
 def runs_after_stop(job, step):
@@ -334,9 +334,8 @@ def runs_after_stop(job, step):
 
 jobs = ci["jobs"]
 before("targets", jobs["targets"]["steps"], held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
-before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh" in str(s.get("run", "")), "before its text check")
 before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
-for job in ("targets", "pr-title", "private-names"):
+for job in ("targets", "private-names"):
     stops(job, jobs[job]["steps"])
 # targets' own graph checks run under !cancelled(), which a failed check does not stop.
 for step in jobs["targets"]["steps"]:
@@ -406,12 +405,11 @@ mutate ci.yaml 's = d["jobs"]["test-x86_64"]["steps"]; i = next(i for i, x in en
 run_wiring
 check "the fault names test-x86_64" "$(is "$out" "test-x86_64 runs no group-held.sh right before its ordinary bazel test")"
 
-echo "case: workflow: targets, pr-title and private-names without their checks are named (control)"
+echo "case: workflow: targets and private-names without their checks are named (control)"
 copy
-mutate ci.yaml 'for j in ("targets", "pr-title", "private-names"): d["jobs"][j]["steps"] = [x for x in d["jobs"][j]["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
+mutate ci.yaml 'for j in ("targets", "private-names"): d["jobs"][j]["steps"] = [x for x in d["jobs"][j]["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
 run_wiring
-check "the three faults are named" "$(is "$out" "targets runs no group-held.sh before its selection
-pr-title runs no group-held.sh before its text check
+check "the two faults are named" "$(is "$out" "targets runs no group-held.sh before its selection
 private-names runs no group-held.sh before its scan")"
 
 echo "case: workflow: a check that cannot stop its job is named (control)"

@@ -14,7 +14,8 @@ tests finish is still worth keeping: every leg writes each result it computes to
 So a run of a group replaced or removed starts no new test work and keeps what it is doing:
 
 - `targets` checks first, and a group the queue no longer holds gets no selection, so no leg of it
-  starts. `pr-title` checks before its text check and `private-names` before its scan.
+  starts. `private-names` checks before its scan. `pr-title` runs on no group: ci.yaml runs on no
+  merge group, and no dispatch starts it.
 - Each test leg checks right after its checkout, and stops there, before any setup, when the
   queue no longer holds its group.
 - Each test leg checks again right before its ordinary `bazel test`. A leg that reaches that step
@@ -63,9 +64,9 @@ Why the stop is inside each job, and no canceller acts from outside: GitHub canc
 never one job of it. A graceful cancel (`POST .../cancel`) sends SIGINT to every running step, so
 it ends the tests a leg is running as surely as a force-cancel; a force-cancel also skips every
 later step, the drain among them. Before this change, all 69 merge-group runs cancelled on
-2026-12-16 between 11:00 and 17:17Z were force-cancelled by Dispatch's merge-group cancel, each
-within about 30 seconds of a removal; 211 of their legs were inside their tests, with 1,258
-leg-minutes of tests run, and none drained.
+2026-12-16 between 11:00 and 17:17Z were force-cancelled by the merge-group cancel worker that
+Dispatch ran then, each within about 30 seconds of a removal; 211 of their legs were inside their
+tests, with 1,258 leg-minutes of tests run, and none drained.
 
 What each choice cost, per manual queue removal, over the 18 manual removals of 2026-12-16 between
 11:00 and 17:17Z (each job's rest is the median time of jobs of its name in that day's completed
@@ -113,9 +114,8 @@ it.
 
 ## How to prove it
 
-The rule is proven on the train's route, which starts every job of a merge group on a branch but
-`pr-title` and `private-names` (their checks are the same step, held to it by
-`group-held.test.sh`):
+The rule is proven on the train's route, which starts on a branch every job of ci.yaml that runs
+the check but `private-names` (its check is the same step, held to it by `group-held.test.sh`):
 
 1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
    a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as

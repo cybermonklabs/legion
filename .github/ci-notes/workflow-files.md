@@ -31,8 +31,7 @@ as; and no job or step here reads `github.event.pull_request.draft`, because a d
 where an oversized ci.yaml is written, and a draft whose CI has otherwise gone quiet is the head
 this check has to speak on.
 
-No `merge_group` trigger: ci.yaml remains the one workflow that starts for a merge group.
-Its selected test legs already carry the same workflow-file check, so a separate run would repeat the work.
+No `merge_group` trigger: the merge bot's dispatch of ci.yaml tests the tree a merge group lands, and its test legs already carry the same workflow-file check, so a separate run would repeat the work.
 
 ## What a newer push cancels
 

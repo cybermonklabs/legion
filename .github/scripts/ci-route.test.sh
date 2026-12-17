@@ -9,8 +9,8 @@
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
 # negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
-# every case, and every job of ci.yaml is in ci-ok's needs or exempt by name, with why. The same
+# refusal of the merge bot's re-run attempt is evaluated over every case, and every job of ci.yaml
+# is in ci-ok's needs or exempt by name, with why. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -26,7 +26,9 @@
 # writes a manifest, the test jobs the conditions start are exactly the manifest's `started` jobs
 # (ci-targets/targets.py's started_jobs), which the readers of a run's evidence owe artifacts by.
 # Pull-request fixtures also hold the quality producer and its setup, wait and artifact to
-# pr-title, independently of the text check's draft eligibility and verdict.
+# pr-title, independently of the text check's draft eligibility and verdict. A merge group starts
+# no run of ci.yaml: no job of it starts there, since its `on:` names no merge_group; a copy with
+# the trigger back is the control.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -51,6 +53,7 @@ REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
 CI_TEXT = CI_PATH.read_text()
 ROUTE = SCRIPTS / "ci-route.sh"
+WORKFLOWS = REPO / ".github/workflows"
 
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser"}
 EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "ci-ok"}
@@ -201,9 +204,8 @@ def started_jobs(document, case, counts):
 CASES = [
     Case("pull request", "pull_request", "refs/pull/42/merge", route="pull_request"),
     Case("draft pull request", "pull_request", "refs/pull/42/merge", draft=True, route="pull_request"),
-    Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", route="group"),
-    Case("merge group re-run", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", attempt="2",
-         route="group"),
+    # The merge bot tests each group on its own ref, so ci.yaml runs on no merge group.
+    Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", refusal="not on merge_group"),
     Case("train by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar", route="group"),
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
@@ -315,10 +317,9 @@ def mismatches(document, case):
     # report; its text check has its own step condition.
     if case.event != "workflow_dispatch":
         want.add("pr-title")
-    # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
-    # and the merge bot's dispatch's first attempt.
-    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
-            (case.bot and case.attempt == "1"):
+    # private-names keeps its own condition too: the scheduled run and the merge bot's dispatch's
+    # first attempt.
+    if case.event == "schedule" or (case.bot and case.attempt == "1"):
         want.add("private-names")
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
         want.add("daily-report")
@@ -465,10 +466,6 @@ class Routes(unittest.TestCase):
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64' }}", "}}")],
              "named test-arm64 on a branch", [arm], []),
-            ("the leg gate omits only merge groups",
-             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
-               f"${{{{ !cancelled() && matrix.leg == 1 && {held} && github.event_name != 'merge_group' }}}}")],
-             "merge group", [arm], []),
             ("the leg gate is removed",
              [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}", f"${{{{ !cancelled() && {held} }}}}")],
              "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, MOST["test-arm64"] + 1)]),
@@ -506,12 +503,9 @@ class Routes(unittest.TestCase):
             ("test-browser without the merge bot's dispatch",
              [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
              "merge bot staging on a merge group's ref"),
-            ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
+             [("    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch'",
+               "    if: (github.event_name == 'workflow_dispatch'")], "schedule"),
             ("private-names off the merge bot's dispatch",
              [(f" || {PRIVATE_NAMES_BOT}\n", "\n")], "merge bot staging on its staging ref"),
             ("private-names on the merge bot's re-run",
@@ -569,7 +563,7 @@ class Routes(unittest.TestCase):
         document["jobs"]["targets"].pop("if", None)
         draft = next(case for case in CASES if case.name == "draft pull request")
         self.assertNotEqual(mismatches(document, draft), [])
-        for name in ("pull request", "merge group", "schedule"):
+        for name in ("pull request", "train by sjawhar", "schedule"):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
@@ -578,7 +572,7 @@ class Routes(unittest.TestCase):
         step = next(step for step in document["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Account for every browser target's rows")
         for name, expected in (("draft pull request", False), ("pull request", True),
-                               ("merge group", True), ("schedule", True)):
+                               ("train by sjawhar", True), ("schedule", True)):
             case = next(case for case in CASES if case.name == name)
             with self.subTest(case=name):
                 self.assertEqual(runs(step, Evaluator(case.context(document)), name), expected)
@@ -680,19 +674,14 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.REPORT])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
 
-    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
-        # On a pull request the fetch feeds the report alone, which never fails the job; on a
-        # merge group the text check reads the group's range from it, so a failed fetch fails the
-        # job before the check runs on a history it could not read.
+    def test_a_failed_history_fetch_spares_a_pull_request(self):
+        # The fetch feeds the report alone, which never fails the job; pr-title runs on no merge
+        # group, where the text check read the group's range from it.
         document = load(CI_TEXT)
         pull = next(case for case in CASES if case.name == "pull request")
         active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
         self.assertFalse(failure)
         self.assertIn("title", [kind for _, kind, _ in active])
-        group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
-        active, failure = walked_steps(document, group, "pr-title", failed={"history"})
-        self.assertTrue(failure)
-        self.assertNotIn("title", [kind for _, kind, _ in active])
         # The control: without its continue-on-error a pull request's failed fetch would fail it.
         step = next(step for step in document["jobs"]["pr-title"]["steps"]
                     if quality_kind("pr-title", step) == "history")
@@ -765,10 +754,7 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(upload["with"], {"name": "quality-report", "path": "${{ runner.temp }}/quality",
                                         "retention-days": 30, "if-no-files-found": "error", "overwrite": True})
         checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
-        for event, sparse in (("pull_request", ""), ("merge_group", ".github")):
-            case = next(case for case in CASES if case.event == event)
-            self.assertEqual(interpolate(checkout["with"].get("sparse-checkout", ""),
-                                         Evaluator(case.context(load(CI_TEXT)))), sparse)
+        self.assertNotIn("sparse-checkout", checkout["with"])
         self.assertNotIn("ref", checkout["with"])
         self.assertIs(checkout["with"]["persist-credentials"], False)
 
@@ -825,7 +811,7 @@ class QualityGoCache(unittest.TestCase):
 
     def test_late_disabled_and_widened_quality_go_restores_are_caught(self):
         for mutation, case_name in (("after build", "pull request"), ("disabled on PR", "pull request"),
-                                    ("also on merge groups", "merge group")):
+                                    ("also on the daily run", "schedule")):
             with self.subTest(mutation=mutation):
                 document = load(CI_TEXT)
                 steps = document["jobs"]["pr-title"]["steps"]
@@ -910,7 +896,7 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
+        "pull request": 37, "draft pull request": 2,
         "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
         "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
@@ -1228,7 +1214,7 @@ class Verdict(unittest.TestCase):
                 self.assertIn(f"private-names ended {result}; a merge-bot staging dispatch requires its public scan",
                               ran.stdout)
                 # Off the staging dispatch the verdict reads none of it, whatever it ended.
-                for event, staging in (("merge_group", ""), ("pull_request", ""), ("workflow_dispatch", "false"),
+                for event, staging in (("pull_request", ""), ("workflow_dispatch", "false"),
                                        ("schedule", "")):
                     self.assertEqual(self.verdict({**every, "private-names": result}, event=event,
                                                   staging=staging).returncode, 0, (event, staging))
@@ -1302,7 +1288,7 @@ class Verdict(unittest.TestCase):
 
     def test_ci_ok_refuses_a_merge_groups_re_run_attempt(self):
         # A failed-only re-run keeps the jobs attempt 1 passed, so ci-ok itself fails any attempt but
-        # the first of a merge group, the queue's or the merge bot's, before it judges anything.
+        # the first of the merge bot's dispatch, before it judges anything.
         document = load(CI_TEXT)
         steps = document["jobs"]["ci-ok"]["steps"]
         step = next(step for step in steps if step.get("name") == "Refuse a re-run attempt of a merge-group run")
@@ -1311,7 +1297,7 @@ class Verdict(unittest.TestCase):
             if case.refusal:
                 continue
             with self.subTest(case=case.name):
-                want = case.attempt != "1" and (case.event == "merge_group" or case.bot)
+                want = case.attempt != "1" and case.bot
                 self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
         ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "RUN_ATTEMPT": "2"},
                              capture_output=True, text=True)
@@ -1319,12 +1305,35 @@ class Verdict(unittest.TestCase):
         self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
         # The control: the condition without the bot's dispatch lets the bot's re-run pass.
         bot = next(case for case in CASES if case.name == "merge bot staging re-run")
-        broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
-                         "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'",
+        broken = mutate(("github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || "
+                         "inputs.merge-bot-intent != '') && github.run_attempt != '1'",
                          "github.event_name == 'merge_group' && github.run_attempt != '1'"))
         step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Refuse a re-run attempt of a merge-group run")
         self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+
+
+def triggers(document):
+    """The events a workflow's `on:` names, as a set, whichever of its three shapes it takes."""
+    on = document.get("on", document.get(True)) or {}
+    return {on} if isinstance(on, str) else set(on)
+
+
+class MergeGroupRuns(unittest.TestCase):
+    """What a merge group starts of ci.yaml: no job, since its `on:` names no merge_group."""
+
+    @staticmethod
+    def merge_group_workflows(documents):
+        return sorted(name for name, document in documents.items() if "merge_group" in triggers(document))
+
+    def test_a_merge_group_starts_no_ci_yaml_job(self):
+        documents = {path.name: load(path.read_text()) for path in sorted(WORKFLOWS.glob("*.y*ml"))}
+        self.assertIn("ci.yaml", documents)
+        self.assertNotIn("ci.yaml", self.merge_group_workflows(documents))
+        # The control: ci.yaml with its merge_group trigger back starts its jobs on each group.
+        documents["ci.yaml"] = mutate(("  workflow_dispatch:\n    inputs:\n",
+                                       "  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\n    inputs:\n"))
+        self.assertIn("ci.yaml", self.merge_group_workflows(documents))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)
