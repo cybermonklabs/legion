@@ -361,7 +361,14 @@ class Case:
         self.config.mkdir()
         for n in ('home', 'cwd'):
             (self.d / n).mkdir()
-        dump(self.d / 'mcp.json', {'mcpServers': {}})
+        self.mode = 'seam' if name in SEAM_ROWS else 'release'
+        self.prompt = self.d / 'prompt.txt'
+        self.prompt.write_text('You are a Legion phase worker under the crash-recovery fixture.\n')
+        if getattr(args, 'plugin_root', None):
+            # claudelaunch.MCPConfig: the claude-envoy server, its plugin data under the configuration.
+            dump(self.d / 'mcp.json', {'mcpServers': {'legion': {
+                'command': str(args.bun), 'args': [str(args.plugin_root / 'dist' / 'envoy-channel.js')],
+                'env': {'CLAUDE_PLUGIN_DATA': str(self.config / 'envoy-plugin-data')}}}})
         self.tmp = Path(tempfile.mkdtemp(prefix='cf-', dir=os.environ['TMPDIR']))
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
         self.server.daemon_threads = True
@@ -372,6 +379,7 @@ class Case:
         self.others = []
         self.gen = -1
         self.p = None
+        self.keeper = None
         self.native = None
         self.response_gate = None
         self.tool_gate = threading.Event()
@@ -388,8 +396,26 @@ class Case:
         self.capture = True
         self.last_answer = None
         self.wires = []
+        # The ids of every frame the fixture sent, so a frame the bridge hands over from elsewhere
+        # shows.
+        self.sent = set()
+        # transcript is the transcript's path, the key of its row in the session table. The next
+        # start puts journal_row and transcript_row in their rows where a row sets them, then runs
+        # the launcher's restore, then each act of after_restore, then the bridge.
+        self.transcript = None
+        self.journal_row = None
+        self.transcript_row = None
+        self.after_restore = []
+        # In release mode the journal's records each generation appended, by seq, as read from its
+        # file (commits), and the greatest seq the restore left in that file.
+        self.appended = {}
+        self.restored_seq = {}
         self.result = dict(name=name, native=args.version, source=args.head, sid=self.sid, attempt=self.uuid,
-                           delivery=self.frame['id'], generations=[], controls=[], facts={}, seams=[])
+                           delivery=self.frame['id'], mode=self.mode, generations=[], controls=[], facts={}, seams=[])
+        if self.mode == 'seam':
+            self.result.update(bridge='bridge.test', seam=SEAM_ROWS[name][0], why_no_release_path=SEAM_ROWS[name][1])
+        else:
+            self.result.update(bridge='legion claude-bridge')
 
     def event(self, event, **fields):
         record = dict(event=event, generation=self.gen, mono_ns=time.monotonic_ns(), wall_ns=time.time_ns())
@@ -410,8 +436,128 @@ class Case:
 
     def seam(self, name):
         """Records a seam of the helper the row used, which the released bridge lacks."""
+        setup(self.mode == 'seam', f'a release row used the helper seam {name}')
         if name not in self.result['seams']:
             self.result['seams'].append(name)
+
+    def keeper_env(self, act, **fields):
+        environ = dict(PATH=os.environ['PATH'], HOME=str(self.d / 'home'), TMPDIR=os.environ['TMPDIR'], CRASH_FIXTURE_KEEPER=act,
+                       CF_KEEPER_SESSION=self.sid, CF_KEEPER_CONFIG=str(self.config), CF_KEEPER_DSN_FILE=str(self.args.session_dsn_file))
+        environ.update({'CF_KEEPER_' + k.upper(): str(v) for k, v in fields.items()})
+        return environ
+
+    def row(self, path):
+        """The bytes the session table holds at path, or None where it holds no row."""
+        out = self.tmp / 'row-read'
+        out.unlink(missing_ok=True)
+        done = subprocess.run([str(self.args.keeper)], env=self.keeper_env('read', path=path, out=out),
+                              capture_output=True, timeout=60)
+        setup(done.returncode == 0, f'reading the row of {path} failed: ' + done.stderr.decode(errors='replace'))
+        return out.read_bytes() if out.exists() else None
+
+    def put_row(self, path, data):
+        """Makes the session table's row at path hold data, as a save that held data leaves it."""
+        source = self.tmp / 'row-put'
+        source.write_bytes(data)
+        done = subprocess.run([str(self.args.keeper)], env=self.keeper_env('put', path=path, **{'in': source}),
+                              capture_output=True, timeout=60)
+        setup(done.returncode == 0, f'writing the row of {path} failed: ' + done.stderr.decode(errors='replace'))
+        self.event('row_put', path=str(path), bytes=len(data), sha256=sha(data))
+
+    def fresh_workspace(self):
+        """The workspace a replacement pod starts in: the old configuration directory is moved into
+        the evidence, and a new one holds the launch's own files alone, so nothing of the old disk or
+        its page cache reaches the restart but what the launcher restores."""
+        self.config.rename(self.d / f'g{self.gen - 1}.config')
+        shutil.copytree(self.d / 'launch-config', self.config)
+        for path, data in ((self.journal, self.journal_row), (self.transcript, self.transcript_row)):
+            if data is not None:
+                self.put_row(path, data)
+        self.journal_row = self.transcript_row = None
+
+    def start_keeper(self, seed):
+        """Runs the launcher's keeper of the session (crashkeeper_test.go.txt), as a start runs it
+        before its child: a resume restores the transcript, the phase-reminder record and the
+        bridge's journal from their rows, and then it saves on its own clock until the kill."""
+        keeper_dir = self.g / 'keeper'
+        keeper_dir.mkdir()
+        resume = '' if seed else str(self.transcript)
+        self.keeper = subprocess.Popen([str(self.args.keeper)], env=self.keeper_env('keep', dir=keeper_dir, resume=resume),
+                                       stdout=(keeper_dir / 'keeper.stdout').open('wb'), stderr=(keeper_dir / 'keeper.stderr').open('wb'),
+                                       start_new_session=True)
+
+        def ready():
+            setup(self.keeper.poll() is None, 'the keeper exited before its restore was done: ' +
+                  (keeper_dir / 'keeper.stderr').read_text(errors='replace'))
+            return (keeper_dir / 'ready').exists()
+        wait_for(ready, "the launcher's restore", 60)
+        restored = manifest(self.config)
+        self.event('launcher_restore', resume=resume, files=restored)
+        return restored
+
+    def await_save(self):
+        """Waits until the keeper's save holds every complete line of the transcript as it stands now,
+        so the restore brings back what Claude Code wrote, unless the row puts a cut in its place."""
+        if self.transcript is None:
+            found = sorted((self.config / 'projects').glob(f'*/{self.sid}.jsonl'))
+            setup(len(found) == 1, 'the transcript is not one file: ' + repr(found))
+            self.transcript = found[0]
+        data = self.transcript.read_bytes()
+        data = data[:data.rfind(b'\n') + 1]
+
+        def saved():
+            setup(self.keeper.poll() is None, 'the keeper exited: ' + (self.g / 'keeper' / 'keeper.stderr').read_text(errors='replace'))
+            row = self.row(self.transcript)
+            return row is not None and row.startswith(data)
+        wait_for(saved, "the keeper's save of the transcript", 30)
+        self.event('transcript_saved', bytes=len(data), sha256=sha(data))
+
+    def watch_envoy(self, generation, native):
+        """Records in generation the claude-envoy server Claude Code runs (claudelaunch.MCPConfig): its
+        process, a descendant of the native, and the sessions the listener holds a few seconds after it
+        runs. A native stopped or killed before it starts the server leaves the reason instead."""
+        script = str(self.args.plugin_root / 'dist' / 'envoy-channel.js')
+
+        def parent(pid):
+            try:
+                return int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+            except (OSError, ValueError):
+                return 0
+
+        def server():
+            for entry in Path('/proc').iterdir():
+                if not entry.name.isdigit():
+                    continue
+                found = identity(int(entry.name))
+                if not (found and found['argv'] and script in found['argv']):
+                    continue
+                at = int(entry.name)
+                for _ in range(4):
+                    at = parent(at)
+                    if at == native['pid']:
+                        return found
+            return None
+        end = time.monotonic() + 60
+        while time.monotonic() < end and same_process(native):
+            found = server()
+            if found:
+                time.sleep(3)
+                try:
+                    request = urllib.request.Request(self.args.envoy_url + '/v1/sessions',
+                                                     headers={'Authorization': 'Bearer ' + self.args.envoy_token_file.read_text().strip()})
+                    with urllib.request.urlopen(request, timeout=10) as reply:
+                        sessions = json.loads(reply.read())
+                except (OSError, ValueError) as error:
+                    sessions = 'the listener did not answer: ' + str(error)
+                generation['envoy'] = dict(server=found, listener_sessions=sessions)
+                self.event('envoy_server', server=found, listener_sessions=sessions)
+                return
+            now = identity(native['pid'])
+            if now and now['state'] == 'T':
+                generation['envoy'] = dict(server=None, why='the native was stopped before it started the claude-envoy server')
+                return
+            time.sleep(0.2)
+        generation['envoy'] = dict(server=None, why='no claude-envoy server under the native while it ran, for up to 60 s')
 
     def start(self, seed=False, control=None, env=None):
         if self.native is not None:
@@ -421,30 +567,53 @@ class Case:
         self.g.mkdir()
         self.inboxtmp = self.g / 't'
         self.inboxtmp.mkdir()
+        if seed:
+            shutil.copytree(self.config, self.d / 'launch-config')
+        else:
+            self.fresh_workspace()
+        restored = self.start_keeper(seed)
+        acts = [act() for act in self.after_restore]
+        self.after_restore = []
+        self.restored_seq[self.gen] = max((r['seq'] for r in records(self.journal)), default=0)
+        plugins = [self.args.plugin_root] + [self.args.plugin_root / 'legion' / 'roles' / 'implementer' / p
+                                             for p in ('legion', 'superpowers', 'compound-engineering')]
+        # claudelaunch.Argv, the implementer's.
         args = [str(self.args.native), '-p', '--input-format', 'stream-json', '--output-format', 'stream-json',
                 '--verbose', '--replay-user-messages', '--thinking-display', 'summarized',
-                '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--mcp-config', str(self.d / 'mcp.json'),
-                '--model', 'claude-sonnet-4-5', '--session-id' if seed else '--resume', self.sid]
+                '--permission-mode', 'bypassPermissions', '--strict-mcp-config', '--mcp-config', str(self.d / 'mcp.json')]
+        for plugin in plugins:
+            args += ['--plugin-dir', str(plugin)]
+        args += ['--model', 'claude-sonnet-4-5', '--session-id' if seed else '--resume', self.sid,
+                 '--append-system-prompt-file', str(self.prompt)]
         environ = dict(PATH=os.environ['PATH'], SHELL='/bin/bash', TERM='dumb', HOME=str(self.d / 'home'),
-                       TMPDIR=str(self.inboxtmp), CLAUDE_CONFIG_DIR=str(self.config), CF_ROLE='bridge', CF_DIR=str(self.g),
-                       CF_ARGV=json.dumps(args), CLAUDE_CODE_DISABLE_CRON='1', CLAUDE_CODE_RESUME_INTERRUPTED_TURN='0',
-                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', ANTHROPIC_API_KEY='DUMMY_LOCAL_ONLY',
-                       ANTHROPIC_BASE_URL=self.provider_url, LEGION_ROLE='implementer', LEGION_ISSUE='CRASH-FIXTURE')
+                       TMPDIR=str(self.inboxtmp), CLAUDE_CONFIG_DIR=str(self.config), CLAUDE_CODE_DISABLE_CRON='1',
+                       CLAUDE_CODE_RESUME_INTERRUPTED_TURN='0', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+                       ANTHROPIC_API_KEY='DUMMY_LOCAL_ONLY', ANTHROPIC_BASE_URL=self.provider_url,
+                       LEGION_ROLE='implementer', LEGION_ISSUE='CRASH-FIXTURE', LEGION_CLAUDE_SESSION_ID=self.sid,
+                       OMP_SESSION_STORAGE='sql', OMP_SESSION_SQL_DSN_FILE=str(self.args.session_dsn_file),
+                       ENVOY_URL=self.args.envoy_url, ENVOY_TOKEN_FILE=str(self.args.envoy_token_file),
+                       ENVOY_NATS_URL=self.args.nats_url)
+        if self.mode == 'seam':
+            environ.update(CF_ROLE='bridge', CF_DIR=str(self.g), CF_ARGV=json.dumps(args))
         environ.update(self.env)
         environ.update(env or {})
         environ = {k: v for k, v in environ.items() if v is not None}
-        for name in ('CF_MANAGED_DIR', 'CF_REWRITE_EVERY'):
-            if name in environ:
-                self.seam(name)
-        binary, digest = self.args.controls[control] if control else (self.args.bridge, self.args.bridge_sha256)
+        if 'CF_MANAGED_DIR' in environ:
+            self.seam('CF_MANAGED_DIR')
+        if control:
+            binary, digest = self.args.controls[(control, self.mode)]
+        else:
+            binary, digest = (self.args.bridge, self.args.bridge_sha256) if self.mode == 'seam' else (self.args.legion, self.args.legion_sha256)
+        command = [str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'] if self.mode == 'seam' else \
+            [str(binary), 'claude-bridge', '--'] + args
         self.outfile = (self.d / f'g{self.gen}.stdout').open('wb')
         self.errfile = (self.d / f'g{self.gen}.stderr').open('wb')
-        self.p = subprocess.Popen([str(binary), '-test.run=^TestCrashFixtureBridge$', '-test.timeout=10m'],
-                                  env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
+        self.p = subprocess.Popen(command, env=environ, cwd=self.d / 'cwd', stdin=subprocess.PIPE,
                                   stdout=self.outfile, stderr=self.errfile, start_new_session=True)
         bridge = identity(self.p.pid)
         self.event('bridge_spawned', identity=bridge, argv=args, env=environ, control=control, binary_sha256=digest)
-        wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
+        if self.mode == 'seam':
+            wait_for(lambda: (self.g / 'control.sock').exists(), 'helper control socket')
         self.inbox = wait_for(lambda: next(self.inboxtmp.glob('legion-claude-*/inbox.sock'), None), 'bridge inbox socket')
 
         def native():
@@ -453,9 +622,12 @@ class Case:
         self.native = wait_for(native, 'direct native process identity')
         capture = re.search(r'capture ([0-9a-f]{32}) forwards', self.stderr())
         direct = [l for l in self.stderr().splitlines() if 'model directly' in l]
-        self.result['generations'].append(dict(generation=self.gen, binary=control or 'bridge.test', binary_sha256=digest,
-                                               bridge=bridge, native=self.native, capture_id=capture and capture.group(1),
-                                               capture_off=direct))
+        name = control or ('bridge.test' if self.mode == 'seam' else 'legion')
+        generation = dict(generation=self.gen, binary=name, binary_sha256=digest, bridge=bridge, native=self.native,
+                          capture_id=capture and capture.group(1), capture_off=direct,
+                          launcher_restore=dict(resumed=not seed, files=restored, after_restore=acts), envoy=None)
+        self.result['generations'].append(generation)
+        threading.Thread(target=self.watch_envoy, args=(generation, self.native), daemon=True).start()
         self.event('native_identity', identity=self.native, capture_id=capture and capture.group(1))
         require(self.native['exe'] and Path(self.native['exe']).samefile(self.args.native), 'bridge child is not the pinned native ELF')
         if self.capture:
@@ -500,6 +672,7 @@ class Case:
 
     def send(self, frame=None):
         frame = self.frame if frame is None else frame
+        self.sent.add(frame.get('id'))
         self.event('inbox_delivery', frame=frame)
         wire = Wire(self.inbox, frame)
         self.wires.append(wire)
@@ -526,14 +699,33 @@ class Case:
         self.event('transcript_snapshot', label=label, files=manifest(dest))
         return dest
 
-    def restore_projects(self, snapshot):
-        source = snapshot / 'projects'
-        dest = self.config / 'projects'
-        if dest.exists():
-            shutil.rmtree(dest)
-        if source.exists():
-            shutil.copytree(source, dest)
-        self.event('transcript_restore', source=str(snapshot), files=manifest(snapshot))
+    def restore_projects(self, snapshot, unkept=False):
+        """Makes the snapshot's main transcript what the launcher's restore brings back at the next
+        start, as a save that held it leaves the transcript's row. The launcher keeps no other file of
+        the session, a subagent's file among them; with unkept, those of the snapshot are placed after
+        the restore, as a relaunch into the same pod keeps its disk."""
+        main = sorted((snapshot / 'projects').glob(f'*/{self.sid}.jsonl'))
+        setup(len(main) == 1, f'{snapshot} holds no one main transcript: {main}')
+        self.transcript_row = main[0].read_bytes()
+        if unkept:
+            def place():
+                placed = []
+                for path in sorted((snapshot / 'projects').rglob('*')):
+                    if path.is_file() and path != main[0]:
+                        dest = self.config / path.relative_to(snapshot)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(path, dest)
+                        placed.append(str(path.relative_to(snapshot)))
+                self.event('unkept_files_placed', source=str(snapshot), files=placed)
+                return dict(unkept_files_from=str(snapshot), files=placed)
+            self.after_restore.append(place)
+        self.event('transcript_restore', source=str(snapshot), files=manifest(snapshot), unkept=unkept)
+
+    def restore_journal(self, data):
+        """Makes data the journal the launcher's restore brings back at the next start: the row the
+        bridge's store holds, which the restore writes to the new file."""
+        self.journal_row = data
+        self.event('journal_row', bytes=len(data), sha256=sha(data))
 
     def native_rows(self, root=None):
         root = self.config if root is None else root
@@ -547,9 +739,21 @@ class Case:
         return bool(self.own_rows(root))
 
     def commits(self, generation=None):
+        """The journal's appends of a generation, each with the records it added. In seam mode they
+        are the helper's committed syncs. In release mode, with no seam to see a sync, they are one
+        append of each record the generation's journal file held past what the restore left, read
+        from that file, which the bridge syncs before its store append; every read is kept, so a
+        record that the journal's own rewrite later drops is still counted."""
         g = self.gen if generation is None else generation
-        path = (self.g / 'seams.jsonl') if (g == self.gen and self.p is not None) else (self.d / f'g{g}.seams' / 'seams.jsonl')
-        return [event for event in records(path) if event.get('event') == 'sync_committed' and event.get('phase') == 'append']
+        if self.mode == 'seam':
+            path = (self.g / 'seams.jsonl') if (g == self.gen and self.p is not None) else (self.d / f'g{g}.seams' / 'seams.jsonl')
+            return [event for event in records(path) if event.get('event') == 'sync_committed' and event.get('phase') == 'append']
+        seen = self.appended.setdefault(g, {})
+        if g == self.gen and self.p is not None:
+            for record in records(self.journal):
+                if record.get('seq', 0) > self.restored_seq[g]:
+                    seen.setdefault(record['seq'], record)
+        return [dict(added=[seen[seq] for seq in sorted(seen)])]
 
     def committed(self, kind, generation=None, **fields):
         """(index of the committing sync, record) of each committed record of kind with fields."""
@@ -576,6 +780,17 @@ class Case:
         return path.read_text().splitlines().count(self.token) if path.exists() else 0
 
     def crash(self, together=False):
+        self.await_save()
+        last = max((r['seq'] for event in self.commits() for r in event.get('added') or []), default=0)
+
+        def stored():
+            rows = [json.loads(line) for line in (self.row(self.journal) or b'').splitlines() if line.strip()]
+            return max((r['seq'] for r in rows), default=0) >= last
+        wait_for(stored, "the journal store's append of every committed record", 30)
+        keeper = identity(self.keeper.pid)
+        self.keeper.kill()
+        self.keeper.wait(timeout=10)
+        self.event('keeper_sigkill', identity=keeper)
         native = identity(self.native['pid'])
         self.event('bridge_sigkill', identity=identity(self.p.pid), native=native, together=together)
         if together:
@@ -602,6 +817,7 @@ class Case:
             return not same_process(self.native)
         wait_for(reaped, 'old native PID/start must be gone before replacement', 15)
         self.event('old_native_gone', old=self.native, current=identity(self.native['pid']))
+        handovers = [r for _, r in self.committed('handover')]
         self.outfile.close()
         self.errfile.close()
         for wire in self.wires:
@@ -611,18 +827,21 @@ class Case:
         generation = self.result['generations'][-1]
         generation['restart_log'] = [l for l in self.stderr().splitlines() if 'the restart' in l]
         generation['native_gone_before_next'] = identity(self.native['pid']) is None or not same_process(self.native)
-        info = self.journal.stat()
-        image = self.g / f'durable-{info.st_dev}-{info.st_ino}.jsonl'
-        require(image.exists(), 'missing committed image for current journal inode')
-        durable = image.read_bytes()
-        physical = self.journal.read_bytes()
-        self.event('journal_restore', image=str(image), before_sha256=sha(physical), before_bytes=len(physical),
-                   after_sha256=sha(durable), bytes=len(durable))
-        generation['journal_restore'] = dict(physical_sha256=sha(physical), physical_bytes=len(physical),
-                                             durable_sha256=sha(durable), durable_bytes=len(durable))
-        self.journal.write_bytes(durable)
+        # What the restore brings back is the journal's row: the bridge's store appends each batch
+        # once the file's sync of it returns, so a record whose sync never ended is not in it.
+        durable = self.row(self.journal) or b''
+        physical = self.journal.read_bytes() if self.journal.exists() else b''
+        at_kill = dict(physical_sha256=sha(physical), physical_bytes=len(physical), store_sha256=sha(durable), store_bytes=len(durable))
+        if self.mode == 'seam':
+            info = self.journal.stat()
+            image = self.g / f'durable-{info.st_dev}-{info.st_ino}.jsonl'
+            at_kill['seam_image_sha256'] = sha(image.read_bytes()) if image.exists() else None
+        self.event('journal_at_kill', **at_kill)
+        generation['journal_restore'] = at_kill
         shutil.copytree(self.g, self.d / f'g{self.gen}.seams',
                         ignore=lambda _, names: [n for n in names if n.endswith('.sock')])
+        foreign = [r for r in handovers if r.get('id') not in self.sent]
+        setup(not foreign, 'the bridge handed over a frame the fixture did not send: ' + json.dumps(foreign))
         return durable
 
     def prepare(self):
@@ -710,8 +929,11 @@ class Case:
                 self.crash()
             except Exception:
                 if self.p is not None:
-                    self.p.kill()
+                    os.killpg(self.p.pid, signal.SIGKILL)
                     self.p.wait(timeout=10)
+        if self.keeper is not None and self.keeper.poll() is None:
+            self.keeper.kill()
+            self.keeper.wait(timeout=10)
         if self.response_gate is not None:
             self.response_gate.set()
         self.tool_gate.set()
@@ -860,7 +1082,7 @@ def unsynced(c):
     durable = c.crash()
     h = coverage_preconditions(c, durable)
     require(any(r.get('kind') == 'output' for r in records(c.d / 'uncommitted-at-kill.jsonl')), 'output record was not in the file at SIGKILL')
-    restored = records(c.journal)
+    restored = [json.loads(line) for line in durable.splitlines()]
     require(not any(r['kind'] in EVIDENCE for r in restored if r['seq'] > h['seq']),
             'restore retained an unsynced take, output, failure marker or observed row')
     c.fact(live_answer_before_kill=live_answer, held_kinds=[x.get('kind') for x in held['added']],
@@ -876,7 +1098,7 @@ def unsynced(c):
     require(c.effects() == 1, 'producer-covered lost output duplicated the native tool effect')
     obligation = c.crash()
 
-    c.journal.write_bytes(lines_without(durable, 'response'))
+    c.restore_journal(lines_without(durable, 'response'))
     c.restore_projects(c.baseline)
     c.hold_tool_result = False
     c.start()
@@ -892,7 +1114,7 @@ def unsynced(c):
                          replay_line_equal=bool(replays) and replays[0]['line'] == h['line']))
     c.crash()
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(c.baseline)
     c.start(control='false-take-absent-context')
     c.last_answer = None
@@ -907,7 +1129,7 @@ def unsynced(c):
     c.result['controls'][-1].update(decided_taken=decided_taken())
     c.crash()
 
-    c.journal.write_bytes(obligation)
+    c.restore_journal(obligation)
     c.restore_projects(authentic)
     before_settle = c.effects()
     c.start()
@@ -925,7 +1147,7 @@ def healthy(c):
     c.frame['blocks'] = [{'type': 'text', 'text': c.token}, {'type': 'text', 'text': SECOND_BLOCK}]
     os.kill(c.native['pid'], signal.SIGSTOP)
     wait_for(lambda: identity(c.native['pid'])['state'] == 'T', 'native stopped before handover')
-    require(c.control('probe_pipe')['queued'] == 0, 'native output present before healthy handover')
+    require(peek_pipe(f'/proc/{c.native["pid"]}/fd/1')[1] == 0, 'native output present before healthy handover')
     requests_before = len(c.requests)
     c.send()
     wait_for(lambda: len(c.appended_handovers()) == 1, 'healthy durable handover')
@@ -938,7 +1160,7 @@ def healthy(c):
         require(before == after == len(line), 'stdin peek changed exact handed frame')
         (c.d / 'native-stdin-unread.bin').write_bytes(raw)
         c.event('healthy_stopped_native_stdin', sha256=sha(raw), bytes=len(raw), identity=identity(c.native['pid']),
-                output_pipe=c.control('probe_pipe'))
+                output_pipe=peek_pipe(f'/proc/{c.native["pid"]}/fd/1')[1])
         return True
     wait_for(stdin_written, 'exact recorded frame in stopped actual native stdin')
     require(len(c.requests) == requests_before and not c.own(), 'native processed healthy frame before kill')
@@ -989,7 +1211,7 @@ def healthy(c):
     c.snapshots('after-replay')
     c.crash()
 
-    c.journal.write_bytes(lines_without(durable, 'capture_start'))
+    c.restore_journal(lines_without(durable, 'capture_start'))
     c.restore_projects(clean)
     c.start()
 
@@ -1019,9 +1241,7 @@ def failed_read(c):
     durable = c.crash()
     coverage_preconditions(c, durable, response=False)
     authentic = c.snapshots('authentic-before-response')
-    poison = c.config / 'projects' / 'unreadable' / (c.sid + '.jsonl')
-    poison.mkdir(parents=True)
-    c.event('native_read_poison', path=str(poison))
+    poison(c)
     c.start()
     answer = c.answer(c.send())
     require(answer.get('code') == 'transcript_unread' and not answer.get('ok'),
@@ -1153,7 +1373,7 @@ def background_response(c):
             'undecided for another reason than the released response: ' + repr(restart))
     c.crash()
 
-    c.journal.write_bytes(lines_dropping(durable, lambda r: r['kind'] == 'response' and r['seq'] > h['seq']))
+    c.restore_journal(lines_dropping(durable, lambda r: r['kind'] == 'response' and r['seq'] > h['seq']))
     c.restore_projects(authentic)
     c.start()
     c.last_answer = None
@@ -1206,18 +1426,22 @@ def sidechain_rows(c, root=None):
 
 
 def poison(c, subagents=False):
-    """Makes the restart's read of the transcript fail. A directory where a transcript file would be
-    fails every read; a file where a project's subagents directory would be fails only the read of
-    the main and subagent files a restart makes, so the read that lets frames go on succeeds."""
-    project = c.config / 'projects' / 'unreadable'
-    if subagents:
-        path = project / c.sid / 'subagents'
-        path.parent.mkdir(parents=True)
-        path.write_text('not a directory\n')
-    else:
-        path = project / (c.sid + '.jsonl')
-        path.mkdir(parents=True)
-    c.event('native_read_poison', path=str(path), subagents=subagents)
+    """Makes the next restart's read of the transcript fail, placed after the launcher's restore and
+    before the bridge starts. A directory where a transcript file would be fails every read; a file
+    where a project's subagents directory would be fails only the read of the main and subagent files
+    a restart makes, so the read that lets frames go on succeeds."""
+    def place():
+        project = c.config / 'projects' / 'unreadable'
+        if subagents:
+            path = project / c.sid / 'subagents'
+            path.parent.mkdir(parents=True)
+            path.write_text('not a directory\n')
+        else:
+            path = project / (c.sid + '.jsonl')
+            path.mkdir(parents=True)
+        c.event('native_read_poison', path=str(path), subagents=subagents)
+        return dict(read_fault=str(path))
+    c.after_restore.append(place)
 
 
 def drop_own_rows(c, snapshot):
@@ -1392,7 +1616,7 @@ def lost_take(c, durable, line, released):
     authentic = c.snapshots('authentic-take')
     setup(c.own(authentic), 'authentic native transcript has no own row')
     c.restore_projects(c.baseline)
-    setup(not c.own(), 'restored transcript still holds the own row')
+    setup(not c.own(c.baseline), 'the baseline transcript holds the own row')
     leaf = [r for _, r in c.native_rows(c.baseline) if r.get('uuid') and not r.get('isSidechain')][-1]['uuid']
     c.fact(original_stdin=dict(bytes=len(line), sha256=sha(line)), live_take=take, take_line_sha256=sha(take_line), cut_leaf=leaf)
     return dict(line=line, h=h, take_line=take_line, take_seq=take['seq'], leaf=leaf, released=released, durable=durable)
@@ -1479,7 +1703,7 @@ def durable_take_loss(c):
                             for r in final_rows if r.get('uuid') == c.uuid])
     c.crash(together=True)
 
-    c.journal.write_bytes(cut['durable'])
+    c.restore_journal(cut['durable'])
     c.restore_projects(c.baseline)
     c.start(control='take-bars-replay')
     c.last_answer = None
@@ -1522,7 +1746,7 @@ def failed_read_replay(c):
     replay_once_more(c, line, 'after_failed_read')
     c.crash(together=True)
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(cut)
     poison(c)
     c.start(control='failed-read-as-empty')
@@ -1553,7 +1777,7 @@ def failed_read_take(c):
     replay_once_more(c, cut['line'], 'after_failed_read', cut['take_line'])
     c.crash(together=True)
 
-    c.journal.write_bytes(cut['durable'])
+    c.restore_journal(cut['durable'])
     c.restore_projects(c.baseline)
     poison(c)
     c.start(control='failed-read-decides-take')
@@ -1612,12 +1836,13 @@ def failed_read_subagent(c, agent=False):
     c.fact(failed_read_restart_log=first, unread_answer=unread_answer, later_frame=later, later_answer=later_answer,
            subagent_rows=len(rows), subagent_first_row=min(times), capture_start_after_handover=bound,
            handover_at=instant(h['at']), subagent_files=sorted({str(p) for p, _ in sidechain_rows(c)}))
+    c.restore_projects(at_kill, unkept=True)
     c.start()
     replay_once_more(c, line, 'after_subagent_turn')
     c.crash(together=True)
 
-    c.journal.write_bytes(owed_at_kill)
-    c.restore_projects(at_kill)
+    c.restore_journal(owed_at_kill)
+    c.restore_projects(at_kill, unkept=True)
     c.start(control='every-subagent-row')
     c.last_answer = None
     refuted(c, 'every-subagent-row', 'every subagent row written at or after the handover counts as possible descent',
@@ -1642,7 +1867,7 @@ def replay_crash(c):
     replay_once_more(c, line, 'after_lost_replay')
     c.crash(together=True)
 
-    c.journal.write_bytes(lost)
+    c.restore_journal(lost)
     c.restore_projects(at_kill)
     c.start(control='lost-replay-bars')
     c.last_answer = None
@@ -1698,7 +1923,7 @@ def surviving_descendant(c):
                 'the redelivery was not answered as taken: ' + repr(c.last_answer))
         require(not c.appended_handovers() and not c.own(), 'the restart handed the frame over again')
         return restart
-    c.journal.write_bytes(kept)
+    c.restore_journal(kept)
     c.restore_projects(cut)
     c.start()
     restart = taken_from_descendant()
@@ -1707,7 +1932,7 @@ def surviving_descendant(c):
            answer=c.last_answer, decided=decided[0][1], takes=[r for _, r in c.committed('take', uuid=c.uuid)])
     c.crash()
 
-    c.journal.write_bytes(kept)
+    c.restore_journal(kept)
     c.restore_projects(cut)
     c.start(control='own-row-only')
     c.last_answer = None
@@ -1744,16 +1969,16 @@ def surviving_subagent(c):
         restart = c.restart_lines()
         require(restart and 'a sidechain file of the session holds a row' in restart[0], 'undecided for another reason: ' + repr(restart))
         return restart
-    c.journal.write_bytes(kept)
-    c.restore_projects(cut)
+    c.restore_journal(kept)
+    c.restore_projects(cut, unkept=True)
     c.start()
     restart = subagent_bars()
     c.fact(subagent_rows=len(times), subagent_first_row=min(times), handover_at=instant(h['at']), restart_log=restart[0],
            absent_context_answer=c.last_answer)
     c.crash()
 
-    c.journal.write_bytes(kept)
-    c.restore_projects(cut)
+    c.restore_journal(kept)
+    c.restore_projects(cut, unkept=True)
     c.start(control='main-file-only')
     c.last_answer = None
     refuted(c, 'main-file-only', 'a restart reads only the main transcript file',
@@ -1800,7 +2025,7 @@ def failed_read_pending(c):
     c.fact(first_restart=first, second_restart=second)
     c.crash(together=True)
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(cut)
     poison(c)
     c.start(control='failed-read-as-empty')
@@ -1852,7 +2077,7 @@ def capture_off(c, how):
            provider_paths=sorted({r['path'] for r in c.requests}))
     c.crash(together=True)
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(cut)
     c.start(control='replay-without-capture')
     c.last_answer = None
@@ -1906,7 +2131,7 @@ def abandoned_response(c):
            restart_log=restart[0], absent_context_answer=c.last_answer)
     c.crash()
 
-    c.journal.write_bytes(without_answers(durable, h))
+    c.restore_journal(without_answers(durable, h))
     c.restore_projects(c.baseline)
     c.start()
     c.last_answer = None
@@ -1975,7 +2200,7 @@ def foreign_hook(c):
            rerun_log=logged[0], replay_answer=c.last_answer, own_row_uuid=row['uuid'], effects=c.effects())
     c.crash(together=True)
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(cut)
     c.start(control='hook-rerun-unrecorded')
     c.last_answer = None
@@ -2028,7 +2253,7 @@ def auxiliary(c, kind):
         c.fact(recorded=[dict(seq=r['seq'], request=r['request'], auxiliary=r.get('auxiliary')) for r in recorded],
                restart_log=restart[0], absent_context_answer=c.last_answer)
         c.crash(together=True)
-        c.journal.write_bytes(without_answers(durable, h))
+        c.restore_journal(without_answers(durable, h))
         c.restore_projects(cut)
         c.start()
         c.last_answer = None
@@ -2045,7 +2270,7 @@ def auxiliary(c, kind):
     c.fact(recorded=[dict(seq=r['seq'], request=r['request'], auxiliary=r.get('auxiliary')) for r in recorded],
            restart_log=restart, replay_answer=c.last_answer, own_row_uuid=row['uuid'], effects=c.effects())
     c.crash(together=True)
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(cut)
     c.start(control='auxiliary-counted')
     c.last_answer = None
@@ -2058,20 +2283,17 @@ def auxiliary(c, kind):
 
 
 def rewritten(c, inode):
-    """Sends filler frames until the journal's own rewrite replaces its file of inode, and answers
-    the records that rewrite kept, once its sync is committed. Each start replaces the file too,
-    keeping every record, so only a rewrite of a later file counts."""
-    for n in range(60):
+    """Sends filler frames until the journal's own rewrite, after every 256 appends, replaces its file
+    of inode, and answers the records of the file it renamed in place, which hold what it kept. Each
+    start replaces the file too, keeping every record, so only a rewrite of a later file counts."""
+    for n in range(120):
         if c.journal.stat().st_ino != inode:
             break
         filler = dict(id=f'filler-{n}', uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content=f'CF_FILLER_{n}', take_receipts=True)
         setup(taken(c.answer(c.send(filler))), f'filler {n} not taken')
         wait_for(c.idle, f'filler {n} turn end')
-    current = c.journal.stat().st_ino
-    setup(current != inode, 'no journal rewrite after 60 filler frames')
-    event = wait_for(lambda: next((e for e in records(c.g / 'seams.jsonl') if e.get('event') == 'sync_committed'
-                                   and e.get('phase') == 'rewrite' and e.get('ino') == current), None), 'the rewrite sync committed')
-    return event.get('added') or []
+    setup(c.journal.stat().st_ino != inode, 'no journal rewrite after 120 filler frames')
+    return records(c.journal)
 
 
 def auxiliary_rewrite(c):
@@ -2097,9 +2319,9 @@ def auxiliary_rewrite(c):
         return restart
 
     def across_rewrite(control=None):
-        c.journal.write_bytes(durable)
+        c.restore_journal(durable)
         c.restore_projects(cut)
-        c.start(control=control, env=dict(CF_REWRITE_EVERY='8'))
+        c.start(control=control)
         first = bars()
         kept = rewritten(c, c.journal.stat().st_ino)
         c.crash(together=True)
@@ -2140,7 +2362,13 @@ def aux_first(c):
     for n in range(AUX_FIRST_HANDOFFS):
         frame = dict(id=f'aux-first-{n}', uuid=str(uuid.uuid4()), message=str(uuid.uuid4()), content=f'CF_AUX_FIRST_{n}', take_receipts=True)
         setup(taken(c.answer(c.send(frame))), f'handoff {n} not taken')
-        wait_for(c.idle, f'handoff {n} turn end')
+
+        def ended():
+            # The journal rewrites itself after 256 appends, dropping a settled handoff's records;
+            # reading its file while the turn runs keeps each of them.
+            c.commits()
+            return c.idle()
+        wait_for(ended, f'handoff {n} turn end')
         frames.append(frame)
     appended = [r for e in c.commits() for r in e.get('added') or []]
     by_number = {r['number']: r for r in c.requests}
@@ -2280,7 +2508,7 @@ def refused_fold(c):
     c.fact(restart_log=restart, handoff_answer=c.last_answer)
     c.crash()
 
-    c.journal.write_bytes(durable)
+    c.restore_journal(durable)
     c.restore_projects(authentic)
     c.start(control='output-takes')
     c.last_answer = None
@@ -2427,9 +2655,44 @@ CONTROLS = {
     'refused-fold': ('output-takes',),
 }
 
+# The rows that need a fault no release path reaches run on the bridge's test binary with
+# crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
+# Every other row runs on `legion claude-bridge` built from the checkout, its controls on `legion`
+# built with their patch.
+HELD_READER = ("a release bridge reads Claude Code's stdout at once and its journal's syncs end at once, so no outside act "
+               "keeps the bridge from acting on Claude Code's lines while they are written")
+SEAM_ROWS = {
+    'unread-own': ('arm_pipe, snapshot_pipe', "the held reader keeps Claude Code's whole turn unread in the stdout pipe at the "
+                   'kill, as a hand-over record waiting for its sync holds the bridge\'s loop; ' + HELD_READER),
+    'unsynced-effect': ('fail_evidence, hold_evidence', "the journal's syncs fail, then hang, for the records of the turn's rows "
+                        "alone while the capture's records are synced: no outside act fails one sync of the journal's file and not another"),
+    'native-read-failure': ('arm_pipe', 'the held reader keeps the bridge from recording a take of the echo before the kill, while '
+                            "Claude Code's row of the Send exists; " + HELD_READER),
+    'fold-attachment': ('arm_pipe', "the held reader keeps the fold's lines unread, so the journal holds no take or output of it "
+                        'at the kill; ' + HELD_READER),
+    'background-response': ('arm_pipe, snapshot_pipe', "the held reader keeps the bridge from seeing Claude Code's own turn begin, "
+                            'so it hands the Send over while that turn waits for its model; ' + HELD_READER),
+    'capture-off-managed': ('CF_MANAGED_DIR', 'Claude Code reads managed settings from /etc/claude-code, which the build Job '
+                            'runs as uid 1000 and cannot write; a guest with root reaches the fault on the released bridge'),
+    'abandoned-response': ('hold_response, release_response', "the sync of the answer's record must still be in flight when "
+                           "Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it"),
+    'durable-take-loss': ('arm_pipe', "the held reader stands for a hand-over record waiting for its sync, while the frame's bound "
+                          'and the read that takes it run; ' + HELD_READER),
+    'failed-read-take': ('arm_pipe', "durable-take-loss's cut; " + HELD_READER),
+    'surviving-descendant': ('arm_pipe, snapshot_pipe', "the held reader keeps the turn's take and output records from being "
+                             'written while the turn runs; ' + HELD_READER),
+    'surviving-subagent': ('arm_pipe', "the held reader keeps the turn's take and output records from being written while the "
+                           'turn runs; ' + HELD_READER),
+    'refused-fold': ('arm_pipe, snapshot_pipe', "the held reader keeps P1's lines and the drop unread, so the journal holds no "
+                     'record of them at the kill; ' + HELD_READER),
+    'refused-fold-identical': ('arm_pipe', "the held reader keeps P1's lines and the drop unread, so the journal holds no record "
+                               'of them at the kill; ' + HELD_READER),
+}
+
 
 def controls_for(names):
-    return sorted({control for name in names for control in CONTROLS.get(name, ())})
+    """(control, mode) of each control the rows start, mode the bridge it is a change of."""
+    return sorted({(control, 'seam' if name in SEAM_ROWS else 'release') for name in names for control in CONTROLS.get(name, ())})
 
 
 def self_check():
@@ -2461,11 +2724,11 @@ def self_check():
             and instant('2026-12-16T23:34:35.000+01:00') == instant('2026-12-16T22:34:35Z'), 'RFC 3339 times misread')
     require(record_lines(durable, lambda r: r['seq'] == 2) == [({'seq': 2, 'kind': 'response', 'request': 1},
                                                                b'{"seq":2,"kind":"response","request":1}\n')], 'record lines misread')
-    require(set(CONTROLS) <= set(ROWS), 'a control names no row')
-    require(all((Path(__file__).parent / 'controls' / (name + '.patch')).is_file() for name in controls_for(ROWS)),
+    require(set(CONTROLS) <= set(ROWS) and set(SEAM_ROWS) <= set(ROWS), 'a control or a seam row names no row')
+    require(all((Path(__file__).parent / 'controls' / (name + '.patch')).is_file() for name, _ in controls_for(ROWS)),
             'a control has no patch')
-    require(controls_for(['healthy-replay', 'capture-off-managed', 'capture-off-provider']) == ['replay-without-capture'],
-            'controls of rows misread')
+    require(controls_for(['healthy-replay', 'capture-off-managed', 'capture-off-provider']) ==
+            [('replay-without-capture', 'release'), ('replay-without-capture', 'seam')], 'controls of rows misread')
     try:
         refuted(type('C', (), dict(result=dict(controls=[]), event=lambda *a, **k: None))(), 'x', 'r', 'c', lambda: None)
     except AssertionError as error:
@@ -2519,10 +2782,18 @@ def main():
     parser.add_argument('--self-check', action='store_true')
     parser.add_argument('--head')
     parser.add_argument('--native', type=Path)
-    parser.add_argument('--bridge', type=Path)
-    parser.add_argument('--control', action='append', default=[], help='NAME=PATH of a control binary')
-    parser.add_argument('--controls-for', help='prints the controls the comma-separated rows start, one per line')
+    parser.add_argument('--bridge', type=Path, help="the claudebridge test binary with the helper, a seam row's bridge")
+    parser.add_argument('--legion', type=Path, help="`legion`, whose claude-bridge is a release row's bridge")
+    parser.add_argument('--keeper', type=Path, help="the launcher test binary with its keeper helper")
+    parser.add_argument('--control', action='append', default=[], help='NAME@MODE=PATH of a control binary')
+    parser.add_argument('--controls-for', help='prints "<control> <mode>" for each control the comma-separated rows start, one per line')
     parser.add_argument('--list-rows', action='store_true', help='prints every row, comma-separated')
+    parser.add_argument('--plugin-root', type=Path, help="the claude-envoy build, claudelaunch's plugin root")
+    parser.add_argument('--bun', type=Path, help='the bun that runs the claude-envoy server')
+    parser.add_argument('--session-dsn-file', type=Path, help="the file naming the session table's database")
+    parser.add_argument('--envoy-url')
+    parser.add_argument('--envoy-token-file', type=Path)
+    parser.add_argument('--nats-url')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--rows', default=','.join(ROWS))
     args = parser.parse_args()
@@ -2535,23 +2806,32 @@ def main():
     if args.controls_for is not None:
         names = args.controls_for.split(',')
         require(all(name in ROWS for name in names), f'unknown row in {args.controls_for}; the rows are {",".join(ROWS)}')
-        print('\n'.join(controls_for(names)))
+        print('\n'.join(f'{name} {mode}' for name, mode in controls_for(names)))
         return 0
-    require(all((args.head, args.native, args.bridge, args.out)), 'head, native, bridge and out are required')
+    require(all((args.head, args.native, args.bridge, args.legion, args.keeper, args.plugin_root, args.bun, args.session_dsn_file,
+                 args.envoy_url, args.envoy_token_file, args.nats_url, args.out)),
+            'head, native, bridge, legion, keeper, plugin-root, bun, session-dsn-file, envoy-url, envoy-token-file, nats-url and out are required')
     names = args.rows.split(',')
     require(all(name in ROWS for name in names), f'unknown row in {args.rows}; the rows are {",".join(ROWS)}')
-    given = dict(item.split('=', 1) for item in args.control)
-    missing = [name for name in controls_for(names) if name not in given]
+    given = {tuple(item.split('=', 1)[0].split('@', 1)): item.split('=', 1)[1] for item in args.control}
+    missing = [f'{name}@{mode}' for name, mode in controls_for(names) if (name, mode) not in given]
     require(not missing, 'the rows need the control binaries ' + ', '.join(missing))
     args.version = pins().get(sha(args.native.read_bytes()))
     require(args.version is not None, 'native binary does not match either approved full SHA-256 pin')
     require(LIBC.prctl(36, 1, 0, 0, 0) == 0, 'cannot become native orphan subreaper')
     args.bridge_sha256 = sha(args.bridge.read_bytes())
-    args.controls = {name: (Path(path), sha(Path(path).read_bytes())) for name, path in given.items()}
-    require(all(digest != args.bridge_sha256 for _, digest in args.controls.values()), 'a control binary equals the product binary')
+    args.legion_sha256 = sha(args.legion.read_bytes())
+    args.controls = {key: (Path(path), sha(Path(path).read_bytes())) for key, path in given.items()}
+    require(all(digest not in (args.bridge_sha256, args.legion_sha256) for _, digest in args.controls.values()),
+            'a control binary equals a product binary')
     args.out.mkdir(parents=True)
     dump(args.out / 'inputs.json', dict(head=args.head, version=args.version, native=str(args.native), native_sha256=sha(args.native.read_bytes()),
-                                       bridge_sha256=args.bridge_sha256, controls={name: digest for name, (_, digest) in args.controls.items()},
+                                       bridge_sha256=args.bridge_sha256, legion_sha256=args.legion_sha256,
+                                       keeper_sha256=sha(args.keeper.read_bytes()),
+                                       controls={f'{name}@{mode}': digest for (name, mode), (_, digest) in args.controls.items()},
+                                       envoy_channel_sha256=sha((args.plugin_root / 'dist' / 'envoy-channel.js').read_bytes()),
+                                       envoy_url=args.envoy_url, nats_url=args.nats_url,
+                                       modes={name: 'seam' if name in SEAM_ROWS else 'release' for name in names},
                                        fixture=manifest(Path(__file__).parent)))
     results = []
     for name in names:
