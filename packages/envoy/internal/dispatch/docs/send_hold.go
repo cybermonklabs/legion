@@ -376,6 +376,9 @@ func (s *Service) releaseHeld(room string, instance *roomInstance) {
 			}
 			continue
 		}
+		// CONTROL (c-hold-delay, verification 22, not for merge): a fixed 100 ms after the wait
+		// returns and before the release, which the released part does not see.
+		time.Sleep(100 * time.Millisecond)
 		instance.unstoredMu.Lock()
 		instance.releaseThroughLocked(oldest.position, s.clock.Now(), s.storeDelivery, &s.holdTimings)
 		instance.unstoredMu.Unlock()
