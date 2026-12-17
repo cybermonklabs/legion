@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -269,10 +270,26 @@ func backendWALBytes(t *testing.T, conn *pgxpool.Conn) int64 {
 // Open hands out a store whose pool hands out wakes that work (store.Pool.Wake), as a serving
 // process's does: one listener hub of the test's own carries every channel the test's wakes name
 // on one connection, named ListenerHubApplication, and signals each wake after its LISTEN and on
-// each NOTIFY on its channel.
+// each NOTIFY on its channel. Until a wake is taken the hub dials nothing: its Run waits for the
+// first channel. Open starts Run without waiting for it, so the test waits until Run either waits
+// there or has gone on into its Listener, whose first step is the dial (listenerHubRun), and only
+// then reads the hub's backends: a hub that dials at Run fails here whether or not its dial has
+// landed yet.
 func TestOpenHandsAPoolWhoseWakesWork(t *testing.T) {
 	t.Parallel()
+	opener := goroutineID(t)
 	database := Open(t)
+	hub := testwait.Until(t, "the store's listener hub to wait in Run for its first channel, or to go on into its Listener",
+		func() (hubRun, bool) {
+			run := listenerHubRun(opener)
+			return run, run.trace == "" || run.waiting || run.dialing
+		})
+	switch {
+	case hub.trace == "":
+		t.Fatalf("no goroutine runs the listener hub of the store Open handed out")
+	case !hub.waiting:
+		t.Fatalf("the listener hub of a store no wake was taken from went on into its Listener, which dials, with no channel registered:\n%s", hub.trace)
+	}
 	if pids := hubBackends(t, database); len(pids) != 0 {
 		t.Fatalf("a store no wake was taken from holds hub backends %v, want none", pids)
 	}
@@ -326,4 +343,54 @@ func hubBackends(t *testing.T, database *store.Store) []int32 {
 		t.Fatalf("read the hub's backends: %v", err)
 	}
 	return pids
+}
+
+// hubRun is where the Run of a test store's listener hub is (listenerHubRun).
+type hubRun struct {
+	// trace is the stack of the goroutine runListenerHub started Run on, "" where none was found.
+	trace string
+	// waiting is whether Run waits for the hub's first channel, and dialing whether it has gone on
+	// into its Listener.
+	waiting, dialing bool
+}
+
+// listenerHubRun reads, off a dump of every goroutine's stack, where the Run of the listener hub
+// Open started on goroutine opener is: its goroutine is the one whose trace says runListenerHub
+// created it in that goroutine. The hub neither logs nor signals its wait for a first channel, so
+// only the dump tells a hub that dials nothing from one whose dial has not landed yet.
+func listenerHubRun(opener uint64) hubRun {
+	dump := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(dump, true)
+		if n < len(dump) {
+			dump = dump[:n]
+			break
+		}
+		dump = make([]byte, 2*len(dump))
+	}
+	createdBy := fmt.Sprintf("storetest.runListenerHub in goroutine %d\n", opener)
+	for _, trace := range strings.Split(string(dump), "\n\n") {
+		if !strings.Contains(trace, createdBy) {
+			continue
+		}
+		header, frames, _ := strings.Cut(trace, "\n")
+		return hubRun{
+			trace:   trace,
+			waiting: strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/pglisten.(*Hub).Run("),
+			dialing: strings.Contains(frames, "github.com/sjawhar/envoy/internal/pglisten.(*Listener).Run("),
+		}
+	}
+	return hubRun{}
+}
+
+// goroutineID is the calling goroutine's id, which its trace opens with: "goroutine <id> ".
+func goroutineID(t *testing.T) uint64 {
+	t.Helper()
+	header := make([]byte, 64)
+	header = header[:runtime.Stack(header, false)]
+	var id uint64
+	if _, err := fmt.Sscanf(string(header), "goroutine %d ", &id); err != nil {
+		t.Fatalf("read the goroutine id from %q: %v", header, err)
+	}
+	return id
 }

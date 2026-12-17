@@ -137,6 +137,18 @@ func requireLapseWait(t *testing.T, what string, wait dutytest.Wait, now time.Ti
 	}
 }
 
+// requireLapseAt fails unless wait is the loop's timer armed after passes passes for lapse, the
+// lapse of a live process's heartbeat on the database's clock, which the pass read from before to
+// after: on the loop's clock, read at now, the database's time left until lapse.
+func requireLapseAt(t *testing.T, what string, wait dutytest.Wait, now, lapse, before, after time.Time, passes int64) {
+	t.Helper()
+	earliest, latest := now.Add(lapse.Sub(after)), now.Add(lapse.Sub(before))
+	if !wait.OK || wait.Passes != passes || wait.At.Before(earliest) || wait.At.After(latest) {
+		t.Fatalf("after %s the announcer waits %+v, want its timer armed after %d passes for the heartbeat's lapse at %v on the database's clock, "+
+			"from %v to %v on its own", what, wait, passes, lapse, earliest, latest)
+	}
+}
+
 // A roll's last old process deregisters at the end of its drain, and that delete's notification
 // of the registry's members (processes.MembershipChannel) wakes the announcer, which announces the
 // new build at once rather than at the next lapse of a member's heartbeat. The announcer runs Run's
@@ -449,18 +461,23 @@ func TestAnAnnouncementAnotherProcessInsertedIsPublishedOnItsNotify(t *testing.T
 // lapse of a live process's heartbeat, which reads the registry (server_processes) and no other
 // table: no read of the announcements and no announcing transaction. Its loop runs as Run runs it
 // (loop) on a wake the test signals as the listener hub does, on a fake clock, and on a pool that
-// keeps every statement it sends (statementLog). Its boot pass announces the fleet's one build,
-// publishes it, and arms the loop's timer for the next lapse; the test then moves the clock to
-// three lapses one after another, and each pass sends one statement, whose plan reads the registry
-// alone, and arms the timer for the next lapse. A wake then runs the pass whole, whose statements
-// read the announcements: the log sees an announcing transaction where one runs.
+// keeps every statement it sends (statementLog). The fleet's one process, C1, heartbeats on a clock
+// nothing moves and is stamped an hour ahead, so it stays live and its heartbeat lapses at one
+// moment of the database's clock, which that clock does not reach while the test runs: every due
+// time the loop arms must be that lapse, on the loop's clock (requireLapseAt). Its boot pass
+// announces the fleet's one build, publishes it, and arms the loop's timer for the lapse; the test
+// then moves the clock to three due times one after another, and each pass sends one statement,
+// whose plan reads the registry alone, and arms the timer for the lapse again. A wake then runs the
+// pass whole, whose statements read the announcements: the log sees an announcing transaction where
+// one runs.
 //
 // Control: a lapse read that also reads the announcements table fails the plan check, whatever
 // its text.
 func TestAnIdleAnnouncerReadsTheRegistryAloneAtEachLapse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	register(t, database, c1)
+	live := registerStopped(t, database, c1)
+	lapse := stampHeartbeat(t, database, live.ID, time.Hour).Add(processes.LiveWindow)
 	statements := &statementLog{}
 	publisher := &recordingPublisher{}
 	announcer := New(serving(storetest.Traced(t, database.Pool, statements, nil), publisher, c1))
@@ -469,23 +486,25 @@ func TestAnIdleAnnouncerReadsTheRegistryAloneAtEachLapse(t *testing.T) {
 	wake := make(chan struct{}, 1)
 	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, wake) })
 	run.Next(t, "the announcer's wait before its boot pass")
+	before := databaseNow(t, database)
 	due := run.Next(t, "the announcer's wait after its boot pass")
-	requireLapseWait(t, "a boot pass that announced and published the fleet's build", due, fake.Now(), 1)
+	requireLapseAt(t, "a boot pass that announced and published the fleet's build", due, fake.Now(), lapse, before, databaseNow(t, database), 1)
 	requireEnvelopes(t, database, publisher, c1)
 	statements.take()
 
-	for lapse := int64(2); lapse <= 4; lapse++ {
+	for pass := int64(2); pass <= 4; pass++ {
+		before = databaseNow(t, database)
 		run.Release(t)
 		fake.Set(due.At)
-		due = run.Next(t, "the announcer's wait after the pass at a lapse")
-		requireLapseWait(t, "a pass at a lapse with nothing changed", due, fake.Now(), lapse)
+		due = run.Next(t, "the announcer's wait after the pass at its timer")
+		requireLapseAt(t, "a pass at its timer with nothing changed", due, fake.Now(), lapse, before, databaseNow(t, database), pass)
 		sent := statements.take()
 		if len(sent) != 1 {
-			t.Fatalf("the pass at lapse %d, with nothing changed, sent %q, want one statement", lapse-1, texts(sent))
+			t.Fatalf("pass %d, at its timer with nothing changed, sent %q, want one statement", pass, texts(sent))
 		}
 		if read := relationsRead(t, database, sent[0]); !slices.Equal(read, []string{"server_processes"}) {
-			t.Fatalf("the pass at lapse %d, with nothing changed, sent %q, which reads %q, want the registry alone, [server_processes]",
-				lapse-1, sent[0].sql, read)
+			t.Fatalf("pass %d, at its timer with nothing changed, sent %q, which reads %q, want the registry alone, [server_processes]",
+				pass, sent[0].sql, read)
 		}
 	}
 	requireEnvelopes(t, database, publisher, c1)
@@ -501,7 +520,9 @@ func TestAnIdleAnnouncerReadsTheRegistryAloneAtEachLapse(t *testing.T) {
 
 // An announcement this process could publish is tried again announceRetry after each pass that
 // left it unpublished, and only then: while the publisher is disconnected, and while it is
-// connected but its publish fails. The pass whose publish succeeds waits for a wake alone. A
+// connected but its publish fails. The pass whose publish succeeds waits for a wake alone. A pass
+// whose read fails cannot tell whether one is unpublished, so it publishes what it finds and is
+// tried again announceRetry on all the same; the retry that reads waits for a wake alone. A
 // process with no publisher, where NATS is disabled, retries nothing: another process publishes at
 // the insert's notification. The announcement is one another process inserted, and no process is
 // live, so no lapse of a heartbeat arms a timer. Each loop runs as Run runs it (loop), on a wake
@@ -554,6 +575,39 @@ func TestAnUnpublishedAnnouncementIsRetriedOnlyWhileNATSIsDown(t *testing.T) {
 		fake.Set(due.At)
 		if rest := run.Next(t, "the announcer's wait after the retry that published"); rest.OK || rest.Passes != 4 {
 			t.Fatalf("after the retry that published the announcer waits %+v, want a rest after four passes", rest)
+		}
+		requireEnvelopes(t, database, publisher, c1)
+	})
+	t.Run("a read that fails, with the publisher connected", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		announced(t, database)
+		// With the registry renamed away the pass's read (passRead) fails, as a read the database
+		// answers with an error does, and the publish, which reads the announcements alone, does not.
+		if _, err := database.Pool.Exec(testwait.Context(t), `alter table server_processes rename to server_processes_away`); err != nil {
+			t.Fatalf("rename the registry away: %v", err)
+		}
+		publisher := &recordingPublisher{}
+		announcer := New(serving(database.Pool, publisher, c1))
+		fake := fakeLoopClock()
+		start := fake.Now()
+		announcer.clock = fake
+		run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, make(chan struct{})) })
+		run.Next(t, "the announcer's wait before its boot pass")
+		due := run.Next(t, "the announcer's wait after its boot pass, whose read failed")
+		if !due.OK || !due.At.Equal(start.Add(announceRetry)) || due.Passes != 1 {
+			t.Fatalf("after a boot pass whose read failed the announcer waits %+v, want its timer armed for %v after one pass",
+				due, start.Add(announceRetry))
+		}
+		requireEnvelopes(t, database, publisher, c1)
+
+		if _, err := database.Pool.Exec(testwait.Context(t), `alter table server_processes_away rename to server_processes`); err != nil {
+			t.Fatalf("rename the registry back: %v", err)
+		}
+		run.Release(t)
+		fake.Set(due.At)
+		if rest := run.Next(t, "the announcer's wait after the retry that read the registry"); rest.OK || rest.Passes != 2 {
+			t.Fatalf("after the retry that read the registry the announcer waits %+v, want a rest after two passes", rest)
 		}
 		requireEnvelopes(t, database, publisher, c1)
 	})
