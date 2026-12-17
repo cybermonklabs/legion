@@ -14,9 +14,10 @@
  *   line a result, `{"id": {"label", ...}, "status", "execution"}`, and beside it
  *   `ordinary/testlogs/<package>/<target>/test.outputs/`, the target's undeclared outputs,
  *   unzipped. A label's results in one file are one record, however many attempts it ran. On a
- *   scheduled run, .github/scripts/ci-leg.sh's daily step reruns the same leg's targets uncached
- *   and keeps that run's evidence beside it, in `fresh/`. The leg's verdict judges that run; it is
- *   the same leg's run and no other leg's, so this reading does not read it.
+ *   scheduled run, .github/scripts/ci-leg.sh's daily step reruns the leg's daily-compare targets
+ *   (those tagged `daily-compare`) uncached and keeps that run's evidence beside it, in `fresh/`.
+ *   The leg's verdict judges that run; it is a rerun within the same leg and no other leg's, so
+ *   this reading does not read it.
  * - In a record's outputs, what its target owes (the suite scripts write it,
  *   .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh): a shard
  *   target `blob-report/report-<lane>-shard-<n>.zip`, `rows/<lane>-shard-<n>.txt` (its row count),
