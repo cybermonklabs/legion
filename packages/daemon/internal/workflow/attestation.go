@@ -888,8 +888,22 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
 }
 
+// rejectedAttestation is whether a pull request review that requests changes of task's step is
+// applied. A task that implements is failed by its own review: the rejection is applied unless its
+// own pull request merged (rejectionReturnsWork). A task that implements nothing fails the inputs
+// its evidence or the review names.
 func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
+	if s.plan.Implements(task.Task) {
+		if row.Decision == nil {
+			return true, nil
+		}
+		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return false, err
+		}
+		return e.rejectionReturnsWork(ctx, tx, s, row, run, []string{task.Task})
+	}
 	position := task.Place.Position
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
 		position = joined
