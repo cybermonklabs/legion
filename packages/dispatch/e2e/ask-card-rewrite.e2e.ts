@@ -674,9 +674,11 @@ test("rewrite asks no unresponsive session and finishes at the model's speed", a
 /** How long each piece of a streamed rewrite waits behind the one before: slow enough that the
  *  card's draft stands for several reads between the rewrite's first words and its last. */
 const PIECE_MS = 400;
-
-/** What the card draws as the question, read once the page has settled on it. The card draws the
- *  question's markdown, so its text is not the stored wording and only two drawn texts compare. */
+/** The question's first line, which the model writes first: a draft caught early holds part of
+ *  it, and one caught later the whole of it. */
+function drawnFirstLine(drawn: string): string {
+  return drawn.split("\n")[0] ?? "";
+}
 function questionText(hand: Hand): Promise<string> {
   return settledValue("the card's question", () => hand.question.innerText());
 }
@@ -726,8 +728,10 @@ test("rewrite shows the model's words as it writes them, and the record keeps th
     // runs, and the ask still reads as the agent wrote it.
     expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
     expect(first.question).toBe(original);
-    expect(first.drawn).toContain(FIRST_LINE);
-
+    // The draft is the rewrite as far as the model has written it: it begins at the question's
+    // first line, whole or in part.
+    expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
+    expect(drawnFirstLine(first.drawn)).not.toBe("");
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
     expect((await askNow(seeded.askId)).question).toContain(REWRITTEN);
@@ -761,9 +765,9 @@ test("streamed rewrite that is refused goes back to the agent's wording", async 
     await pressRewrite(page, hand, seeded.askId);
     const first = await firstDraft(hand, seeded.askId, before);
     expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
-    expect(first.drawn).toContain(FIRST_LINE);
-    const badge = badgeOf(hand.frame);
-    await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
+    expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
+    expect(drawnFirstLine(first.drawn)).not.toBe("");
+    await expect(badgeOf(hand.frame)).toHaveText("Rewrite failed", { timeout: 20_000 });
     // None of the model's words stands: the card is back on the agent's wording, and so is the
     // ask.
     expect(await questionText(hand)).toBe(before);
@@ -785,13 +789,15 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
     const page = await alice.newPage();
     // The build the page loaded from serves no such route: the read is refused before the page
     // opens the surface, as a route must be added (`docs/testing/a-dispatch-browser-row.md`).
-    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) =>
-      route.fulfill({
+    let refused = 0;
+    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) => {
+      refused += 1;
+      return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),
         contentType: "application/json",
         status: 404,
-      })
-    );
+      });
+    });
     const hand = await openSurface(page, "reading pane", seeded);
     const before = await questionText(hand);
     await pressRewrite(page, hand, seeded.askId);
@@ -800,6 +806,8 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
     expect(await questionText(hand)).toBe(before);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
+    // The page did read the stream, and the refusal is what left it with no draft.
+    expect(refused).toBeGreaterThan(0);
   } finally {
     await alice.close();
   }
