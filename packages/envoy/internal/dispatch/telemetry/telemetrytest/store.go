@@ -90,7 +90,7 @@ var (
 // fails here before it fails a deployment.
 var schemaGrants = []string{
 	"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION",
-	"GRANT CREATE ROLE, CREATE SETTINGS PROFILE ON *.* TO legion_schema",
+	"GRANT CREATE ROLE, CREATE SETTINGS PROFILE, CLUSTER ON *.* TO legion_schema",
 	"GRANT NATS ON *.* TO legion_schema",
 	"GRANT TABLE ENGINE ON NATS TO legion_schema",
 	"GRANT NAMED COLLECTION ON " + Collection + " TO legion_schema",
