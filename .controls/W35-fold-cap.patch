@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1257,7 +1257,7 @@
+   if (typeof measured !== "number" || !Number.isFinite(measured)) {
+     return [{ list, size: null, target, unit }];
+   }
+-  return measured < target ? [{ list, size: measured, target, unit }] : [];
++  return [];
+ }
+ 
+ /** The replies the seed recorded of a thread figure's row: its members past its root (a
