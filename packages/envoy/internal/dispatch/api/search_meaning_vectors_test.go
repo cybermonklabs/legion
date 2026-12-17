@@ -733,13 +733,15 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 }
 
 // TestAVectorArmLeavesOutADeletedDocument holds the document vector arm to the delete rule every
-// other search path applies (the arm over embeddings, the keyword arms' owner filter): once
-// DELETE /api/v1/artifacts/{id} marks the notes deleted in artifact_deletions, a search with the
-// arms on no longer answers them. The mark's write marks the partition dirty, so the search falls
-// back to the statement of before the arms until a pass cleans it ("dirty"); with the mark's
-// triggers disabled, as a write they missed would leave the partition walked over the notes'
-// copies, the arm's re-check still leaves the notes out of its walk ("re-check"). The control is
-// the same search before the delete, which answers the notes by meaning alone;
+// other search path applies (the arm over embeddings, the keyword arms' owner filter): once the
+// database holds the notes marked deleted in artifact_deletions, as a build of the marked delete
+// leaves them in a database this build serves (markDeleted: no route of this build writes the mark,
+// and its removal takes only a document that holds nothing, so no window), a search with the arms
+// on no longer answers them. The mark's write marks the partition dirty, so the search falls back
+// to the statement of before the arms until a pass cleans it ("dirty"); with the mark's triggers
+// disabled, as a write they missed would leave the partition walked over the notes' copies, the
+// arm's re-check still leaves the notes out of its walk ("re-check"). The control is the same
+// search before the mark, which answers the notes by meaning alone;
 // TestTheSearchArmsLeaveOutADeletedDocument, which runs no residency, never reaches this arm.
 func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
@@ -754,13 +756,13 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 			w.prewarm(t, row.project)
 			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
 			if _, documents, shape := w.meaningHits(t, target); !slices.Equal(documents, []string{w.document}) || shape != searchShapeMeaningScoped+searchShapeVectors {
-				t.Fatalf("control: before the delete the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
+				t.Fatalf("control: before the mark the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
 			}
 			if row.disable {
 				seedExec(t, w.database, "disable the mark's dirty row and repair", `alter table artifact_deletions disable trigger meaning_vectors_document_marked;
 					alter table artifact_deletions disable trigger meaning_vectors_document_mark_changed`)
 			}
-			removedDocument(t, w.handler, w.document)
+			markDeleted(t, w.database, w.document, 1)
 			var copies int
 			if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors
 				where project_key = $1 and kind = 'document_block' and owner_id = $2`, row.project, w.document).Scan(&copies); err != nil || copies == 0 {
