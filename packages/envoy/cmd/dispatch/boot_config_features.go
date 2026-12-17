@@ -97,6 +97,17 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 	}
+	if path := strings.TrimSpace(env.get("DISPATCH_TEST_EMBEDDER_FILE")); path != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, errors.New("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_EMBEDDER_FILE")
+		}
+		// Each of the two decides the server's embedder, so a test that set both would get one it
+		// did not ask for.
+		if boot.EmbedderOff {
+			return bootConfig{}, errors.New("DISPATCH_TEST_EMBEDDER_FILE set beside DISPATCH_TEST_EMBEDDER_OFF=1: the file answers meaning search and the switch turns it off; unset one")
+		}
+		boot.EmbedderFile = path
+	}
 	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
 		return bootConfig{}, err
 	}
