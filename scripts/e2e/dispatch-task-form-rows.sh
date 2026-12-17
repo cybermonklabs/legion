@@ -172,8 +172,7 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
   if dispatch_task_form_selected task-form; then
     dispatch_task_form_go_rows progress-rules ./internal/dispatch/docs \
       TestTaskProgressRecountsAnAlreadyCountedVersion \
-      TestTaskProgressMaintenanceFindsALateOldCount \
-      TestTaskProgressMaintenanceFindsAnEventlessOldCount \
+      TestTaskProgressRunsNoRoundAfterItsBootRound \
       TestTaskProgressCountsAndRuleCommitTogether \
       TestTaskProgressCancellationReleasesItsWait \
       TestTaskProgressParsingHoldsNoTransaction \

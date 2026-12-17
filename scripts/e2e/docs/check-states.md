@@ -8,7 +8,8 @@
   a run in progress is not yes until its terminal success reaches the listener, whose settlement then publishes yes;
   a pull request's new head's success never makes its former head pass, and nothing reads the former head from GitHub;
   and a current head no webhook of its run reached, and one whose record expired, are each recovered by the CI reconcile pass and published yes;
-  in every row the stand-in logs no request attributable to state settlement
+  in every row the stand-in logs no request attributable to state settlement.
+  Each row waits for its states on `check.state_changed` events, so it expects a Dispatch build that appends that event: this release withholds it, and a build of it fails every row.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
