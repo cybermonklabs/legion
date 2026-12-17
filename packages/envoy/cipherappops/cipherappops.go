@@ -108,7 +108,7 @@ func (c *Client) GetHookDelivery(ctx context.Context, id int64) (Answer, error) 
 
 // RedeliverHookDelivery is POST /app/hook/deliveries/{id}/attempts, which the broker sends GitHub
 // once and never again on its own: an Answer of 202 is GitHub's acceptance, and a RefusedError of
-// GITHUB_UNANSWERED is a request GitHub may or may not have acted on.
+// UPSTREAM_UNAVAILABLE is a request GitHub may or may not have acted on.
 func (c *Client) RedeliverHookDelivery(ctx context.Context, id int64) (Answer, error) {
 	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationRedeliverHookDelivery, DeliveryID: id})
 }

@@ -6,11 +6,48 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// TestAppOperationsNeverQuoteWhatGitHubEchoes: an upstream that echoes the App's JSON Web Token in
+// a status line Go's HTTP client refuses, quoting the field it read, never gets the token into the
+// operation's error, which the broker logs; the error still names the request and is
+// ErrAppUnanswered. Named revert: wrap the transport error itself, and the token is in the error.
+func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
+	t.Parallel()
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := secrets.AppSource{Name: "WIDGETS_APP", Type: "github-app", Value: githubAppValue(t, "123456", key), AppID: "123456"}
+	sent := make(chan string, 1)
+	github := echoStatusLine(t, func(r *http.Request) string {
+		select {
+		case sent <- appJWT(r):
+		default:
+		}
+		return appJWT(r)
+	})
+	_, err = (secrets.GitHubApp{Base: github}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
+	jwt := <-sent
+	if jwt == "" {
+		t.Fatal("the echoing upstream got no App JSON Web Token")
+	}
+	if err == nil || !errors.Is(err, secrets.ErrAppUnanswered) {
+		t.Fatalf("an App operation whose upstream echoed its token in the status line = %v; want ErrAppUnanswered", err)
+	}
+	if strings.Contains(err.Error(), jwt) {
+		// The error is not printed: it holds the token.
+		t.Fatal("an App operation's error quotes the App JSON Web Token its upstream echoed")
+	}
+	if !strings.Contains(err.Error(), "GET /app") {
+		t.Fatalf("an App operation's error = %v; want it to name the request", err)
+	}
+}
 
 // TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt: an App operation's attempt runs under
 // the per-attempt bound a release's calls run under (MintAttemptTimeoutForTest, 5 s), within a

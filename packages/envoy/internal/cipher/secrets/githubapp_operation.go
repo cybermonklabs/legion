@@ -23,8 +23,7 @@ type AppSource struct {
 	AppID string
 }
 
-// AppRequest is the one request an App operation sends GitHub: its method, its path under
-// GitHub's API, and its query.
+// AppRequest is the one request an App operation sends GitHub.
 type AppRequest struct {
 	Method string
 	Path   string
@@ -34,7 +33,7 @@ type AppRequest struct {
 // The failures of an App operation that GitHub did not answer, each wrapping its cause.
 var (
 	// ErrAppNotBound is a stored value that names another App than the binding expects, or that
-	// is no github-app value: nothing is signed or sent.
+	// is no github-app value: the operation's token is not signed, and nothing is sent.
 	ErrAppNotBound = errors.New("the stored source is not the App the binding names")
 	// ErrAppUnsigned is an operation with no JSON Web Token to send: the key did not sign. The
 	// operation itself is not sent.
@@ -50,7 +49,7 @@ var (
 // answers GitHub's response with its body unread, which the caller reads and closes. The token
 // goes to GitHub's API alone, at the minter's base, over m.HTTP with no redirect followed, and
 // never into the answer or an error. A value that names another App than app.AppID, or that is of
-// a type the operations do not sign for, is ErrAppNotBound before anything is signed.
+// a type the operations do not sign for, is ErrAppNotBound before the operation's token is signed.
 func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppRequest) (*http.Response, error) {
 	parsed, err := ParseValue(app.Type, app.Value)
 	if err != nil {
@@ -73,8 +72,6 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	return m.sendAsApp(ctx, m.withoutRedirects(), request, token)
 }
 
-// operationJWT is the App JSON Web Token an operation of parsed, a github-app value, carries: one
-// its private key signs now, at the minter's clock.
 func (m GitHubApp) operationJWT(parsed Value) (string, error) {
 	token, err := githubappjwt.Sign(parsed.GitHubApp.AppID, parsed.GitHubApp.Key, m.now())
 	if err != nil {
@@ -107,11 +104,25 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 	}
 	response, err := client.Do(outbound)
 	if err != nil {
+		err = AppFailure(attempt, ErrAppUnanswered, request, err)
 		cancel()
-		return nil, fmt.Errorf("%w: %s %s: %w", ErrAppUnanswered, request.Method, request.Path, err)
+		return nil, err
 	}
 	response.Body = attemptBody{ReadCloser: response.Body, cancel: cancel}
 	return response, nil
+}
+
+// AppFailure is err, an App operation's failed call or read of its answer, as class naming request
+// and how it failed (TransportFailure), and never err's own text: a transport error can quote what
+// the upstream sent, and an upstream that echoes the request can fill that with the App's JSON Web
+// Token, which the broker would then log. It wraps ctx's own error where ctx has ended, so a caller
+// can still tell a call that was cancelled or ran out of time.
+func AppFailure(ctx context.Context, class error, request AppRequest, err error) error {
+	failure := fmt.Errorf("%w: %s %s %s", class, request.Method, request.Path, TransportFailure(ctx, err))
+	if ended := ctx.Err(); ended != nil {
+		return fmt.Errorf("%w: %w", failure, ended)
+	}
+	return failure
 }
 
 // attemptBody is an App operation's answer body that ends its attempt's bound when closed.

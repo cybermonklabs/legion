@@ -312,7 +312,7 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 	body, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
 	switch {
 	case err != nil:
-		return Answer{}, fmt.Errorf("%w: %s %s: %w", ErrIncomplete, call.Request.Method, call.Request.Path, err)
+		return Answer{}, secrets.AppFailure(ctx, ErrIncomplete, call.Request, err)
 	case len(body) > wire.AppOperationAnswerLimit:
 		return Answer{}, fmt.Errorf("%w: %s %s answered more than %d bytes", ErrIncomplete, call.Request.Method, call.Request.Path, wire.AppOperationAnswerLimit)
 	}

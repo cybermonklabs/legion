@@ -73,7 +73,7 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 // names, 503 APP_OPERATIONS_UNBOUND; a binding the broker cannot make, 503 APP_SOURCE_UNSERVED,
 // APP_SOURCE_UNREADABLE or APP_BINDING_MISMATCH; no JSON Web Token to send, 502 APP_JWT_UNSIGNED:
 // the key signed none, and the operation itself was not sent; a request GitHub gave no answer to,
-// 502 GITHUB_UNANSWERED, which GitHub may or may not have acted on; and an answer not read whole,
+// 502 UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; and an answer not read whole,
 // 502 GITHUB_ANSWER_INCOMPLETE.
 func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName, operation string, err error) {
 	attrs := []any{"caller", callerName, "operation", operation}
@@ -99,7 +99,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 		writeError(w, http.StatusBadGateway, "APP_JWT_UNSIGNED", "no App JSON Web Token could be signed for the operation, so the operation was not sent to GitHub")
 	case errors.Is(err, secrets.ErrAppUnanswered):
 		logUnavailable(op, err, attrs...)
-		writeError(w, http.StatusBadGateway, "GITHUB_UNANSWERED", "GitHub gave the App operation no answer; it may or may not have acted on it")
+		writeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "GitHub gave the App operation no answer; it may or may not have acted on it")
 	case errors.Is(err, appops.ErrIncomplete):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", "GitHub's answer to the App operation did not arrive whole")

@@ -1982,9 +1982,8 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 	}
 }
 
-// newGitHubApp is the broker's GitHub App minter, of the releases and the App operations alike:
-// against the stand-in GitHub BROKER_AIRLOCK_TEST_GITHUB_API_BASE names, else GitHub itself, with
-// retry.
+// newGitHubApp is the one GitHub App minter the releases and the App operations share, so both
+// reach the same GitHub, the stand-in a test names included.
 func newGitHubApp(cfg config.Config, retry *secrets.Retry) secrets.GitHubApp {
 	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
 }

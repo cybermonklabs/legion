@@ -572,7 +572,7 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	_, err = client.GetHookDelivery(testContext(), 9)
 	refusedAs(t, "an answer past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
 	_, err = client.RedeliverHookDelivery(testContext(), 9)
-	refusedAs(t, "a redelivery GitHub gave no answer to", err, http.StatusBadGateway, "GITHUB_UNANSWERED")
+	refusedAs(t, "a redelivery GitHub gave no answer to", err, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE")
 	posts := 0
 	for _, sent := range rig.github.requests() {
 		if sent.method == http.MethodPost {
