@@ -571,15 +571,18 @@
 // starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
 // entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its own pull request merged, whoever merged it: such a task holds no task, and its
-// needs read it as done too), T's own head is current (its pull request stands at its JoinedHead,
-// and an ancestry read of that head stands: JoinedInputs names it under "head:" and T's id; neither
-// the inputs a pass carried nor a merge of the pull request proves it), its needs are done, its join
-// is current, every attester of T and of each input they co-read covered its inputs, and T's join
-// holds the head at which each input was attested by an attester that does not read T; before it
-// is read, each task whose attestation is complete is made done, and the ancestry read T's
-// attestation waits for is asked (read_attestations), once in a step, where no read of T's own
-// current head stands: a head is read once.
+// passed and its own pull request merged to main, whoever merged it: such a task holds no task, and
+// its needs read it as done too), and T's own pull request merged to main (T stands as merged at its
+// gate, also where the read of its own head lacks an input or no read of it stands, so the move into
+// its merge takes the merge already made) or T's attestation is complete: T's own head is current
+// (its pull request stands at its JoinedHead, and an ancestry read of that head stands: JoinedInputs
+// names it under "head:" and T's id; neither the inputs a pass carried nor a merge of the pull
+// request proves it), its needs are done, its join is current, every attester of T and of each
+// input they co-read covered its inputs, and T's join holds the head at which each input was
+// attested by an attester that does not read T. A merge into another issue's branch is no merge to
+// main. Before the gate is read, each task whose attestation is complete is made done, and the
+// ancestry read T's attestation waits for is asked (read_attestations), once in a step, where no
+// read of T's own current head stands: a head is read once.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
@@ -712,12 +715,14 @@
 //   - Where Attests and Lingers is false, each task of the state this pass begins with whose own
 //     head's read stands and lacks an input (a read of its JoinedHead stands, its needs are done
 //     and its join is ready, and its join is not current or does not hold an input's attestation
-//     head), whose own pull request did not merge, and that passed, or merges and waits for
-//     attestation at the merge's gate, returns as To return the inputs returns an input: at its
-//     last implementation step, running, its Pass raised, entered moved back, its start owed or
-//     held carrying its own head as the one that failed (Task and Place its own, Input its id,
-//     Head its PassedHead). A task whose own pull request merged stays: it stands as on main
-//     (below), and the checks at verifying raise the defect.
+//     head), whose own pull request did not merge to main (a merge into another issue's branch is no
+//     merge of its work), and that passed, or merges and waits for attestation at the merge's gate,
+//     returns as To return the inputs returns an input: at its last implementation step, running,
+//     its Pass raised, entered moved back, its start owed or held carrying its own head as the one
+//     that failed (Task and Place its own, Input its id, Head its PassedHead). A task whose own pull
+//     request merged to main stays: passed, it stands as on main (below), and the checks at
+//     verifying raise the defect; at the merge's gate, it stands as merged and the gate lets it
+//     through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

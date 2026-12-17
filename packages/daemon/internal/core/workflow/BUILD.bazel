@@ -39,6 +39,7 @@ go_test(
         "busy_reentry_hold_test.go",
         "gate_read_asked_test.go",
         "late_review_other_task_test.go",
+        "merged_gate_table_test.go",
         "no_dead_end_test.go",
         "own_head_read_table_test.go",
         "resting_root_test.go",

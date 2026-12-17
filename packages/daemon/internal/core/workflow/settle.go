@@ -43,9 +43,10 @@ func settle(s State, at core.Time) (State, []Effect) {
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests and the
 // tree does not linger, t's own head's read stands and lacks an input (readLacksInput), its own pull
-// request did not merge (it would stand as on main, standsOnMain), and t passed, or t merges and
-// waits for attestation at the merge's gate, which has not merged it (LEGION's decisions of
-// 2026-12-16 22:36Z and 22:53Z, INFRA-3570).
+// request did not merge to main (it would stand as on main, standsOnMain, or as merged at the merge's
+// gate, mergeAttested; a merge into another issue's branch is no merge of its work), and t passed, or
+// t merges and waits for attestation at the merge's gate, which has not merged it (LEGION's decisions
+// of 2026-12-16 22:36Z and 22:53Z, INFRA-3570).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && readLacksInput(s, t) && !onMainByOwnPullRequest(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && merges(t))

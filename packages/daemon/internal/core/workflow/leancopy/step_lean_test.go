@@ -3215,6 +3215,49 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// LEGION 2026-12-17 04:13Z, the copy's Witnesses/MergedGate.lean merged_lacking_moves: the same, m's own
+			// pull request merged to main, as the issue's: m stands as merged at the gate, and its merge takes the
+			// merge already made: m is verifying at its merge.
+			name:   "merged_gate_lacking_moves",
+			start:  gateMergedHead(false, true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate whose read lacks an input", effects[0], workflow.EffectNotice,
+					workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it verifying at its merge, 2", m.State, m.At)
+				}
+			},
+		},
+		{
+			// The spec's R24 at v105, the copy's issue_base_lacking_returns: m's pull request merged into another
+			// issue's branch, which is no merge of its work: the settle returns m as merge_gate_lacking_returns.
+			name:   "issue_base_gate_lacking_returns",
+			start:  gateMergedHead(true, true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a gate merged into another issue's branch", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 {
+					t.Fatalf("the settle left m %s at %d, Pass %d; want it returned to 1 at Pass 1", m.State, m.At, m.Pass)
+				}
+			},
+		},
+		{
+			// The copy's Faults/MergedGateUnloaded.lean unloaded_owes_merger: as merged_gate_lacking_moves with no
+			// pull request of the issue in the state (the loader's contract broken): its merge is owed to the merger.
+			name:   "merged_gate_unloaded_owes_merger",
+			start:  gateMergedHead(false, false),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a merged gate with no pull request loaded", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 2 {
+					t.Fatalf("the settle left m %s at %d; want it running at its merge, 2", m.State, m.At)
+				}
+			},
+		},
 	}
 }
 
@@ -3257,6 +3300,20 @@ func gateLackingHead() workflow.State {
 		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Completed: 1}},
 		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "impl-m", Entry: 1, Given: true}},
 	}
+}
+
+// gateMergedHead is gateLackingHead with m's own pull request #7 merged, into another issue's branch
+// where intoBase, and, where loaded, as the issue's pull request.
+func gateMergedHead(intoBase, loaded bool) workflow.State {
+	s := gateLackingHead()
+	s.Issue, s.Generation, s.Owner = "L-1", 1, "arch"
+	s.Tasks[1].PullState, s.Tasks[1].PullMergedIntoIssueBase = workflow.PullRequestMerged, intoBase
+	s.Rows[0].Commit = "h"
+	if loaded {
+		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
+			MergedIntoIssueBase: intoBase}
+	}
+	return s
 }
 
 func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {

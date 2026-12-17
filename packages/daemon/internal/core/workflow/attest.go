@@ -172,22 +172,24 @@ func isDone(t Task) bool {
 }
 
 // onMainByOwnPullRequest says whether t's work is already on main, read only from its own pull
-// request having merged (PullState), whoever merged it.
+// request having merged to main, whoever merged it: merged (PullState), and not into another issue's
+// branch (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105).
 func onMainByOwnPullRequest(t Task) bool {
-	return t.PullState == PullRequestMerged
+	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
 // revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main by its own pull request.
+// passed and its work is not on main by its own pull request (onMainByOwnPullRequest: a merge into
+// another issue's branch leaves it revocable).
 func revocable(t Task) bool {
 	return stepsPassed(t) && !onMainByOwnPullRequest(t)
 }
 
-// standsOnMain says whether t's steps passed and its own pull request merged (onMainByOwnPullRequest),
-// whoever merged it. Its work is on main: no return can bring an input its head lacks (revocable is
-// false), and it holds no task that needs it nor the merge's gate (inputDone), so the issue reaches
-// verifying, whose checks raise a defect of main's. It is done only as any task is, through
-// finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
+// standsOnMain says whether t's steps passed and its own pull request merged to main
+// (onMainByOwnPullRequest), whoever merged it. Its work is on main: no return can bring an input its
+// head lacks (revocable is false), and it holds no task that needs it nor the merge's gate
+// (inputDone), so the issue reaches verifying, whose checks raise a defect of main's. It is done only
+// as any task is, through finishAttested (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570).
 func standsOnMain(t Task) bool {
 	return stepsPassed(t) && onMainByOwnPullRequest(t)
 }
@@ -715,8 +717,10 @@ func merges(t Task) bool {
 // merge: each task whose attestation is complete is done first (finishAttested) and the ancestry
 // read the task's attestation waits for is asked (queueAttestationRead, doc.go "To settle the
 // attestations": the read is asked wherever the gate is read, also where another task keeps it
-// shut); then every other task must be done, and the task's own head must be current, joined with
-// its done inputs and attested.
+// shut); then every other task must be done, and the task's own pull request merged to main
+// (onMainByOwnPullRequest: the task stands as merged at its gate, also where the read of its own
+// head lacks an input, so its merge moves the issue to verifying; LEGION's decision of 2026-12-17
+// 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
@@ -726,8 +730,20 @@ func (st *stepping) mergeAttested(ti int) bool {
 			return false
 		}
 	}
+	if onMainByOwnPullRequest(t) {
+		return true
+	}
 	return passedHeadCurrent(t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
+}
+
+// WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
+// place is its last step with a place of its line after it, and its step's Wait is attestation (the
+// copy's GateRead and wait). The runner loads such a task's own pull request at a Settle, so the move
+// into its merge takes a merge already made (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570).
+func WaitsAtMergeGate(t Task) bool {
+	return t.Wait == WaitAttestation && merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
+		t.At < int64(len(t.Line))
 }
 
 // waitAttestation holds the task at index ti in its attestation wait: the wait withdraws the starts
