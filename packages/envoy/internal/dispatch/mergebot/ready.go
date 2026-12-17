@@ -68,18 +68,22 @@ type Readiness struct {
 //     it keeps its verdict.
 //   - The window's own approval rule holds at the head (mergewindow.ApprovalReadiness), in the
 //     window's order: the state was read at the head (LeftOutFactState), GitHub does not answer
-//     it CONFLICTING (LeftOutNotMergeable), the reviews and the approval carry were read
-//     (LeftOutFactReviews, LeftOutFactApprovalCarry), or the trusted approval check passed at
-//     the head in check mode. An unread approval check is LeftOutFactApprovalCheck. The checks were
-//     read (LeftOutFactChecks), and no required check failed there (LeftOutCIOKNotPassed for ci-ok,
-//     LeftOutCheckNotPassed with its name for any other). The queued basis of mergewindow.Ready
-//     is no part of it.
+//     it CONFLICTING (LeftOutNotMergeable), the base's pull_request rules turn on no parameter
+//     the rule does not enforce (LeftOutFactNotRead, the parameter in Fact), the reviews and the
+//     approval carry were read (LeftOutFactReviews, LeftOutFactApprovalCarry), as many approvals
+//     as those rules require and one by an owner of each owned file it changes stand at the head
+//     (LeftOutNotApproved; LeftOutFactCodeOwners where its owners were not read), or the trusted
+//     approval check passed at the head in check mode. An unread approval check is
+//     LeftOutFactApprovalCheck. The checks were read (LeftOutFactChecks), and no required check
+//     failed there (LeftOutCIOKNotPassed for ci-ok, LeftOutCheckNotPassed with its name for any
+//     other). The queued basis of mergewindow.Ready is no part of it.
 //   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
 //     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
 //     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
 //     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
-//     excluding mergewindow.CheckRunName and mergewindow.BotCheckRunName. Counting either as a
+//     excluding the window's check by either name (mergewindow.CheckRunName,
+//     mergewindow.OrderCheckRunName) and mergewindow.BotCheckRunName. Counting any of them as a
 //     required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
