@@ -11,9 +11,13 @@ import (
 
 // TestMain runs the bot's tests that record, each on a database of its own (storetest.Open), four
 // at once (storetest.DefaultParallel), and each origin a copy of the one testdata/origin.sh origin
-// built for the binary (mergewindowtest.Main); the rules' tests open none.
+// built for the binary (mergewindowtest.Main); the rules' tests open none. A process
+// runDatabaseTestProcess started builds no origin (databaseTestProcess).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	if os.Getenv(databaseTestProcess) == "1" {
+		os.Exit(storetest.Main(m))
+	}
 	os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) }))
 }
 

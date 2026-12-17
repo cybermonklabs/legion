@@ -13,6 +13,10 @@ const databaseGuardChild = "MERGEBOT_TEST_DATABASE_GUARD_CHILD"
 const databaseGuardURL = "MERGEBOT_TEST_DATABASE_GUARD_URL"
 const databaseGuardReached = "database guard reached Postgres"
 
+// databaseTestProcess marks a process runDatabaseTestProcess started: TestMain builds no origin
+// for it, since the one test it runs makes none.
+const databaseTestProcess = "MERGEBOT_TEST_DATABASE_PROCESS"
+
 func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	if os.Getenv(databaseGuardChild) == "1" {
 		requireDatabaseInCI(t)
@@ -96,6 +100,7 @@ func runDatabaseTestProcess(t *testing.T, name string, values map[string]string)
 	for key, value := range values {
 		command.Env = append(command.Env, key+"="+value)
 	}
+	command.Env = append(command.Env, databaseTestProcess+"=1")
 	output, err := command.CombinedOutput()
 	text := string(output)
 	for _, value := range values {
