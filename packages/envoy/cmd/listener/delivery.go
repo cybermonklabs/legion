@@ -163,6 +163,12 @@ type listenerDeliveryHandlerConfig struct {
 	// shared one, so a pod that takes delivery over neither forwards again what the pod before it
 	// delivered nor reports a refusal or a wake it already reported.
 	ledger dedupe.Ledger
+	// refusals is the refusal ledger the session relays keep each refused message's history in,
+	// so the pod a session moves to ends the message with what the pod before it heard, and one
+	// pod alone emits its refused_message_end event (sessionRelays.endMessage): the machine's
+	// shared one (dedupe.KVRefusals) beside ledger's records, or this process's own until it joins
+	// its machine's lease, as ledger is (dedupe.JoiningRefusals, newRefusalLedger).
+	refusals dedupe.Refusals
 	// ledgerReconnected waits, for at most ledgerReconnectWait and while ctx lasts, until the
 	// ledger's own NATS connection is connected, and reports whether it is; nil on an edge
 	// listener, which dials no lease connection and keeps its ledger in process (ledgerConnected).
@@ -208,6 +214,11 @@ type listenerDeliveryHandlerConfig struct {
 	// refused for good, not_addressed for one owed none, left for one whose relay run ended
 	// before its dead letter was stored. Nil counts nothing.
 	relayUndeliverable *metrics.Counter
+	// relayRefusalEventsUnshared counts the refused_message_end events a relay emitted from what it
+	// heard itself because the refusal ledger could not be read or written
+	// (envoy_relay_refusal_events_unshared_total, sessionRelays.endMessage): the one case two pods
+	// can each emit one message's end. Nil counts nothing.
+	relayRefusalEventsUnshared *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery

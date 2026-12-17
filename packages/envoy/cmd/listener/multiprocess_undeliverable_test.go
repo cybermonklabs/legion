@@ -87,7 +87,9 @@ func mpNextFrame(t *testing.T, frames <-chan mpScriptedFrame, within time.Durati
 // is stopped; its settle gives N back, and pod-b, which takes the receive term, sends N again. The
 // client's bound has passed, so it answers pod-b's copy undeliverable and done. Pod-b stores one
 // dead letter on the sender's agent subject, acks N, and the session's next frame is N+1, with no
-// further copy of N.
+// further copy of N. N's one refused_message_end event comes from pod-b, end undeliverable, with
+// the refusal pod-a heard: pod-a's stop is no end of N, and the machine's refusal ledger carries
+// pod-a's history to pod-b.
 func TestMultiprocessUndeliverableAcrossHandOver(t *testing.T) {
 	// Not parallel: pod-b must take the term within mpHardBound of pod-a's stop.
 	uri := mpNATS(t)
@@ -117,12 +119,14 @@ func TestMultiprocessUndeliverableAcrossHandOver(t *testing.T) {
 	if first.item.EventID != n.EventID {
 		t.Fatalf("pod-a's first frame carries %s, want N, %s", first.item.EventID, n.EventID)
 	}
+	refusing := time.Now().UnixMilli()
 	reply(first, relayReplyReceived, "refused:busy", relayReplyProgress)
 	mpEventually(t, 10*time.Second, "N to stand unacknowledged on the session's consumer", func() bool {
 		return publisher.sessionAckPending(recipient) == 1
 	})
 	awaitSessionConsumerStored(t, publisher.client.Conn, recipient)
 
+	refused := time.Now().UnixMilli()
 	a.Terminate(t)
 	a.WaitExit(t, "SIGTERM")
 	mpWaitActive(t, b, mpHardBound)
@@ -164,6 +168,15 @@ func TestMultiprocessUndeliverableAcrossHandOver(t *testing.T) {
 	if lineWith(b.Output.String(), `"msg":"`+undeliverableLine+`"`, `"result":"stored"`) == "" {
 		t.Fatalf("%s wrote no line that it stored N's dead letter", b.instance)
 	}
+	if events := linesIn(a.Output.String(), "refused_message_end", nil); len(events) != 0 {
+		t.Fatalf("%s emitted %v as the session left it, want nothing", a.instance, events)
+	}
+	events := linesIn(b.Output.String(), "refused_message_end", nil)
+	if len(events) != 1 {
+		t.Fatalf("%s emitted %d refused_message_end records, want N's one:\n%v", b.instance, len(events), events)
+	}
+	requireRecord(t, events[0], map[string]any{"session_id": recipient, "stream_seq": float64(first.seq), "classes": "busy", "end": "undeliverable"})
+	requireRefusalTimes(t, events[0], refusing, refused)
 }
 
 // mpEnvoyLetters is every message from Envoy the stream holds on any session's agent subject.

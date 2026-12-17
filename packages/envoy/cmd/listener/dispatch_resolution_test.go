@@ -249,6 +249,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		// The delivery config resolves the entry from its own sessions field and hands it to
 		// session.Resolve, which holds no registry of its own (INFRA-141).
 		ledger:            testDeliveryLedger(t, d.client.Conn, machineID, "boot-pod-a"),
+		refusals:          testRefusalLedger(t, d.client.Conn, machineID),
 		logger:            logger,
 		messagesReceived:  met.NewCounter("rig_messages_received", "test"),
 		messagesDelivered: met.NewCounter("rig_messages_delivered", "test"),

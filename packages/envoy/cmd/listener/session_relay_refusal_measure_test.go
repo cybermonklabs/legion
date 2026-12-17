@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -728,10 +729,19 @@ func replyUnit(m *sessionRelays, sessionID, token, body string) {
 }
 
 // newUnitRelays is a relay set with no NATS behind it, on clk, whose lines go to the buffer it
-// answers, for rows that drive onReply and the settles directly.
+// answers, for rows that drive onReply and the settles directly (unitRelayConfig).
 func newUnitRelays(clk clock.Clock) (*sessionRelays, *logtest.Buffer) {
 	logs := &logtest.Buffer{}
-	return &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", logs), clock: clk}, logs
+	return &sessionRelays{
+		replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", logs), clock: clk,
+		cfg: unitRelayConfig(),
+	}, logs
+}
+
+// unitRelayConfig is the delivery configuration of a relay set a row builds itself: an in-process
+// refusal ledger, an edge listener's, which every refusal and every end the row drives writes.
+func unitRelayConfig() listenerDeliveryHandlerConfig {
+	return listenerDeliveryHandlerConfig{refusals: dedupe.NewMemoryRefusals(listenerStateMaxAge)}
 }
 
 // A refused:<class> reply on a frame the relay awaits for the session its subject names records the
@@ -796,13 +806,13 @@ func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.
 	at := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
 	m.framesMu.Lock()
 	for seq := uint64(1); seq <= bus.SessionConsumerMaxAckPending; seq++ {
-		m.noteRefusalLocked(frame(seq), at(int(seq)))
+		m.noteRefusalLocked(frame(seq), at(int(seq)), at(int(seq)))
 	}
 	// The first message is refused again, as a live refusal is at each delivery; the second and
 	// third are not, so their last refusals are the oldest.
-	m.noteRefusalLocked(frame(1), at(2000))
-	m.noteRefusalLocked(frame(5000), at(3000))
-	m.noteRefusalClassLocked(frame(6000), 0, at(3001))
+	m.noteRefusalLocked(frame(1), at(2000), at(2000))
+	m.noteRefusalLocked(frame(5000), at(3000), at(3000))
+	m.noteRefusalClassLocked(frame(6000), 0, at(3001), at(3001))
 	refusals := maps.Clone(m.refusals[run.sessionID])
 	m.framesMu.Unlock()
 
@@ -1144,7 +1154,7 @@ func TestTheRelaysRefusalMeasurementLinesDoNotHoldTheReplyCallback(t *testing.T)
 	writer := &heldWriter{began: make(chan struct{}, 2), release: make(chan struct{})}
 	released := sync.OnceFunc(func() { close(writer.release) })
 	t.Cleanup(released)
-	m := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", writer)}
+	m := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", writer), cfg: unitRelayConfig()}
 	const sessionID = "ses_refused_held_log"
 	run := &relayRun{sessionID: sessionID}
 	heldUnitFrame(m, run, "TOKENOFTHEFRAMETAKEN00000001", "stream-1", 7, 2)

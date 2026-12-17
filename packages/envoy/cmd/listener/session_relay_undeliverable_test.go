@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -553,4 +554,148 @@ func TestRelayUndeliverableVersions(t *testing.T) {
 			t.Fatalf("the owner logged the summaries %v, want the one with end undeliverable the socket carried", summaries)
 		}
 	})
+}
+
+// A run that returns on its own, as one whose session's consumer is gone does (restartFailed),
+// ends the dead-letter tries of the message its session answered undeliverable, as a run the loop
+// stops does: the worker ends with result left and starts no try after the run returned. Its
+// first try fails, so the worker waits its retry; the consumer is then deleted under the pull,
+// and the relay's own retry finds no consumer and returns.
+func TestRelayUndeliverableTriesEndWhenTheRunReturnsOnItsOwn(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRefusalRigUnowned(t, time.Hour)
+	var calls atomic.Int32
+	rig.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+		calls.Add(1)
+		return errors.New("the row fails the publish")
+	}
+	rig.relays.setOwned(endlessTerm())
+	recipient, standIn := startUndeliverableRecipient(t, rig, "ses_undeliverable_run_returns_")
+	sendDirect(t, rig, "ses_undeliverable_run_returns_from_"+id.New(), recipient)
+	answerUndeliverable(standIn, standIn.receive(t, 1)[0])
+	testwait.Until(t, "the first dead-letter publish to fail", func() (int32, bool) {
+		return calls.Load(), calls.Load() == 1
+	})
+	firstRetry := fake.Now().Add(relayRetryFirst)
+	fake.AwaitArmedAt(t, "the dead letter's retry", firstRetry)
+
+	name, ok := bus.SessionConsumerName(recipient)
+	if !ok {
+		t.Fatalf("no consumer name for %s", recipient)
+	}
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+		t.Fatalf("delete the consumer of %s under its pull: %v", recipient, err)
+	}
+	awaitLines(t, rig, "session relay pull ended; restarting at the ack floor", recipient, 1)
+	fake.AwaitArmedCountAt(t, "the dead letter's retry and the relay's", firstRetry, 2)
+	fake.Set(firstRetry)
+	awaitLines(t, rig, "session relay paused: the session has no consumer; its next registration creates one", recipient, 1)
+	if !rig.relays.runs.wait(testwait.Context(t)) {
+		t.Fatal("the relay did not return once it found no consumer")
+	}
+	bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if !rig.relays.undeliverables.wait(bounded) {
+		t.Fatalf("the dead-letter worker still runs 10 s after its run returned, %d tries made", calls.Load())
+	}
+	tries := calls.Load()
+	fake.Advance(relayRetryMax)
+	if got := calls.Load(); got != tries {
+		t.Fatalf("the dead-letter publishes went from %d to %d after the run returned, want none", tries, got)
+	}
+	if left := undeliverableCount(t, rig, "left"); left != 1 {
+		t.Fatalf("envoy_relay_undeliverable_total counts %d left, want 1", left)
+	}
+}
+
+// A pod past its receive term starts no dead-letter publish, though its run has not been cancelled
+// yet: each try starts under the term (termContext), as every act a relay starts on its own does,
+// and with none current the result is left and the message is not acked, for the next pod. The
+// control is a live term, under which the one try starts and the message is acked.
+func TestRelayUndeliverableStartsNoPublishPastItsTerm(t *testing.T) {
+	t.Parallel()
+	for _, pastTerm := range []bool{false, true} {
+		name := "a live term"
+		if pastTerm {
+			name = "a term past its loss deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			left := time.Hour
+			if pastTerm {
+				left = -time.Nanosecond
+			}
+			m.term = &relayTerm{ctx: context.Background(), untilLoss: func() time.Duration { return left }}
+			run := &relayRun{sessionID: "ses_undeliverable_term", startID: 1, ctx: context.Background()}
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(run.sessionID), "undeliverable-term-"+id.New())
+			item.SourceSession = "ses_undeliverable_term_from"
+			acker := heldUnitFrameOf(m, run, "TOKENOFTHETERMFENCEDFRAME007", "stream-1", 7, 1, marshalListenerEnvelope(t, item))
+			m.frames["TOKENOFTHETERMFENCEDFRAME007"].subject = item.Topic
+			var calls atomic.Int32
+			m.cfg.publishDeadLetter = func(ctx context.Context, _ string, _ contracts.Envelope, _ string) error {
+				calls.Add(1)
+				return ctx.Err()
+			}
+			replyUnit(m, run.sessionID, "TOKENOFTHETERMFENCEDFRAME007", relayReplyUndeliverable)
+			if !m.undeliverables.wait(testwait.Context(t)) {
+				t.Fatal("the undeliverable message's worker did not end")
+			}
+
+			wantCalls, wantAcks, wantResult := int32(1), int32(1), "stored"
+			if pastTerm {
+				wantCalls, wantAcks, wantResult = 0, 0, "left"
+			}
+			if got := calls.Load(); got != wantCalls {
+				t.Fatalf("the relay started %d dead-letter publishes, want %d", got, wantCalls)
+			}
+			if got := acker.acks.Load(); got != wantAcks {
+				t.Fatalf("the message was acked %d times, want %d", got, wantAcks)
+			}
+			lines := linesIn(logs.String(), undeliverableLine, nil)
+			if len(lines) != 1 || lines[0]["result"] != wantResult {
+				t.Fatalf("the undeliverable lines are %v, want one with result %s", lines, wantResult)
+			}
+		})
+	}
+}
+
+// The listener's stop waits for the dead-letter work of a message its session answered
+// undeliverable: the stop cancels the run, which ends the work's try, and returns only once the
+// work has ended, with result left.
+func TestRelayUndeliverableStopWaitsForItsWork(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRefusalRigUnowned(t, time.Hour)
+	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	rig.relays.cfg.publishDeadLetter = func(ctx context.Context, _ string, _ contracts.Envelope, _ string) error {
+		close(entered)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return ctx.Err()
+	}
+	rig.relays.setOwned(endlessTerm())
+	recipient, standIn := startUndeliverableRecipient(t, rig, "ses_undeliverable_stop_")
+	sendDirect(t, rig, "ses_undeliverable_stop_from_"+id.New(), recipient)
+	answerUndeliverable(standIn, standIn.receive(t, 1)[0])
+	testwait.Receive(t, "the dead-letter publish to start", entered)
+
+	stopped := make(chan struct{})
+	go func() {
+		rig.relays.stop(testwait.Context(t))
+		close(stopped)
+	}()
+	testwait.Receive(t, "the stop to cancel the dead-letter publish", cancelled)
+	select {
+	case <-stopped:
+		t.Fatal("the stop returned while the dead-letter work was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+	letGo()
+	testwait.Receive(t, "the stop to return once the dead-letter work ended", stopped)
+	if left := undeliverableCount(t, rig, "left"); left != 1 {
+		t.Fatalf("envoy_relay_undeliverable_total counts %d left, want 1", left)
+	}
 }

@@ -434,7 +434,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	fake := clocktest.New(time.Unix(0, 0))
-	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), clock: fake}
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), clock: fake, cfg: unitRelayConfig()}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
@@ -511,7 +511,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs)}
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), cfg: unitRelayConfig()}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}
 	const token = "TOKENOFTHEFRAMEOFSESTWO234"
@@ -574,7 +574,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	}
 
 	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
-		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), cfg: unitRelayConfig()}
 		started, release := make(chan struct{}), make(chan struct{})
 		relays.reMark = func(string) {
 			close(started)
@@ -608,7 +608,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	})
 
 	t.Run("a re-mark runs only for a nak carrying a gap mark", func(t *testing.T) {
-		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), cfg: unitRelayConfig()}
 		var reMarked []string
 		relays.reMark = func(sessionID string) {
 			relays.reMarkMu.Lock()
@@ -720,7 +720,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 // scheduleReMark is never reached, reMarking is never set, and the first check fails.
 func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	t.Parallel()
-	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), cfg: unitRelayConfig()}
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	relays.reMark = func(string) {

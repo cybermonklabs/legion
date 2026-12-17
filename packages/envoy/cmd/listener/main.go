@@ -2254,6 +2254,18 @@ func leaseLedger(l *lease, machineID string, requestLimit time.Duration) *dedupe
 	})
 }
 
+// newRefusalLedger makes the refusal ledger the session relays keep each refused message's history
+// in (listenerDeliveryHandlerConfig.refusals): the `delivery.` keys of the listener state bucket
+// under the lease, beside newDeliveryLedger's records and under the same grant, or, for a listener
+// with no lease, this process's own, kept as long as the bucket keeps a key, until it joins its
+// machine's lease (joinDeliveryLease) and the shared one from then on.
+func newRefusalLedger(deliveryLease *lease, machineID string) dedupe.Refusals {
+	if deliveryLease == nil {
+		return dedupe.NewJoiningRefusals(listenerStateMaxAge)
+	}
+	return dedupe.NewKVRefusals(deliveryLease.kv, bus.ListenerDurable(machineID))
+}
+
 // listenerStreamOptions are the options envoy-listener starts the stream with
 // (bus.ConnectOwningStream): the deployment's replica count and byte limit, from cfg, and the
 // buckets the listener opens at that count (bus.ListenerBuckets: store.Open's interest and role
@@ -2672,6 +2684,7 @@ func main() {
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, or at a terminal key conflict")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
 	relayUndeliverable := met.NewCounter("envoy_relay_undeliverable_total", "Messages a session's client answered undeliverable, by result: stored, the dead letter to the sending session stored; refused, that dead letter refused for good; not_addressed, no session addressed the message to the recipient, so no dead letter is owed; left, the relay run ended before the dead letter was stored, so the message stays for the session's next relay")
+	relayRefusalEventsUnshared := met.NewCounter("envoy_relay_refusal_events_unshared_total", "refused_message_end events a session relay emitted from what it heard itself because the machine's refusal ledger could not be read or written; each is one another pod may emit too")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
@@ -3170,6 +3183,7 @@ func main() {
 	client.AddDrainHook(known.EndWatch)
 
 	ledger := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
+	refusals := newRefusalLedger(deliveryLease, cfg.MachineID)
 
 	// The one wait a message on the agent subject of a session with no record takes before this
 	// listener reports the session's wake (unplaceable_delivery.go). Zero is a value an operator
@@ -3209,6 +3223,7 @@ func main() {
 		known:                 known,
 		machineID:             cfg.MachineID,
 		ledger:                ledger,
+		refusals:              refusals,
 		ledgerReconnected:     ledgerConnected(leaseConn),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
@@ -3228,6 +3243,7 @@ func main() {
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
 		relayUndeliverable:         relayUndeliverable,
+		relayRefusalEventsUnshared: relayRefusalEventsUnshared,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
@@ -3684,6 +3700,7 @@ func main() {
 			podLease.Store(joined)
 			client.KeepBucket(bus.ListenerStateBucket)
 			ledger.(*dedupe.Joining).Join(leaseLedger(joined, cfg.MachineID, deliveryHandlingLimit))
+			refusals.(*dedupe.JoiningRefusals).Join(dedupe.NewKVRefusals(joined.kv, bus.ListenerDurable(cfg.MachineID)))
 			joined.SetReceiveSignal(receiver.receiveUp)
 			joined.Contend(ctx)
 			joined.Start(context.Background())

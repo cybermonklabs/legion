@@ -379,7 +379,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A refusal or a give-up stays reported only in the process of the pod that reported it, which keeps that attempt (`dedupe.Ledger.Keep`, below):
   another pod that reaches the same pair takes the attempt over once it is 35 s old, or sooner as a former holder's, and handles it again, so the same refusal or give-up is reported again under the same id ("Delivery exceptions" below).
   An ask on the durable lane holds its message: while the ledger cannot answer, the message is NAKed and retried every 30 s (`durableRetryDelay`).
-  The relay of a session's own consumer asks it for nothing ("When a session can see a message twice" below).
+  The relay of a session's own consumer asks it for no delivery ("When a session can see a message twice" below); it keeps only its refusal records there (the end of this item).
   A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
   one whose forward may still be running (less than 35 s old and not settled), or one a delivery kept (`dedupe.Ledger.Keep`:
   a give-up, a fanout refusal) for 5 minutes.
@@ -393,6 +393,9 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   The one exception is a report this listener owes at the stream's 20th and last delivery (`consumerMaxDeliver`), after which the server sends the message no more, so a retry there would end it with no report and no line (`reportLedgerAttempt`): the wake, or the hand-off, of a message on a session's agent subject, and the delivery exception of a recipient the fan-out refuses.
   A ledger that cannot be read (`delivery ledger unavailable` with `"retry":false,"last_delivery":true`) and another pod's attempt (WARN `listener decides at the stream's last delivery a message another pod's attempt holds`) each have the pod make the report there, under no attempt of its own, which leaves the other pod's attempt standing.
   Both pods may then publish the same report, which the stream stores once under its one id (the wake's `agentWakeID`, the hand-off's MsgId, the exception's `deliveryExceptionID`).
+  A session relay keeps the refusals it hears of each stored message in the same keys' space, `delivery.<durable>.<32 hex of sha256("refusal", NUL, stream id, NUL, stream sequence)>.<session token>` (`dedupe.KVRefusals`), whose value is `{"classes":[...],"first_refusal_at_ms":...,"last_refusal_at_ms":...,"emitted":...}`, written at each nak or `refused:<class>` it hears, so the pod a session moves to ends the message with the refusals the pod before it heard.
+  The message's one `refused_message_end` event comes from the pod whose end flips `emitted` to true, with one write conditioned on the record it read; a session leaving a pod is no end of the message, and emits nothing.
+  A pod that cannot read or write the record logs `delivery ledger unavailable` with `"operation":"refused_message_end"` and emits from what it heard itself, counted on `envoy_relay_refusal_events_unshared_total`; an edge listener with no lease keeps the records in process (`dedupe.JoiningRefusals`).
 
   - **When a session can see a message twice.**
     The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor

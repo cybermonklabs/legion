@@ -7,6 +7,7 @@ package main
 // The relay itself is in session_relay.go.
 
 import (
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -29,15 +30,20 @@ const (
 	// relayUndeliverableNotAddressed: no dead letter is owed (relayUndeliverableOwed), and the
 	// message is acked at once.
 	relayUndeliverableNotAddressed = "not_addressed"
-	// relayUndeliverableLeft: the run that sent the frame was stopped or replaced before the dead
-	// letter was stored, and the message is not acked. It stays on the session's consumer, which
-	// delivers it again to the session's next run, on this pod or the one that takes the receive
-	// term over, and the client answers that copy undeliverable again.
+	// relayUndeliverableLeft: the run that sent the frame was stopped, replaced or returned, or
+	// this pod's receive term was over, before the dead letter was stored, and the message is not
+	// acked. It stays on the session's consumer, which delivers it again to the session's next
+	// run, on this pod or the one that takes the receive term over, and the client answers that
+	// copy undeliverable again.
 	relayUndeliverableLeft = "left"
 )
 
 // relayUndeliverableLine is the one line a message marked undeliverable writes (reportDelivery).
 const relayUndeliverableLine = "session relay marked a message undeliverable"
+
+// errRelayTermOver is why a dead-letter try did not start: the receive term this pod serves is
+// over, or another pod may hold the machine's lease (sessionRelays.termContext).
+var errRelayTermOver = errors.New("this pod's receive term is over, or another pod may hold the machine's lease")
 
 // markUndeliverable ends the message of frame, which its session's client answered undeliverable,
 // off onReply's callback. It stores the message's dead letter when one is owed
@@ -45,11 +51,19 @@ const relayUndeliverableLine = "session relay marked a message undeliverable"
 // listener that stops between the two leaves the message on the consumer for the client to answer
 // again, and the sender is told. A message owed no letter is acked at once. The ack follows no
 // receive term, as a done does (sessionRelays.termContext): the client gave the message up, and the
-// letter's message id makes every pod's copy of it one letter. It reports the result
-// (reportDelivery), which writes one line naming it and counts it on envoy_relay_undeliverable_total,
-// and, for a message whose mark ended no refusal entry (refusalEnded false), emits the message's
-// refused_message_end event.
-func (m *sessionRelays) markUndeliverable(frame *relayFrame, refusalEnded bool) {
+// letter's message id makes every pod's copy of it one letter; each try of the letter starts under
+// the term (storeUndeliverableLetter).
+//
+// At a final result, stored, refused or not_addressed, the mark ends the message's refusal entry,
+// if one stands, with end undeliverable (its line), and reports the result (reportDelivery), which
+// writes one line naming it and counts it on envoy_relay_undeliverable_total. The end emits the
+// message's refused_message_end event through the refusal ledger (endMessage) when it is the
+// message's first end here (claimMessageEndLocked, decided with the entry's take under one lock):
+// with the entry's history where one stands, else with the history the ledger holds, which a pod
+// the session left, or an eviction here, left there. A left mark ends nothing and emits no event:
+// the entry keeps the message's refusals for the mark of its next copy. Both reports come before
+// the ack, so a reader that saw the ack sees the lines.
+func (m *sessionRelays) markUndeliverable(frame *relayFrame) {
 	defer m.undeliverables.Done()
 	recipient := frame.run.sessionID
 	item := frame.envelope()
@@ -64,13 +78,30 @@ func (m *sessionRelays) markUndeliverable(frame *relayFrame, refusalEnded bool) 
 			result, failure = m.storeUndeliverableLetter(frame, letter, key)
 		}
 	}
+	stored := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
+	var ended relayRefused
+	entryEnded, entryEmit, markEmit := false, false, false
+	if result != relayUndeliverableLeft {
+		m.framesMu.Lock()
+		_, refused, held := m.takeRefusalLocked(frame)
+		first := m.claimMessageEndLocked(recipient, stored)
+		m.framesMu.Unlock()
+		if held {
+			ended, entryEnded, entryEmit = refused, true, first
+		} else {
+			markEmit = first
+		}
+	}
+	if entryEnded {
+		m.reportDelivery(refusedFrameEndedEvent(recipient, stored, ended, frame.delivered, relayReplyUndeliverable, m.clk().Now(), entryEmit))
+	}
+	m.reportDelivery(markedUndeliverableEvent(recipient, stored, item, result, failure, markEmit))
 	if result != relayUndeliverableLeft {
 		if err := frame.acker.Ack(); err != nil {
 			m.logger.Warn("session relay could not acknowledge a message its session answered undeliverable; the consumer delivers it again, and the client answers it undeliverable again",
 				slog.String("session_id", recipient), slog.Uint64("stream_seq", frame.streamSeq), slog.String("error", err.Error()))
 		}
 	}
-	m.reportDelivery(markedUndeliverableEvent(recipient, relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}, item, result, failure, refusalEnded))
 }
 
 // relayUndeliverableOwed reports whether item, stored on subject and relayed to recipient, is owed a
@@ -134,15 +165,22 @@ func relayUndeliverableLetter(recipient string, storedAt time.Time, item contrac
 // relayRetryFirst, doubling to relayRetryMax, and the message's ack wait is started again before
 // each wait (InProgress), since a wait can come near the consumer's ack wait; a refusal for good
 // (forwardRefused) is not tried again. It tries only while the run that sent frame lasts
-// (relayRun.ctx), and answers relayUndeliverableLeft once it ends, which the end of the receive
-// term, a new epoch, the session leaving and the listener's stop all bring.
+// (relayRun.ctx), which the end of the receive term, a new epoch, the session leaving, the run's
+// own return and the listener's stop all end, and each try starts under the receive term
+// (termContext), so a pod past its term, or past its lease's loss deadline before its run is
+// cancelled, starts none. Either answers relayUndeliverableLeft.
 func (m *sessionRelays) storeUndeliverableLetter(frame *relayFrame, letter contracts.Envelope, msgID string) (string, error) {
 	ctx := frame.run.ctx
 	wait := relayRetryFirst
 	for {
-		try, cancel := clock.WithShownTimeout(m.clk(), ctx, listenerSendRequestBudget)
+		termCtx, endTerm, current := m.termContext(ctx)
+		if !current {
+			return relayUndeliverableLeft, errRelayTermOver
+		}
+		try, cancel := clock.WithShownTimeout(m.clk(), termCtx, listenerSendRequestBudget)
 		err := m.cfg.publishDeadLetter(try, letter.Topic, letter, msgID)
 		cancel()
+		endTerm()
 		switch {
 		case err == nil:
 			return relayUndeliverableStored, nil
