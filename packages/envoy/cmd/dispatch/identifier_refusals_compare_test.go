@@ -17016,7 +17016,6 @@ var identifierStartReadingApart = identifierConcurrentCalls{
 	},
 	Pass:   []identifierCallIdentity{{http.MethodGet, "/installation/repositories", "per_page=100&page=1"}},
 	Mint:   identifierInstallationMint,
-	Grant:  identifierInstallationGrant,
 	Source: "cmd/dispatch/startup_github_loops.go:202 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, which shares its installation list (delivery/github_prs.go:431, cireconcile/apps.go:49) and App read (prclose/records.go:214), and whose refused mints forget the grant the other's next mint reads (githubapp/client.go:1241-1243, :1165-1184), at B b8d58194 and H",
 }
 
