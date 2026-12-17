@@ -70,16 +70,18 @@ const xidQuotaCPUMax = "1000 10000"
 // running nor waiting with no quota, and -0.312 and 0.593 ms under quotas of 20% and 50%; under
 // this quota, 0.169 to 0.345 ms over half a second (2026-11-21), the stretch then. The stretch is
 // 200 ms since INFRA-6340, twenty of the quota's periods. Its reading is to be read from the
-// test-event artifact of CI's alone run (INFRA-6313: go test -json carries each row's t.Logf of its
-// stretch), since no machine but CI's runner, which has systemd-run and sudo, can run these rows.
+// test-event artifact of CI's storetest_quota_test (INFRA-6313: go test -json carries each row's
+// t.Logf of its stretch), since no machine but CI's runner, which has systemd-run and sudo, can
+// run these rows.
 const (
 	xidQuotaStretch = 200 * time.Millisecond
 	xidQuotaSlack   = 5 * time.Millisecond
 )
 
-// xidQuotaChild is the child, in Python, which envoy-go's job already runs (scripts/callout-check.sh): one thread,
-// which the runtime never hands to another, so no runtime of the child's own sleeps it - a Go
-// child's locked goroutine, preempted every 10 ms, sleeps its thread until another thread hands
+// xidQuotaChild is the child, in Python, which CI's runners already run
+// (//packages/envoy/scripts:callout_check_stack_test runs python3 in scripts/callout-check.sh): one
+// thread, which the runtime never hands to another, so no runtime of the child's own sleeps it - a
+// Go child's locked goroutine, preempted every 10 ms, sleeps its thread until another thread hands
 // its P back, which under the quota waits for the next period, and an unlocked one moves between
 // threads. In mode spin it spins for the stretch; in mode sleep it runs 1 ms of CPU and sleeps
 // 10 ms, again and again. It prints one line, which xidQuotaLine reads.
