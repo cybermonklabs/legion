@@ -1093,8 +1093,16 @@ func (h *mergeBotRuntime) publishMergeGroups(groups []runtimeQueueEntry) {
 
 func runtimeRecoveryGroupCI(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "merge-group-ci", Cancel: true}, true)
-	h.awaitStaging("a pushed staging that can recover", func(s mergebot.Staging) bool { return len(s.Pushes) > 0 && !s.Pushes[0].SentAt.IsZero() })
+	s := h.awaitStaging("a pushed staging that can recover", func(s mergebot.Staging) bool { return len(s.Pushes) > 0 && !s.Pushes[0].SentAt.IsZero() })
 	groups := h.makeMergeGroups(true)
+	// In land mode the bot removes at once a queue entry its journal did not write, so the entries
+	// these merge groups hold stand for ones the bot entered: each is its confirmed enqueue.
+	for _, g := range groups {
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_queue_actions(repo,staging,number,head,action,confirmed_at) values($1,$2,$3,$4,'enqueue',now())`,
+			runtimeRepo, s.ID, g.Number, g.Head); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.publishMergeGroups(groups)
 	last := groups[len(groups)-1]
 	// The merge group's CI run is an event the case waits for, bounded only by the test binary's
