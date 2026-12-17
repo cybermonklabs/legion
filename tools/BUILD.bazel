@@ -55,17 +55,16 @@ filegroup(
     visibility = ["//tools/bazelci:__subpackages__"],
 )
 
-# Two of those captured shapes, cold and flaky (their bep.json and testlogs), for the harnesses of
-# the test jobs' leg scripts in .github/scripts: ci-leg.test.sh's verdict cases, its FLAKY control
-# among them, and leg-evidence.test.sh's fixture BEPs.
 # keep
 filegroup(
     name = "bazelci_testdata_leg",
     srcs = glob([
         "bazelci/testdata/bazel/cold/bep.json",
         "bazelci/testdata/bazel/cold/testlogs/**",
+        "bazelci/testdata/bazel/failure/bep.json",
         "bazelci/testdata/bazel/flaky/bep.json",
         "bazelci/testdata/bazel/flaky/testlogs/**",
+        "bazelci/testdata/uploads/build/results/bep.json",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
 )

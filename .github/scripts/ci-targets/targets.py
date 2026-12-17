@@ -79,21 +79,22 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
-     DISPATCH_BUILD_CACHE in env_inherit; docker, true where a test has the requires-docker tag
-     (the leg starts the test Docker and runs its canary first), and, for each ci-step test the
-     route keeps whose tags name it (requires-docker), on one leg of that test's class where no
-     leg of it has the fact already: the leg with the least estimated test work, which is the
-     class's one empty leg where it selected no test. The canary is such a test, in no part, so a
-     change to it alone, which reaches no requires-docker test, still runs it. And env_inherit,
-     every variable its public tests, or a rule their data reaches (a wrapper's inner, a timed
-     service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
+     DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
+     the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
+     each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
+     test's class where no leg of it has the fact already: the leg with the least estimated test
+     work, which is the class's one empty leg where it selected no test. The canary is such a test,
+     in no part, so a change to it alone, which reaches no requires-docker test, still runs it. And
+     env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
+     a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
      decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
      dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
      by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one, else
-     its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the
-     leg holds a test whose own deadline (its tag deadline:<seconds>) plus the family's setup is
-     longer, that. GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
+  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
+     pair limit on a run that owes the daily pair), else its setup plus LEG_WORK_FACTOR times its
+     estimated test work plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its
+     tag deadline:<seconds>) plus the family's setup is longer, that. GitHub cancels a leg that runs
+     past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -108,8 +109,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   No job's `if:` reads either.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
-environment, as Actions sets them. A refusal prints an ::error:: line and exits 1.
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
+Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+::error:: line and exits 1.
 """
 
 import argparse
@@ -148,6 +150,8 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
+EXTERNAL_TAG = "external"
+PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
 # The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
 # (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
 # test-x86_64 leg does: a test-browser leg runs in a container image with no dockerd, and that job
@@ -579,10 +583,10 @@ def data_reach(labels, rules):
     return reach, inherited
 
 
-def limit_minutes(table, job):
+def limit_minutes(table, job, pair):
     """The family's limit from the table (None where it names none) and its setup minutes."""
     limits = ((table or {}).get("limits") or {}).get(job) or {}
-    limit = limits.get("ordinary_minutes")
+    limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
     setup = limits.get("setup_minutes")
     return (limit if isinstance(limit, int) and limit > 0 else None,
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
@@ -600,6 +604,9 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    daily_pair = os.environ.get("CI_DAILY_PAIR", "")
+    if daily_pair not in ("", "true", "false"):
+        raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
     changed = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
@@ -686,12 +693,13 @@ def select(args):
 
     selected = [label for labels in chosen.values() for label in labels]
     reach, inherited = data_reach(selected, tests)
+    pair = daily_pair == "true"
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job)
+        limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -707,6 +715,12 @@ def select(args):
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
             reached = set().union(*(reach[label] for label in part)) if part else set()
+            withheld = {}
+            for label in part:
+                read = [variable for variable in PREPARED_VARIABLES if variable in tests[label]["env_inherit"]]
+                if read and EXTERNAL_TAG not in tests[label]["tags"]:
+                    withheld[label] = (f"reads {' and '.join(read)}, which the leg's prepare step builds with the "
+                                       f"cache, so its run from nothing would run that cached build too")
             legs[job][str(number)] = {
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
@@ -716,6 +730,8 @@ def select(args):
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
+                "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],
+                "daily_withheld": withheld,
                 "docker": any(DOCKER_TAG in tests[label]["tags"] for label in part),
                 "env_inherit": sorted(set().union(*(inherited[label] for label in part))),
             }
