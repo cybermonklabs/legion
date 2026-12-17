@@ -43,6 +43,7 @@ import {
   refuted,
   repr,
   require,
+  run,
   SECOND_BLOCK,
   SetupError,
   sameProcess,
@@ -1227,18 +1228,67 @@ export function lostTake(c: Case, durable: Buffer, line: Buffer, released: numbe
 }
 
 /**
+ * How durableTakeRowCut keeps the transcript's reads from deciding the frame while its step is
+ * open: every read fails (`unread`: a directory where a project's transcript file would be), or
+ * the first read stalls in its open and the reads behind it wait (`stalled`: a FIFO there).
+ */
+export type ReadFault = "unread" | "stalled";
+
+/**
+ * Puts fault in place, as a project's transcript file the bridge's reads open after the real
+ * project's, and answers the act that ends it: the directory removed, or the FIFO opened for
+ * writing, unlinked and closed, so the stalled read ends at its end of file and no later read
+ * meets it.
+ */
+async function blockReads(c: Case, fault: ReadFault): Promise<() => void> {
+  const project = join(c.config, "projects", fault);
+  const path = join(project, `${c.sid}.jsonl`);
+  mkdirSync(project, { recursive: true });
+  if (fault === "unread") {
+    mkdirSync(path);
+  } else {
+    const made = await run(["mkfifo", path]);
+    setup(made.returncode === 0, `mkfifo ${path} failed: ${made.stderr.toString()}`);
+  }
+  c.event("native_read_blocked", { path, fault });
+  return () => {
+    if (fault === "unread") {
+      rmSync(project, { recursive: true });
+    } else {
+      let writer: number;
+      try {
+        writer = openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+      } catch (error) {
+        // ENXIO: no reader holds the FIFO open, so no read of the transcript stalls on it.
+        if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) throw error;
+        throw new SetupError(`no read of the transcript stalls on ${path}`);
+      }
+      unlinkSync(path);
+      rmSync(project, { recursive: true });
+      closeSync(writer);
+    }
+    c.event("native_read_unblocked", { path, fault });
+  };
+}
+
+/**
  * The cut of a durable take with whole-context loss. The held stdout reader stands for a
  * hand-over record that waits for its sync (bridge.go's recording): while one waits, the loop acts
  * on none of Claude Code's lines, yet frame bounds and transcript reads still run, and the records
  * they queue become durable once that sync ends. A journal that cannot record cannot stand for
  * it: there neither the undecided mark nor the take could become durable while the lines wait.
- * With no state of the frame read, its bound marks it undecided after 30 s, and the read that
- * starts then takes it from the own row Claude Code wrote before its model request; the held
- * model response stands for a model that has not answered by then. Claude Code writes a frame's
- * echo only after the model's response, which the capture records first, so no take from an
- * echo can come before every response record.
+ * The capture's first model request after the hand-over starts a read for the frame's row while
+ * its step is open (seekRow), and that read takes it from the own row Claude Code wrote with that
+ * request; the held model response stands for a model that has not answered by then. Claude Code
+ * writes a frame's echo only after the model's response, which the capture records first, so no
+ * take from an echo can come before every response record.
+ *
+ * With fault, no read decides the frame while its step is open, so with no state of it read its
+ * bound marks it undecided after 30 s; once its undecided mark is durable the fault ends, and the
+ * bridge's next read takes it from that row: for `unread` the re-read the bridge keeps up for an
+ * undecided frame, for `stalled` the stalled read itself and the ones queued behind it.
  */
-export async function durableTakeRowCut(c: Case): Promise<TakeCut> {
+export async function durableTakeRowCut(c: Case, fault: ReadFault | null = null): Promise<TakeCut> {
   await c.prepare();
   c.frame.blocks = [
     { type: "text", text: c.token },
@@ -1248,26 +1298,61 @@ export async function durableTakeRowCut(c: Case): Promise<TakeCut> {
   const released = c.responses.length;
   await c.control("arm_pipe");
   const [wire, line] = await handOverStopped(c);
+  // In place while Claude Code is stopped, before its model request starts the first read.
+  const unblock = fault === null ? null : await blockReads(c, fault);
   process.kill(nativePid(c), "SIGCONT");
   await waitFor(() => c.own(), "native own row of the live delivery");
   await waitFor(
     () => c.requests.some((r) => r.generation === c.gen && userTexts(r.body).includes(c.token)),
     "native model request carrying the delivery"
   );
-  const marks = await waitFor(
-    () => c.committed("undecided", undefined, { uuid: c.uuid }),
-    "durable undecided mark at the frame bound",
-    60
-  );
-  const takes = await waitFor(
-    () => c.committed("take", undefined, { uuid: c.uuid }),
-    "durable take from the own row",
-    30
-  );
-  setup(
-    takes.length === 1 && takes[0][1].evidence === "row" && takes[0][1].seq > marks[0][1].seq,
-    `the bound did not lead to one take from the own row: ${dumps([marks, takes])}`
-  );
+  let marks: [number, Rec][] = [];
+  let takes: [number, Rec][];
+  if (unblock === null) {
+    takes = await waitFor(
+      () => c.committed("take", undefined, { uuid: c.uuid }),
+      "durable take from the own row",
+      30
+    );
+    setup(
+      takes.length === 1 && takes[0][1].evidence === "row",
+      `the read did not take the frame once from its own row: ${dumps(takes)}`
+    );
+  } else {
+    marks = await waitFor(
+      () => c.committed("undecided", undefined, { uuid: c.uuid }),
+      "durable undecided mark at the frame bound",
+      60
+    );
+    setup(
+      c.committed("take", undefined, { uuid: c.uuid }).length === 0,
+      "the frame was taken while its reads were blocked"
+    );
+    setup(
+      fault === "stalled" || c.stderr().includes("the read of the native transcript failed"),
+      "no read of the transcript failed while the frame's step was open"
+    );
+    unblock();
+    // A read after the fault ends decides the frame by itself: a missing take is the bridge's.
+    try {
+      takes = await waitFor(
+        () => c.committed("take", undefined, { uuid: c.uuid }),
+        "durable take from the own row once the reads recover",
+        60
+      );
+    } catch (error) {
+      if (!(error instanceof TimeoutError)) throw error;
+      throw new AssertionError({
+        message:
+          "no read took the undecided frame from its own row within 60 s of the end of its reads' fault",
+      });
+    }
+    require(takes.length === 1 &&
+      takes[0][1].evidence === "row" &&
+      takes[0][1].seq >
+        marks[0][1]
+          .seq, `the reads after the bound did not take the undecided frame once from its own row: ${dumps([marks, takes])}`);
+  }
   const answer = await c.answer(wire);
   setup(
     answer.code === "undecided" || taken(answer),
@@ -1277,9 +1362,14 @@ export async function durableTakeRowCut(c: Case): Promise<TakeCut> {
   const durable = await c.crash(true);
   c.fact({
     live_answer: answer,
-    undecided_mark: marks[0][1],
-    bound_log: splitlines(c.stderr(c.gen)).filter(
-      (l) => l.includes("is undecided") || l.includes("is taken")
+    read_fault: fault,
+    undecided_mark: marks.length > 0 ? marks[0][1] : null,
+    take_log: splitlines(c.stderr(c.gen)).filter(
+      (l) =>
+        l.includes("is undecided") ||
+        l.includes("is taken") ||
+        l.includes("while its step is open") ||
+        l.includes("the read of the native transcript failed")
     ),
   });
   return lostTake(c, durable, line, released);
@@ -1288,9 +1378,11 @@ export async function durableTakeRowCut(c: Case): Promise<TakeCut> {
 /**
  * durable-take-loss: a take, then whole-context loss before any model response; the restart
  * hands the exact frame over once, keeps the take, and a second restart hands nothing over.
+ * durable-take-unread and durable-take-stalled reach the same take through fault
+ * (durableTakeRowCut) and make the same claim after it.
  */
-export async function durableTakeLoss(c: Case): Promise<void> {
-  const cut = await durableTakeRowCut(c);
+export async function durableTakeLoss(c: Case, fault: ReadFault | null = null): Promise<void> {
+  const cut = await durableTakeRowCut(c, fault);
   await c.start();
   const [restart, replay] = await replayClaim(c, cut.line);
   require(restart.includes(

@@ -93,7 +93,7 @@ The rest run on the test binary, each for a fault no release path reaches:
 
 - `abandoned-response-relaunch` and `abandoned-response-fresh` (`hold_response`, `release_response`): the sync of the answer's record must still be in flight when Claude Code exits, and a release bridge's sync ends long before any outside kill can be placed in it.
 
-- `durable-take-loss` and `failed-read-take` (`arm_pipe`): the held reader stands for a hand-over record waiting for its sync while the frame's bound and the read that takes it run.
+- `durable-take-loss`, `durable-take-unread`, `durable-take-stalled` and `failed-read-take` (`arm_pipe`): the held reader stands for a hand-over record waiting for its sync while the reads of the transcript that take the frame from its row run.
 
 - `surviving-descendant` (`arm_pipe`, `snapshot_pipe`) and `surviving-subagent` (`arm_pipe`): the held reader keeps the turn's take and output records from being written while the turn runs.
 
@@ -148,9 +148,16 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
 - `foreign-hook`: the person's own settings install a `UserPromptSubmit` hook, which logs each run and, on the Send, waits until the kill, so Claude Code sends no model request.
   With the transcript cut there, the restart hands the frame over once with the same line, its hand-over record's reason names the settings file's hook, the bridge logs the hook's second run, the hook runs again, and the transcript holds one row of the Send.
 
-- `durable-take-loss`: the bridge's reader is held, Claude Code writes the Send's row and its model request waits at the provider; the frame's 30 s bound marks it `undecided`, and the read that follows records its take from the row.
+- `durable-take-loss`: the bridge's reader is held, Claude Code writes the Send's row and its model request waits at the provider; the read that request starts, about 1 s after it, records the Send's take from its row while its step is open, since the bridge takes a started frame on its transcript row, and no undecided mark comes before that take.
   The held reader stands for a hand-over record that waits for its sync, during which the bridge acts on none of Claude Code's lines while bounds and reads go on; Claude Code writes a frame's echo only after the model's answer, so no take from an echo comes before every answer record.
   With the baseline transcript, the restart hands the frame over once more though the journal holds a take of it, writes no decided record, keeps the take's line as it was, and records no refusal or undecided mark after it; the transcript then holds one row with both blocks on the restored branch, and a second restart takes the Send and hands nothing over.
+
+- `durable-take-unread`: `durable-take-loss`'s cut with every read of the transcript failing from the hand-over on (a directory where a project's transcript file would be), so no read decides the Send while its step is open and its 30 s bound marks it `undecided`.
+  Once that mark is durable the fault ends, with no later Send, and the bridge's own re-read of the undecided frame takes the Send from its row, after the mark.
+  Everything after the cut is `durable-take-loss`'s claim.
+
+- `durable-take-stalled`: the same, with the transcript's read stalled in its open (a FIFO where a project's transcript file would be) rather than failing: the bound marks the Send `undecided` while that read stalls, and once the FIFO is closed the stalled read, or the one queued behind it, takes the Send from its row, after the mark.
+  Everything after the cut is `durable-take-loss`'s claim.
 
 - `failed-read-replay`: `healthy-replay`'s cut, then a restart whose read fails (a directory where a transcript file would be): it answers `transcript_unread`, keeps the attempt owed and hands nothing over.
   A later restart reads the cut transcript, hands the frame over once more, its turn ends with one row of the Send, and a restart after that hands nothing over.
@@ -324,7 +331,7 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 
 - `hook-rerun-unrecorded`, in `foreign-hook`: the replay's hand-over record leaves out the hook's second run, and the claim on its reason fails.
 
-- `take-bars-replay`, in `durable-take-loss`: a take the journal holds bars every replay; the restart takes the Send with its turn incomplete and hands nothing over.
+- `take-bars-replay`, in `durable-take-loss`, `durable-take-unread` and `durable-take-stalled`: a take the journal holds bars every replay; the restart takes the Send with its turn incomplete and hands nothing over.
 
 - `failed-read-as-empty`, in `native-read-failure`, `failed-read-replay` and `failed-read-pending`: a restart decides on a failed read as on the files it read before the failure, and takes or hands the frame over while the read fails.
 

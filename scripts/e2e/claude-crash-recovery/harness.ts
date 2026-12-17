@@ -1530,8 +1530,18 @@ export const SEAM_ROWS: Record<string, readonly [string, string]> = {
   ],
   "durable-take-loss": [
     "arm_pipe",
-    "the held reader stands for a hand-over record waiting for its sync, while the frame's bound " +
-      `and the read that takes it run; ${HELD_READER}`,
+    "the held reader stands for a hand-over record waiting for its sync, while the reads of the " +
+      `transcript that take the frame from its row run; ${HELD_READER}`,
+  ],
+  "durable-take-unread": [
+    "arm_pipe",
+    "durable-take-loss's cut with every read of the transcript failing until the frame's bound has " +
+      `marked it undecided; ${HELD_READER}`,
+  ],
+  "durable-take-stalled": [
+    "arm_pipe",
+    "durable-take-loss's cut with the transcript's read stalled until the frame's bound has marked " +
+      `it undecided; ${HELD_READER}`,
   ],
   "failed-read-take": ["arm_pipe", `durable-take-loss's cut; ${HELD_READER}`],
   "surviving-descendant": [
