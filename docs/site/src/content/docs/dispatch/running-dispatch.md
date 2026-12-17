@@ -1069,11 +1069,11 @@ With no table named, a pass reads its record and starts nothing.
 An entry of another shape refuses startup, naming the setting.
 A server reads the setting at boot, so a change takes effect as each server restarts.
 [Configuration](/legion/dispatch/reference/configuration/) lists it with the other settings this section names.
-A deployment where the meaning arm hides rows of a `meaning_vectors` partition names the partitions, because a table the setting does not name gets no clean horizon ([Wants and the clean horizon](#wants-and-the-clean-horizon)).
+A deployment where the meaning arm, the part of search that answers by meaning from the `meaning_vectors` graphs, hides rows of a partition names the partitions, because a table the setting does not name gets no clean horizon ([Wants and the clean horizon](#wants-and-the-clean-horizon)).
 
 The first pass that finds a named table with an HNSW index records the table and each of its HNSW indexes, with each index's size and population, the planner's estimate of the rows its predicate matches.
 A named table with no HNSW index yet is recorded at the first pass after its first graph is built.
-An index that is not valid, or that the server's retired-index list names, is never rebuilt and holds back no cycle.
+An index that is not valid, or that the server's retired-index list names (`store.RetiredIndexes`, the indexes a release retires), is never rebuilt and holds back no cycle.
 
 The server alone sets `vacuum_index_cleanup` on a named table, and never sets it on another table.
 It sets the option off on a named table only once a cycle has rebuilt each of the table's HNSW indexes.
@@ -1283,7 +1283,7 @@ It locks no row the upkeep writes, so a caller's open transaction holds back no 
 A want of a table the upkeep does not hold, with no record of the table or no valid HNSW index that the retired-index list does not name, records nothing and answers false.
 
 A rebuild's horizon is `pg_snapshot_xmin(pg_current_snapshot())`, read on the rebuild's own connection after its start and before it sends its `REINDEX INDEX CONCURRENTLY`: the rebuilt index holds no entry for a row version whose delete committed before that read.
-The record keeps a rebuild's horizon, with the OID and the file node of the index it produced, when the server sees the rebuild complete, or when a later pass finds it completed and the index's name names the OID and file node that a pass saw the rebuild build.
+The record keeps a rebuild's horizon, with the OID and the file node (`pg_class.relfilenode`) of the index it produced, when the server sees the rebuild complete, or when a later pass finds it completed and the index's name names the OID and file node that a pass saw the rebuild build.
 Each rebuild line names its horizon, or that it is unknown.
 `store.IndexUpkeepCleanHorizon(ctx, q, table)` answers the table's clean horizon: the least horizon of its valid HNSW indexes that the retired-index list does not name, each matched by its OID and file node.
 A table has no clean horizon while it has no such index, or while one of them has no horizon, as after a plain `REINDEX`, a `VACUUM FULL` or a `CLUSTER`, which give the index another file node.
