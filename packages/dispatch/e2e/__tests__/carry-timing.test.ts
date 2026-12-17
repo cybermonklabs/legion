@@ -16,7 +16,7 @@ function runs(count: number, ms: number): number[] {
 
 /** Which of the median and the slowest run of `times` is over its bound under `gate`. */
 function over(gate: number, times: readonly number[]): readonly string[] {
-  return caseTiming("case", {}, gate, times).over;
+  return caseTiming("case", {}, gate, times).over.map(({ run }) => run);
 }
 
 /** Each case kind's gate and its count of timed runs, with Verification v38's bounds for its median
@@ -65,6 +65,14 @@ test("the median is the middle run of an odd count, whatever order the runs came
     expect(timing.median_ms).toBe(gate / 2);
     expect(timing.over).toEqual([]);
     times[0] = gate * 1.4;
-    expect(caseTiming("case", {}, gate, times).over).toEqual(["median"]);
+    expect(over(gate, times)).toEqual(["median"]);
   }
+});
+
+test("a statistic over its bound keeps its time unrounded, and a case of an even or no count of runs is refused", () => {
+  expect(caseTiming("case", {}, 50, [10, 50.004, 60]).over).toEqual([
+    { bound_ms: 50, ms: 50.004, run: "median" },
+  ]);
+  expect(() => caseTiming("case", {}, 50, [])).toThrow("not an odd count");
+  expect(() => caseTiming("case", {}, 50, [10, 20])).toThrow("not an odd count");
 });

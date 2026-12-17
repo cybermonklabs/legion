@@ -41,9 +41,17 @@ export const FALLBACK_RUNS = 7;
 export const ALIGNMENT_GATE_MS = 50;
 export const FALLBACK_GATE_MS = 1_000;
 
-/** The most a case's slowest run may take, as a multiple of its gate: one run that other load on
- *  the node slowed passes, and a slowdown of the carry that only some runs show does not. */
+/** The most a case's slowest run may take, as a multiple of its gate: a few runs that other load
+ *  on the node slowed pass while the median holds, and none of them may pass 1.5 times the gate. */
 const SLOWEST_PER_GATE = 1.5;
+
+/** A statistic of a case that is over its bound: the median or the slowest run, its time
+ *  unrounded, and the bound. */
+export interface Over {
+  readonly run: "median" | "slowest";
+  readonly ms: number;
+  readonly bound_ms: number;
+}
 
 /** One case as the line records it, its times to a hundredth of a millisecond. */
 export interface CaseTiming {
@@ -54,8 +62,7 @@ export interface CaseTiming {
   readonly slowest_ms: number;
   readonly gate_ms: number;
   readonly slowest_gate_ms: number;
-  /** Each of the median and the slowest run, unrounded, that is over its bound. */
-  readonly over: readonly ("median" | "slowest")[];
+  readonly over: readonly Over[];
 }
 
 /** `times`, an odd count of runs, as the line records them, judged against `gate`. */
@@ -65,14 +72,17 @@ export function caseTiming(
   gate: number,
   times: readonly number[]
 ): CaseTiming {
+  if (times.length % 2 === 0) {
+    throw new Error(`${name}: ${times.length} runs, not an odd count with a middle run`);
+  }
   const round = (time: number) => Math.round(time * 100) / 100;
   const sorted = [...times].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   const slowest = sorted[sorted.length - 1];
   const slowestGate = gate * SLOWEST_PER_GATE;
-  const over: ("median" | "slowest")[] = [];
-  if (median > gate) over.push("median");
-  if (slowest > slowestGate) over.push("slowest");
+  const over: Over[] = [];
+  if (median > gate) over.push({ bound_ms: gate, ms: median, run: "median" });
+  if (slowest > slowestGate) over.push({ bound_ms: slowestGate, ms: slowest, run: "slowest" });
   return {
     gate_ms: gate,
     median_ms: round(median),
@@ -131,13 +141,9 @@ if (import.meta.main) {
     await browser.close();
   }
   for (const timing of cases) {
-    for (const run of timing.over) {
-      const [took, bound] =
-        run === "median"
-          ? [timing.median_ms, timing.gate_ms]
-          : [timing.slowest_ms, timing.slowest_gate_ms];
+    for (const { bound_ms, ms, run } of timing.over) {
       console.error(
-        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${took} ms, bound ${bound} ms`
+        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${ms} ms, bound ${bound_ms} ms`
       );
     }
   }

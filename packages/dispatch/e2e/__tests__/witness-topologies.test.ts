@@ -17,16 +17,11 @@ import {
 } from "../witness/expectations";
 import { judge, netChange } from "../witness/judge";
 import { measuredAtMergeBase } from "../witness/merge-base-results";
+import { pageOrigin } from "../witness/page-origin";
 import { placementOf } from "../witness/placement";
 import { emptyRecord, recordName } from "../witness/record";
 import { recordHeading, witnessDocuments } from "../witness/report";
-import {
-  pageOrigin,
-  pageProcessOf,
-  rollsBack,
-  topologiesOf,
-  topologyOf,
-} from "../witness/run-plan";
+import { pageProcessOf, rollsBack, topologiesOf, topologyOf } from "../witness/run-plan";
 
 function named(id: string): WitnessCase {
   const entry = witnessCases.find((candidate) => candidate.id === id);
