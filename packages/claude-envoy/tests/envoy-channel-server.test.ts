@@ -1,6 +1,6 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
@@ -47,7 +47,7 @@ import {
   codexCardNotifier,
   codexDispatchClient,
 } from "../src/codex/codex-server"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
   type ChannelNotifier,
@@ -68,7 +68,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage } from "../src/taken-messages"
+import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -87,7 +87,13 @@ import {
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
+import {
+  beforeTheGuard,
+  collected,
+  NAMED_BEFORE_GUARD_MS,
+  ROW_GUARD_MS,
+  rowStarted,
+} from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
@@ -364,6 +370,15 @@ async function paneSendHarness(
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
     readonly nats?: FakeNats
+    /** Holds every take the router records until it settles; the take then goes to the server. */
+    readonly takeHold?: Promise<void>
+    /** Given the channel's start as it begins, answers the started session: a row that holds the
+     *  start part way acts in between, on the relay and the registrations as they are then.
+     *  Omitted, the start is awaited at once. */
+    readonly held?: (
+      starting: Promise<ChannelSession>,
+      seen: { readonly nats: FakeNats; readonly registrations: readonly string[] },
+    ) => Promise<ChannelSession>
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
@@ -378,6 +393,10 @@ async function paneSendHarness(
   const modCalls: ModCallName[] = []
   const firstWrite = Promise.withResolvers<void>()
   const secondWrite = Promise.withResolvers<void>()
+  const takeStarted = Promise.withResolvers<void>()
+  const takeLanded = Promise.withResolvers<void>()
+  /** Per router, in the order the session built them, whoever waits for its next `idle` call. */
+  const idleWaiters: (() => void)[][] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -448,7 +467,7 @@ async function paneSendHarness(
       },
       warn: () => undefined,
     })
-    const channel = await startChannelSession(
+    const starting = startChannelSession(
       sessionOptions(identity, stateDirectory, {
         client: recordingClient(registrations),
         configFile,
@@ -457,39 +476,57 @@ async function paneSendHarness(
         notifier,
         ...(options.host === "Codex" ? { userAgent: CODEX_ENVOY_USER_AGENT } : {}),
         router: (state, reply, taken) => {
+          const takeHold = options.takeHold
           const shared = {
             dispatch: (ms: number) => userTurnDispatchClient(identity, configFile, ms),
             reply,
-            taken,
+            taken:
+              takeHold === undefined
+                ? taken
+                : async (take: TakenMessage) => {
+                    takeStarted.resolve()
+                    await takeHold
+                    await taken(take)
+                    takeLanded.resolve()
+                  },
             sessionId: () => identity.id,
             state,
             warn: () => undefined,
           }
-          if (options.host === "Codex") {
-            return createCodexUserTurnRouter({
-              ...shared,
-              ask: async (question) => {
-                sideTurns.push(question)
-                return question
-              },
-              deliver: async ({ content, dispatchMessageId }) => {
-                await notifier.notification({
-                  content,
-                  ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
+          const router =
+            options.host === "Codex"
+              ? createCodexUserTurnRouter({
+                  ...shared,
+                  ask: async (question) => {
+                    sideTurns.push(question)
+                    return question
+                  },
+                  deliver: async ({ content, dispatchMessageId }) => {
+                    await notifier.notification({
+                      content,
+                      ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
+                    })
+                  },
                 })
-              },
-            })
+              : createUserTurnRouter({
+                  ...shared,
+                  effortPicked: () => undefined,
+                  inbox: notifier.notification,
+                  refreshSettings: () => undefined,
+                  session: claude,
+                })
+          const index = idleWaiters.push([]) - 1
+          return {
+            ...router,
+            idle() {
+              for (const waiter of idleWaiters[index]?.splice(0) ?? []) waiter()
+              return router.idle()
+            },
           }
-          return createUserTurnRouter({
-            ...shared,
-            effortPicked: () => undefined,
-            inbox: notifier.notification,
-            refreshSettings: () => undefined,
-            session: claude,
-          })
         },
       }),
     )
+    const channel = await (options.held?.(starting, { nats, registrations }) ?? starting)
     const move = async (id: string): Promise<void> => {
       const registration = `subscribe ${id} [aside,steer]`
       const before = registrations.filter((line) => line === registration).length
@@ -503,6 +540,12 @@ async function paneSendHarness(
       accepts,
       channel,
       firstWrite,
+      /** Resolves at the next call of `idle` on the router the session built `index`-th. */
+      nextIdleOf: (index: number): Promise<void> => {
+        const { promise, resolve } = Promise.withResolvers<void>()
+        idleWaiters[index]?.push(resolve)
+        return promise
+      },
       modCalls,
       move,
       nats,
@@ -511,6 +554,8 @@ async function paneSendHarness(
       replies,
       secondWrite,
       sideTurns,
+      takeLanded: takeLanded.promise,
+      takeStarted: takeStarted.promise,
       stateDirectory,
       writes,
       async stop() {
@@ -680,6 +725,88 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 }
+
+/**
+ * Stops the session while its router's take is held, and answers in which order the take landed
+ * and the stop ended. The take is released one turn of the event loop after the stop asks the
+ * first router the session built to finish (`idle`), or once the stop has ended: a stop that does
+ * not wait for the take has ended by then, since nothing after that ask waits on the disk.
+ */
+async function stopAgainstHeldTake(
+  harness: {
+    readonly channel: { shutdown(): Promise<void> }
+    readonly nextIdleOf: (index: number) => Promise<void>
+    readonly takeLanded: Promise<void>
+  },
+  release: () => void,
+): Promise<string[]> {
+  const order: string[] = []
+  void harness.takeLanded.then(() => order.push("take landed"))
+  const asked = harness.nextIdleOf(0)
+  const stopped = harness.channel.shutdown().then(() => {
+    order.push("stopped")
+  })
+  await Promise.race([asked, stopped])
+  const turn = Promise.withResolvers<void>()
+  setImmediate(turn.resolve)
+  await turn.promise
+  release()
+  await stopped
+  await harness.takeLanded
+  return order
+}
+
+// A take is recorded on disk after the message was taken, by a write nothing in the delivery
+// waits for; a stop right after it must still leave it there.
+for (const replaced of [false, true]) {
+  const which = replaced ? "a router a /clear replaced" : "the session's router"
+  test(`a stop waits for the take record ${which} started just before it`, async () => {
+    const takeHold = Promise.withResolvers<void>()
+    const harness = await paneSendHarness({ takeHold: takeHold.promise })
+    const { firstWrite, move, nats, stateDirectory, takeStarted, writes } = harness
+    const recipient = "ses_claude"
+    try {
+      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+      await waitFor(async () => writes.length === 1, "Claude's write of the Send to start")
+      // The /clear builds the session's second router; the pane's write, still running, is the
+      // first router's, and its take with it.
+      if (replaced) await move("ses_new")
+      firstWrite.resolve()
+      await takeStarted
+      expect(await stopAgainstHeldTake(harness, takeHold.resolve)).toEqual([
+        "take landed",
+        "stopped",
+      ])
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
+    } finally {
+      takeHold.resolve()
+      await harness.stop()
+    }
+  })
+}
+
+// Codex's router takes a slash command it refuses once its refusal is posted (`postThenRecordTake`,
+// `../src/codex/codex-user-turns.ts`); a plain Send's take is the session's, not the router's.
+test("a stop of a Codex session waits for the take record of a command its router just refused", async () => {
+  const takeHold = Promise.withResolvers<void>()
+  const harness = await paneSendHarness({
+    host: "Codex",
+    takeHold: takeHold.promise,
+    acceptedBody: "/compact",
+  })
+  const { nats, replies, stateDirectory, takeStarted } = harness
+  const recipient = "ses_claude"
+  try {
+    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
+    await takeStarted
+    expect(replies.map((reply) => reply.messageId)).toEqual([FIRST_SEND])
+    expect(await stopAgainstHeldTake(harness, takeHold.resolve)).toEqual(["take landed", "stopped"])
+    expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
+  } finally {
+    takeHold.resolve()
+    await harness.stop()
+  }
+})
 
 function movedSendReply(
   messageId: string,
@@ -1339,6 +1466,290 @@ for (const host of ["Claude Code", "Codex"] as const) {
     })
   }
 }
+
+/** What a `held` row sees while the start is in progress (`paneSendHarness`). */
+type HeldSeen = { readonly nats: FakeNats; readonly registrations: readonly string[] }
+
+/** The turn record a released latch leaves: no handled attempts, commands or rows. */
+const EMPTY_TURN_RECORD = `${JSON.stringify({ handled: [], commands: [], rows: [] })}\n`
+
+/**
+ * The `held` of a `paneSendHarness` row whose session's turn record is a named pipe at `record`:
+ * the start's read of it waits until something writes the pipe and closes it, which makes it the
+ * row's latch. It waits until the start has the pipe open to read, runs `whileHeld` with the read
+ * still held, releases the read, runs `afterRelease`, and answers the started session.
+ * `options.open` opens the pipe; a row that tests the latch itself gives its own. `options.guardMs`
+ * is the row's guard, `ROW_GUARD_MS` unless the row states another: a wait for the start gives up
+ * by its own name before it (`beforeTheGuard`).
+ */
+function heldOnTurnRecord(
+  record: string,
+  steps: {
+    readonly whileHeld: (seen: HeldSeen) => void | Promise<void>
+    readonly afterRelease: (seen: HeldSeen) => void | Promise<void>
+  },
+  options: {
+    readonly open?: (path: string, flags: number) => Promise<FileHandle>
+    readonly guardMs?: number
+  } = {},
+): (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession> {
+  const openFile = options.open ?? open
+  return async (starting, seen) => {
+    let writer: FileHandle | undefined
+    let releasing: Promise<void> | undefined
+    // Lets the read go, once, however far the wait below got.
+    const release = (): Promise<void> =>
+      (releasing ??= (async () => {
+        // Linux opens a pipe for reading and writing at once, with no reader on it, so the pipe is
+        // held even where the wait never saw the read begin.
+        const pipe = writer ?? (await openFile(record, constants.O_RDWR | constants.O_NONBLOCK))
+        writer = undefined
+        try {
+          // A start that opens the record after this reads a file of the empty record, and one
+          // already on the pipe reads it from the pipe.
+          await writeFile(`${record}.released`, EMPTY_TURN_RECORD)
+          await rename(`${record}.released`, record)
+          await pipe.writeFile(EMPTY_TURN_RECORD)
+        } finally {
+          await pipe.close()
+        }
+      })())
+    try {
+      // A non-blocking open for writing succeeds only once a reader holds the pipe open.
+      await waitFor(async () => {
+        try {
+          writer = await openFile(record, constants.O_WRONLY | constants.O_NONBLOCK)
+          return true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
+          throw error
+        }
+      }, "the start to begin reading the session's turn record")
+      await steps.whileHeld(seen)
+      await release()
+      await steps.afterRelease(seen)
+      return await starting
+    } catch (error) {
+      // The read is released, so the start goes on and ends, and a session it made is stopped. The
+      // wait for it gives up by its own name before the row's guard, should the start never end.
+      const failures: unknown[] = [error]
+      const unreleased = await release().then(
+        () => undefined,
+        (failure: unknown) => failure,
+      )
+      if (unreleased !== undefined && unreleased !== error) failures.push(unreleased)
+      const late = await beforeTheGuard(
+        starting.then(
+          (session) => session.shutdown(),
+          () => undefined,
+        ),
+        "the held start to end once its turn record was released",
+        () =>
+          unreleased === undefined
+            ? "the release wrote the empty record"
+            : `the release failed: ${String(unreleased)}`,
+        undefined,
+        options.guardMs,
+      ).then(
+        () => undefined,
+        (failure: unknown) => failure,
+      )
+      if (late !== undefined) failures.push(late)
+      if (failures.length === 1) throw error
+      throw new AggregateError(failures, "the row failed, and its latch did not end cleanly")
+    }
+  }
+}
+
+/** A stand-in start that reads the turn record at `record` once `begin` settles, then answers a
+ *  session that counts its stops; `outcome` is how the held row it is given to ended. */
+function pipeReadingStart(record: string, begin: Promise<void>) {
+  let stops = 0
+  const read = begin.then(() => readFile(record, "utf8"))
+  const starting = read.then(
+    () =>
+      ({
+        shutdown: async () => {
+          stops += 1
+        },
+      }) as unknown as ChannelSession,
+  )
+  let outcome: { readonly error: unknown } | undefined
+  return {
+    read,
+    starting,
+    stops: () => stops,
+    async run(
+      held: (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession>,
+    ) {
+      void held(starting, { nats: new FakeNats(), registrations: [] }).then(
+        () => {
+          outcome = { error: undefined }
+        },
+        (error: unknown) => {
+          outcome = { error }
+        },
+      )
+      await waitFor(async () => outcome !== undefined, "the held row to end")
+      return outcome?.error
+    },
+  }
+}
+
+const NOTHING_HELD = { whileHeld: () => undefined, afterRelease: () => undefined }
+
+// The latch's wait can fail before it holds the pipe: an open refused for want of descriptors, or
+// a start that reaches its read only after the wait gave up. The row must still release the read,
+// so the start goes on and is stopped, and the row ends at once with that failure, never at the
+// test's guard.
+test("a held row whose latch fails before it holds the pipe still releases the start's read, stops the session, and fails with its own error", async () => {
+  const record = join(scratchState(), "turn-record.json")
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
+  const reading = Promise.withResolvers<void>()
+  const start = pipeReadingStart(record, reading.promise)
+  let opens = 0
+  const error = await start.run(
+    heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        opens += 1
+        if (opens > 1) return open(path, flags)
+        // The start reaches its read as the latch's first open is refused.
+        reading.resolve()
+        throw refused
+      },
+    }),
+  )
+  expect(error).toBe(refused)
+  expect(await start.read).toBe(EMPTY_TURN_RECORD)
+  expect(start.stops()).toBe(1)
+})
+
+test("a held row whose release cannot write the pipe still closes it, so the start reads to the end and is stopped, and the row fails with the write's error", async () => {
+  const record = join(scratchState(), "turn-record.json")
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const refused = new Error("the pipe refused the write")
+  const start = pipeReadingStart(record, Promise.resolve())
+  let closes = 0
+  const error = await start.run(
+    heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        const handle = await open(path, flags)
+        const close = handle.close.bind(handle)
+        handle.writeFile = (async () => {
+          throw refused
+        }) as FileHandle["writeFile"]
+        handle.close = async () => {
+          closes += 1
+          await close()
+        }
+        return handle
+      },
+    }),
+  )
+  expect(error).toBe(refused)
+  expect(closes).toBe(1)
+  expect(start.stops()).toBe(1)
+})
+
+/** The guard of the row below: short, so a wait that misses it is seen in seconds, not minutes. */
+const NEVER_ENDING_START_GUARD_MS = 10_000
+
+// A start that never ends once its read is released must not hold the row to Bun's guard, which
+// names nothing: the wait for it gives up by its own name before the row's guard.
+test(
+  "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
+  async () => {
+    const record = join(scratchState(), "turn-record.json")
+    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+    const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
+    const never = Promise.withResolvers<ChannelSession>()
+    let opens = 0
+    const held = heldOnTurnRecord(record, NOTHING_HELD, {
+      open: async (path, flags) => {
+        opens += 1
+        if (opens > 1) return open(path, flags)
+        throw refused
+      },
+      guardMs: NEVER_ENDING_START_GUARD_MS,
+    })
+    const began = performance.now()
+    const error = await held(never.promise, { nats: new FakeNats(), registrations: [] }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    )
+    // It waited for the start until its own deadline, which comes before the row's guard.
+    expect(performance.now() - began).toBeGreaterThan(
+      NEVER_ENDING_START_GUARD_MS - NAMED_BEFORE_GUARD_MS - 1_000,
+    )
+    expect(error).toBeInstanceOf(AggregateError)
+    const [first, late] = (error as AggregateError).errors
+    expect(first).toBe(refused)
+    expect(String(late)).toContain(
+      "the held start to end once its turn record was released had not happened",
+    )
+  },
+  NEVER_ENDING_START_GUARD_MS,
+)
+
+// At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
+// the routing was restored found none and became a card: a person's slash command to a Codex
+// session then got no accept and no refusal, and codex-real.test.ts:909 waited out its row for
+// the refusal. The row holds the start's read of the session's turn record on a named pipe it
+// owns, asserts that the relay has taken no subscription while the read waits, and releases the
+// read itself; it delivers the command the moment the relay subscribes.
+test("a starting Codex session restores its turn routing before its relay subscribes, so a slash command relayed at once is refused on Dispatch and is no card", async () => {
+  const recipient = "ses_claude"
+  const stateDirectory = scratchState()
+  const record = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(record), { recursive: true })
+  // The start's read of a named pipe waits until a writer writes and closes it: the row's latch.
+  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
+  const relay = deliverSubject(recipient)
+  const command = listenerSend("command-first", {
+    messageId: FIRST_SEND,
+    recipient,
+    body: "/usage",
+  })
+  const { accepts, nats, replies, stop, writes } = await paneSendHarness({
+    host: "Codex",
+    acceptedBody: "/usage",
+    stateDirectory,
+    held: heldOnTurnRecord(record, {
+      whileHeld: (seen) => {
+        expect(
+          seen.nats.subscriptions.has(relay),
+          "the relay subscribed while the turn record's read waits",
+        ).toBe(false)
+        expect(seen.registrations).toEqual([])
+      },
+      afterRelease: async (seen) => {
+        await waitFor(async () => seen.nats.subscriptions.has(relay), "the relay to subscribe")
+        relayed(seen.nats, 1, command)
+      },
+    }),
+  })
+  try {
+    await waitFor(async () => replies.length === 1, "the command's refusal at Dispatch")
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(replies).toEqual([
+      {
+        messageId: FIRST_SEND,
+        query: "",
+        request: {
+          actor: { kind: "session", id: recipient },
+          attempt: 1,
+          body: `/usage was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+        },
+      },
+    ])
+    expect(await nats.settled("_INBOX.1")).toBe("done")
+    expect(writes).toEqual([])
+  } finally {
+    await stop()
+  }
+})
 
 test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
   const recipient = "ses_claude"
@@ -2142,7 +2553,11 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           notifier: new FakeNotifier(),
           router: (_state, reply) => {
             replies.push(reply)
-            return { prepare: async () => undefined, observe: () => undefined }
+            return {
+              prepare: async () => undefined,
+              observe: () => undefined,
+              idle: async () => undefined,
+            }
           },
         }),
         ...(userAgent === undefined ? {} : { userAgent }),

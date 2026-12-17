@@ -49,9 +49,10 @@ import type { CellAlignment } from "./table-cell-alignment";
  *    empty clipboard, and HTML without a slice, which Milkdown's clipboard plugin takes as before.
  *
  * Every parse goes through what the editor installs after its plugins: plain text through
- * `parserCtx`, read again at each paste, so `installSelfHealingParser`, `withoutLeafMarks` and the
- * creation gate of `src/lib.ts` read it; and HTML through `DOMParser.fromSchema`, which answers the
- * schema's cached parser that the creation gate puts there.
+ * `parserCtx`, read again at each paste, so `installSelfHealingParser`, `withoutLeafMarks`,
+ * `withoutRefusedMarks` and the creation gate of `src/lib.ts` read it; and HTML through
+ * `DOMParser.fromSchema`, which answers the schema's cached parser that the creation gate puts
+ * there.
  */
 
 /** `@milkdown/plugin-clipboard`'s own way to put a slice in the document, which that module does

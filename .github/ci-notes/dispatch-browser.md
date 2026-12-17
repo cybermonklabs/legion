@@ -56,8 +56,8 @@ group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target may be
-served from the cache.
+the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
+`external` may be served from the cache, and the daily run with no cache compares it.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -291,7 +291,7 @@ install falls back to a source build, and a DejaVu core font added. So this job 
 no browser and installs no browser host package from Ubuntu's mirror pool at run time
 (dispatch://INFRA-1443). The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
-the parsed YAML and refuses one holding a `${{ }}`, which it cannot resolve to a row.
+the parsed YAML and refuses one holding a `${{ }}`, which it cannot read as a reference.
 
 --user 1001 is the image's own pwuser, and the uid the runner owns $GITHUB_WORKSPACE and
 every bind mount with: initdb refuses to run as root and refuses a uid with no passwd

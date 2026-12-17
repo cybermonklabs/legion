@@ -208,6 +208,10 @@ CASES = [
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
     Case("schedule", "schedule", "refs/heads/main", route="full"),
+    Case("train with daily-comparison", "workflow_dispatch", "refs/heads/force-march/daily-1",
+         actor="sjawhar-agent[bot]", inputs={"daily-comparison": True}, route="group"),
+    Case("named test-arm64 with daily-comparison", "workflow_dispatch", "refs/heads/feature",
+         inputs={"job": "test-arm64", "daily-comparison": True}, route="named", job="test-arm64"),
     Case("bypass check's dispatch of main", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40}, route="full"),
     Case("release at a tag", "workflow_dispatch", "refs/tags/legion-envoy-v1.2.3",
@@ -316,6 +320,8 @@ def mismatches(document, case):
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
             (case.bot and case.attempt == "1"):
         want.add("private-names")
+    if case.event == "schedule" or case.inputs.get("daily-comparison"):
+        want.add("daily-report")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -600,6 +606,8 @@ def quality_kind(job, step):
     if job in {"targets", "pr-title"} and action == "./.github/actions/setup-bun":
         return "setup-bun"
     if job == "pr-title":
+        if "fetch-main-history.sh" in command:
+            return "history"
         if "edited-migrations-base.sh" in command:
             return "base"
         if action == "actions/setup-go":
@@ -624,7 +632,11 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
             active.append((index, kind, step))
             refused = step.get("name") == "Refuse a re-run attempt of a merge-group run"
             outcome = "failure" if kind in failed or refused else "success"
-            failure |= outcome == "failure" and step.get("continue-on-error") is not True
+            # continue-on-error is a boolean or an expression, as GitHub reads it.
+            spared = step.get("continue-on-error", False)
+            if isinstance(spared, str):
+                spared = truthy(interpolate(spared, evaluator))
+            failure |= outcome == "failure" and spared is not True
         else:
             outcome = "skipped"
         if "id" in step:
@@ -645,10 +657,12 @@ class QualityReport(unittest.TestCase):
                 continue
             self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
                               if quality_kind(name, step)], [], name)
+        # The one fetch of history comes first wherever pr-title reads history: a pull request's
+        # report reads its base, and a merge group's text check reads the group's range.
         if case.event == "pull_request":
-            expected = self.REPORT if case.draft else ["title", *self.REPORT]
+            expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
         elif case.event in {"merge_group", "push"} and case.attempt == "1":
-            expected = ["title"]
+            expected = ["history", "title"]
         else:
             expected = []
         self.assertEqual(self.trace(document, case), expected, case.name)
@@ -663,8 +677,27 @@ class QualityReport(unittest.TestCase):
     def test_failed_title_does_not_suppress_report(self):
         document = load(CI_TEXT)
         case = next(case for case in CASES if case.name == "pull request")
-        self.assertEqual(self.trace(document, case, failed={"title"}), ["title", *self.REPORT])
+        self.assertEqual(self.trace(document, case, failed={"title"}), ["history", "title", *self.REPORT])
         self.assertTrue(walked_steps(document, case, "pr-title", failed={"title"})[1])
+
+    def test_a_failed_history_fetch_fails_a_merge_group_and_spares_a_pull_request(self):
+        # On a pull request the fetch feeds the report alone, which never fails the job; on a
+        # merge group the text check reads the group's range from it, so a failed fetch fails the
+        # job before the check runs on a history it could not read.
+        document = load(CI_TEXT)
+        pull = next(case for case in CASES if case.name == "pull request")
+        active, failure = walked_steps(document, pull, "pr-title", failed={"history"})
+        self.assertFalse(failure)
+        self.assertIn("title", [kind for _, kind, _ in active])
+        group = next(case for case in CASES if case.event == "merge_group" and case.attempt == "1")
+        active, failure = walked_steps(document, group, "pr-title", failed={"history"})
+        self.assertTrue(failure)
+        self.assertNotIn("title", [kind for _, kind, _ in active])
+        # The control: without its continue-on-error a pull request's failed fetch would fail it.
+        step = next(step for step in document["jobs"]["pr-title"]["steps"]
+                    if quality_kind("pr-title", step) == "history")
+        step.pop("continue-on-error")
+        self.assertTrue(walked_steps(document, pull, "pr-title", failed={"history"})[1])
 
     def test_report_and_setup_failures_do_not_fail_a_valid_title(self):
         document = load(CI_TEXT)
@@ -878,7 +911,8 @@ class Shape(unittest.TestCase):
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
         "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 38,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
+        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
@@ -942,8 +976,8 @@ class Shape(unittest.TestCase):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
@@ -979,12 +1013,13 @@ class Shape(unittest.TestCase):
 
 
 def leg_own(step):
-    """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, ci-leg.sh's subcommands, which decide an empty part themselves, and
-    group-held.sh's checks that the queue still holds the run's group."""
+    """A step a leg whose part is empty still runs: its checkout, its one fetch of history, which
+    validate reads the change base in, its selection's download, its evidence's upload,
+    ci-leg.sh's subcommands, which decide an empty part themselves, and group-held.sh's checks
+    that the queue still holds the run's group."""
     action = str(step.get("uses", "")).split("@")[0]
     run = str(step.get("run", ""))
-    return "ci-leg.sh" in run or "group-held.sh" in run or action in (
+    return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
 
 
@@ -1030,7 +1065,8 @@ class EmptyLegs(unittest.TestCase):
                         self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                           if not leg_own(step) and not (graph and graph_step(step))], [])
                         owed = [step for step in steps
-                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
+                                and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
                         self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
@@ -1095,6 +1131,31 @@ class EmptyLegs(unittest.TestCase):
         install["if"] = "steps.restores.outputs.empty != 'true'"
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
+
+
+class DailyPair(unittest.TestCase):
+    def spellings(self, document, case):
+        evaluator = Evaluator(case.context(document))
+        daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                     if "ci-leg.sh daily" in str(step.get("run", "")))
+        return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
+                "the daily step": runs(daily, evaluator, "the daily step"),
+                "daily-report": runs(document["jobs"]["daily-report"], evaluator, "daily-report")}
+
+    def test_the_three_agree_on_every_case(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                want = case.event == "schedule" or bool(case.inputs.get("daily-comparison"))
+                self.assertEqual(self.spellings(document, case), dict.fromkeys(
+                    ("CI_DAILY_PAIR", "the daily step", "daily-report"), want))
+        broken = mutate(("        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
+                         "|| inputs.daily-comparison == true)",
+                         "        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"))
+        case = next(case for case in CASES if case.name == "train with daily-comparison")
+        self.assertEqual(self.spellings(broken, case),
+                         {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
+
 
 
 class MergeBotDispatch(unittest.TestCase):
