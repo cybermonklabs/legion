@@ -149,7 +149,9 @@ const (
 	// covers yet (holdUnsynced), and before it answers one taken whose row a sync covers
 	// (settleSynced). The mark of a line marked row_seen, which no handover of this bridge's may
 	// hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen), and so does
-	// the mark of either answer of a Send's take, whose take may have no handover here.
+	// the mark of either answer of a Send's take, whose take may have no handover here, and the
+	// undecided mark of a marked line that waits with a restart's owed attempts (holdWithOwed),
+	// which no handover or saved record holds.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID,
@@ -158,7 +160,10 @@ const (
 	// claude-envoy 7.3.0 to 10.0.6 carries the Send's DispatchMessageID too, counted toward that
 	// Send's give-up (countDrop). It is also a stop's withdrawal of a marked line the bridge
 	// answered undecided while it held it behind undecided input (saveBehind), whose client holds it
-	// until such a line, with Reason, the withdrawal's words, which that refused line carries.
+	// until such a line, with Reason, the withdrawal's words, which that refused line carries. And it
+	// is the superseded answer of a marked line answered already (refuseSuperseded): Reason, the
+	// words of the answer a pending line gets, which that refused line carries, and Outcome,
+	// codeSuperseded, which tells it from a withdrawal.
 	JournalRefused JournalKind = "refused"
 	// JournalAck is the plugin's acknowledgement of a settled, refused or transcript_unread line:
 	// ID, UUID and Of, and Count for Of=refused. The ack retires only that refusal number.
@@ -245,7 +250,10 @@ const (
 	// restored transcript has decided what waited for it (recordRestoredRows), and one before each
 	// rewrite the journal makes of its own after that (transcriptRows.mark), so a rewrite drops no
 	// record that named a row the newest such record does not cover. A start whose journal holds
-	// one matches no row by its words but those a restored_rows record holds (indexRestored).
+	// one matches no row by its words but those a restored_rows record holds (indexRestored). The
+	// newest one a rewrite keeps also carries Dropped, the event id of each hand-over of a line
+	// that names no Dispatch message which that rewrite or an earlier one dropped, while Envoy may
+	// still store a copy of its frame (keptJournal).
 	JournalTranscriptRead JournalKind = "transcript_read"
 	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
 	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
@@ -309,6 +317,13 @@ type JournalAttempt struct {
 	UUID string `json:"uuid"`
 }
 
+// JournalDropped is the wire id of a hand-over a rewrite dropped, the Envoy event id of a line
+// that names no Dispatch message, and At, the time of that hand-over.
+type JournalDropped struct {
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+}
+
 // JournalRecord is one line of the journal. Every field but seq, kind and at is left out of the
 // line when false, zero or empty.
 type JournalRecord struct {
@@ -357,6 +372,8 @@ type JournalRecord struct {
 	Stop            string   `json:"stop,omitempty"`
 	Rows            []string `json:"rows,omitempty"`
 	Path            string   `json:"path,omitempty"`
+	// Dropped is a transcript_read record's (JournalTranscriptRead).
+	Dropped []JournalDropped `json:"dropped,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -391,6 +408,9 @@ func checkJournalRecord(r JournalRecord) error {
 		}
 		return nil
 	case JournalTranscriptRead:
+		if slices.ContainsFunc(r.Dropped, func(d JournalDropped) bool { return d.ID == "" }) {
+			return errors.New("a transcript_read record names each dropped hand-over by its event id")
+		}
 		return nil
 	case JournalRestoredRows:
 		if len(r.Rows) == 0 {
@@ -496,15 +516,17 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 
 // JournalReceipt is a settled, refused or transcript_unread line the plugin has not acknowledged
 // yet. Count is the refusal number for a refused line, and zero for any other. Reason is the error
-// a refused or transcript_unread line carries where its record names one, and Drop the lasting
-// drop a refused line names where its record names one (InboxAnswer.Drop). Journal.Receipts sets
-// both; no ack names either.
+// a refused or transcript_unread line carries where its record names one, Drop the lasting drop a
+// refused line names where its record names one (InboxAnswer.Drop), and Outcome the code of a
+// refused line's record, codeSuperseded where it is a superseded answer and "" for any other.
+// Journal.Receipts sets the three; no ack names any of them.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
 	Count   int
 	Reason  string
 	Drop    string
+	Outcome string
 }
 
 // JournalHolds answers whether the restored transcript holds the delivery: its own row, or a
@@ -753,7 +775,8 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // before or after its take, owes the plugin a line for each take (settled), refused record
 // (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
 // so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
-// (oweSeen). A take whose settled line an ack answered owes it again where a later owed mark
+// (oweSeen), and one whose undecided mark does, a line that waits with a restart's owed attempts
+// (holdWithOwed). A take whose settled line an ack answered owes it again where a later owed mark
 // carries receipt_required itself: the line came again while that ack was not durable, so its
 // client still needs the settled line (answerSynced, answerSeen). A durable ack after the newest
 // handover causes no such mark, and a new handover owes a line of its own. owed holds each with
@@ -766,7 +789,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 	for _, entry := range entries {
 		r := entry.record
 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
-		if (r.Kind == JournalHandover || r.Kind == JournalHeld || r.Kind == JournalOwed) && r.ReceiptRequired {
+		if (r.Kind == JournalHandover || r.Kind == JournalHeld || r.Kind == JournalOwed || r.Kind == JournalUndecided) && r.ReceiptRequired {
 			capable[a] = true
 		}
 		if r.Kind == JournalOwed || r.Kind == JournalUndecided {
@@ -840,6 +863,12 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // An observed_row record stays until holds answers that a read found, and a sync covered, the row
 // its RowUUID names, and while an open repair_owed record names that row (openRepairs); one that
 // names no row goes with its turn's deliveries.
+// The newest transcript_read record kept carries the event id of each hand-over this rewrite drops
+// of a line that names no Dispatch message, and each one an earlier transcript_read record carries,
+// while Envoy may still store a copy of its frame (droppedLive): such a copy comes with a later
+// stored time under the same event id, which then proves it no newer than its hand-over
+// (goesPastOwed). A line that names its message is judged by Dispatch's time of it, which a copy
+// keeps, so its hand-over leaves no id.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -911,6 +940,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 	open := false
 	barring := make(map[transcriptInode]int)
 	newestRead := -1
+	var dropped []JournalDropped
 	for i, entry := range entries {
 		r := entry.record
 		switch {
@@ -928,6 +958,10 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case r.Kind == JournalTranscriptRead:
 			newestRead = i
+			dropped = append(dropped, r.Dropped...)
+		}
+		if r.Kind == JournalHandover && r.DispatchMessageID == "" && settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+			dropped = append(dropped, JournalDropped{ID: r.ID, At: r.At})
 		}
 	}
 	// awaiting is whether an unsettled handover that names the capture has no model answer's
@@ -968,9 +1002,14 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalTranscriptRead:
-			if i == newestRead {
-				kept = append(kept, entry)
+			if i != newestRead {
+				continue
 			}
+			read, err := withDropped(entry, liveDropped(dropped))
+			if err != nil {
+				return entries, err
+			}
+			kept = append(kept, read)
 		case JournalSyncFailed:
 			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
 				kept = append(kept, entry)
@@ -989,6 +1028,57 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 	}
 	return kept, nil
+}
+
+// liveDropped is dropped less each hand-over whose frame Envoy can store no copy of any more
+// (droppedLive): each event id once, at its newest hand-over, oldest first.
+func liveDropped(dropped []JournalDropped) []JournalDropped {
+	newest := make(map[string]time.Time, len(dropped))
+	for _, d := range dropped {
+		if at, ok := newest[d.ID]; !ok || d.At.After(at) {
+			newest[d.ID] = d.At
+		}
+	}
+	var live []JournalDropped
+	for id, at := range newest {
+		if d := (JournalDropped{ID: id, At: at}); droppedLive(d) {
+			live = append(live, d)
+		}
+	}
+	slices.SortFunc(live, func(x, y JournalDropped) int { return cmp.Or(x.At.Compare(y.At), cmp.Compare(x.ID, y.ID)) })
+	return live
+}
+
+// droppedLive is whether Envoy may still store a copy of the frame of d, a hand-over a rewrite
+// dropped, for a relay to bring again: its stream keeps a frame deliveryDuplicateWindow, and its
+// kept lane stores a role message's copy up to keptRoleWindowMax after the frame.
+func droppedLive(d JournalDropped) bool {
+	return time.Since(d.At) <= deliveryDuplicateWindow+keptRoleWindowMax
+}
+
+// keptRoleWindowMax is the longest Envoy keeps a role message on a kept lane before it stores the
+// copy a holder takes, a copy with a stored time of its own under the frame's event id: the
+// contract's KEPT_ROLE_WINDOW_MAX_MS, which this module cannot import, so
+// TestTheDuplicateWindowIsTheContractsOwn holds this copy to the constant generated from it.
+const keptRoleWindowMax = 3 * time.Hour
+
+// withDropped is entry, the newest transcript_read record a rewrite keeps, carrying dropped as the
+// hand-overs whose event ids it keeps, or entry itself where it carries them already.
+func withDropped(entry journalEntry, dropped []JournalDropped) (journalEntry, error) {
+	if slices.EqualFunc(entry.record.Dropped, dropped, func(x, y JournalDropped) bool { return x.ID == y.ID && x.At.Equal(y.At) }) {
+		return entry, nil
+	}
+	record := entry.record
+	record.Dropped = dropped
+	line, err := json.Marshal(record)
+	if err != nil {
+		return journalEntry{}, err
+	}
+	entries, err := parseJournal(append(line, '\n'))
+	if err != nil {
+		return journalEntry{}, err
+	}
+	return entries[0], nil
 }
 
 // openRepairs reads the repairs entries hold: owing, the RowUUID each repair_owed record names
@@ -1082,7 +1172,7 @@ func (j *Journal) Receipts() []JournalReceipt {
 	slices.SortFunc(receipts, func(a, b JournalReceipt) int { return cmp.Compare(owed[a].Seq, owed[b].Seq) })
 	for i := range receipts {
 		r := owed[receipts[i]]
-		receipts[i].Reason, receipts[i].Drop = r.Reason, r.Drop
+		receipts[i].Reason, receipts[i].Drop, receipts[i].Outcome = r.Reason, r.Drop, r.Outcome
 	}
 	return receipts
 }
@@ -1290,7 +1380,9 @@ func (j *Journal) rewrite(holds JournalHolds) error {
 	if kept, err = j.withCheckpoint(j.entries, kept); err != nil {
 		return err
 	}
-	if len(kept) == len(j.entries) && (len(kept) == 0 || kept[len(kept)-1].record.Seq == j.entries[len(j.entries)-1].record.Seq) {
+	// Lines, not counts: a rewrite that drops no record still changes the kept transcript_read
+	// record where an id it keeps has passed droppedLive.
+	if slices.EqualFunc(kept, j.entries, func(k, e journalEntry) bool { return bytes.Equal(k.line, e.line) }) {
 		return nil
 	}
 	return j.replace(j.ctx, kept)

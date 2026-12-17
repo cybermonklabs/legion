@@ -953,6 +953,502 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	}
 }
 
+// afterNativeRead fails t unless r ends a read of the native transcript within five seconds,
+// whether it succeeds or fails.
+func afterNativeRead(t *testing.T, r *rig) {
+	t.Helper()
+	within(t, r, "a read of the native transcript to end", func() bool {
+		log := r.log.String()
+		return strings.Contains(log, "the read of the native transcript failed after") || strings.Contains(log, "bytes of the native transcript in")
+	})
+}
+
+// publishedSend is a marked person's Send of uuid, its message message, whose line gives at as its
+// message's time (InboxDelivery.PublishedAt).
+func publishedSend(id, uuid, message string, at time.Time) map[string]any {
+	line := marked(id, uuid, sendScript)
+	line["message"], line["published_at"] = message, at.UTC().Format(time.RFC3339)
+	return line
+}
+
+// After a restart whose read of the restored transcript keeps failing, here on a sibling project
+// it cannot read while the owed Send's own project holds its row, that Send stays owed, undecided
+// and held, and is not handed over. A later Send the journal proves new, its message published
+// after the journal's newest record of a read of the transcript, waits for the read only until the
+// owed Send's bound, unreadBound from the restart's decision: there it goes to Claude Code, past
+// the owed Send. Claude Code's resume by session id searches the other projects too, so the read
+// reads them, and a sibling it cannot read fails it. The first read that succeeds decides the owed
+// Send: taken where its row is, never handed over, and otherwise by its own evidence, here handed
+// over once more on the capture's witness, after the later Send.
+func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
+	before := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}, {Kind: JournalTranscriptRead}}
+	for _, row := range []struct {
+		name  string
+		found bool
+		// searches is whether the row needs a user that permissions bind, which root is not.
+		searches bool
+	}{
+		{name: "its row, beside a sibling project whose transcript is a directory", found: true},
+		{name: "its row, beside a sibling project the read may not search", found: true, searches: true},
+		{name: "no row of it, on complete context loss"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.searches && os.Geteuid() == 0 {
+				t.Skip("root searches every directory")
+			}
+			seed, line := earlierHandover(t, before, nil, nil)
+			held, clock := &fakeHeld{}, &stopClock{}
+			var sibling string
+			r := heldRig(t, held, &journalFiles{}, clock, seed, func(config string) {
+				if row.found {
+					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+				}
+				sibling = filepath.Join(config, "projects", "sibling")
+				if !row.searches {
+					// A directory where the transcript file goes fails every read of it.
+					if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err := os.MkdirAll(sibling, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(sibling, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(sibling, 0o700) })
+			})
+			within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldUndecidedInput})
+			later := r.dialInbox()
+			later.writeLine(publishedSend("later", otherUUID, "dispatch-later", time.Now().Add(time.Minute)))
+			afterNativeRead(t, r)
+			clock.raise(unreadBound - time.Millisecond)
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(otherUUID) > 0 }) {
+				t.Fatalf("the later Send was handed over before the owed Send's bound; the bridge logged:\n%s", r.log)
+			}
+			clock.raise(unreadBound)
+			within(t, r, "the later Send handed over at the owed Send's bound", func() bool { return r.writes(otherUUID) == 1 })
+			r.stepEnds()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the owed Send was handed over %d times while reads failed", n)
+			}
+			if record := r.journalHolds(JournalTake, dispatchUUID); record != nil {
+				t.Fatalf("the owed Send was taken while reads failed: %+v", record)
+			}
+			if calls := held.taken(); slices.Contains(calls, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone}) {
+				t.Fatalf("the owed Send's hold ended while reads failed:\n%s", heldCallsString(calls))
+			}
+			if row.searches {
+				if err := os.Chmod(sibling, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.RemoveAll(sibling); err != nil {
+				t.Fatal(err)
+			}
+			// The owed Send's next read waits unreadBound at most, from no later than its bound.
+			clock.raise(2 * unreadBound)
+			want := 0
+			if row.found {
+				// The native read (decideLate) and the read of the restored transcript (owedReadEnded)
+				// each take it on its row, and the clock's raise starts both, so either may end first.
+				within(t, r, "the owed Send taken on its row", func() bool {
+					take := r.journalHolds(JournalTake, dispatchUUID)
+					return take != nil && take.Evidence == JournalEvidenceRow
+				})
+			} else {
+				want = 1
+				within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+				r.stepEnds()
+				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
+					t.Fatalf("Claude Code did not read the owed Send's exact line:\n%s", r.recorded())
+				}
+				var order []string
+				for _, l := range strings.Split(r.recorded(), "\n") {
+					for _, uuid := range []string{otherUUID, dispatchUUID} {
+						if strings.HasPrefix(l, "in ") && strings.Contains(l, `"type":"user"`) && strings.Contains(l, `"uuid":"`+uuid+`"`) {
+							order = append(order, uuid)
+						}
+					}
+				}
+				if !slices.Equal(order, []string{otherUUID, dispatchUUID}) {
+					t.Fatalf("Claude Code read the Sends in the order %v, want the later Send before the owed one", order)
+				}
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != want {
+				t.Fatalf("the owed Send was handed over %d times, want %d", n, want)
+			}
+			if n := r.writes(otherUUID); n != 1 {
+				t.Fatalf("the later Send was handed over %d times, want once", n)
+			}
+		})
+	}
+}
+
+// A restart's owed Send lets no later Send past it without the read of the restored transcript
+// where the first-start rule may need that read. Where the journal holds no earlier start's record
+// of such a read, a hand-over before this start's read would make this run's rows the rule's at
+// the next start; where it holds rows of a bridge that kept no journal that a frame may still
+// match, only that read loads their words. There the later Send waits for the read within its own
+// bound, and is refused at it, unwritten, as any delivery no read decided.
+func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t *testing.T) {
+	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	for _, row := range []struct {
+		name   string
+		before []JournalRecord
+	}{
+		{name: "no record of a read of the transcript", before: []JournalRecord{capture}},
+		{name: "a restored_rows record a frame may still match",
+			before: []JournalRecord{capture, {Kind: JournalTranscriptRead}, {Kind: JournalRestoredRows, Rows: []string{exactUUID}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, row.before, nil, nil)
+			clock := &stopClock{}
+			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+				// A directory where the transcript file goes fails every read of it.
+				if err := os.MkdirAll(filepath.Join(config, "projects", "unreadable", sessionID+".jsonl"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}, "-p", "--resume", sessionID)
+			within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+			later := r.dialInbox()
+			later.writeLine(marked("later", otherUUID, sendScript))
+			afterNativeRead(t, r)
+			clock.raise(unreadBound)
+			if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(otherUUID) > 0 }) {
+				t.Fatalf("the later Send was handed over while no read of the restored transcript had succeeded; the bridge logged:\n%s", r.log)
+			}
+			later.refusedAs("later", codeTranscriptUnread)
+			r.quiet()
+			if n := r.writes(otherUUID); n != 0 {
+				t.Fatalf("the later Send was handed over %d times", n)
+			}
+		})
+	}
+}
+
+// oldSendUUID is the attempt of a person's Send whose message was published before the journal's
+// newest record of a read of the transcript, so that the journal does not prove its line new.
+const oldSendUUID = "6b6b6b6b-6b6b-4b6b-8b6b-6b6b6b6b6b61"
+
+// owedPastBound starts a restart that leaves the Send of dispatchUUID owed, its read failing on a
+// sibling project, from a journal that holds a record of an earlier start's read of the transcript
+// and no capture start, so that the first read that succeeds leaves that Send undecided and hands
+// it over no more. rows, where set, is the restored transcript. It writes line, which waits for
+// the read, raises the clock to the owed Send's bound, and answers the rig, its clock, its held
+// reporter, the line's client and the sibling project, which the caller removes to let reads
+// succeed.
+func owedPastBound(t *testing.T, rows string, line map[string]any) (*rig, *stopClock, *fakeHeld, *inboxClient, string) {
+	t.Helper()
+	return owedPastBoundAfter(t, JournalRecord{Kind: JournalTranscriptRead}, rows, line)
+}
+
+// owedPastBoundAfter is owedPastBound from a journal whose record of the earlier start's read is
+// read.
+func owedPastBoundAfter(t *testing.T, read JournalRecord, rows string, line map[string]any) (*rig, *stopClock, *fakeHeld, *inboxClient, string) {
+	t.Helper()
+	seed, _ := earlierHandover(t, []JournalRecord{read}, nil, nil)
+	held, clock := &fakeHeld{}, &stopClock{}
+	var sibling string
+	r := heldRig(t, held, &journalFiles{}, clock, seed, func(config string) {
+		if rows != "" {
+			writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
+		}
+		sibling = filepath.Join(config, "projects", "sibling")
+		// A directory where the transcript file goes fails every read of it.
+		if err := os.MkdirAll(filepath.Join(sibling, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	within(t, r, "the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	inbox := r.dialInbox()
+	inbox.writeLine(line)
+	afterNativeRead(t, r)
+	clock.raise(unreadBound)
+	return r, clock, held, inbox, sibling
+}
+
+// Past a restart's owed Send's bound, a delivery the journal does not prove new waits with that
+// Send: a person's Send published before the journal's newest record of a read of the transcript,
+// whose earlier attempt's records a rewrite may have dropped; another attempt of the owed Send's
+// own message; and an older plugin's card of a Send the bridge holds no attempt of. A failed read
+// proves no absence, so none reaches Claude Code while reads fail: a marked line is answered
+// undecided and a card refused as a held line, each held as undecided input. The first read that
+// succeeds decides it: one whose row it finds never runs, and one whose row it lacks runs once. A
+// marked line its row decides is taken, and its client, which holds it on its undecided answer,
+// reads that take's settled line. A build that lets such a delivery go past at the bound hands it
+// over while reads fail.
+func TestADeliveryTheJournalDoesNotProveNewWaitsWithARestartsOwedSend(t *testing.T) {
+	for _, kind := range []struct {
+		name                string
+		line                func() map[string]any
+		id, uuid, row, held string
+		card                bool
+	}{
+		{name: "a Send published before the journal's newest read",
+			line: func() map[string]any {
+				return publishedSend("old", oldSendUUID, "dispatch-old", time.Now().Add(-time.Hour))
+			},
+			id: "old", uuid: oldSendUUID, row: oldSendUUID, held: "dispatch-old"},
+		{name: "another attempt of the owed Send's message",
+			line: func() map[string]any {
+				return publishedSend("send-2", exactUUID, "dispatch-send", time.Now().Add(time.Minute))
+			},
+			id: "send-2", uuid: exactUUID, row: exactUUID},
+		{name: "an older plugin's card of a Send the bridge holds no attempt of",
+			line: func() map[string]any {
+				return releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody))
+			},
+			id: releasedCardEvent, uuid: heldTag(releasedCardEvent), row: heldTag(releasedCardMessage), held: releasedCardMessage, card: true},
+	} {
+		for _, found := range []bool{false, true} {
+			t.Run(kind.name+map[bool]string{false: ", no row", true: ", its row"}[found], func(t *testing.T) {
+				rows := ""
+				if found {
+					rows = nativeRow(kind.row)
+				}
+				r, clock, held, inbox, sibling := owedPastBound(t, rows, kind.line())
+				if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(kind.uuid) > 0 }) {
+					t.Fatalf("Claude Code read the delivery past the owed Send's bound while reads failed:\n%s", claudeRead(r.recorded()))
+				}
+				within(t, r, "the delivery to wait with the owed Send", func() bool {
+					return strings.Contains(r.log.String(), "Envoy delivery "+kind.id+" waits with the restart's owed attempts")
+				})
+				if kind.card {
+					if got := inbox.answer(); got.ID != kind.id || got.OK || got.Error != errHeldLine.Error() {
+						t.Fatalf("the card was answered %+v, want refused as a held line", got)
+					}
+				} else {
+					inbox.undecidedAnswer(kind.id)
+				}
+				if kind.held != "" {
+					r.reported(held, heldCall{method: "Message", message: kind.held, reason: HeldUndecidedInput})
+				}
+				if err := os.RemoveAll(sibling); err != nil {
+					t.Fatal(err)
+				}
+				clock.raise(2 * unreadBound)
+				want := 0
+				switch {
+				case !found:
+					want = 1
+					within(t, r, "the delivery handed over once", func() bool { return r.writes(kind.uuid) == 1 })
+					r.stepEnds()
+				case kind.card:
+					// The row is the older client's own line of the Send, whose UUID is the message's
+					// tag, so the card is answered from that line's take on its row.
+					within(t, r, "the take of the card's Send on its row", func() bool {
+						take := r.journalHolds(JournalTake, kind.row)
+						return take != nil && take.Evidence == JournalEvidenceRow
+					})
+				default:
+					within(t, r, "the take on its row", func() bool { return r.journalHolds(JournalTake, kind.uuid) != nil })
+					r.receiptClient("receipts").receiptsOf(JournalAckSettled, kind.id)
+				}
+				r.quiet()
+				if n := r.writes(kind.uuid); n != want {
+					t.Fatalf("Claude Code read the delivery %d times, want %d:\n%s", n, want, claudeRead(r.recorded()))
+				}
+			})
+		}
+	}
+}
+
+// A stop while a Send waits with a restart's owed Send past its bound records its intent for that
+// Send too, as for the owed Send (owedRecords), and the first read that succeeds decides it by
+// that intent: taken where its row is, and otherwise withdrawn with the stop's words, late, which
+// its client, holding it on its undecided answer, reads as a refused line that says so. Either way
+// it never reaches Claude Code, neither told withdrawn where a Claude Code may have run it nor run
+// after the person stopped it. A build that records no intent for it hands it over once that read
+// finds no row.
+func TestAStopTargetsASendThatWaitsWithARestartsOwedSend(t *testing.T) {
+	for _, found := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no row: withdrawn, late", true: "its row: taken"}[found], func(t *testing.T) {
+			rows := ""
+			if found {
+				rows = nativeRow(oldSendUUID)
+			}
+			r, clock, _, old, sibling := owedPastBound(t, rows, publishedSend("old", oldSendUUID, "dispatch-old", time.Now().Add(-time.Hour)))
+			old.undecidedAnswer("old")
+			w := r.idleWatch()
+			r.prompt("prompt", "cancelscript queued,started,init,echo,line:P-started,waitinterrupt,aborted:self")
+			turn := w.turnState("watch", true)
+			r.logged(notJSONLogged("P-started"))
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			stop.stopAnswer("stop", "stopped")
+			within(t, r, "the stop's intent for the waiting Send", func() bool {
+				intent := r.journalHolds(JournalStopTarget, oldSendUUID)
+				return intent != nil && intent.DispatchMessageID == "dispatch-old"
+			})
+			if err := os.RemoveAll(sibling); err != nil {
+				t.Fatal(err)
+			}
+			clock.raise(2 * unreadBound)
+			if testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return r.writes(oldSendUUID) != 0 }) {
+				t.Fatalf("Claude Code read the Send the stop targeted:\n%s", claudeRead(r.recorded()))
+			}
+			if found {
+				within(t, r, "the take on its row", func() bool { return r.journalHolds(JournalTake, oldSendUUID) != nil })
+				if record := r.journalHolds(JournalWithdrawn, oldSendUUID); record != nil {
+					t.Fatalf("the Send whose row the read found was withdrawn: %+v", record)
+				}
+				return
+			}
+			within(t, r, "the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, oldSendUUID) != nil })
+			intent := r.journalHolds(JournalStopTarget, oldSendUUID)
+			if got := r.receiptClient("receipts").receiptsOf(JournalAckRefused, "old")["old"]; got.UUID != oldSendUUID || !got.Withdrawn || got.Error != intent.Reason {
+				t.Fatalf("the withdrawn Send's refused receipts line is %+v, want a withdrawal with the stop's words %q", got, intent.Reason)
+			}
+		})
+	}
+}
+
+// storedAgent is an agent's message of uuid (agentsMessage) whose line gives stored, where set, as
+// the time Envoy's stream stored its frame (InboxDelivery.StoredAt), in RFC 3339 with nanoseconds
+// as the relay's Envoy-Stored-At header carries it.
+func storedAgent(id, uuid string, stored time.Time) map[string]any {
+	line := agentsMessage(id, uuid, sendScript)
+	if !stored.IsZero() {
+		line["stored_at"] = stored.UTC().Format(time.RFC3339Nano)
+	}
+	return line
+}
+
+// Past a restart's owed Send's bound, an agent's message goes past that Send only on a time no
+// sending host set: the time Envoy's stream stored its frame, which the NATS server stamps and the
+// plugin carries as stored_at. Stored later than the journal's newest record of a read of the
+// transcript by more than the clocks may differ, it is new, since any hand-over of it came after
+// that record and no rewrite drops such a hand-over, and it goes to Claude Code at the bound.
+// Stored before that record, or with no stored time, as a notice or a phase reminder has none, it
+// waits with the owed Send, answered undecided, for the first read that succeeds, which hands it
+// over once where it finds no row. A bridge that reads no stored time holds every agent's message
+// so.
+func TestAnAgentsMessageGoesPastARestartsOwedSendOnlyByItsStreamsTime(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// stored is when the stream stored the frame, from now; zero gives the line no stored time.
+		stored time.Duration
+		past   bool
+	}{
+		{name: "stored after the journal's newest read", stored: time.Minute, past: true},
+		{name: "stored before the journal's newest read", stored: -time.Hour},
+		{name: "no stored time"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var stored time.Time
+			if row.stored != 0 {
+				stored = time.Now().Add(row.stored)
+			}
+			r, clock, _, inbox, sibling := owedPastBound(t, "", storedAgent("agent", agentUUID, stored))
+			if row.past {
+				within(t, r, "the agent's message handed over at the owed Send's bound", func() bool { return r.writes(agentUUID) == 1 })
+				r.stepEnds()
+				if got := inbox.answer(); got.ID != "agent" || !got.OK {
+					t.Fatalf("the agent's message was answered %+v, want taken", got)
+				}
+				if n := r.writes(dispatchUUID); n != 0 {
+					t.Fatalf("the owed Send was handed over %d times while reads failed", n)
+				}
+			} else {
+				if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(agentUUID) > 0 }) {
+					t.Fatalf("Claude Code read the agent's message past the owed Send's bound while reads failed:\n%s", claudeRead(r.recorded()))
+				}
+				within(t, r, "the agent's message to wait with the owed Send", func() bool {
+					return strings.Contains(r.log.String(), "Envoy delivery agent waits with the restart's owed attempts")
+				})
+				inbox.undecidedAnswer("agent")
+				if err := os.RemoveAll(sibling); err != nil {
+					t.Fatal(err)
+				}
+				clock.raise(2 * unreadBound)
+				within(t, r, "the agent's message handed over once a read succeeds", func() bool { return r.writes(agentUUID) == 1 })
+				r.stepEnds()
+			}
+			r.quiet()
+			if n := r.writes(agentUUID); n != 1 {
+				t.Fatalf("Claude Code read the agent's message %d times, want once:\n%s", n, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+// A marked line that waits with a restart's owed Send past its bound, here another attempt of
+// that Send's own message, and that the first read that succeeds finds superseded, since the
+// restored transcript holds the owed attempt's row, gets the superseded answer a pending line gets:
+// its client, which holds it on its undecided answer, reads it as a refused receipts line with that
+// answer's words, which is no withdrawal. It is never written. A build that answers only a pending
+// line superseded leaves that client holding it with no line.
+func TestASupersededLineThatWaitedWithARestartsOwedSendGetsItsRefusedLine(t *testing.T) {
+	r, clock, _, inbox, sibling := owedPastBound(t, nativeRow(dispatchUUID), publishedSend("send-2", exactUUID, "dispatch-send", time.Now().Add(time.Minute)))
+	within(t, r, "the line to wait with the owed Send", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery send-2 waits with the restart's owed attempts")
+	})
+	inbox.undecidedAnswer("send-2")
+	receipts := r.receiptClient("receipts")
+	if err := os.RemoveAll(sibling); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(2 * unreadBound)
+	why := "the native transcript records a row of another attempt of the message of " + exactUUID
+	r.logged("Envoy delivery send-2 is superseded: " + why)
+	if got := receipts.receiptsOf(JournalAckRefused, "send-2")["send-2"]; got.UUID != exactUUID || got.Count != 1 || got.Withdrawn || !strings.HasPrefix(got.Error, why) {
+		t.Fatalf("the superseded line's refused receipts line is %+v, want its first refusal, with the superseded answer's words and no withdrawal", got)
+	}
+	r.quiet()
+	if n := r.writes(exactUUID); n != 0 {
+		t.Fatalf("Claude Code read the superseded line %d times", n)
+	}
+}
+
+// After a rewrite dropped the hand-over of an agent's message, Envoy may store its frame again, a
+// kept lane's copy, under the same event id and with a stored time of the copy's own, later than
+// the journal's newest record of a read of the transcript. That record keeps the event id
+// (JournalDropped), so past a restart's owed Send's bound the copy's stored time proves it no
+// newer than its hand-over: it waits with the owed Send, answered undecided, and the first read
+// that succeeds decides it, taken where its row is and never run again, and handed over once where
+// the row is gone. A build that keeps no such id lets the copy past at the bound while reads fail.
+func TestACopyOfADroppedHandoverStoredAfterTheReadWaitsWithARestartsOwedSend(t *testing.T) {
+	read := JournalRecord{Kind: JournalTranscriptRead, Dropped: []JournalDropped{{ID: "agent", At: time.Now().Add(-time.Hour)}}}
+	for _, found := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no row: handed over once", true: "its row: never run"}[found], func(t *testing.T) {
+			rows := ""
+			if found {
+				rows = nativeRow(agentUUID)
+			}
+			r, clock, _, inbox, sibling := owedPastBoundAfter(t, read, rows, storedAgent("agent", agentUUID, time.Now().Add(time.Minute)))
+			if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return r.writes(agentUUID) > 0 }) {
+				t.Fatalf("Claude Code read the copy past the owed Send's bound while reads failed:\n%s", claudeRead(r.recorded()))
+			}
+			within(t, r, "the copy to wait with the owed Send", func() bool {
+				return strings.Contains(r.log.String(), "Envoy delivery agent waits with the restart's owed attempts")
+			})
+			inbox.undecidedAnswer("agent")
+			if err := os.RemoveAll(sibling); err != nil {
+				t.Fatal(err)
+			}
+			clock.raise(2 * unreadBound)
+			want := 0
+			if found {
+				within(t, r, "the copy taken on its row", func() bool {
+					take := r.journalHolds(JournalTake, agentUUID)
+					return take != nil && take.Evidence == JournalEvidenceRow
+				})
+			} else {
+				want = 1
+				within(t, r, "the copy handed over once a read succeeds", func() bool { return r.writes(agentUUID) == 1 })
+				r.stepEnds()
+			}
+			r.quiet()
+			if n := r.writes(agentUUID); n != want {
+				t.Fatalf("Claude Code read the copy %d times, want %d:\n%s", n, want, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
 // Across a journal rewrite, the first capture start after an owed Send's handover
 // ends the subagent rows that count against it, and a rewrite keeps that start, though no
 // unsettled handover names its capture and a later capture has started (keptJournal). Here the

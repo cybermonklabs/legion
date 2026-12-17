@@ -76,7 +76,11 @@ type nativeFile struct {
 // length. Even its open can wait, so the loop waits on it no more than on any other input, and
 // Run ends without it: the read's goroutine is never waited for, and its one send cannot block.
 // The deliveries in unechoed when it starts are the ones it answers (covered), and the stops in
-// settling whose readFrom it reaches are the ones it settles, wholly where it succeeds.
+// settling whose readFrom it reaches are the ones it settles, wholly where it succeeds. It reads
+// every project directory, as Claude Code's resume by session id may: that resume loads its own
+// project's file and, where that holds no messages, the other worktrees' and then any project's
+// (claude-code 2.1.310 and 2.1.311). Claude Code passes over a project it cannot read, but this
+// read fails on one, since that project may hold the rows that decide a delivery.
 func (b *bridge) readNative() {
 	read := make(chan nativeSnapshot, 1)
 	b.reading = read
@@ -117,10 +121,13 @@ func (b *bridge) readNative() {
 // read that loads the restored transcript has decided its queue so, the rows of a bridge that kept
 // no journal it loaded are recorded, and from then on the journal's own rewrites record how far
 // they read the transcript first (recordRestoredRows). Those queued before the first snapshot
-// loaded wait for a read that succeeds, each within the bound its arrival started (expireQueue). A
-// read that fails refuses among them only a delivery of a UUID already refused at such a bound,
-// the same way and unwritten (unread, refuseUnread), and decides none of the rest, since an
-// earlier process may have written any of them.
+// loaded wait for a read that succeeds, each within the bound its arrival started, or until the
+// bound of an attempt a restart's failed read left owed passes first (expireQueue). A read that
+// fails refuses among them only a delivery of a UUID already refused at such a bound, the same way
+// and unwritten (unread, refuseUnread), and decides none of the rest, since an earlier process may
+// have written any of them. Once a read loads the restored transcript, the deliveries that waited
+// with a restart's owed attempts since their bound come back to the queue first, and this pass
+// decides them with the rest (releaseWithOwed).
 //
 // The stops whose turns ended while their withdrawals waited for a read are settled next, in
 // order, each unless its bound passed first (abandonStop). A stop whose step ended a delivery with
@@ -187,6 +194,9 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.readFailure = snapshot.err
 	}
 	b.answerUnechoed(snapshot.err)
+	if snapshot.err == nil && b.restoredLoaded {
+		b.releaseWithOwed()
+	}
 	kept := b.queue[:0]
 	for _, d := range b.queue {
 		switch {
@@ -387,13 +397,15 @@ func (b *bridge) readAgain() {
 // awaitsRead is whether a delivery or a stop waits for a read of the native transcript: one in
 // unechoed, a stop in settling that waits for the transcript (awaitsTranscript), a frame that
 // became undecided, or the gap of a seeking frame that passed, since the last read started
-// (readWanted), while no snapshot is loaded a queued delivery with a native UUID (deliver), or an
-// open journal beside a snapshot that a read made while it was shut loaded without the restored
-// rows, since no frame is handed over before a read loads them (sendable).
+// (readWanted), while no snapshot is loaded a queued delivery with a native UUID (deliver), a
+// delivery that waits with a restart's owed attempts (releaseWithOwed), or an open journal beside a
+// snapshot loaded without the restored rows, before which no frame is handed over unless a
+// restart's owed attempt passed its bound (sendable): one a read made while the journal was shut,
+// or the one that bound loads (passRestart).
 func (b *bridge) awaitsRead() bool {
 	return len(b.unechoed) > 0 || slices.ContainsFunc(b.settling, b.awaitsTranscript) || b.readWanted ||
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" }) ||
-		b.native != nil && b.journal != nil && !b.restoredLoaded
+		len(b.withOwed) > 0 || b.native != nil && b.journal != nil && !b.restoredLoaded
 }
 
 // transcriptEvidence decides each frame the evidence rule holds after its step ended (stepEnded,
@@ -523,9 +535,24 @@ func (b *bridge) expireUnechoed() {
 // queueBound is the bound of the oldest delivery in the queue that waits for a read of the native
 // transcript to load the snapshot (deliver), and nil once one has loaded, where Claude Code has
 // exited, or where none waits so. Each such delivery's bound starts at its arrival, so the first
-// that has one has the oldest.
+// that has one has the oldest. Before both, while a delivery with a native UUID is queued and no
+// read has loaded the restored transcript, comes the bound of an attempt the restart's failed read
+// left owed, until it passes (restartPass). While a stop is pending or settling, that bound waits
+// for it, and nothing is refused meanwhile: the stop took or keeps its deliveries as no read had
+// loaded a snapshot, which the pass would change under it (passRestart).
 func (b *bridge) queueBound() <-chan time.Time {
-	if b.native != nil || b.claudeExited {
+	if b.claudeExited || b.restoredLoaded {
+		return nil
+	}
+	if slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" }) {
+		if pass := b.restartPass(); pass != nil {
+			if b.pendingStop != nil || len(b.settling) > 0 {
+				return nil
+			}
+			return pass
+		}
+	}
+	if b.native != nil {
 		return nil
 	}
 	for _, d := range b.queue {
@@ -556,10 +583,15 @@ func (b *bridge) queueBound() <-chan time.Time {
 // in the queue, and a read that fails, or its own bound, refuses it the same way, unwritten. Envoy
 // gives the frame up after a few refusals, so only the bridge can still write it. A delivery
 // behind it that needs no snapshot goes on (sendable). An exact line refused here has claimed
-// nothing (superseded).
+// nothing (superseded). Where the bound is that of an attempt a restart's failed read left owed,
+// nothing is refused: the queue goes on past that attempt (passRestart).
 func (b *bridge) expireQueue() {
 	bound := b.queueBound()
 	if bound == nil {
+		return
+	}
+	if b.passRestart(bound) {
+		b.startQueued()
 		return
 	}
 	b.queue = slices.DeleteFunc(b.queue, func(d delivery) bool {
@@ -1379,11 +1411,27 @@ func (b *bridge) supersede(d delivery, why string) {
 	reason := why + "; this line was not written"
 	b.dropHold(d)
 	b.refusedLine(d, false)
-	d.refuse(codeSuperseded, reason)
+	b.refuseSuperseded(d, reason)
 	b.settleWaiting(d.uuid, func(w delivery) {
 		b.refusedLine(w, false)
 		w.refuse(codeSuperseded, reason)
 	})
+}
+
+// refuseSuperseded answers d superseded for reason. A pending line gets the answer at once. A marked
+// line whose answer was given already, held undecided with a restart's owed attempts (holdWithOwed)
+// or saved behind undecided input (saveBehind, restoreHeld), whose client holds it until a settled
+// or refused line, gets a refused line, its attempt's next refusal, with reason as its error, once
+// that record is durable (Journal.Receipts).
+func (b *bridge) refuseSuperseded(d delivery, reason string) {
+	if d.answer != nil || !d.receipts {
+		d.refuse(codeSuperseded, reason)
+		return
+	}
+	s := b.attemptOf(d)
+	s.refused++
+	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: reason, Outcome: codeSuperseded}},
+		durable: func() {}, unwritable: keepTrying})
 }
 
 // uuidFamily is a native UUID with its low 31 bits cleared. claude-envoy gives each attempt of a

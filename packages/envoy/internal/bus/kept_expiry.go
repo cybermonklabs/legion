@@ -17,7 +17,7 @@ import (
 
 // KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use. The
 // listener checks the request against this bound and reads back only headers within it.
-const KeptRoleWindowMax = 3 * time.Hour
+const KeptRoleWindowMax = contracts.KeptRoleWindowMax
 
 // KeptKeepForHeader carries the duration Dispatch asked the listener to keep a role message
 // for, on both a kept copy and a frame stored for a holder without changing the envelope.
