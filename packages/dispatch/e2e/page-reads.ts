@@ -158,6 +158,9 @@ export interface PageReading extends Omit<PageReadTotals, "requests"> {
   trigger: "navigation" | "press";
   width: number;
   firstScreenMs: number | null;
+  /** False for an act that opens no panel, such as the label picker's popover: its reading is
+   *  judged by its bytes and its press alone. */
+  drawsPanel?: boolean;
   lcpMs: number | null;
   inpMs: number | null;
   cls: number | null;
@@ -183,7 +186,7 @@ export function judgeReading(
   }
   const unknown =
     reading.reads === 0 ||
-    reading.firstScreenMs === null ||
+    (reading.drawsPanel !== false && reading.firstScreenMs === null) ||
     (reading.trigger === "press" && reading.inpMs === null);
   const verdict: PageVerdict = unknown ? "UNKNOWN" : broken.length > 0 ? "FAIL" : "PASS";
   const shown = (value: number | null) => (value === null ? "none" : String(Math.round(value)));
@@ -353,6 +356,8 @@ export interface FirstLoadPlan {
    *  `pressDuringLoad`, as soon as its address has answered. */
   press?: (page: Page) => Promise<void>;
   pressDuringLoad?: boolean;
+  /** False for an act that opens no panel (`PageReading.drawsPanel`). */
+  drawsPanel?: boolean;
   /** Routes the load installs on its page before it starts, such as a held answer. */
   prepare?: (page: Page) => Promise<void>;
   /** Literal values of the seed to write as placeholders in the request list. */
@@ -432,6 +437,7 @@ export async function readFirstLoad(plan: FirstLoadPlan, outputDir: string): Pro
   writeFileSync(join(directory, `${plan.view}.json`), `${JSON.stringify(requests, null, 2)}\n`);
   return {
     cls: pick((load) => load.cls),
+    drawsPanel: plan.drawsPanel,
     firstScreenMs: pick((load) => load.firstScreenMs),
     inpMs: pick((load) => load.inpMs),
     json: pick((load) => load.json) ?? 0,
