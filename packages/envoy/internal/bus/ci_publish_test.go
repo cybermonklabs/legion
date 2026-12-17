@@ -80,9 +80,10 @@ func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 }
 
 // A CI envelope whose payload alone is past the connected server's max payload is refused as too
-// large, naming the payload's size, before the publish encodes the envelope: the route then stores
-// its marker, as it does for any envelope too large to publish whole.
-func TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedBeforeItsEncoding(t *testing.T) {
+// large by the payload's own check, which names the payload's size where the check of the encoded
+// envelope names the envelope's; the route then stores its marker, as it does for any envelope too
+// large to publish whole.
+func TestACIPublishWhosePayloadIsPastTheMaxPayloadIsRefusedByItsPayloadCheck(t *testing.T) {
 	t.Parallel()
 	client, _ := ciCountedClient(t)
 	item := ciTestEnvelope

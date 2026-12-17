@@ -36,8 +36,6 @@ type listedStore struct {
 	Consumers []string `json:"consumers"`
 }
 
-// list runs `envoy-infra topology list` with args, the words after "list": it prints the
-// declared rows as JSON (listing) and connects to nothing.
 func list(args []string, stdout, stderr io.Writer) int {
 	const program = "envoy-infra topology list"
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)

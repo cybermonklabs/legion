@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// answeringLane is a CI lane whose every publish answers ack and err.
 type answeringLane struct {
 	ack bus.StoredAck
 	err error
@@ -50,8 +49,6 @@ func captureDatedLog(t *testing.T) *capturedLog {
 	return &logged
 }
 
-// postToLane posts the recorded completed workflow_job under delivery to handler and returns the
-// answer.
 func postToLane(t *testing.T, handler http.Handler, delivery string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := recordedJob(t, "completed")
@@ -167,7 +164,6 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	t.Fatalf("logged no outcome line for %s:\n%s", delivery, logged.String())
 }
 
-// ciLaneRegistryCount is registry's count of the CI lane's counter for action and result.
 func ciLaneRegistryCount(registry *metrics.Registry, action, result string) int {
 	rig := &ciLaneRig{registry: registry}
 	return rig.counted(action, result)
