@@ -9,7 +9,11 @@ import {
   type DispatchCliLive,
   dispatchCliLive,
 } from "@legion/envoy-client/test/dispatch-cli-live";
-import { type DispatchStack, startDispatchStack } from "@legion/envoy-client/test/dispatch-stack";
+import {
+  type DispatchStack,
+  startDispatchStack,
+  useDispatchServerBuild,
+} from "@legion/envoy-client/test/dispatch-stack";
 import {
   deleteRelayCapturingStreams,
   ompNatsGuard,
@@ -117,13 +121,32 @@ const PEER_SESSION = "ses-peer-agent";
 /**
  * What the records cases run on beside the controller harness: the harness's own cleanup list
  * (`ControllerFixture`), on which every step here registers its cleanups, the Dispatch server the
- * test file builds once (`useDispatchServerBuild`), and the person whose requests the cases send.
+ * test file starts each stack on (`useRecordsDispatchServer`), and the person whose requests the
+ * cases send.
  */
 interface RecordsFixture extends ControllerFixture {
   /** The person the controller's requests come from (`dispatchCliLive`'s `person`). */
   readonly person: string;
-  /** The test file's one Dispatch server build (`useDispatchServerBuild`): answers the binary. */
+  /** The test file's one Dispatch server (`useRecordsDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
+}
+
+/**
+ * The Dispatch server a records test file starts every stack on, called once at the file's module
+ * scope: the `./cmd/dispatch` Bazel builds from this checkout where the run names it in
+ * SKILL_SCENARIOS_PREBUILT_DISPATCH (//packages/pi-legion:bun_test does, as a path under
+ * TEST_SRCDIR), else this checkout's own build, linked at the first call and shared by every later
+ * one (`useDispatchServerBuild`). The prebuilt binary spares each file a `go build` of the server
+ * inside its first row, which on a 4-CPU runner outlasted the row's own work several times over.
+ */
+function useRecordsDispatchServer(): () => Promise<string> {
+  const { SKILL_SCENARIOS_PREBUILT_DISPATCH: prebuilt, TEST_SRCDIR } = process.env;
+  if (prebuilt === undefined || prebuilt === "") return useDispatchServerBuild();
+  const server =
+    path.isAbsolute(prebuilt) || TEST_SRCDIR === undefined
+      ? prebuilt
+      : path.join(TEST_SRCDIR, prebuilt);
+  return () => Promise.resolve(server);
 }
 
 function createRecordsFixture(fixture: RecordsFixture) {
@@ -820,4 +843,5 @@ export {
   recordProof,
   rereadArm,
   rereadIn,
+  useRecordsDispatchServer,
 };
