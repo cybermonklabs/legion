@@ -7,6 +7,8 @@ A view on `events.bus` fills each typed table as rows arrive.
 Each typed table keeps one row for each event under its owner's id, also when the bus delivers the event more than once.
 It is a ReplacingMergeTree on that id, so until ClickHouse merges its parts a table can hold the same event twice.
 Read it with `FINAL`, or count its owner ids, to count each event once.
+The sort keys of `dispatch_events`, `dispatch_records`, `legion_state_events`, `legion_worker_events` and `github_deliveries` hold columns beside the owner's id (`project`, `issue_key`, `repository`), and ClickHouse keeps one row for each whole sort key.
+Every copy of an event the bus carries holds one payload, so those columns hold one value for it; a later fill that writes an event again must give them the same values, or the event is two rows.
 
 Every table and view is in the database `events`, which the deployment makes before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
 The deployment must also keep ClickHouse's access entities (roles, settings profiles and grants) in replicated storage, a `<replicated>` entry of `<user_directories>`.
@@ -207,6 +209,7 @@ The CI stream's markers: a `workflow_job` or `workflow_run` delivery too large f
 ### events.envoy_delivery_ends
 
 The listener's `refused_message_end`: the end of a stored message its session refused, or of one that became undeliverable, one row for each session, stream and stream sequence, however many listener pods emitted it.
+Its rows come on `notifications.envoy.refused_message_end.<session>`, which the store reads once the listener's stream captures that lane; until then the table holds no row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

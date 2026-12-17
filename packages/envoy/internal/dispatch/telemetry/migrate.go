@@ -1,12 +1,12 @@
 // Package telemetry holds Legion's event store in ClickHouse: the migrations that make it and the
 // runner Dispatch's server applies them with at boot. ClickHouse reads the bus itself, with its
 // NATS table engine, into a raw table, and typed tables keep one row for each event under its
-// owner's id (REFERENCE.md). Dispatch writes no row: its part is the schema, and later the reads.
+// owner's id (REFERENCE.md). Dispatch writes no row: its part is the schema.
 //
 // The runner is Dispatch's Postgres runner's discipline over ClickHouse: the set is read by
 // pgmigrate's loader and judged by its rule, each migration is applied once, in version order and
 // forward only, while this process holds a Postgres advisory key of its own
-// (store.ClickHouseMigrationLockKey), and each applied version is a row of
+// (store.WithClickHouseMigrationKey), and each applied version is a row of
 // events.legion_schema_versions.
 package telemetry
 
@@ -52,9 +52,11 @@ var collectionName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func CollectionName(name string) bool { return collectionName.MatchString(name) }
 
 // versionTable is where the store records each applied migration: its version, the identity
-// pgmigrate records of its file and the checksum of the text applied, as Dispatch's
-// schema_migrations does. The runner makes it before it reads it, so a store that never ran a
-// migration reads none applied.
+// pgmigrate records of its file, the checksum of the text applied and when it was recorded, as
+// Dispatch's schema_migrations does. The runner makes it before it reads it, so a store that never
+// ran a migration reads none applied. applied_at takes the server's clock at the insert, which
+// names no time of its own: the runner makes the table with CREATE TABLE IF NOT EXISTS, so a column
+// it left with no default would read the epoch in every row of a store that already had the table.
 const versionTable = "events.legion_schema_versions"
 
 const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_versions (
@@ -62,10 +64,13 @@ const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_version
     name String,
     checksum String,
     applied_checksum String,
-    applied_at DateTime64(3, 'UTC')
+    applied_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY version
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
+
+// readRecordedStatement reads every version the store records, each once (FINAL).
+const readRecordedStatement = "SELECT version, name, checksum, applied_checksum FROM events.legion_schema_versions FINAL ORDER BY version FORMAT JSONEachRow"
 
 // Lock runs fn while the caller's process holds the runner's key, so two runners never apply at
 // once: Dispatch's is store.Store.WithClickHouseMigrationKey.
@@ -104,6 +109,9 @@ func migrate(ctx context.Context, client *Client, lock Lock, collection string, 
 			return err
 		}
 		if _, err := pgmigrate.Reconcile(migrations, recorded); err != nil {
+			if pgmigrate.IsRefusal(err) {
+				return refused(err)
+			}
 			return pgmigrate.Labelled(versionTable, err)
 		}
 		done := make(map[int]bool, len(recorded))
@@ -124,6 +132,46 @@ func migrate(ctx context.Context, client *Client, lock Lock, collection string, 
 	return applied, err
 }
 
+// refusal is Reconcile's refusal of the store's recorded versions, in this runner's words.
+// pgmigrate's own message offers a reset, which drops the database and migrates it from empty:
+// that fits Dispatch's Postgres, whose rows Dispatch writes again, and not this store, which holds
+// the bus's history and nothing writes again. It unwraps to the refusals, so pgmigrate.IsRefusal
+// still finds them.
+type refusal struct {
+	message string
+	err     error
+}
+
+func (r *refusal) Error() string { return r.message }
+func (r *refusal) Unwrap() error { return r.err }
+
+// refused is err, Reconcile's joined refusals, as a refusal naming each version and what the store
+// and this build hold, and the remedy that keeps the store's rows.
+func refused(err error) error {
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	var versions []string
+	for _, each := range errs {
+		var one *pgmigrate.Refusal
+		switch {
+		case !errors.As(each, &one):
+			versions = append(versions, each.Error())
+		case one.Text:
+			versions = append(versions, fmt.Sprintf("version %d: the store applied text with sha256 %s, which this build's file %s does not name", one.Recorded.Version, one.Recorded.Applied, one.File.Identity()))
+		default:
+			versions = append(versions, fmt.Sprintf("version %d: the store records %s, and this build's file is %s", one.Recorded.Version, one.Recorded.Identity, one.File.Identity()))
+		}
+	}
+	return &refusal{
+		message: "clickhouse migrations refused, none applied: " + strings.Join(versions, "; ") +
+			". A file the store has applied stays as it shipped: put that file back and make the change a migration of its own." +
+			" The store holds the bus's history, which nothing writes again, so do not clear it to pass this check",
+		err: err,
+	}
+}
+
 // recordedRow is one row of versionTable as JSONEachRow answers it.
 type recordedRow struct {
 	Version         int    `json:"version"`
@@ -134,7 +182,7 @@ type recordedRow struct {
 
 // readRecorded reads every version the store records, each once (FINAL).
 func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, error) {
-	answer, err := client.Query(ctx, "SELECT version, name, checksum, applied_checksum FROM "+versionTable+" FINAL ORDER BY version FORMAT JSONEachRow")
+	answer, err := client.Query(ctx, readRecordedStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", versionTable, err)
 	}

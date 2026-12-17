@@ -15,8 +15,7 @@ import (
 const RetryInterval = 5 * time.Minute
 
 // Config is ClickHouse as Dispatch's server reaches it for the schema (DISPATCH_CLICKHOUSE_*). A
-// Config with no URL is a deployment without ClickHouse, where Dispatch runs as it did before the
-// store.
+// Config with no URL is a deployment without ClickHouse.
 type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL string
@@ -32,9 +31,10 @@ type Config struct {
 func (c Config) Enabled() bool { return c.URL != "" }
 
 // The log lines of a run: the store at the embedded set's newest version, and a run that did not
-// get there, which says Dispatch serves on.
+// get there, which says Dispatch serves on. DISPATCH_CLICKHOUSE_URL's description quotes
+// FailedLine, which cmd/dispatch's settings test holds it to.
 const (
-	CurrentLine = "dispatch: the ClickHouse event store is at its newest migration"
+	currentLine = "dispatch: the ClickHouse event store is at its newest migration"
 	FailedLine  = "dispatch: the ClickHouse migrations did not all apply; Dispatch serves without the event store and tries again"
 )
 
@@ -47,7 +47,7 @@ func Run(ctx context.Context, cfg Config, lock Lock, clk clock.Clock, retry time
 	for {
 		applied, err := Migrate(ctx, client, lock, cfg.NATSCollection)
 		if err == nil {
-			slog.Info(CurrentLine, "applied", applied)
+			slog.Info(currentLine, "applied", applied)
 			return
 		}
 		if ctx.Err() != nil {

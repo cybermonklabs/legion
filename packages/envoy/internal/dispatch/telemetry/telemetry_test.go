@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,8 +147,8 @@ func startFake(t *testing.T, fake *fakeClickHouse) *Client {
 
 // Every statement of a run, the version table's own and the read of the recorded versions
 // included, goes while the lock is held, and each migration's statements go in order before its
-// version is recorded. Control: a runner that read the versions before it took the lock would
-// send that read unlocked, which the first check fails on.
+// version is recorded, migration by migration in version order. Control: a runner that read the
+// versions before it took the lock would send that read unlocked, which the first check fails on.
 func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	t.Parallel()
 	fake := &fakeClickHouse{}
@@ -162,27 +163,50 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	if len(fake.unlocked) > 0 {
 		t.Errorf("statements sent without the lock: %q", fake.unlocked)
 	}
-	statements, _ := Statements(strings.ReplaceAll(migrations[0].SQL, collectionToken, "legion_nats"))
-	if len(fake.statements) != 2+len(statements)+1 {
-		t.Fatalf("the run sent %d statements, want the version table, the read, the %d of the migration and its record", len(fake.statements), len(statements))
+	if len(fake.statements) < 2 || fake.statements[0] != versionTableDDL || fake.statements[1] != readRecordedStatement {
+		t.Fatalf("the run did not open with the version table's DDL and the read of the recorded versions: %q", fake.statements[:min(2, len(fake.statements))])
 	}
-	if !slices.Equal(fake.statements[2:2+len(statements)], statements) {
-		t.Error("the migration's statements were not sent in their order")
+	at := 2
+	for _, migration := range migrations {
+		statements, err := Statements(strings.ReplaceAll(migration.SQL, collectionToken, "legion_nats"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at+len(statements)+1 > len(fake.statements) {
+			t.Fatalf("the run sent %d statements, too few for %s's %d and its record", len(fake.statements), migration.Name, len(statements))
+		}
+		if !slices.Equal(fake.statements[at:at+len(statements)], statements) {
+			t.Errorf("%s's statements were not sent in their order", migration.Name)
+		}
+		if record := fake.statements[at+len(statements)]; !strings.HasPrefix(record, "INSERT INTO events.legion_schema_versions") || !strings.Contains(record, migration.Checksum) {
+			t.Errorf("after %s's statements the run sent %q, want the record of the migration with its checksum", migration.Name, record)
+		}
+		at += len(statements) + 1
 	}
-	if last := fake.statements[len(fake.statements)-1]; !strings.HasPrefix(last, "INSERT INTO events.legion_schema_versions") || !strings.Contains(last, migrations[0].Checksum) {
-		t.Errorf("the run's last statement is %q, want the record of the migration with its checksum", last)
+	if at != len(fake.statements) {
+		t.Errorf("the run sent %d statements, want %d: the version table, the read, and each migration's statements and record", len(fake.statements), at)
 	}
 }
 
+// recordedRows is the version table's answer for migrations, each recorded as the runner records
+// it, with checksum's text for the checksum it applied.
+func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migration) string) string {
+	var rows strings.Builder
+	for _, migration := range migrations {
+		identity := migration.RecordedIdentity()
+		fmt.Fprintf(&rows, `{"version":%d,"name":%q,"checksum":%q,"applied_checksum":%q}`+"\n", migration.Version, identity.Name, identity.Checksum, checksum(migration))
+	}
+	return rows.String()
+}
+
 // A store that records every embedded version under its own file applies nothing; one that
-// records a version under another file's identity refuses the run before it applies anything.
+// records a version's applied text as other text refuses the run before it applies anything, with
+// a message that names the version and offers no drop of the store. Control: pgmigrate's own
+// message for the same refusal, which the error wraps, offers the drop, so the last check can fail.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
 	migrations, _ := embeddedSchema()
-	row := func(checksum string) string {
-		return `{"version":` + strconv.Itoa(migrations[0].Version) + `,"name":"` + migrations[0].Name + `","checksum":"` + checksum + `","applied_checksum":"` + checksum + `"}` + "\n"
-	}
-	current := &fakeClickHouse{recorded: row(migrations[0].Checksum)}
+	current := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string { return m.Checksum })}
 	applied, err := Migrate(context.Background(), startFake(t, current), current.lock, "legion_nats")
 	if err != nil || len(applied) != 0 {
 		t.Fatalf("Migrate over a current store = %v, %v; want nothing applied", applied, err)
@@ -190,13 +214,25 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	if len(current.statements) != 2 {
 		t.Errorf("a current store was sent %d statements, want the version table and the read alone", len(current.statements))
 	}
-	other := &fakeClickHouse{recorded: row(strings.Repeat("0", 64))}
+	first := migrations[0].Version
+	other := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string {
+		if m.Version == first {
+			return strings.Repeat("0", 64)
+		}
+		return m.Checksum
+	})}
 	applied, err = Migrate(context.Background(), startFake(t, other), other.lock, "legion_nats")
 	if !pgmigrate.IsRefusal(err) || len(applied) != 0 {
-		t.Fatalf("Migrate over another file's version = %v, %v; want a refusal and nothing applied", applied, err)
+		t.Fatalf("Migrate over another text of version %d = %v, %v; want a refusal and nothing applied", first, applied, err)
 	}
 	if len(other.statements) != 2 {
 		t.Errorf("a refused run was sent %d statements, want the version table and the read alone", len(other.statements))
+	}
+	if message := err.Error(); !strings.Contains(message, "version "+strconv.Itoa(first)) || strings.Contains(message, "drop") || strings.Contains(message, "reset") {
+		t.Errorf("the refusal says %q; want version %d named and no drop or reset of the store offered", message, first)
+	}
+	if wrapped := errors.Unwrap(err); wrapped == nil || !strings.Contains(wrapped.Error(), "drop it") {
+		t.Errorf("control: pgmigrate's own refusal, %v, offers no drop, so the check above could not fail", wrapped)
 	}
 }
 

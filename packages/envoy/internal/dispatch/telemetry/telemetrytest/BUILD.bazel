@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "@com_github_docker_docker//api/types/container",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -1,6 +1,7 @@
 // Command edited-migrations is the check before merge that a change edits no migration a database
-// may already have run in a way such a database refuses: for each store, Dispatch's and the
-// broker's, it compares every forward migration file the base commit holds with this tree's file
+// may already have run in a way such a database refuses: for each store, Dispatch's, the broker's
+// and Legion's event store in ClickHouse, it compares every forward migration file the base commit
+// holds with this tree's file
 // of the same version (pgmigrate.CheckEdits). A head file that differs from the base's must begin
 // its replaces lines with the base's, in the base's order, then one naming the base file itself,
 // each line the same file name and checksum: its first line is then the base's first identity
@@ -13,8 +14,10 @@
 // The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
 // parent of the commit the run checked out, or the bypass run's migration-base. The command reads
 // the base's files with git, so the base commit must be in the repository (CI fetches it). It
-// exits 0 when both stores compared at least one file and refused none, 1 when a file was refused
-// or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
+// exits 0 when every store compared at least one file and refused none, 1 when a file was refused
+// or a store compared nothing, and 2 when the check could not be taken. A store marked new may
+// be missing from a base that comes from before it existed: the command says so and compares
+// nothing for it. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
 //
 // With the no-base fact CI_COMPARISON_KIND=none no migration can be compared
@@ -39,10 +42,16 @@ import (
 
 // stores are the migration sets the check compares, each a directory of the repository. former is
 // the directory a store's set had before it moved, which a base commit from before the move holds
-// it under; "" for a store that never moved.
-var stores = []struct{ name, dir, former string }{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", ""},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations"},
+// it under; "" for a store that never moved. isNew marks a store a base from before it existed
+// lacks: the event store's, whose migrations ClickHouse runs, and whose history no fill writes
+// again, so an edit of a file it applied is refused here before a deployment refuses it.
+var stores = []struct {
+	name, dir, former string
+	isNew             bool
+}{
+	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", false},
+	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", false},
+	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", true},
 }
 
 func main() {
@@ -92,6 +101,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	failed := false
 	for _, store := range stores {
+		if store.isNew {
+			if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", *base+":"+store.dir); err != nil {
+				head, err := loadHead(repository, store.dir)
+				if err != nil {
+					_, _ = fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+					return 2
+				}
+				_, _ = fmt.Fprintf(stdout, "edited-migrations: %s: NEW: the base has no %s, so none of this tree's %d migrations is compared\n", store.name, store.dir, len(head))
+				continue
+			}
+		}
 		check, err := checkStore(repository, *base, store.name, store.dir, store.former)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)

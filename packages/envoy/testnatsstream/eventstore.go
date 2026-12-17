@@ -1,0 +1,164 @@
+package testnatsstream
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+// The streams and durables Legion's event store in ClickHouse reads (Dispatch's
+// internal/dispatch/telemetry): the notification stream through NotificationsDurable, and the CI
+// stream through CIDurable.
+const (
+	NotificationsStream  = bus.Stream
+	CIStream             = "ENVOY_CI_EVENTS"
+	NotificationsDurable = "clickhouse-notifications"
+	CIDurable            = "clickhouse-ci"
+	CIFilter             = "notifications.ci.>"
+)
+
+// NotificationsFilters are the subjects NotificationsDurable is declared with, and the subjects the
+// event store's NATS table subscribes with: the subjects each owner publishes its own facts on, not
+// the copies the listener fans out to recipients. nats-server 2.15 takes a filter its stream does
+// not capture, so the durable carries all five whatever the stream carries; a lane the stream
+// does not capture yet reaches no reader until it does.
+var NotificationsFilters = []string{
+	bus.DispatchTopicPrefix + ">",
+	"notifications.legion.*.state",
+	"notifications.legion.*.worker",
+	"notifications.github.>",
+	"notifications.envoy.refused_message_end.>",
+}
+
+// EventStore is what ProvisionEventStore made: the notification stream's configuration, as the
+// listener's owning connect makes it (Provision), and Carried, the NotificationsFilters that
+// stream captures, so a publish on them is stored.
+type EventStore struct {
+	Notifications natsgo.StreamConfig
+	Carried       []string
+}
+
+// ProvisionEventStore makes, on the NATS server at urls, what the event store's NATS tables read,
+// each from empty: the notification stream and its durable (ProvisionNotifications), then the CI
+// stream and its durable (ProvisionCI).
+func ProvisionEventStore(urls []string, s Settings) (EventStore, error) {
+	store, err := ProvisionNotifications(urls, s)
+	if err != nil {
+		return EventStore{}, err
+	}
+	if err := ProvisionCI(urls, s); err != nil {
+		return EventStore{}, err
+	}
+	return store, nil
+}
+
+// ProvisionNotifications removes both streams the event store reads, so a test that runs on
+// servers an earlier test used starts from no message and with no CI stream, then makes the
+// notification stream as the listener makes it (Provision, with s) and NotificationsDurable on it.
+// A durable here, and ProvisionCI's, is a ClickHouse server's: a pull consumer with explicit
+// acknowledgements, from its stream's first message, with no delivery limit, at most 10,000
+// messages unacknowledged and 60 s for each acknowledgement. No listener on this tree makes the
+// durables or the CI stream yet; this fixture does, outside Dispatch's trees.
+func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
+	js, done, err := jetStream(urls, "testnatsstream event store")
+	if err != nil {
+		return EventStore{}, err
+	}
+	defer done()
+	for _, stream := range []string{NotificationsStream, CIStream} {
+		if err := js.DeleteStream(stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+			return EventStore{}, fmt.Errorf("remove %s: %w", stream, err)
+		}
+	}
+	notifications, err := Provision(urls, s)
+	if err != nil {
+		return EventStore{}, err
+	}
+	if _, err := js.AddConsumer(NotificationsStream, durableConfig(NotificationsDurable, NotificationsFilters)); err != nil {
+		return EventStore{}, fmt.Errorf("make %s on %s: %w", NotificationsDurable, NotificationsStream, err)
+	}
+	var carried []string
+	for _, filter := range NotificationsFilters {
+		if slices.ContainsFunc(notifications.Subjects, func(subject string) bool { return bus.SubjectContains(subject, filter) }) {
+			carried = append(carried, filter)
+		}
+	}
+	return EventStore{Notifications: notifications, Carried: carried}, nil
+}
+
+// ProvisionCI makes the CI stream with the CI lane's settings (CIFilter, 72 hours, the old
+// discarded, 2 minutes of duplicates, s's replicas) and CIDurable on it. A test that has the
+// event store's migrations applied before the CI lane exists, as a deployment does until the
+// lane is switched on, calls it after them.
+func ProvisionCI(urls []string, s Settings) error {
+	js, done, err := jetStream(urls, "testnatsstream ci stream")
+	if err != nil {
+		return err
+	}
+	defer done()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: CIStream, Subjects: []string{CIFilter}, Storage: natsgo.FileStorage, Replicas: max(s.Replicas, 1),
+		MaxAge: 72 * time.Hour, Discard: natsgo.DiscardOld, Duplicates: 2 * time.Minute,
+	}); err != nil {
+		return fmt.Errorf("make %s: %w", CIStream, err)
+	}
+	if _, err := js.AddConsumer(CIStream, durableConfig(CIDurable, []string{CIFilter})); err != nil {
+		return fmt.Errorf("make %s on %s: %w", CIDurable, CIStream, err)
+	}
+	return nil
+}
+
+// jetStream connects to the first server of urls as name, and answers its JetStream context and
+// the close of the connection.
+func jetStream(urls []string, name string) (natsgo.JetStreamContext, func(), error) {
+	conn, err := natsgo.Connect(urls[0], natsgo.Name(name))
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to %s: %w", urls[0], err)
+	}
+	js, err := conn.JetStream()
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return js, conn.Close, nil
+}
+
+// durableConfig is a ClickHouse durable named name over filters.
+func durableConfig(name string, filters []string) *natsgo.ConsumerConfig {
+	return &natsgo.ConsumerConfig{
+		Durable:        name,
+		FilterSubjects: filters,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		DeliverPolicy:  natsgo.DeliverAllPolicy,
+		ReplayPolicy:   natsgo.ReplayInstantPolicy,
+		MaxDeliver:     -1,
+		MaxAckPending:  10_000,
+		AckWait:        60 * time.Second,
+	}
+}
+
+// SetAckWait changes how long the durable name of stream waits for each acknowledgement before it
+// delivers the message again, so a test can have a message delivered again that its reader holds
+// unacknowledged for less than the durable's 60 s.
+func SetAckWait(urls []string, stream, name string, wait time.Duration) error {
+	js, done, err := jetStream(urls, "testnatsstream ack wait")
+	if err != nil {
+		return err
+	}
+	defer done()
+	info, err := js.ConsumerInfo(stream, name)
+	if err != nil {
+		return fmt.Errorf("read %s on %s: %w", name, stream, err)
+	}
+	config := info.Config
+	config.AckWait = wait
+	if _, err := js.UpdateConsumer(stream, &config); err != nil {
+		return fmt.Errorf("change %s's ack wait to %s: %w", name, wait, err)
+	}
+	return nil
+}

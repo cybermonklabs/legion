@@ -433,43 +433,8 @@ WHERE stream = 'ENVOY_NOTIFICATIONS'
     AND session_id != ''
     AND stream_seq > 0;
 
--- The readers: each NATS table pulls from its own JetStream durable, which the listener that owns
--- the stream creates, and its view writes each message into events.bus as it arrived. The named
--- collection holds the NATS servers and the credential, so no secret is in a migration.
-CREATE TABLE IF NOT EXISTS events.nats_notifications (
-    body String
-) ENGINE = NATS({{nats_collection}},
-    nats_stream = 'ENVOY_NOTIFICATIONS',
-    nats_consumer_name = 'clickhouse-notifications',
-    nats_subjects = 'notifications.dispatch.>,notifications.legion.*.state,notifications.legion.*.worker,notifications.github.>,notifications.envoy.refused_message_end.>',
-    nats_format = 'RawBLOB');
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_notifications_mv TO events.bus AS
-SELECT
-    'ENVOY_NOTIFICATIONS' AS stream,
-    _subject AS subject,
-    now64(3, 'UTC') AS written_at,
-    body
-FROM events.nats_notifications;
-
-CREATE TABLE IF NOT EXISTS events.nats_ci (
-    body String
-) ENGINE = NATS({{nats_collection}},
-    nats_stream = 'ENVOY_CI_EVENTS',
-    nats_consumer_name = 'clickhouse-ci',
-    nats_subjects = 'notifications.ci.>',
-    nats_format = 'RawBLOB');
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_ci_mv TO events.bus AS
-SELECT
-    'ENVOY_CI_EVENTS' AS stream,
-    _subject AS subject,
-    now64(3, 'UTC') AS written_at,
-    body
-FROM events.nats_ci;
-
--- The reader roles. legion_reader reads every table above but the NATS tables, a SELECT of which
--- would take messages from the durable; legion_dispatch_reader reads the same under the limits of
+-- The reader roles. legion_reader reads every table of this file but the NATS tables, a SELECT of
+-- which would take messages from the durable; legion_dispatch_reader reads the same under the limits of
 -- Dispatch's reads: a page waits on its read, so a read past them fails rather than slow the page,
 -- the importers or the dashboards. The deployment makes the users and grants them these roles.
 --
@@ -520,3 +485,40 @@ GRANT ON CLUSTER events SELECT ON events.ci_runs TO legion_reader, legion_dispat
 GRANT ON CLUSTER events SELECT ON events.ci_markers TO legion_reader, legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.envoy_delivery_ends TO legion_reader, legion_dispatch_reader;
+
+-- The readers, last: a NATS table's CREATE needs the NATS servers to answer, and every statement
+-- before it, the roles included, holds without them. Each NATS table pulls from its own JetStream
+-- durable, which the deployment's NATS holds, and its view writes each message into events.bus as
+-- it arrived. The named collection holds the NATS servers and the credential, so no secret is in a
+-- migration.
+CREATE TABLE IF NOT EXISTS events.nats_notifications (
+    body String
+) ENGINE = NATS({{nats_collection}},
+    nats_stream = 'ENVOY_NOTIFICATIONS',
+    nats_consumer_name = 'clickhouse-notifications',
+    nats_subjects = 'notifications.dispatch.>,notifications.legion.*.state,notifications.legion.*.worker,notifications.github.>,notifications.envoy.refused_message_end.>',
+    nats_format = 'RawBLOB');
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_notifications_mv TO events.bus AS
+SELECT
+    'ENVOY_NOTIFICATIONS' AS stream,
+    _subject AS subject,
+    now64(3, 'UTC') AS written_at,
+    body
+FROM events.nats_notifications;
+
+CREATE TABLE IF NOT EXISTS events.nats_ci (
+    body String
+) ENGINE = NATS({{nats_collection}},
+    nats_stream = 'ENVOY_CI_EVENTS',
+    nats_consumer_name = 'clickhouse-ci',
+    nats_subjects = 'notifications.ci.>',
+    nats_format = 'RawBLOB');
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS events.nats_ci_mv TO events.bus AS
+SELECT
+    'ENVOY_CI_EVENTS' AS stream,
+    _subject AS subject,
+    now64(3, 'UTC') AS written_at,
+    body
+FROM events.nats_ci;

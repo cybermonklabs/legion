@@ -62,9 +62,7 @@ go_binary(
 go_test(
     name = "dispatch-seed_test",
     # Its seeds run near the 300 s a medium test is given, so the leg it lands in decides whether
-    # it ends: on test-arm64 it took 291.0 s in run 50033972188 and timed out at 300.2 s in run
-    # 50049849630, where leg 9 of the merge queue's runs took 106.8 s to 150.8 s. 900 s leaves the
-    # slowest of those room.
+    # it ends; a long test's 900 s does not depend on the leg.
     timeout = "long",  # keep
     srcs = [
         "ask_nodes_test.go",

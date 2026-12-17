@@ -138,6 +138,40 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	}
 }
 
+// A store marked new that the base lacks, the event store's before the change that adds it, is
+// said to be new and compares nothing, and the command passes; a store not marked new that the base
+// lacks still stops it, as a base it cannot read does.
+func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
+	fact(t, "", false)
+	for _, store := range stores {
+		t.Run(store.name, func(t *testing.T) {
+			files := storeFiles()
+			added := path.Join(store.dir, "0001_init.up.sql")
+			text := files[added]
+			delete(files, added)
+			root := repository(t, files)
+			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(store.dir)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(added)), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			if !store.isNew {
+				if status != 2 {
+					t.Errorf("a base without %s's set: exit %d, stdout %q; want 2, since the store is not new", store.name, status, stdout.String())
+				}
+				return
+			}
+			want := "edited-migrations: " + store.name + ": NEW: the base has no " + store.dir + ", so none of this tree's 1 migrations is compared\n"
+			if status != 0 || !strings.Contains(stdout.String(), want) {
+				t.Errorf("a base without the new store %s: exit %d, stdout %q, stderr %q; want 0 and %q", store.name, status, stdout.String(), stderr.String(), want)
+			}
+		})
+	}
+}
+
 // A tree object needs no commit or branch: checkStore reads a base's files, not its history.
 func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
 	t.Parallel()

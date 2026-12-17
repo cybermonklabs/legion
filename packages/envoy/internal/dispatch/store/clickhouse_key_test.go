@@ -10,7 +10,7 @@ import (
 )
 
 // WithClickHouseMigrationKey runs its function only while its session holds
-// ClickHouseMigrationLockKey, and frees the key when it returns. While another session holds the
+// clickHouseMigrationLockKey, and frees the key when it returns. While another session holds the
 // key the runner polls and has not run the function; once that session lets the key go, the
 // function runs with the key held, so a third session is refused it, while the Postgres runner's
 // own key stays free, since the two never wait on each other; after the return the key is free.
@@ -25,7 +25,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 		t.Fatalf("connect the session that holds the key first: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(ctx)) })
-	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", ClickHouseMigrationLockKey); err != nil {
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", clickHouseMigrationLockKey); err != nil {
 		t.Fatalf("take the ClickHouse migration key on the test's own session: %v", err)
 	}
 	ran := make(chan struct{})
@@ -35,7 +35,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	go func() {
 		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context) error {
 			close(ran)
-			held <- inside{clickHouseFree: keyFree(t, holder, ClickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
+			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
 			return nil
 		})
 	}()
@@ -46,7 +46,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	default:
 	}
 	var freed bool
-	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", ClickHouseMigrationLockKey).Scan(&freed); err != nil || !freed {
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", clickHouseMigrationLockKey).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the key go: %t, %v", freed, err)
 	}
 	if err := testwait.Receive(t, "the runner to run its function once the key was free", done); err != nil {
@@ -55,7 +55,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	if got := <-held; got.clickHouseFree || !got.migrationFree {
 		t.Errorf("inside the function, another session took the ClickHouse key: %t, the migration key: %t; want refused and taken", got.clickHouseFree, got.migrationFree)
 	}
-	if !keyFree(t, holder, ClickHouseMigrationLockKey) {
+	if !keyFree(t, holder, clickHouseMigrationLockKey) {
 		t.Error("after WithClickHouseMigrationKey returned, another session was refused the ClickHouse migration key")
 	}
 }

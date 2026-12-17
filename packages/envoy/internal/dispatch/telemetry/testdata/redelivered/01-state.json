@@ -1,0 +1,29 @@
+{
+  "route": "listener-publish",
+  "topic": "notifications.legion.rd.state",
+  "message": "RD state events 1 to 2",
+  "source": "legion",
+  "dedupe_key": "legion-outbox:51",
+  "payload": {
+    "project": "RD",
+    "run": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+    "stateId": "6e5d4c3b-2a1f-4e0d-9c8b-7a6f5e4d3c2b",
+    "firstSeq": 1,
+    "seq": 2,
+    "at": "2026-12-17T10:00:00Z",
+    "events": [
+      {
+        "seq": 1,
+        "kind": "change",
+        "issue": "RD-1",
+        "changes": [{ "field": "phase", "old": "admitted", "new": "planning" }]
+      },
+      {
+        "seq": 2,
+        "kind": "change",
+        "issue": "RD-1",
+        "changes": [{ "field": "phase", "old": "planning", "new": "implementing" }]
+      }
+    ]
+  }
+}

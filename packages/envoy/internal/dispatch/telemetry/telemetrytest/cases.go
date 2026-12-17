@@ -47,6 +47,9 @@ type Publish struct {
 
 	// stored: the subject and, in Body, the bytes as the stream stores them.
 	Subject string `json:"subject"`
+
+	// Path is the case file the publish was read from (LoadCase).
+	Path string `json:"-"`
 }
 
 // Messages is what one publish through p's route puts on the bus, built anew at each call, as
@@ -141,12 +144,10 @@ type Check struct {
 }
 
 // Case is a directory of recorded owner events: NN-<name>.json, one Publish each, applied in file
-// name order, and <name>.sql beside <name>.want, one Check each. Routes is each publish's route, in
-// the publishes' order.
+// name order, and <name>.sql beside <name>.want, one Check each.
 type Case struct {
 	Dir       string
-	Publishes []string
-	Routes    []string
+	Publishes []Publish
 	Checks    []Check
 }
 
@@ -158,11 +159,12 @@ func LoadCase(dir string) (Case, error) {
 		return Case{}, err
 	}
 	loaded := Case{Dir: dir}
+	var paths []string
 	for _, entry := range entries {
 		name := entry.Name()
 		switch filepath.Ext(name) {
 		case ".json":
-			loaded.Publishes = append(loaded.Publishes, filepath.Join(dir, name))
+			paths = append(paths, filepath.Join(dir, name))
 		case ".sql":
 			stem := strings.TrimSuffix(name, ".sql")
 			query, err := os.ReadFile(filepath.Join(dir, name))
@@ -180,11 +182,11 @@ func LoadCase(dir string) (Case, error) {
 			}
 		}
 	}
-	slices.Sort(loaded.Publishes)
-	if len(loaded.Publishes) == 0 || len(loaded.Checks) == 0 {
-		return Case{}, fmt.Errorf("case %s holds %d publishes and %d checks; a case needs at least one of each", dir, len(loaded.Publishes), len(loaded.Checks))
+	if len(paths) == 0 || len(loaded.Checks) == 0 {
+		return Case{}, fmt.Errorf("case %s holds %d publishes and %d checks; a case needs at least one of each", dir, len(paths), len(loaded.Checks))
 	}
-	for _, path := range loaded.Publishes {
+	slices.Sort(paths)
+	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return Case{}, err
@@ -193,49 +195,54 @@ func LoadCase(dir string) (Case, error) {
 		if err := json.Unmarshal(data, &publish); err != nil {
 			return Case{}, fmt.Errorf("read %s: %w", path, err)
 		}
-		loaded.Routes = append(loaded.Routes, publish.Route)
+		publish.Path = path
+		loaded.Publishes = append(loaded.Publishes, publish)
 	}
 	return loaded, nil
 }
 
-// Publish delivers each recorded event of c three times, as the bus can: twice through its route,
-// so a producer that builds a new envelope at each publish does, and the first publish's bytes a
-// third time, as the stream delivers an unacknowledged message again. It answers how many messages
-// it stored.
-func (c Case) Publish(t testing.TB, store *Store) int {
+// Routes is each publish's route, in the publishes' order.
+func (c Case) Routes() []string {
+	routes := make([]string, 0, len(c.Publishes))
+	for _, publish := range c.Publishes {
+		routes = append(routes, publish.Route)
+	}
+	return routes
+}
+
+// Publish stores each recorded event of c three times: twice through its route, so a producer
+// that builds a new envelope at each publish does, and the first publish's bytes once more as a
+// message of its own, a second stored copy of one envelope. None of the three is the stream
+// delivering a message again; TestOneRecord's redelivery step is (Store.HoldAcks).
+func (c Case) Publish(t testing.TB, store *Store) {
 	t.Helper()
-	stored := 0
-	for _, path := range c.Publishes {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var publish Publish
-		if err := json.Unmarshal(data, &publish); err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
+	for _, publish := range c.Publishes {
 		first, err := publish.Messages()
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", publish.Path, err)
 		}
 		second, err := publish.Messages()
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s: %v", publish.Path, err)
 		}
 		store.Publish(t, first...)
 		store.Publish(t, second...)
 		store.Publish(t, first...)
-		stored += 2*len(first) + len(second)
 	}
-	return stored
 }
 
 // Run publishes c (Publish), waits until ClickHouse has taken every message (Store.Settle), and
-// runs each check as the reader role, failing t on each answer that is not its want.
+// runs c's checks (Check).
 func (c Case) Run(t testing.TB, store *Store) {
 	t.Helper()
 	c.Publish(t, store)
 	store.Settle(t)
+	c.Check(t, store)
+}
+
+// Check runs each check of c as the reader role, failing t on each answer that is not its want.
+func (c Case) Check(t testing.TB, store *Store) {
+	t.Helper()
 	for _, check := range c.Checks {
 		if got := store.Query(t, Reader, check.SQL); got != check.Want {
 			t.Errorf("%s/%s answered:\n%s\nwant:\n%s", filepath.Base(c.Dir), check.Name, got, check.Want)

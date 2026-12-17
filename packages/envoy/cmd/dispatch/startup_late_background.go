@@ -63,7 +63,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
-	// background and on a key of their own (store.ClickHouseMigrationLockKey), so a ClickHouse
+	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and
 	// a failed run is tried again every telemetry.RetryInterval while everything else serves.
 	if boot.ClickHouse.Enabled() {

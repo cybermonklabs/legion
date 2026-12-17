@@ -239,7 +239,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 }
 
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
-// ClickHouse, and the server runs as it did before the event store; a URL, which must be an
+// ClickHouse; a URL, which must be an
 // absolute http(s) URL naming no credential, with the schema user and the named collection beside
 // it, or the start is refused naming the setting that is missing or malformed. The password is
 // read once, here (fileSetting). A refusal names settings, never their values.
