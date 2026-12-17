@@ -631,11 +631,6 @@ jobs:
       - &service
         name: Write and freeze this leg's runtime.bazelrc
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
-      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
-      - &held-test
-        id: held-test
-        name: Start no tests for a group the queue no longer holds
-        run: .github/scripts/group-held.sh
       - &images-wait
         name: Wait for the test container images
         if: steps.restores.outputs.empty != 'true'
@@ -643,6 +638,11 @@ jobs:
         uses: ./.github/actions/pull-test-images
         with:
           mode: wait
+      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
+      - &held-test
+        id: held-test
+        name: Start no tests for a group the queue no longer holds
+        run: .github/scripts/group-held.sh
       - &ordinary
         name: Run this leg's ordinary bazel test
         env:
@@ -911,8 +911,8 @@ jobs:
       - *validate
       - *prepare
       - *service
-      - *held-test
       - *images-wait
+      - *held-test
       - *ordinary
       - *evidence
       - *upload
