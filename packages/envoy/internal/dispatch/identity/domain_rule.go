@@ -81,20 +81,26 @@ func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, e
 	return stored, nil
 }
 
-// End ends email's sign-in only while the address's row still records subject, the Google
-// account this refresh read (auth.PeopleStore.EndSubject); when another account has signed in to
-// the address since, the failure was the old account's, so it writes nothing and the old
-// account's request is simply not signed in.
-func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
-	ended, err := people.EndSubject(ctx, email, subject)
+// End ends email's sign-in only while the address's row still records subject and tokenRead, the
+// Google account and the stored token this refresh read (auth.PeopleStore.EndSubject), writing what
+// mode says; when the address has signed in since, by another account or by the same one, the
+// failure was the old token's, so it writes nothing and the old token's request is simply not
+// signed in.
+func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
+	ended, err := people.EndSubject(ctx, email, subject, tokenRead, mode)
 	if err != nil {
 		return err
 	}
-	if !ended {
-		slog.Info("dispatch: a failed confirmation ended nothing: another Google account has signed in to the address since", "email", email, "reason", reason)
-		return ErrNoIdentity
+	switch {
+	case !ended:
+		slog.Info("dispatch: a failed confirmation ended nothing: the address has signed in again since the refresh read it", "email", email, "reason", reason)
+	case mode == auth.EndHold:
+		slog.Warn("dispatch: sign-in ended, and the person's personal tokens and broker credentials are refused until they sign in again: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
+	case mode == auth.EndKeep:
+		slog.Warn("dispatch: sign-in ended, and the refresh token kept for membership checks", "email", email, "reason", reason)
+	default:
+		slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
 	}
-	slog.Warn("dispatch: sign-in ended: Google did not confirm the person's membership of the domain", "email", email, "reason", reason)
 	return ErrNoIdentity
 }
 
@@ -112,19 +118,26 @@ func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, 
 	return nil
 }
 
-// WriteSignIn records a sign-in for the Workspace domain (auth.PeopleStore.SignInSubject).
-func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
-	return people.SignInSubject(ctx, email, subject, refreshToken, name)
+// WriteSignIn records a sign-in for the Workspace domain (auth.PeopleStore.SignInSubject), with
+// its hosted domain, asking outlives where another account takes the address.
+func (r DomainRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) error {
+	_, err := people.SignInSubject(ctx, email, subject, refreshToken, name, hostedDomain, outlives)
+	return err
 }
 
 // WriteVerifiedSignIn records a verified sign-in for the Workspace domain and binds its principal
-// (auth.PrincipalStore.SignInSubjectPrincipal).
-func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, principal)
+// (auth.PrincipalStore.SignInSubjectPrincipal), with its hosted domain, asking outlives where
+// another account takes the address.
+func (r DomainRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, error) {
+	run, _, err := people.SignInSubjectPrincipal(ctx, email, subject, refreshToken, name, hostedDomain, outlives, principal)
+	return run, err
 }
 
-// WriteConfirm records a refresh that confirmed email's domain-mode membership
-// (auth.PeopleStore.ConfirmSubject).
-func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	return people.ConfirmSubject(ctx, email, subject, refreshToken)
+// WriteConfirm records a refresh that confirmed email's domain-mode membership, with the
+// refreshed token's hosted domain, while the row still holds the token the refresh read
+// (auth.PeopleStore.ConfirmSubject). A write that finds a later sign-in is no failure: that
+// sign-in confirmed the person itself.
+func (r DomainRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, tokenRead, refreshToken, hostedDomain string) error {
+	_, err := people.ConfirmSubject(ctx, email, subject, tokenRead, refreshToken, hostedDomain)
+	return err
 }

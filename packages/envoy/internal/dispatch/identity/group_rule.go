@@ -66,8 +66,8 @@ func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, er
 }
 
 // End ends email's sessions and forgets their refresh token (auth.SessionStore.RevokeSessions,
-// auth.PeopleStore.End).
-func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
+// auth.PeopleStore.End) whatever mode says: the pool's group rule holds nobody and keeps no token.
+func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
 	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
 	if err := sessions.RevokeSessions(ctx, email); err != nil {
 		return err
@@ -85,20 +85,22 @@ func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, e
 }
 
 // WriteSignIn records a sign-in through the Cognito sign-in pool (auth.PeopleStore.SignIn);
-// subject, always empty under a group, is unused.
-func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+// subject, always empty under a group, is unused, and so are hostedDomain, which a pool's token
+// does not carry, and outlives, since a pool's sign-in holds nobody.
+func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) error {
 	return people.SignIn(ctx, email, refreshToken, name)
 }
 
 // WriteVerifiedSignIn records a verified sign-in through the Cognito sign-in pool and binds its
-// principal (auth.PrincipalStore.SignInPrincipal); subject, always empty under a group, is unused.
-func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInPrincipal(ctx, email, refreshToken, name, principal)
+// principal (auth.PrincipalStore.SignInPrincipal); subject, always empty under a group, is unused,
+// and so is outlives, since a pool's sign-in holds nobody.
+func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, error) {
+	return people.SignInPrincipal(ctx, email, refreshToken, name, hostedDomain, principal)
 }
 
 // WriteConfirm records a refresh that confirmed email's membership (auth.PeopleStore.Confirm);
-// subject, always empty under a group, is unused.
-func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
+// subject, always empty under a group, is unused, and so are tokenRead and hostedDomain.
+func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, tokenRead, refreshToken, hostedDomain string) error {
 	return people.Confirm(ctx, email, refreshToken)
 }
 
