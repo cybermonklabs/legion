@@ -416,6 +416,7 @@ The registry serves a manifest by its digest alone, and the manifest names the c
 With no entry (none saved yet, or one GitHub evicted after 7 days unread) or a malformed one, the wrapper adds no cache source, prints one line saying why, and every step builds.
 A digest the registry no longer holds makes BuildKit print the import's error and build every step.
 An entry that no newer build of main replaced names an older export of main, whose steps still serve where their inputs did not change.
+The build that exports to both caches, `type=gha,mode=min` and `type=registry,mode=max`, first runs on main: the scratch writer ran with the `type=gha` line empty off main. The GHA exporter returns no `cache.manifest`, so the registry export's digest is the one reported; if it were missing, the record step warns and saves nothing, and merge groups build every step. The first main run's step summary must show `Registry cache: ghcr.io/cybermonklabs/legion/worker-image-cache@sha256:…`.
 
 An attestation of the digest would close the same gap: the attest job could sign it, and the leg could check it with `gh attestation verify` against worker-image.yaml at `refs/heads/main`.
 That puts Sigstore's verification, its trusted root, and a token or a bundle in the registry into a Bazel test.
