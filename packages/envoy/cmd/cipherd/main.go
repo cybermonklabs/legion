@@ -312,20 +312,28 @@ func main() {
 	airlockTestUpstreamRoots, err := readAirlockTestUpstreamRoots(cfg.AirlockTestUpstreamCAFile)
 	fatal(err)
 	// The proxy port's own server, built far below once the boot has bound its socket, and none
-	// for a deployment with no airlock. It is declared here, and held in a pointer read and
-	// written atomically, because the two reread paths below — this pod's own, and a peer's
-	// notification — are wired before it is built: the listener's goroutine is already running
-	// when it is stored, so the store and those reads are on different goroutines.
+	// for a deployment with no airlock, and the request machine, built below once the boot has
+	// loaded the policy. Each is declared here, and held in a pointer read and written
+	// atomically, because the two reread paths below — this pod's own, and a peer's
+	// notification — are wired before either is built: the listener's goroutine is already
+	// running when they are stored, so the stores and those reads are on different goroutines.
 	var airlockProxy atomic.Pointer[proxy.Server]
-	// dropAirlockName is what one reread of a secret's name does to the proxy, for each name the
+	var requestMachine atomic.Pointer[requests.Machine]
+	// dropAirlockName is what one reread of a secret's name does to the airlock, for each name the
 	// reread moved the value of (policy.Lookup.Moved): it drops that name's value from every
 	// grant the proxy holds values for, so the next request of such a grant reads the value again
-	// and mints again from it. The reread of the name is the signal for a stored value, not the
+	// and mints again from it, and the tokens the request machine holds for the GitHub scopes a
+	// release of that name minted for (requests.Machine.DropScopeTokens), so that read mints from
+	// the value as it now stands. The reread of the name is the signal for a stored value, not the
 	// policy version: a new version of a secret's value moves neither the policy's version nor
 	// the set of names it serves, so nothing else this process sees says that the value the proxy
-	// is holding is the old one. Nothing to do when there is no proxy, which is both a deployment
-	// with no airlock and the window between the listener starting and the proxy being built.
+	// is holding is the old one. Nothing to do for what is not built yet: no proxy, which is both a
+	// deployment with no airlock and the window between the listener starting and the proxy being
+	// built, and no request machine, which holds no token before it is built.
 	dropAirlockName := func(name string) {
+		if machine := requestMachine.Load(); machine != nil {
+			machine.DropScopeTokens(name)
+		}
 		if proxy := airlockProxy.Load(); proxy != nil {
 			proxy.DropName(name)
 		}
@@ -561,6 +569,9 @@ func main() {
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
+	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
+	requestMachine.Store(reqMachine)
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -1642,8 +1653,10 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry. A github-installations token has no give-back: it is the token the
-		// secret stores, which every other release of it hands over too.
+		// secret stores, which every other release of it hands over too. Nor has the scope's token
+		// of a value-token profile behind the airlock, which every release of the scope is served.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
+		ScopeTokenCheck: githubApp.TokenLive,
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
 		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a

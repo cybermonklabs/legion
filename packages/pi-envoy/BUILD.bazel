@@ -52,16 +52,11 @@ _SUITE_DATA = _TEST_DATA + [
     "//packages/claude-envoy:bin/envoy-channel.ts",
 ]
 
-# The host Oh My Pi installer reads these pins before the two real-binary lanes run.
-_OMP_INPUTS = [
-    "//:.omp-pin",
-    "//packages/daemon:docker/worker.Dockerfile",
-]
-
 # The files each Oh My Pi lane runs, which `test:main` ignores (--path-ignore-patterns). Each runs
-# the pinned Oh My Pi (LEGION_TEST_OMP, which each lane inherits, as bun_test does for
-# src/skills-guard.test.ts) against stand-ins and refuses on GitHub Actions without it. They stay
-# in bun_test's copy, since src/fixture-secrets.test.ts reads every test file of the package.
+# the Oh My Pi of the declared omp tool (bazel/tools/defs.bzl), whose path with-tools.sh sets in
+# LEGION_TEST_OMP, against stand-ins on the sandbox's loopback, and refuses on GitHub Actions
+# without it. The tool is x86_64 alone, so each lane carries that tag. They stay in bun_test's
+# copy, since src/fixture-secrets.test.ts reads every test file of the package.
 _ANSWERS_OMP = [
     "extensions/session-answers-omp.test.ts",
     "extensions/stale-asks-omp.test.ts",
@@ -106,36 +101,30 @@ bun_test(
     timeout = "long",
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _OMP_INPUTS,
-    env_inherit = ["LEGION_TEST_OMP"],
+    data = _SUITE_DATA,
     script = "test:answers-omp",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    tools = ["omp"],
 )
 
-# Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which the target inherits): cards and a person's Send, the
-# session surface's frames, a live stop, and a session's tmux place, which runs the binary in a tmux
-# of its own (tmux on PATH). session-surface-omp.test.ts needs a process where no file mocked the
+# Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
+# server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
+# person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
+# the binary in a tmux of its own: the declared tmux tool, first on PATH, which the session also
+# runs from inside its pane. session-surface-omp.test.ts needs a process where no file mocked the
 # `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
     srcs = _DELIVERY_OMP,
     before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _OMP_INPUTS,
-    env_inherit = [
-        "LEGION_TEST_NATS_URL",
-        "LEGION_TEST_OMP",
-    ],
+    data = _SUITE_DATA,
     script = "test:delivery-omp",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    services = ["nats"],
+    tags = ["x86_64"],
+    tools = [
+        "omp",
+        "tmux",
     ],
 )
 
