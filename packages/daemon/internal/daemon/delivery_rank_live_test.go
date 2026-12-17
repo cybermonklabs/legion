@@ -581,9 +581,10 @@ func (p *deliveryRankProof) ownPlace(setting string) {
 	}
 	p.note("architect of %s released %s: HTTP %d", parent.Key, child.Key, code)
 	r.todo(other)
-	r.wait("both starts waiting", func(s api.State) bool {
-		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)
-	})
+	// A decision Dispatch read before other joined the line ranks child alone, and a decision
+	// whose line changed still starts the issues it ranks (record.RankReasonLineChanged), so the
+	// holder is freed only once the current decision ranks other above child.
+	r.line(setting, other, child)
 	r.free(holder, "backlog")
 	state := r.slot(other)
 	awaitDispatchStatus(r.t, r.baseURL, other.Key, "in_progress")
