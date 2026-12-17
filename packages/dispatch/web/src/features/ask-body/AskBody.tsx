@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskRewriteAnswer } from "../../api/types";
+import type { AskOptionWithTrees, AskRewriteAnswer } from "../../api/types";
 import { ARM_ON_PRESS, firstFocusableIn, landWhole } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -113,6 +113,17 @@ const ON_PAGE = {
  *  misspelling is then a type error rather than a button whose on-screen reason goes missing
  *  (`inbox/AskAnswerArea.tsx`). */
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
+
+/** The Other row's option: the body's own word, which nobody wrote and which holds no Markdown,
+ *  with the reading a parse of it gives - one paragraph of one text run - so its label is drawn
+ *  from that reading and nothing is parsed to draw it. */
+const OTHER_OPTION: AskOptionWithTrees = {
+  label: ASK_FORM_WORDS.other,
+  label_tree: {
+    content: [{ content: [{ text: ASK_FORM_WORDS.other, type: "text" }], type: "paragraph" }],
+    type: "doc",
+  },
+};
 
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
@@ -841,7 +852,7 @@ export function AskBody({
               onChange={() => {
                 if (!refusing) toggleOther();
               }}
-              option={{ label: ASK_FORM_WORDS.other }}
+              option={OTHER_OPTION}
               palette={palette}
               renderText={renderText}
               source={source}
