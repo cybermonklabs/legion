@@ -5,12 +5,13 @@ import "slices"
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
 // credential's person sees (Resolve of that person at a browser). The write checks in
 // internal/dispatch/api build a Credential with Listed, and one of them, api's
-// withinProjectScope, is the one place that sets Restricted, for a results token alone, since
-// CredentialCovers reads no person's limit. Listed is the credential's list of projects,
-// Person whether it acts for a person, Browser whether it is the person's own cookie, and
-// Restricted whether its list narrows every project it reaches or only the private ones
-// (CredentialCovers): a restricted member's list narrows every one, and so does a results token's
-// one project, the project of the CI run it was minted for (api's withinProjectScope).
+// withinProjectScope, is the one place that sets Restricted, for a results token and for a
+// restricted member's broker token, since CredentialCovers reads no person's limit. Listed is the
+// credential's list of projects, Person whether it acts for a person, Browser whether it is the
+// person's own cookie, and Restricted whether its list narrows every project it reaches or only the
+// private ones (CredentialCovers): a restricted member's list narrows every one, and so does a
+// results token's one project, the project of the CI run it was minted for (api's
+// withinProjectScope).
 type Credential struct {
 	Listed, PersonSees          []string
 	Person, Browser, Restricted bool
@@ -46,8 +47,13 @@ type Credential struct {
 // leave out of an answer each issue that the caller cannot see: the issues of a 409
 // PARENT_STATUS_CONFLICT (seenConflictIssues), the children of a 409 FOREIGN_CHILD_OPEN and the
 // checks that a result's check value matches. Those last two build no restricted member's
-// credential, so the change that turns on restricted member kinds for writes must change them: the
-// status change's check of its named issue and seenBy.
+// credential, and need none: each reads the request's viewer beside the credential, and Resolve
+// narrows a restricted member's viewer to its credential's list (VisibleProjectsSQL), so such a
+// token is held to its list there too. The status change leaves out of its cascade each issue of a
+// project that viewer does not see (planStatusChangeUnderLocks), the two conflicts' issues pass
+// through seenByViewer, and resolveCheck resolves no check of a project the viewer does not see
+// (viewerHidesRows). api's TestARestrictedMembersTokenIsHeldToItsProjectInACascadeAndAnOpenChildRefusal
+// holds the first two.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	if cred.Browser {
 		return true
