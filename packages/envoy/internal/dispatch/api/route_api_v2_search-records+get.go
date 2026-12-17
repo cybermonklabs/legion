@@ -33,7 +33,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in order {name, us, outcome}, the bm25_read step with path besides (wide, " +
-			"each kind's keyword candidates read from the index over every kind and scored by that scan, or narrow, " +
+			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing; absent where the read failed before it " +
 			"chose one, and in a record an older build stored), total_us, embed_us (its query embedding's step, " +

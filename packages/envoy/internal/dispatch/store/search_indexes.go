@@ -93,9 +93,10 @@ type SearchIndex struct {
 // `s.text` can choose these, and scoring a text on one reads its statistics all the same: 300 items
 // scored on it and on an index of the column answered the same scores. The wide read's ordered scan
 // of each kind orders by the text concatenated with the empty string, and so reads search_items_bm25
-// and takes each candidate's score from it; no scan orders by the name's, and the title list
-// reads search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds
-// the names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
+// and takes each candidate's score from it, scoring the scan's first candidates again from their
+// text on it (api's searchBM25RescoreDepth); no scan orders by the name's, and the title list reads
+// search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds the
+// names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
 // The configuration of every bm25 index is 'english', the one every search column is built with;
 // k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //

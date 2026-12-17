@@ -243,11 +243,13 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 // sets pg_textsearch.compress_segments off, as production's Cloud SQL flag does, and an
 // uncompressed segment holds no such block. One comment of seven 1,030-letter words and zymurgy,
 // spilled from the comment index's memtable, makes a one-page segment whose last posting block,
-// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). Under the
-// server's own setting the search for zymurgy answers the comment after the spill as before it.
-// The control spills in a transaction that turns the compression on: the same search answers
-// 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and a test
-// server that compresses fails the first case.
+// zymurgy's, starts that near the page's end (lengths of 980 to 1,080 letters do). The search names
+// its author, so it reads narrow (searchBM25PathFor) and reads the comment index that was spilled; a
+// search of every project with no filter reads wide, through searchBM25Index, which the spill does
+// not touch. Under the server's own setting the search for zymurgy answers the comment after the
+// spill as before it. The control spills in a transaction that turns the compression on: the same
+// search answers 500 and the bm25 read itself fails with XX000, so the fixture reaches the bug, and
+// a test server that compresses fails the first case.
 func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -268,7 +270,7 @@ func TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo(t *testing.T) 
 				words = append(words, strings.Repeat(string(letter), 1030))
 			}
 			comment := searchComment(t, handler, issue.Key, "alice", strings.Join(append(words, "zymurgy"), " "))
-			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode()
+			query := url.Values{"q": {"zymurgy"}, "kind": {"comment"}, "author": {"alice"}, "keywords_only": {"true"}}.Encode()
 			answered := func(when string) *httptest.ResponseRecorder {
 				response := searchRequestOn(t, handler, "/api/v1/search/results", query)
 				if response.Code == http.StatusOK {
