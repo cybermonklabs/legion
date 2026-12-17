@@ -64,16 +64,6 @@ func evaluateDir(t *testing.T, dir string) Verdict {
 	return evaluate(record, deadline)
 }
 
-func failedRules(verdict Verdict) []string {
-	rules := make([]string, 0, len(verdict.Failures))
-	for _, failure := range verdict.Failures {
-		if !slices.Contains(rules, failure.Rule) {
-			rules = append(rules, failure.Rule)
-		}
-	}
-	return rules
-}
-
 // copies runs alter over the passing record into a new directory and answers that directory and
 // the list alter wrote of what it made.
 func copies(t *testing.T) (string, []Copy) {

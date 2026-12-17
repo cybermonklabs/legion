@@ -887,7 +887,7 @@ func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 		e.fail("platform-factor", "the record's platform factor is %g; production's rebuild window over the copy's is %s / %s = %g",
 			p.Factor, time.Duration(p.RebuildWindow), time.Duration(p.Copy.RebuildWindow), factor)
 	}
-	estimate := time.Duration(factor*float64(p.Copy.RebuildWindow) + math.Pow(factor, 1.8)*float64(p.Copy.GraphRepair) + factor*float64(p.Copy.CleanupRest))
+	estimate := cycleEstimate(factor, p.Copy)
 	if !within(estimate, time.Duration(p.Estimate), time.Second) {
 		e.fail("platform-factor", "the record's estimate at the factor is %s; %g × %s + %g^1.8 × %s + %g × %s is %s",
 			time.Duration(p.Estimate), factor, time.Duration(p.Copy.RebuildWindow), factor, time.Duration(p.Copy.GraphRepair), factor, time.Duration(p.Copy.CleanupRest), estimate)
@@ -900,6 +900,12 @@ func (e *evaluation) platform(c cycle, rebuilt []rebuild) {
 }
 
 func within(a, b, slack time.Duration) bool { return (a - b).Abs() <= slack }
+
+// cycleEstimate is the spec Design's estimate of production's cycle at platform factor f, from the
+// copy's run: f × its rebuild window + f^1.8 × its graph repair + f × the rest of its cleanup.
+func cycleEstimate(f float64, copy CopyRun) time.Duration {
+	return time.Duration(f*float64(copy.RebuildWindow) + math.Pow(f, 1.8)*float64(copy.GraphRepair) + f*float64(copy.CleanupRest))
+}
 
 // reportLines reports the cycle's statements and the freeze's progress from the server's lines.
 func (e *evaluation) reportLines() {

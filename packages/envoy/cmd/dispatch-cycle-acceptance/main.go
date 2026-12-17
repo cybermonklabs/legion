@@ -36,10 +36,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	mode := flags.String("mode", "", "collect, evaluate, probe or alter")
 	record := flags.String("record", "", "evaluate: the record directory")
-	deadline := flags.Duration("deadline", 0, "evaluate: R4's deadline from the cycle's due time, such as 20h")
+	deadline := flags.Duration("deadline", 0, "evaluate and collect: R4's deadline from the cycle's due time, such as 20h")
 	verdictPath := flags.String("verdict", "", "evaluate: where to write the verdict (default <record>/verdict.json)")
 	from := flags.String("from", "", "alter: the passing record")
 	into := flags.String("into", "", "alter: an empty directory for the copies")
+	output := flags.String("output", "", "collect: the record directory to write; probe: an empty evidence directory")
 	collect := collectFlags(flags)
 	probe := probeFlags(flags)
 	if err := flags.Parse(args); err != nil {
@@ -52,6 +53,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-cycle-acceptance takes no positional arguments")
 		return 2
 	}
+	collect.output, collect.deadline, probe.output = *output, *deadline, *output
 	switch *mode {
 	case "evaluate":
 		if *record == "" || *deadline <= 0 {
