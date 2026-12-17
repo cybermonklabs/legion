@@ -2659,6 +2659,18 @@ filegroup(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
+# The sources the transaction recipe's Bun test (//packages/envoy/scripts:bun_test) reads by
+# relative path: the writer names they spell, which the names the recipe reads must match.
+# keep
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = [
+        "comment_delivery.go",
+        "issue_patch.go",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # Search's pinned PostgreSQL sources and records are shared by the pmdoc origin invariant.
 # keep
 filegroup(

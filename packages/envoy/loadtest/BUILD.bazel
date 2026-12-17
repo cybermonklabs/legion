@@ -296,6 +296,18 @@ go_test_part(
     tags = ["exclusive"],
 )
 
+# The files the transaction recipe's Bun test (//packages/envoy/scripts:bun_test) reads by
+# relative path: this README's limits of the cold reset and the stub embedder's throttle log line.
+# keep
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = [
+        "README.md",
+        "stubembed.go",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
