@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
+import { type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type {
   Browser,
@@ -13,6 +14,7 @@ import type {
   Route,
   TestInfo,
 } from "@playwright/test";
+import { DISPATCH_TURN_PREFIX } from "../web/src/lib/dispatch-turn-id";
 import {
   aliasConversationDrawn,
   type CalibrationPair,
@@ -40,6 +42,7 @@ import {
   rowRecord,
   SELECTED_FAILURES,
   type SelectedConversationProof,
+  type SelectedFailure,
   type Surface,
   seatDifferences,
   selectedProofPartDifferences,
@@ -50,7 +53,13 @@ import {
   type WitnessDrawn,
 } from "./acceptance/inbox-thread-parity-compare";
 import { pollAgentListEvery, setLiveSessions } from "./agents";
-import { baseUrl, dismissInbox, replyToMessageDelivery, rotateLiveSockets } from "./api";
+import {
+  baseUrl,
+  dismissInbox,
+  listMyReplies,
+  replyToMessageDelivery,
+  rotateLiveSockets,
+} from "./api";
 import {
   apiPinCookie,
   binaryB,
@@ -1180,6 +1189,24 @@ async function frozenInbox(
   };
 }
 
+/** What alice's Inbox drew in the Agent row of each of `roots`, as a dismissal naming those rows
+ *  carries it (`seen_replies`): the row's newest session reply and the replies it drew as unread,
+ *  as the list route answers them. */
+async function seenAgentRows(roots: readonly string[]): Promise<Record<string, InboxDismissSeen>> {
+  const { rows } = await listMyReplies({ kind: ["agent"], state: "inbox" });
+  const listed = (rows ?? []).map(inboxThreadRow);
+  return Object.fromEntries(
+    roots.map((root) => {
+      const row = listed.find((entry) => entry.kind === "agent" && entry.thread_id === root);
+      if (row?.kind !== "agent") throw new Error(`alice's Inbox lists no Agent row for ${root}`);
+      return [
+        agentRowId(root),
+        { newest_reply: row.reply.id, unread_replies: row.unread_reply_ids },
+      ];
+    })
+  );
+}
+
 /** Where a root the row did not write changed its Inbox admission or its unread replies, or, while
  *  it stayed in the window, its unread mark, from one frozen read of the Inbox to the next. */
 function unrelatedRootFailures(
@@ -1212,7 +1239,8 @@ function unrelatedRootFailures(
 /** Opens the session's live view from the selected conversation's name in the pane, in the app,
  *  with the session's window read held unanswered, so the view draws the app's own list of the
  *  session's conversations. Answers the roots of `known` it draws, once they are `expected` or the
- *  wait ends, and how many documents the page loaded on the way. */
+ *  wait ends, and how many documents the page loaded on the way. Returns once each held read's
+ *  answer has reached the page. */
 async function liveViewRoots(
   page: Page,
   aliases: Record<string, string>,
@@ -1222,7 +1250,9 @@ async function liveViewRoots(
   const windowPath = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
   const released = Promise.withResolvers<void>();
   const isWindow = (url: URL) => url.pathname === windowPath && url.search === "";
+  const held: Request[] = [];
   const hold = async (route: Route) => {
+    held.push(route.request());
     await released.promise;
     await route.fallback();
   };
@@ -1241,7 +1271,7 @@ async function liveViewRoots(
     await expect(page).toHaveURL(new RegExp(`/agents/${THREAD_SESSION.session_id}/live`));
     await expect
       .poll(async () => {
-        const ids = await page.evaluate(() =>
+        const drawn = await page.evaluate(() =>
           [...document.querySelectorAll("[data-message-id], [data-dispatch-turn]")].flatMap(
             (node) =>
               [
@@ -1250,6 +1280,10 @@ async function liveViewRoots(
               ].filter((id): id is string => id !== null)
           )
         );
+        // A stored message's turn carries its id under the live view's key prefix.
+        const ids = drawn.map((id) =>
+          id.startsWith(DISPATCH_TURN_PREFIX) ? id.slice(DISPATCH_TURN_PREFIX.length) : id
+        );
         roots = [...new Set(ids.map((id) => aliases[id] ?? id))]
           .filter((id) => known.includes(id))
           .sort();
@@ -1257,12 +1291,13 @@ async function liveViewRoots(
       })
       .toEqual([...expected].sort())
       .catch(() => undefined);
-    return { roots, documents };
   } finally {
     page.off("domcontentloaded", loaded);
     released.resolve();
     await page.unroute(isWindow, hold);
   }
+  for (const request of held) await (await request.response())?.finished();
+  return { roots, documents };
 }
 
 // SLOW(>=2s): the candidate retains an evicted root while a frozen base page supplies a nonempty, same-reader live-update control, or two pages of one build take the same updates.
@@ -1804,6 +1839,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         row.checks.push(
           `row: the page loaded ${live.documents} documents on its way to the live view`
         );
+      // The live view marks the session's replies read, which takes an unread root past the
+      // newest 50 out of the window its own read is answered with.
+      windows.push(await frozenConversationWindow(context, seed.aliases));
       // The other reader opens the conversation the selected page shows, on the selected page's
       // build, so each pairing's other-reader stage is read on its own builds.
       const bob = await browser.newContext();
@@ -2140,9 +2178,32 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
   });
 }
 
+/** What each failure row does to the selected conversation's read, as its title says it. */
+const FAILURE_STEP: Record<SelectedFailure, string> = {
+  unavailable: "an unavailable read",
+  deleted: "a deleted root",
+  "admission-removed": "the reader's Inbox admission removed",
+  "access-lost": "a read refused for lost access",
+};
+
+/** Each live failure's answer to a page's reads of its conversation. `access-lost` is the
+ *  refusal both builds' `listAgentMessages` writes, by root and for the window alike, for a
+ *  reader it no longer knows (`actingPerson`, `writeAuthenticationError`): `NO_IDENTITY` at 401,
+ *  encoded as `WriteJSON` encodes it. */
+const LIVE_REFUSALS: Partial<Record<SelectedFailure, { status: number; body: string }>> = {
+  unavailable: {
+    status: 503,
+    body: JSON.stringify({ code: "ENVOY_UNAVAILABLE", error: "Envoy is unavailable" }),
+  },
+  "access-lost": {
+    status: 401,
+    body: `${JSON.stringify({ code: "NO_IDENTITY", error: "unauthorized" })}\n`,
+  },
+};
+
 for (const form of SELECTED_FAILURES) {
-  // SLOW(>=2s): real marks evict an unread root beside a base page's control, both pages' refresh is held and sampled, the read then fails on both, and an answer computed before the failure is delivered last.
-  test(`selected conversation: a held refresh draws as the base control does, a ${form} read then draws as the base control does, and an older answer delivered last changes neither`, async ({
+  // SLOW(>=2s): real marks evict an unread root beside a base page's control, both pages' refresh is held and sampled, the read then fails on both, the older answer is delivered and the follow-up read the refetch hold queued draws the failure.
+  test(`selected conversation: a held refresh draws as the base control does, then ${FAILURE_STEP[form]}: the older answer is delivered last, before the follow-up read the refetch hold queues, and every view and draft after draws as the base control does`, async ({
     browser,
   }, info) => {
     test.skip(binaryB === undefined, "the selected proof requires the frozen B content oracle");
@@ -2164,25 +2225,51 @@ for (const form of SELECTED_FAILURES) {
           (url: URL) => url.pathname === messagePath && url.searchParams.get("root") === thread.id,
           (url: URL) => url.pathname === messagePath && url.search === "",
         ] as const;
-        let unavailable = false;
+        const live = LIVE_REFUSALS[form];
+        let refusing = false;
         for (const [side, entry] of sides.entries())
           await entry.page.route(reads[side], (route) =>
-            unavailable && route.request().method() === "GET"
+            refusing && live !== undefined && route.request().method() === "GET"
               ? route.fulfill({
-                  status: 503,
+                  status: live.status,
                   contentType: "application/json",
-                  body: JSON.stringify({
-                    code: "ENVOY_UNAVAILABLE",
-                    error: "Envoy is unavailable",
-                  }),
+                  body: live.body,
                 })
               : route.fallback()
           );
-        const answers: number[][] = [[], []];
-        for (const [side, entry] of sides.entries())
-          entry.page.on("response", (response) => {
-            if (reads[side](new URL(response.url()))) answers[side].push(response.status());
+        // Each page's reads of its conversation, each with when it was sent, when its answer
+        // finished and the status it was answered with, in the order the page sent them.
+        const sent: { request: Request; at: number; finishedAt?: number; status?: number }[][] = [
+          [],
+          [],
+        ];
+        for (const [side, entry] of sides.entries()) {
+          const of = (request: Request) => sent[side].find((read) => read.request === request);
+          entry.page.on("request", (request) => {
+            if (request.method() === "GET" && reads[side](new URL(request.url())))
+              sent[side].push({ request, at: Date.now() });
           });
+          entry.page.on("response", (response) => {
+            const read = of(response.request());
+            if (read !== undefined) read.status = response.status();
+          });
+          entry.page.on("requestfinished", (request) => {
+            const read = of(request);
+            if (read !== undefined) read.finishedAt = Date.now();
+          });
+        }
+        // The selected page's answers of the session's list, each with the roots it holds.
+        const listed: { at: number; roots: string[] }[] = [];
+        page.on("response", async (response) => {
+          if (response.request().method() !== "GET" || !reads[1](new URL(response.url()))) return;
+          const value: unknown = await response.json().catch(() => null);
+          if (Array.isArray(value))
+            listed.push({
+              at: Date.now(),
+              roots: conversationMembership(value).roots.map((id) => seed.aliases[id] ?? id),
+            });
+        });
+        const events = await Promise.all(sides.map((entry) => holdConversationEvents(entry.page)));
         const capture = watchConversationReads(page, thread, seed.aliases);
         const windows = [await frozenConversationWindow(context, seed.aliases)];
         const marks = await Promise.all(sides.map((entry) => holdAgentReadMark(entry.page)));
@@ -2225,13 +2312,19 @@ for (const form of SELECTED_FAILURES) {
         windows.push(await frozenConversationWindow(context, seed.aliases));
         const draft = "Draft kept through the failed read.";
         for (const entry of sides) await keepDraft(entry.page, draft);
-        const before = await conversationInteraction(page);
-        // Each page's refresh is held unanswered, and the older answer it computes kept.
+        // Each page's refresh is held unanswered, and the older answer it computes kept: the next
+        // read each page sends once its hold is in place is the held one.
         const held = await Promise.all(
           sides.map((entry, side) => holdComputedConversationRead(entry.page, reads[side]))
         );
+        const heldAt = sent.map((list) => list.length);
         await writeUnrelated(writer, "A newer unrelated conversation refreshes both pages.");
         const computed = await Promise.all(held.map((hold) => hold.arrived()));
+        const heldRequests = sent.map((list, side) => {
+          const request = list[heldAt[side]]?.request;
+          if (request === undefined) throw new Error("a page's held read was not seen sent");
+          return request;
+        });
         windows.push(await frozenConversationWindow(context, seed.aliases));
         const heldView = (observation: ConversationObservation) =>
           JSON.stringify({
@@ -2262,17 +2355,29 @@ for (const form of SELECTED_FAILURES) {
           seed.aliases,
           BASE
         );
+        const lastListed = listed.at(-1) ?? { at: Number.NaN, roots: [] };
         const changedAt = Date.now();
-        if (form === "unavailable") unavailable = true;
+        if (live !== undefined) refusing = true;
         else if (form === "deleted")
           await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
             where id in (${roots.map(sqlLiteral).join(",")})`);
-        else expect((await dismissInbox({ threads: roots.map(agentRowId) })).dismissed).toBe(2);
+        else
+          expect(
+            (
+              await dismissInbox({
+                seen_replies: await seenAgentRows(roots),
+                threads: roots.map(agentRowId),
+              })
+            ).dismissed
+          ).toBe(2);
         const oracle = await Promise.all(
           sides.map((entry) =>
             readAuthoritativeConversation(entry.context, "alice", entry.thread, seed.aliases, BASE)
           )
         );
+        // The selected page reads the window on every change below, so each state it can be
+        // answered in is frozen too.
+        windows.push(await frozenConversationWindow(context, seed.aliases));
         const rootRead = await context.request.get(`${messagePath}?root=${thread.id}`, {
           headers: { [processPinHeader]: "b", "Dispatch-Trees": "1" },
         });
@@ -2282,27 +2387,57 @@ for (const form of SELECTED_FAILURES) {
             rootRead.status() === 200 ? await rootRead.json() : []
           ).roots.map((id) => seed.aliases[id] ?? id),
         };
-        if (
-          form === "access-lost" &&
-          oracle[0].status === oracleBefore.status &&
-          JSON.stringify(oracle[0].turns) === JSON.stringify(oracleBefore.turns)
-        ) {
+        // Removing the reader's Inbox admission leaves the read itself as it was (ruling Q6):
+        // the row records the frozen base's read before and after it, and what each page drew.
+        if (form === "admission-removed")
           await attachJson(
             info,
-            "access-lost-read-unchanged",
-            normalizedJson({ before: oracleBefore, after: oracle[0], rootAnswer }, seed.aliases)
+            "admission-removed-read",
+            normalizedJson(
+              {
+                before: oracleBefore,
+                after: oracle[0],
+                rootAnswer,
+                drawn: await Promise.all(
+                  sides.map(async (entry) => (await conversationObservation(entry.page)).drawn)
+                ),
+              },
+              seed.aliases
+            )
           );
-          throw new Error(
-            "removing alice's Inbox admission left the root's read unchanged; ruling Q6 takes this evidence to the architect before another form is used"
-          );
-        }
-        const counted = answers.map((statuses) => statuses.length);
-        await writeUnrelated(writer, "Read the conversation again once its read fails.");
-        // A refused read is asked twice more before the page shows an error (`queryRetry`).
-        for (const side of [0, 1] as const)
-          await expect
-            .poll(() => answers[side].length - counted[side], { timeout: 15_000 })
+        // Neither build sends a read of a query while one of it is out (`DispatchQueryClient`'s
+        // refetch, `web/src/api/query-client.ts`, held to it by `query-client.test.ts`), so no page
+        // can draw the failure before its held read is let go: the refresh queued now waits behind
+        // that read, the older answer is delivered last, and the follow-up read it lets go reads
+        // the failure.
+        for (const entry of events) entry.hold();
+        const queued = await writeUnrelated(writer, "Read the conversation again once it fails.");
+        await expect
+          .poll(() =>
+            events.every((entry) =>
+              entry
+                .events()
+                .some((event) => event.type === "message.created" && event.message === queued)
+            )
+          )
+          .toBe(true);
+        for (const entry of events) entry.release();
+        const queuedAt = Date.now();
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+        const releasedAt = Date.now();
+        await Promise.all(held.map((hold) => hold.release()));
+        // An unavailable read is asked twice more before the page shows an error (`queryRetry`).
+        const followUps = (side: number) =>
+          sent[side].filter((entry, index) => index > heldAt[side] && entry.status !== undefined);
+        for (const side of [0, 1] as const) {
+          const followed = expect
+            .poll(() => followUps(side).length, { timeout: 15_000 })
             .toBeGreaterThanOrEqual(form === "unavailable" ? 3 : 1);
+          // A dismissal leaves the read as it was, so a page may read nothing after its held
+          // answer: the row records what each build sent rather than requiring a read.
+          if (form === "admission-removed") await followed.catch(() => undefined);
+          else await followed;
+        }
         let failedViews = [
           conversationFailureView(heldSamples[0].drawn),
           conversationFailureView(heldSamples[1].drawn),
@@ -2312,37 +2447,86 @@ for (const form of SELECTED_FAILURES) {
             const observed = await Promise.all(
               sides.map((entry) => conversationObservations(entry.page))
             );
-            failedViews = observed.map((list) =>
-              conversationFailureView((list.at(-1) ?? heldSamples[0]).drawn)
+            failedViews = observed.map((list, side) =>
+              conversationFailureView((list.at(-1) ?? heldSamples[side]).drawn)
             );
             return JSON.stringify(failedViews[0]) === JSON.stringify(failedViews[1]);
           })
           .toBe(true)
           .catch(() => undefined);
-        // The older answers each page computed before the failure arrive last.
-        const releasedAt = Date.now();
-        const deliveredAt = Math.max(...(await Promise.all(held.map((hold) => hold.release()))));
-        await expect
-          .poll(async () =>
-            (await conversationObservations(page)).some(
-              (observation) => observation.frame === true && observation.at >= deliveredAt
-            )
-          )
-          .toBe(true);
-        const after = await conversationInteraction(page);
+        const failedInteraction = await Promise.all(
+          sides.map((entry) => conversationInteraction(entry.page))
+        );
         const finishedAt = Date.now();
-        const observations = await conversationObservations(page);
+        const observations = await Promise.all(
+          sides.map((entry) => conversationObservations(entry.page))
+        );
+        const heldReads = await Promise.all(
+          heldRequests.map(async (request, side) => {
+            const response = await request.response();
+            const attribution = JSON.parse(
+              response?.headers()[responseAttributionHeader.toLowerCase()] ?? "null"
+            ) as { id?: string; process?: string } | null;
+            const url = new URL(request.url());
+            return {
+              id: attribution?.id ?? "",
+              process: attribution?.process ?? null,
+              path: `${url.pathname}${url.search}`.replaceAll(
+                thread.id,
+                seed.aliases[thread.id] ?? thread.id
+              ),
+              status: response?.status() ?? 0,
+              computedAt: computed[side].computedAt,
+              deliveredAt: sent[side][heldAt[side]].finishedAt ?? Number.NaN,
+              reads: sent[side]
+                .filter((entry, index) => index > heldAt[side] && entry.at <= finishedAt)
+                .map((entry) => ({ sentAt: entry.at, status: entry.status ?? null })),
+            };
+          })
+        );
+        // What the Job's log joins each held read's server line by: the route's line names no
+        // query and no process, so it is found by its time between these two, and by its size.
+        const heldLog = await Promise.all(
+          heldRequests.map(async (request, side) => ({
+            side: side === 0 ? "selected" : "control",
+            id: heldReads[side].id,
+            process: heldReads[side].process,
+            sentAt: sent[side][heldAt[side]].at,
+            computedAt: computed[side].computedAt,
+            bytes: (await (await request.response())?.body())?.length ?? null,
+          }))
+        );
         // The failure ends, a member is edited, and each page draws the frozen oracle's read again.
-        if (form === "unavailable") unavailable = false;
+        if (live !== undefined) refusing = false;
         else if (form === "deleted")
           for (const [index, root] of roots.entries())
             await sql(`update messages set body = ${sqlLiteral(bodies[index])}, deleted_at = null,
               deleted_by = null where id = ${sqlLiteral(root)}::uuid`);
-        else await dismissInbox({ restore: true, threads: roots.map(agentRowId) });
+        else {
+          await dismissInbox({ restore: true, threads: roots.map(agentRowId) });
+          // A reader whose admission comes back opens the thread again as the row first did.
+          for (const entry of sides) {
+            await openParityThread(entry.page, seed, entry.thread);
+            await expandThread(entry.page, entry.thread);
+          }
+        }
+        windows.push(await frozenConversationWindow(context, seed.aliases));
         await sql(`update messages set body = 'A member edited after the failure.', edited_at = now()
           where id in (${sides.map((entry) => sqlLiteral(entry.thread.members[6])).join(",")})`);
         await writeUnrelated(writer, "Read the conversation once its failure ends.");
         const recovered = note("recovered", await stagesOf("recovered"));
+        let recoveredInteraction = failedInteraction;
+        await expect
+          .poll(async () => {
+            recoveredInteraction = await Promise.all(
+              sides.map((entry) => conversationInteraction(entry.page))
+            );
+            return (
+              JSON.stringify(recoveredInteraction[0]) === JSON.stringify(recoveredInteraction[1])
+            );
+          })
+          .toBe(true)
+          .catch(() => undefined);
         windows.push(await frozenConversationWindow(context, seed.aliases));
         const old = sides.map((entry, side) =>
           returnedConversation(
@@ -2369,25 +2553,62 @@ for (const form of SELECTED_FAILURES) {
           ),
           failure: {
             held: { selected: heldSamples[0], control: heldSamples[1] },
+            heldReads: { selected: heldReads[0], control: heldReads[1] },
+            listed: lastListed,
             old: { selected: old[0], control: old[1] },
             oracle: { selected: oracle[0], control: oracle[1] },
             rootAnswer,
             answered: { selected: failedViews[0], control: failedViews[1] },
-            computedAt: Math.max(computed[0].computedAt, computed[1].computedAt),
             changedAt,
+            queuedAt,
             releasedAt,
-            deliveredAt,
             finishedAt,
-            before,
-            after,
-            observations,
+            interaction: {
+              failed: { selected: failedInteraction[0], control: failedInteraction[1] },
+              recovered: { selected: recoveredInteraction[0], control: recoveredInteraction[1] },
+            },
+            observations: { selected: observations[0], control: observations[1] },
           },
         };
+        if (form === "admission-removed") {
+          const drawnSince = await Promise.all(
+            sides.map((entry) => conversationObservations(entry.page))
+          );
+          await attachJson(
+            info,
+            "admission-removed-after-release",
+            normalizedJson(
+              sides.map((_, side) => ({
+                side: side === 0 ? "selected" : "control",
+                reads: sent[side].slice(heldAt[side]).map((entry, index) => {
+                  const url = new URL(entry.request.url());
+                  return {
+                    held: index === 0,
+                    path: `${url.pathname}${url.search}`,
+                    sentAt: entry.at,
+                    finishedAt: entry.finishedAt ?? null,
+                    status: entry.status ?? null,
+                  };
+                }),
+                drawn: drawnSince[side]
+                  .filter((observation) => observation.at >= releasedAt)
+                  .map((observation) => ({
+                    at: observation.at,
+                    root: observation.drawn.root,
+                    selected: observation.drawn.selected,
+                    ...conversationFailureView(observation.drawn),
+                    interaction: observation.interaction ?? null,
+                  })),
+              })),
+              seed.aliases
+            )
+          );
+        }
         await writeParity(info, [
           {
             key: `agent/selected-proof/${form}`,
             selectedProof: proof,
-            evidence: normalizedJson({ agreements, answers }, seed.aliases) as {
+            evidence: normalizedJson({ agreements, heldLog }, seed.aliases) as {
               [key: string]: Json;
             },
           },
