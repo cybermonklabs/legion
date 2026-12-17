@@ -208,6 +208,10 @@ CASES = [
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
     Case("schedule", "schedule", "refs/heads/main", route="full"),
+    Case("train with daily-comparison", "workflow_dispatch", "refs/heads/force-march/daily-1",
+         actor="sjawhar-agent[bot]", inputs={"daily-comparison": True}, route="group"),
+    Case("named test-arm64 with daily-comparison", "workflow_dispatch", "refs/heads/feature",
+         inputs={"job": "test-arm64", "daily-comparison": True}, route="named", job="test-arm64"),
     Case("bypass check's dispatch of main", "workflow_dispatch", "refs/heads/main",
          inputs={"migration-base": "1" * 40}, route="full"),
     Case("release at a tag", "workflow_dispatch", "refs/tags/legion-envoy-v1.2.3",
@@ -316,6 +320,8 @@ def mismatches(document, case):
     if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
             (case.bot and case.attempt == "1"):
         want.add("private-names")
+    if case.event == "schedule" or case.inputs.get("daily-comparison"):
+        want.add("daily-report")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -878,7 +884,8 @@ class Shape(unittest.TestCase):
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
         "pull request": 37, "draft pull request": 2, "merge group": 38, "merge group re-run": 37,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 38,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
+        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
@@ -942,8 +949,8 @@ class Shape(unittest.TestCase):
         # private-names is needed too: the merge bot reads ci-ok alone, so its staging dispatch's
         # verdict requires the public scan (rule 13); every other run's verdict reads none of it.
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})
@@ -1030,7 +1037,8 @@ class EmptyLegs(unittest.TestCase):
                         self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                           if not leg_own(step) and not (graph and graph_step(step))], [])
                         owed = [step for step in steps
-                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                                if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))
+                                and "inputs.daily-comparison" not in str(step.get("if", ""))]
                         self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
                         self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
@@ -1095,6 +1103,31 @@ class EmptyLegs(unittest.TestCase):
         install["if"] = "steps.restores.outputs.empty != 'true'"
         ran = self.ran(document, "test-x86_64", 1, "false", uv="false")
         self.assertIn("./.github/actions/install-uv", [step.get("uses") for step in ran])
+
+
+class DailyPair(unittest.TestCase):
+    def spellings(self, document, case):
+        evaluator = Evaluator(case.context(document))
+        daily = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                     if "ci-leg.sh daily" in str(step.get("run", "")))
+        return {"CI_DAILY_PAIR": evaluated_env(document, evaluator)["CI_DAILY_PAIR"] == "true",
+                "the daily step": runs(daily, evaluator, "the daily step"),
+                "daily-report": runs(document["jobs"]["daily-report"], evaluator, "daily-report")}
+
+    def test_the_three_agree_on_every_case(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            with self.subTest(case=case.name):
+                want = case.event == "schedule" or bool(case.inputs.get("daily-comparison"))
+                self.assertEqual(self.spellings(document, case), dict.fromkeys(
+                    ("CI_DAILY_PAIR", "the daily step", "daily-report"), want))
+        broken = mutate(("        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' "
+                         "|| inputs.daily-comparison == true)",
+                         "        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"))
+        case = next(case for case in CASES if case.name == "train with daily-comparison")
+        self.assertEqual(self.spellings(broken, case),
+                         {"CI_DAILY_PAIR": True, "the daily step": False, "daily-report": True})
+
 
 
 class MergeBotDispatch(unittest.TestCase):

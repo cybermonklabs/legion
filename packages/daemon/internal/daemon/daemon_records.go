@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -63,7 +64,7 @@ import (
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (store.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
+// (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
 // row the store queues itself — the write of an issue, a slot or the admission block that moved
 // what Dispatch observes — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
@@ -147,14 +148,14 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits
-// (store.OnCommit), and at once for a write outside a commit scope, whose read then finds the
+// (pg.OnCommit), and at once for a write outside a commit scope, whose read then finds the
 // write or a later one does.
 func (s projectRecords) liveOnCommit(ctx context.Context) {
 	if s.live == nil {
 		return
 	}
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, s.live)
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, s.live)
 		return
 	}
 	s.live()
@@ -386,7 +387,7 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	ids, err := s.Store.DropCatchUps(ctx, tx, issue)
 	if err == nil && len(ids) != 0 && s.catchUps != nil {
-		store.OnCommit(ctx, func() { s.catchUps.drop(ids) })
+		pg.OnCommit(ctx, func() { s.catchUps.drop(ids) })
 	}
 	return ids, err
 }
@@ -464,8 +465,8 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	if s.wake == nil {
 		return
 	}
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
 		return
 	}
 	// Caller 2 is the caller of the method that wrote the row (Enqueue, ExpediteOutbox and the
@@ -481,10 +482,10 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
 // (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
-// transaction's context, where its commit hooks register (store.OnCommit). A lock not taken is the
+// transaction's context, where its commit hooks register (pg.OnCommit). A lock not taken is the
 // error what names, wrapping the lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
