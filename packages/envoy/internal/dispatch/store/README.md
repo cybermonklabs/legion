@@ -254,10 +254,14 @@ An empty list sends no statement, and the flush never sends `SET CONSTRAINTS ALL
 A flushed trigger can write a relation whose group was not locked yet, so the flush reads the groups again and sets only the new ones, until a read finds none.
 A discovery or a flush that fails rolls the transaction back, and `Commit` or `PrepareTransaction` returns its error, named as the seal's errors are (`ErrGraphClosedEarly` and the other refusals below), so nothing commits.
 A transaction that never opened sends no discovery and no flush.
+Just before the seal it sets `last_transaction_id` to the transaction's identity and `last_changed_at` to its time on the head of every node a batch of the transaction registered, a node row it writes or the from-end of a tuple it appends.
+Those are heads the open or a lazy lock already took, so the update waits on no other writer, and it commits or rolls back with the transaction.
+`graphstore.NodeRevision` reads that identity as the node's revision; a node no graph transaction wrote has none.
+A migration's own seal, `graph_tx_seal()`, writes no head: the close counts a migration's head updates against the heads it holds.
 `PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
 A rollback never seals.
 Ordinary batches never seal.
-The close remains inert, so these commits allocate no position, publish no head revision and link no tuple or event.
+The close remains inert, so these commits allocate no commit position and link no tuple or event.
 
 `ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction neither the pool nor `BeginOn` began.
 `ErrGraphWriteInSavepoint` refuses every open in a nested transaction, and a registered graph batch there when its top-level transaction is enabled.
