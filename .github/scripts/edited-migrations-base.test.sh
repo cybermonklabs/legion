@@ -19,8 +19,9 @@
 # breaks the checkout's object store once the fetch has written main's ref, so git merge-base
 # fails with 128 rather than answers. Three cases run the script in a whole clone
 # instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
-# shallow: each finds the same base and leaves the clone whole. The last three write the no-base
-# fact outside Actions only, and only for a run with no base.
+# shallow: each finds the same base and leaves the clone whole. Three near the end write the no-base
+# fact outside Actions only, and only for a run with no base; the last two hold a base outside
+# Actions with no event, which checks it all the same.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
 # CI runs it in ci.yaml's test job.
@@ -627,5 +628,20 @@ echo "case: a run with a base prints its sha alone, with no CI_COMPARISON_KIND, 
 actions='' pick "$dir" push refs/heads/main "$main_tip" ''
 check "it answers" "$(is "$status" 0)"
 check "it prints the tip's first parent and nothing else" "$(is "$out" "$main_parent")"
+
+echo "case: --hold outside GitHub Actions with no event still checks the base: one not under HEAD fails closed"
+# A hold that took the no-event exit would print the no-base fact for a base it never checked, and
+# ci-leg.sh would read that as a pass.
+dir=$(checkout main)
+actions='' pick "$dir" '' '' "$main_tip" '' --hold "$feature"
+check "it exits 2" "$(is "$status" 2)"
+check "it names the base and HEAD" "$(contains "$err" "^::error::the change base $feature is not an ancestor of $main_tip\$")"
+check "it prints neither a base nor the no-base fact" "$(is "$out" "")"
+
+echo "control: --hold outside GitHub Actions with no event of a base under HEAD prints that base"
+dir=$(checkout main)
+actions='' pick "$dir" '' '' "$main_tip" '' --hold "$main_parent"
+check "it answers" "$(is "$status" 0)"
+check "it prints the base held and nothing else" "$(is "$out" "$main_parent")"
 
 summary "the base the edited-migrations check compares each run's tree with"

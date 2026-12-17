@@ -159,9 +159,9 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	// Both columns the project read compares hold names in lower case, as does every key of the
 	// shared cache and authority rows, and GitHub answers a name in any case.
 	repository := strings.ToLower(owner + "/" + name)
-	// The viewer the sight gate resolved for this caller and carried on the request (viewerOf),
+	// The viewer the sight gate resolved for this caller and carried on the request (viewerAt),
 	// so the request resolves its viewer once.
-	viewer, err := s.viewerOf(r, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

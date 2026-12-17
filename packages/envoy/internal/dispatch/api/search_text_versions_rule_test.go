@@ -303,6 +303,15 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // (textversionstest.WrittenIssue.InsertVersion): so a version can hold the halved spec, past what
 // a document edit takes, and a differing stored document vector, which the same transaction writes
 // over the one the trigger made (textversionstest.WriteDifferingSpecVector).
+//
+// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
+// after this function's first row would read that row as the latest version, at
+// doc_update_version 0, below every update the create stored, render the document as the create
+// left it and insert that as the next version, the number this function writes next, whose insert
+// then fails on artifact_versions_artifact_id_number_key. Run first, the settlement finds the
+// create's version current and writes no version; its transaction deletes the spec's
+// doc_settlements_pending row. No other write of the fixture marks a spec owed.
 func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	t.Helper()
 	issue := r3Issues[n]
@@ -310,6 +319,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
+	awaitDocumentSettled(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)

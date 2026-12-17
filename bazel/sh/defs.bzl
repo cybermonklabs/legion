@@ -39,7 +39,7 @@ test carries deadline:<seconds> and the shortest Bazel timeout category that cov
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "job_service_urls", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls")
 
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -99,7 +99,7 @@ def deadline_of(rule):
             return int(tag[len(_DEADLINE_TAG):])
     return None
 
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, **kwargs):
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], job_services = [], **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
     With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
@@ -108,6 +108,10 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
     test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
     go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
     other attribute is the test's own.
+
+    With services, src is `<name>_run` under a service_test that starts and healthchecks the
+    servers and gives src their URLs, as harness_test's services do; the deadline then bounds the
+    servers' startup and cleanup too, and the public test takes service_test_tags' tags.
 
     Args:
       name: the test's name.
@@ -119,8 +123,14 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       timeout: the test's timeout, if it gives one.
       size: the test's size, if it gives one.
       cacheable: opt out of automatic external tagging for this target only.
+      services: the servers the target starts for src (bazel/go/services.bzl); none by default.
+      job_services: services of bazel/go/services.bzl whose servers the job runs and src also
+        reads, as go_test's: their URLs are inherited, and the target stays external.
       **kwargs: passed to sh_test.
     """
+    if services or job_services:
+        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs)
+        return
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
@@ -139,6 +149,57 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         size = size,
         **kwargs
     )
+
+def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, job_services, kwargs):
+    """deadline_test with services: src as `<name>_run`, the test of a service_test, the
+    service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
+    named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
+    target = "deadline_test //%s:%s" % (native.package_name(), name)
+    error = job_services_error(target, services, job_services)
+    if error:
+        fail(error)
+    env = kwargs.pop("env", {})
+    given = service_env(target, services, env)
+    service_env(target, job_services, env)
+    data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
+    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_urls(job_services))
+    run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
+    sh_test(
+        name = name + "_run",
+        srcs = [src],
+        data = data,
+        tags = ["manual", "ci-service-inner"],
+        **kwargs
+    )
+    # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
+    # and service_test_tags then drops only the exits (bazel/go/services.bzl says why).
+    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), job_services)
+    service_name = name + "_service" if deadline != None else name
+    service_test(
+        name = service_name,
+        test = ":" + name + "_run",
+        services = [SERVICES[service].label for service in services],
+        env = env | given,
+        data = data,
+        args = args,
+        env_inherit = env_inherit,
+        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
+        timeout = None if deadline != None else timeout,
+        size = None if deadline != None else size,
+        **run_attrs
+    )
+    if deadline != None:
+        service_deadline_test(
+            name = name,
+            service = ":" + service_name,
+            deadline = deadline,
+            args = args,
+            data = data,
+            tags = public_tags,
+            timeout = timeout,
+            size = size,
+            **run_attrs
+        )
 
 def job_url_inherit(env_inherit, tags):
     """External tests alone inherit the job's service URLs."""
@@ -256,10 +317,10 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
-    # The owner runs in the sandbox under block-network, without the sandbox exits. test_tags
-    # comes first, so a target tagged with one keeps its external (bazel/go/defs.bzl's
-    # service_test_tags says why).
-    public_tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"]
+    # The owner runs in the sandbox under block-network, without the sandbox exits, but for the
+    # one exception service_test_tags names. test_tags comes first, so a target tagged with an exit
+    # keeps its external (bazel/go/services.bzl's service_test_tags says why).
+    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), [])
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,

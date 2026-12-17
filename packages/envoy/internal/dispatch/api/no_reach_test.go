@@ -1516,9 +1516,9 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
-// The block read reads no projects table of its own: the document check, which read the
-// project of the document its path names (withinSeenDocument, artifactProject), mounts nothing on
-// a route the sight gate holds (heldBySight), and the gate reads no row for a caller that sees
+// The block read reads no projects table of its own: it is sightPath on its document's row, so the
+// document check, which read the project of the document its path names (withinSeenDocument,
+// artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
 // every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},

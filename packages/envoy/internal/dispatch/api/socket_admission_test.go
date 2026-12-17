@@ -87,6 +87,20 @@ func (c *statementCounter) count(since int, text, first string) int {
 	return count
 }
 
+// countResolves is how many of the statements sent since mark resolve what a caller sees
+// (isViewerResolve), whatever their arguments.
+func (c *statementCounter) countResolves(since int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	count := 0
+	for _, statement := range c.sent[since:] {
+		if isViewerResolve(statement.sql) {
+			count++
+		}
+	}
+	return count
+}
+
 // The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
 // with cookie identity, for the caller's session (store.PgSessionStore.CurrentSessionGeneration,
 // which identity.CookieIdentity.Login reads once per resolution of the caller).
@@ -99,8 +113,10 @@ const (
 // A browser opens a document's socket on every page load and every reconnect, and an eviction or a
 // deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
 // document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
-// frame the provider sends once the socket is open, and the caller once for the document service
-// and once for the sight gate in front of it, which refuses a restricted member at the upgrade.
+// frame the provider sends once the socket is open, the caller once for the document service and
+// once for the sight gate in front of it, which refuses a restricted member at the upgrade, and
+// what that caller sees once for both, since the check behind the gate reads the viewer the gate
+// carried (browserViewer, roomReadBy, viewerAt).
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,6 +173,11 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		// is a restricted member while what the socket relays is held to no viewer yet.
 		if reads := counter.count(since, actorReadText, signedInLogin); reads != 2 {
 			t.Errorf("%s resolved the caller %d times, want twice: the sight gate's and the document service's", open, reads)
+		}
+		// The gate resolves what the caller sees once, and the check of the room's document behind
+		// it reads that viewer rather than resolve a second time.
+		if resolves := counter.countResolves(since); resolves != 1 {
+			t.Errorf("%s resolved what the caller sees %d times, want once: the sight gate's, which the room's check reads", open, resolves)
 		}
 	}
 }

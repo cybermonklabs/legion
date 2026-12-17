@@ -737,9 +737,10 @@ const (
 	AccessGroupDeleted = "deleted"
 )
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
+// GitHubRepositoryInvalidatedEvent is the type of the event that tells each open page that a
+// verified GitHub event ended the authority of one or more repositories. This release appends
+// none: its rollback target does not know the type (delivery's applyGitHubAuthority). Its payload
+// is GitHubRepositoryInvalidatedEventPayload.
 const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
 
 // GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
@@ -1612,10 +1613,11 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
-	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
-	// what it was before documents were deleted.
+	// DeletedAt and DeletedBy are the mark of a document a build of the marked delete deleted
+	// (artifact_deletions): when, and the actor that deleted it. Both are set together and were
+	// cleared together by that build's restore (artifact_deletions_deleted_together); no route of
+	// this build writes either. A live document carries neither, so its JSON is what it was before
+	// documents were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
@@ -2231,9 +2233,10 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
-// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
-// changes.
+// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
+// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
+// release appends none and stores each state alone, since its rollback target does not know the
+// type (api's check states settler, publish).
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -2848,14 +2851,14 @@ type AskEventPayload struct {
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
 	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
-	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
-	// close withdrew to document_deleted, and the restore rewrites each such ask back to
-	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
-	// the event and stays closed after it; the event is appended so that the read at a past time
-	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
-	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
-	// follower routes), and the Legion daemon reads no close from it, while the event log and the
-	// event feed carry it as they carry every event. No other event sets it.
+	// that no one is told of: on a closed issue, an earlier build's delete of a document rewrote
+	// each ask the close withdrew to document_deleted, and its restore rewrote each such ask back
+	// to withdrawn; no route of this build writes one. The ask was closed before the event and
+	// stays closed after it; the event is appended so that the read at a past time (asof's ask
+	// shadow) reads the resolution the live read does. Such an event wakes no route, claimant or
+	// author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's follower
+	// routes), and the Legion daemon reads no close from it, while the event log and the event
+	// feed carry it as they carry every event. No other event sets it.
 	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
@@ -3415,15 +3418,14 @@ const AskResolutionDeclined = "declined"
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
 
-// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
-// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
-// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
-// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
-// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
-// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
-// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
-// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
-// settlement and the approval carry (docs) read it.
+// AskResolutionDocumentDeleted is the AskResolution kind an earlier build's delete of a document
+// recorded on each ask it withdrew: the document's open block asks and its open approval requests,
+// and on a closed issue the asks of the document its close withdrew (AskResolutionWithdrawn). No
+// route of this build writes it. Only the server wrote it, so the kind alone tells which asks that
+// delete withdrew, apart from the close's: the issue's reopen and the ask repair, which read
+// AskResolutionWithdrawn alone, leave them closed, and a settlement takes none as the source of a
+// copy. It is a constant of this package, beside AskResolutionWithdrawn, and the settlement (docs)
+// reads it.
 const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
@@ -4488,8 +4490,9 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, which the handoff's write stores (api.recordHandoff, handoffs.check_states_serial);
-// every other phase, and a handoff written before the column, holds none and omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
+// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
+// omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
