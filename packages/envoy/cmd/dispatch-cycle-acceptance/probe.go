@@ -56,7 +56,7 @@ func probeFlags(flags *flag.FlagSet) *probeOptions {
 	flags.StringVar(&o.root, "root", "", "probe: the checkout's root, for scripts/e2e/lib/held-port.py")
 	flags.StringVar(&o.recordPass, "record-pass", "", "probe: the passing record the altered copies are made from")
 	flags.DurationVar(&o.timeout, "probe-timeout", 90*time.Minute, "probe: the whole probe's deadline")
-	flags.DurationVar(&o.settle, "settle", 15*time.Second,
+	flags.DurationVar(&o.settle, "settle", 20*time.Second,
 		"probe: how long after a statement every backend has written its index statistics (an idle backend writes them within 10 s)")
 	flags.IntVar(&o.vectors, "vectors", 3000, "probe: synthetic issue vectors, so the planner walks the issue graph as it does at production's size")
 	return o

@@ -8,13 +8,22 @@ go_library(
         "evaluate.go",
         "main.go",
         "probe.go",
+        "probe_server.go",
+        "reads.go",
         "record.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-cycle-acceptance",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/indexupkeep",
+        "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -28,7 +37,9 @@ go_test(
     name = "dispatch-cycle-acceptance_test",
     srcs = [
         "alter_test.go",
+        "collect_test.go",
         "evaluate_test.go",
+        "probe_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":dispatch-cycle-acceptance_lib"],
