@@ -904,6 +904,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The review that names the version its caller read is the person's, as the review above
 		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+		// A document made by mistake is removed by the person whose credential it is.
+		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
 		"GET /api/v1/me/agents/state",

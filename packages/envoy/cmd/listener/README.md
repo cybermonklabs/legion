@@ -142,8 +142,9 @@ it fails with messages missing on v2.10.29.
   The messages the dead pod had in hand come back one ack wait after its last `InProgress`, and those the server pushed to a lost node's connection alone before the standby subscribed one ack wait after that push, so all are back within the cap:
   they land in the held batch and a session keeps the order of its events.
   With nothing outstanding the hold ends at its first read and messages reach their sessions about 5 to 6 s after the last renewal;
-  otherwise once the dead pod's messages are back, and at the cap, about 12 to 13 s after it, when a message waits out a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s):
-  that message stays outstanding until its delay ends and arrives after the hold, as it would have on the dead pod.
+  otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first: at the latest about 12 to 13 s after the last renewal.
+  A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
+  Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s.
 
 - **Graceful stop after a hard one.**
@@ -370,7 +371,8 @@ A probe contract that fits these answers:
 Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would, except where it answers from a record of its own (below):
 
 - **Delivery ledger** (`internal/dedupe`, `delivery.<durable>.<32 hex of sha256(dedupe key)>.<session token>` in `envoy_listener`, where the session token is the session id itself when the id is 1 to 128 characters of ASCII letters, digits, `_` and `-`, and otherwise `=` and the first 32 hex of the id's sha256, `dedupe.SessionToken`):
-  these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery to a session with no record or whose record it could not read, which hands the message to the session's stopped Legion agent's daemon (`offerAgentDeliveryToLegion`, recorded delivered once the hand-off is published), reports a wake or sends the message back (`noRecordAgentDelivery`, `decideNoRecordAgentMessage`, `unreadAgentDelivery`), and the publish route's confirmation that the stream stored a forward it made.
+  these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery to a session with no record or whose record it could not read, which hands the message to the session's stopped Legion agent's daemon (`offerAgentDeliveryToLegion`, recorded delivered once the hand-off is published), reports a wake or sends the message back (`noRecordAgentDelivery`, `decideNoRecordAgentMessage`, `unreadAgentDelivery`; a message there whose session's consumer took it before the session went gives its attempt up), the wake a copy on a session's agent subject that its own consumer holds reports, held and not taken by that consumer or finding the hold's cap reached (`reportConsumerCopyWake`; the hold and a copy the consumer took ask nothing), and the publish route's confirmation that the stream stored a forward it made.
+  A role forward's copy on its holder's agent subject asks it as any message there does, under the copy's own dedupe key, which no forward records, and its skip is logged under the agent subject's lines, not `listener role dedupe skip`.
   No session receives from a plain NATS subscription, so no copy is read off the bus outside this listener and nothing asks the ledger for one.
   Before any of them, a pod records the pair attempted, and once it lands, delivered:
   a pair another pod delivered is not delivered again.
