@@ -1227,6 +1227,34 @@ What each part is for:
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
   token at every start and keeps logging in; no person approves it, provided the broker's
   `BROKER_SERVICE_LOGINS` names the daemon's ServiceAccount.
+- **`runtime.kubernetes.agent_secrets.github_airlock`** (optional) sends the `legion gh` REST and
+  GraphQL calls of each enrolled pod role through a grant of that role's own broker session, one
+  grant per owner of its gh bundle, so repeat reads from many pods share the broker's token for a
+  scope and the conditional answers GitHub does not charge. Every pod keeps its GitHub token: gh,
+  git and `gh auth token` read it as before, and a call goes direct with it whenever the broker's
+  proxy fails. The members:
+
+  - `implement`: the broker profile the implement App's roles (the implementer, the merger and a
+    plan's roles of type implementation) ask their grant of, such as `GITHUB_WRITE`.
+  - `review`: the profile the review App's roles ask theirs of. The loader refuses it unless
+    `github_apps.one_app_for_both_roles` is true, since while the Apps are two a review role's
+    grant would act as another App than its own token does.
+  - `targets`: `repositories` (the default) narrows each grant to the task's repositories of that
+    owner, which is what the role's own token reaches; `owner` gives it the owner's whole
+    installation, which is wider.
+
+  A profile is an upper-case letter, then upper-case letters, digits and `_`, and the block names
+  at least one. The controller's calls stay direct. The daemon writes the profile and targets into
+  each owner's `hosts.yml` beside the token, as `legion_airlock`, and tells each enrolled launch of
+  a role the switch maps `LEGION_GH_AIRLOCK_DIR`; a worker image older than the key ignores both. A
+  daemon older than the key refuses it at boot, so set it only once the daemon runs a release that
+  reads it.
+
+  To roll back, remove the key first, and only then revert the image pins: the daemon restarted
+  without the key rewrites every `hosts.yml` without the marker at its first refresh, within a
+  minute; once the kubelet has synced each pod's projection, each role's keeper drops its grants at
+  its next tick, every 30 seconds, and that role's calls go direct. Reverting the pins first would
+  start a daemon that refuses the key.
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:

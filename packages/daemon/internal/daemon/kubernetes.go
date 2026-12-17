@@ -402,6 +402,9 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	var agentSecrets *sandbox.AgentSecrets
 	if a := k.AgentSecrets; a != nil {
 		agentSecrets = &sandbox.AgentSecrets{URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second, ExchangeAudience: a.ExchangeAudience}
+		if airlock := a.GitHubAirlock; airlock != nil {
+			agentSecrets.GitHubAirlock = &sandbox.GitHubAirlock{Implement: airlock.Implement, Review: airlock.Review, Owner: airlock.Targets == config.AirlockTargetsOwner}
+		}
 	}
 	cache, err := repositoryCache(k.RepositoryCache)
 	if err != nil {

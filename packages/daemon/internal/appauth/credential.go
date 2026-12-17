@@ -870,12 +870,16 @@ func bundleDefault(bundle ghconfig.Bundle, appRole AppRole, role claim.Role, dfl
 		appRole, role, strings.Join(slices.Sorted(maps.Keys(layout.owners)), ", "), errors.Join(failures...))
 }
 
-// dirEntry is the directory's lease, rendered as gh's two files: a mint that fails is the whole
-// directory, which mintBundle leaves out or fails the bundle for.
+// dirEntry is the directory's lease, rendered as gh's two files with the reach it was minted for:
+// a mint that fails is the whole directory, which mintBundle leaves out or fails the bundle for.
+// Every lease of a bundle is rendered here, a narrowed one (heldEntry, the issue's repository
+// alone) included, so what a directory says it reaches is what its token reaches.
 func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease) (ghconfig.Rendered, error) {
 	lease, err := hold.mint(ctx, tokens, appRole)
 	if err != nil {
 		return ghconfig.Rendered{}, err
 	}
-	return ghconfig.Render(lease.Token, string(appRole), lease.ExpiresAt), nil
+	rendered := ghconfig.Render(lease.Token, string(appRole), lease.ExpiresAt)
+	rendered.Owner, rendered.Repositories = hold.owner, hold.repositories
+	return rendered, nil
 }

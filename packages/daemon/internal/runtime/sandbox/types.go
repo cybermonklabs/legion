@@ -652,11 +652,24 @@ type DispatchTokens struct {
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience is the audience of a second projected token
 // every enrolled pod carries, or only the controller's pod under ControllerOnlyExchange.
-// Empty, no pod carries an exchange identity.
+// Empty, no pod carries an exchange identity. GitHubAirlock is the switch that sends roles'
+// `legion gh` calls through broker grants of their own; nil, no role's are.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration
 	ExchangeAudience string
+	GitHubAirlock    *GitHubAirlock
+}
+
+// GitHubAirlock is `runtime.kubernetes.agent_secrets.github_airlock`: the broker profile the
+// implement App's roles and the review App's roles each ask their grant of, "" for an App whose
+// roles call GitHub directly, and Owner, whether each grant targets an owner whole rather than
+// the task's repositories of it. A role it maps carries the marker in every directory of its gh
+// bundle (withAirlock), and its enrolled launch is told the mirror its keeper writes
+// (mainEnvironment).
+type GitHubAirlock struct {
+	Implement, Review string
+	Owner             bool
 }
 
 // InstallRef names the pieces of Agent Sandbox a cluster must have: the Sandbox CRD, and the

@@ -617,6 +617,24 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
 }
 
+// checkGitHubAirlockApps refuses a review profile in runtime.kubernetes.agent_secrets.github_airlock
+// unless github_apps runs one App in both roles: while the Apps are two, a review role's own token
+// is the review App's, a broker profile's grant acts as whichever App the broker mints it on, and
+// the daemon gives no role the other App's token. resolve runs it once github_apps is read, which a
+// file with a runtime.kubernetes block must name (checkKubernetesKeys).
+func checkGitHubAirlockApps(file fileConfig) error {
+	if file.Kubernetes == nil || file.Kubernetes.AgentSecrets == nil {
+		return nil
+	}
+	switch airlock := file.Kubernetes.AgentSecrets.GitHubAirlock; {
+	case airlock == nil || airlock.Review == "":
+		return nil
+	case file.GitHubApps != nil && file.GitHubApps.OneAppForBothRoles:
+		return nil
+	}
+	return fmt.Errorf("%s.review needs github_apps.one_app_for_both_roles: true: while the roles run as two Apps, a review role's grant would act as an App other than its own, and no role holds the other App's token", gitHubAirlockKey)
+}
+
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 	if value.Kind != yaml.MappingNode {
 		return GitHubApp{}, fmt.Errorf("%s must be a mapping", key)
@@ -1107,6 +1125,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.GitHubApps != nil {
 		cfg.GitHubApps = *file.GitHubApps
+	}
+	if err := checkGitHubAirlockApps(file); err != nil {
+		return err
 	}
 	// A workflow boot needs its Dispatch credential, its intake, and its own project; each is
 	// refused here, so `legion config check` never passes a file `legion start` refuses.
