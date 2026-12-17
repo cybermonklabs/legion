@@ -92,15 +92,15 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
-the external tests that run it in the checkout do. Bazel compiles a
-job's own Go tests with its own Go SDK and reads no family, and a test that runs the declared Go
-SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none either: its GOCACHE and GOMODCACHE are
-its own, under `$TEST_TMPDIR`, as for the daemon module's api_census_test,
-supervise_table_pins_test and textcheck_go_list_test and the forced-order targets. The
-test-x86_64 legs' tests of the plugin pack and of Envoy's shell harnesses read none:
-daemon_plugin_pack_test runs Oh My Pi, `bun pm pack` and tar, and its host go reads no module; the
-harnesses' harness_test targets hold no go_test, and those whose harness names go put a stand-in go
-on PATH.
+the external tests that run it in the checkout do. Bazel compiles a job's own Go tests with its own
+Go SDK and reads no family, and a test that runs the declared Go SDK (`tools = ["go"]`,
+bazel/tools/with-tools.sh) reads none either: its GOCACHE and GOMODCACHE are its own, under
+`$TEST_TMPDIR`, as for the forced-order targets. A test that type-checks against compiled packages
+reads their export data (`go_export_data`), not a go command, as the daemon module's
+api_census_test, supervise_table_pins_test and textcheck_go_list_test do. The test-x86_64 legs'
+tests of the plugin pack and of Envoy's shell harnesses read none: daemon_plugin_pack_test runs the
+declared Oh My Pi and tar over the plugin releases their targets pack; the harnesses' harness_test
+targets hold no go_test, and those whose harness names go put a stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
@@ -745,7 +745,7 @@ A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it give
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
-Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
+Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/services.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
 The daily run with no cache runs every test that may be served from the cache again from nothing and names each whose result differs ([The daily run with no cache](#the-daily-run-with-no-cache)).
 A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.

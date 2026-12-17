@@ -99,18 +99,18 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`), in a copy of its
-# declared files (bazel/sh/harness.sh). The tool builds its two Go programs out of
-# scripts/red-at-base and runs go test and bun test over a scratch repository, with GOPROXY=off and
-# GOWORK=off, with the declared Go SDK, whose caches are the test's own under TEST_TMPDIR (the go
-# tool), and the declared Bun (the bun tool). It reads no file it does not declare and no network,
-# so it runs in the sandbox and Bazel can reuse its result.
+# Job test-arm64: the red-at-base tool's test (`bash scripts/red-at-base.test.sh`). The tool builds
+# its two Go programs out of scripts/red-at-base with the declared go and runs go test and bun test
+# over a scratch repository, with GOPROXY=off and GOWORK=off, under a build cache and a module cache
+# of the test's own, so the test reads and writes none of the job's caches. go and bun are the
+# declared tools (tools), first on PATH, so their bytes are in the test's key.
 tool_harness_test(
     name = "red_at_base_test",
     timeout = "long",
     src = "red-at-base.test.sh",
     data = [
         "red-at-base.sh",
+        "//:.bun-version",
         "//scripts/red-at-base:srcs",
     ],
     tools = [
