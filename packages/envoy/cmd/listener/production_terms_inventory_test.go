@@ -13,15 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// writerModule is this module's import path. inbox_prefix_test.go names it too (envoyModule), but
+// main compiles that file in listener_source_guards_test alone, which this file is not part of.
+const writerModule = "github.com/sjawhar/envoy"
+
 // The packages the writers' inventory reads from source, and the packages whose functions it
 // knows as writes.
 const (
-	writerSessionPackage  = envoyModule + "/internal/session"
-	writerStorePackage    = envoyModule + "/internal/store"
-	writerListenerPackage = envoyModule + "/cmd/listener"
-	writerBusPackage      = envoyModule + "/internal/bus"
-	writerKVChunkPackage  = envoyModule + "/internal/kvchunk"
-	writerKVWatchPackage  = envoyModule + "/internal/kvwatch"
+	writerSessionPackage  = writerModule + "/internal/session"
+	writerStorePackage    = writerModule + "/internal/store"
+	writerListenerPackage = writerModule + "/cmd/listener"
+	writerBusPackage      = writerModule + "/internal/bus"
+	writerKVChunkPackage  = writerModule + "/internal/kvchunk"
+	writerKVWatchPackage  = writerModule + "/internal/kvwatch"
 )
 
 // Each writing call site maps to one term of the production check. Sent-write terms also name
