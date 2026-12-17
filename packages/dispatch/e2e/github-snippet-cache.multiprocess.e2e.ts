@@ -1956,16 +1956,25 @@ test("signed privatization refuses public previews on both processes, and an ope
   ).toBe(false);
 
   // A reload keeps nothing: the page reads the link again, Dispatch refuses the read (200 with
-  // a null snippet), and the link draws plain.
+  // a null snippet), and the link draws plain. The answer is read where the route fetches it and
+  // hands it to the page, as this file's other rows read the page's answers: Chromium does not
+  // always keep the body of a page's own read for `response.json()`, which then fails with "No data
+  // found for resource with given identifier".
   const readsBefore = asked.length;
-  const refusal = page.waitForResponse((response) =>
-    new URL(response.url()).pathname.endsWith(`/repositories/${changed.repo}/snippet`)
-  );
+  const refusal = Promise.withResolvers<{ body: unknown; status: number }>();
+  const readRoute = (url: URL) => url.pathname.endsWith(`/repositories/${changed.repo}/snippet`);
+  await page.route(readRoute, async (route) => {
+    const response = await route.fetch();
+    const body: unknown = await response.json();
+    await route.fulfill({ response });
+    refusal.resolve({ body, status: response.status() });
+  });
   await page.reload();
   const reloaded = await expandedComment(page, open.comment);
-  const answer = await refusal;
-  expect(answer.status(), "the reloaded page's read of the link").toBe(200);
-  expect(await answer.json(), "the reloaded page's read of the link").toEqual({ snippet: null });
+  const answer = await refusal.promise;
+  await page.unroute(readRoute);
+  expect(answer.status, "the reloaded page's read of the link").toBe(200);
+  expect(answer.body, "the reloaded page's read of the link").toEqual({ snippet: null });
   await snippetAnswersHandled(page);
   expect(asked.length, "the reloaded page's reads of the link").toBeGreaterThan(readsBefore);
   await expect(reloaded.locator("figure[data-github-snippet]")).toHaveCount(0);
