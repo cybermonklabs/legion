@@ -1929,17 +1929,34 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			})
 		}
 	}
-	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
+	image := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return string(raw)
+	}
+	var ownRows []string
+	marks := identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore)
+	for i, own := range marks {
+		if own {
+			ownRows = append(ownRows, rows[i].table+"{"+rows[i].key+"}")
+		}
+	}
+	for i, own := range marks {
+		diag := fmt.Sprintf(" [diag table=%s key=%q before=%s after=%s]", rows[i].table, rows[i].key, image(rows[i].before), image(rows[i].after))
 		switch {
 		case own:
 		case rows[i].table == identifierDeliveryChangesTable:
-			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group rows past the window's first seq")
+			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group rows past the window's first seq"+diag)
 		default:
-			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
+			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)"+diag)
 		}
 		if each != nil {
 			each(rows[i].table, rows[i].name, rows[i].before, rows[i].after)
 		}
+	}
+	if len(problems) > 0 {
+		problems = append(problems, fmt.Sprintf("diag facts: identifiers=%s slots=%s answered=%s input=%s own_rows=%s",
+			image(slices.Sorted(maps.Keys(facts.identifiers))), image(slices.Sorted(maps.Keys(facts.slots))),
+			image(slices.Sorted(maps.Keys(facts.answered))), image(slices.Sorted(maps.Keys(facts.input))), image(ownRows)))
 	}
 	return problems
 }
