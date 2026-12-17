@@ -109,7 +109,9 @@ test:ci --test_env=GITHUB_ACTIONS
 # LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
 # Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
 # Uncovered host, job-service and generated-payload dependencies retain external protection;
-# these identities alone do not make a job-service or Docker/kernel-dependent test cacheable.
+# these identities alone do not make a job-service or kernel-dependent test cacheable. A test that
+# starts containers is cacheable as requires-docker alone (bazel/sh/defs.bzl), whose images are
+# declared inputs and whose Docker the runner closes.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS

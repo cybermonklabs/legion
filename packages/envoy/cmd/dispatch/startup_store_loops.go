@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
@@ -49,7 +49,7 @@ func (startup *startupState) startStoreLoops() {
 			}
 			documentService.CloseDocumentSockets()
 		},
-	}).Run(store.WithTransactionTracking(ctx))
+	}).Run(poolguard.WithTransactionTracking(ctx))
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in

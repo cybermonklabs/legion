@@ -168,7 +168,12 @@ unsubscribe of the process the claim names, by a deregistration
 the live window is kept whatever the session bucket says of the id its holder registered under: a
 holder renews its claim by registering (`renewed_at`), and that is what keeps the role of a
 process whose session id a second process resumed and then deregistered, leaving the record gone
-and the holder running. Past that window the rule is the one dispatch://INFRA-392 settled,
+and the holder running. A claim and each renewal are stamped with the registration time
+(`updated_at`) the same request wrote to the holder's session record just before, the time the
+role lookup lapses the holder by, so a holder the lookup reads as lapsed is one whose claim
+`POST /v1/roles/set` reads as no longer renewed; two requests of one holder that cross on
+listeners whose clocks differ can leave the renewal up to that difference later. Past that window
+the rule is the one dispatch://INFRA-392 settled,
 unchanged: an unmarked claim is kept while its holder's own record reads short of `gone` and
 freed once that session is gone, for a claim that names a process and a claim that names none
 alike, so an `unresponsive` holder keeps its role and the paths that need a live holder report it

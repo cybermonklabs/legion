@@ -454,6 +454,9 @@ func (h Harness) empty(ctx context.Context) (err error) {
 }
 
 func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
+	if err = h.quietHorizon(ctx, "freeze_proof.first"); err != nil {
+		return err
+	}
 	tx, err := h.DB.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
@@ -511,6 +514,23 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 		return failed("unchanged", "%s\n%s", line, second)
 	}
 	return h.record("e", map[string]any{"xmin": xmin, "aged_xid": aged, "first": line, "second": second, "relfrozenxid_reaches_aged_xid": reachesAged})
+}
+
+// quietHorizon waits until no other session holds an xid or xmin as old as table's relfrozenxid.
+// A snapshot's xmin counts the running transactions of every database, and so did the table's
+// relfrozenxid when the table was made, while a VACUUM's cutoff counts only its own database's
+// sessions. A session elsewhere that began before the table was made (an earlier case's slowed
+// autovacuum, still sampling for ANALYZE) gives case e's open snapshot that old xmin: its database's
+// cutoff falls back to the relfrozenxid itself, and the pass can advance neither. Once no such
+// session remains, a snapshot taken next is newer than the table's relfrozenxid.
+func (h Harness) quietHorizon(ctx context.Context, table string) error {
+	return h.wait(ctx, "no session holding an xid or xmin as old as "+table+"'s relfrozenxid", func() (bool, error) {
+		var held int
+		err := h.DB.Pool.QueryRow(ctx, `with t as (select age(relfrozenxid) as age from pg_class where oid = $1::regclass)
+			select count(*) from pg_stat_activity a, t where a.pid <> pg_backend_pid()
+			and (age(a.backend_xmin) >= t.age or age(a.backend_xid) >= t.age)`, table).Scan(&held)
+		return held == 0, err
+	})
 }
 
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
