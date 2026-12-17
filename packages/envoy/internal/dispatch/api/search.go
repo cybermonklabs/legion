@@ -521,11 +521,20 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // character of that text is read as a match. Where src.text holds a character of every pair, or
 // is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
 // alone.
+//
+// headline_parts is a second headline, cut only where the first marks nothing, the pair is free
+// and the text joins two letters or digits with a `.`, `:` or `/`: Postgres's parser reads such a
+// run as one host, file path or URL token, and ts_headline marks no part of it, so a hit found
+// through a part (the meaning list, or the words the search table adds) has nothing marked. It is
+// cut from text_parts, the text with each such `.`, `:` or `/` written as a space, a text of the
+// same length, and scanSearchRows sets its marks back onto the text as written
+// (pmdoc.PartsHeadline). ts_headline answers null for a null text, so both are null on every other
+// row.
 const (
-	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
-         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+	searchHeadlineSelectSQL = `hl.headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
-       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
+       src.window_start, origin.text as origin_text, origin.pieces as origin_pieces,
+       hp.headline as headline_parts, sp.text as text_parts`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
     select p.start_sel, p.stop_sel,
@@ -536,6 +545,19 @@ const (
      order by is_free desc, p.ord
      limit 1
   ) sel on true
+  -- The headline, and where it marks nothing, the headline of a joined name's parts (searchHeadlineSelectSQL).
+  left join lateral (
+    select ts_headline('english', src.text, q.tsq,
+                       'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline
+  ) hl on true
+  left join lateral (
+    select regexp_replace(src.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g') as text
+     where sel.is_free and strpos(hl.headline, sel.start_sel) = 0 and src.text ~ '[[:alnum:]][.:/][[:alnum:]]'
+  ) sp on true
+  left join lateral (
+    select ts_headline('english', sp.text, q.tsq,
+                       'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline
+  ) hp on true
 `
 )
 
@@ -3501,6 +3523,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var windowStart int
 		var originText *string
 		var originPieces []string
+		var headlineParts, textParts *string
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -3533,6 +3556,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&windowStart,
 			&originText,
 			&originPieces,
+			&headlineParts,
+			&textParts,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -3585,6 +3610,15 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		setBackInto := deref(source)
 		if !pairFree {
 			setBackInto = ""
+		}
+		// Where the headline marked nothing and the text joins a name with a `.`, `:` or `/`, the
+		// headline of its parts, set onto the text as written, marks the word the parser kept
+		// inside the name (searchHeadlineSelectSQL); where it marks nothing either, or cannot be
+		// set, the first headline stands.
+		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
+			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
+				headlineText = parts
+			}
 		}
 		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)

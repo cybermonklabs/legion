@@ -81,6 +81,7 @@ go_library(
         "node_exchange.go",
         "panic.go",
         "parse.go",
+        "parts_headline.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
