@@ -36,8 +36,8 @@
 #   R  as A, but the directory keeps 7.3.0 at the head daemon's boot, so the head refuses the first
 #      start's registration, and the head's plugin takes the directory at that refusal (run_case_R).
 #   M  as A, with the false-match, count, folded and late-frame Sends behind S1's turn and the
-#      ordinary restart after the relaunch (run_case_M); FM, X and Y are judged cannot-tell, Z by the
-#      fold, and every other Send by the ordinary gates.
+#      ordinary restart after the relaunch (run_case_M); FM, X, Y and Z are judged cannot-tell, and
+#      every other Send by the ordinary gates.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1).
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
@@ -829,18 +829,20 @@ run_case_R() {
 }
 
 # ---- case M: the false-match, count, folded, late-frame and ordinary-restart parts ---------------
-# As A, with more Sends behind S1's held turn while no daemon runs: Z1 and Z2, which Claude Code
-# folds into one row where the old bridge writes them during that turn; FM1, whose words a row that
-# no Legion line names holds; X1 and X2 of one text against one such row; and Y1 to Y3 of one text
-# against two. Each such row is written after its Sends' creation, inside the first-start rule's
-# window (append-row). LF is the Send of the stop grace, whose Dispatch record is then dated two
+# As A, with more Sends behind S1's held turn while no daemon runs: Z1 and Z2, whose words one
+# row holds folded together; FM1, whose words a row that no Legion line names holds; X1 and X2 of
+# one text against one such row; and Y1 to Y3 of one text against two. The old bridges hand a
+# queued line over only at a step of the turn running, and the stand-in holds S1's one step open,
+# so the driver writes each such row itself, after its Sends' creation, inside the rule's window
+# (append-row): the folded row as Claude Code writes inputs that waited behind a turn, one per line.
+# LF is the Send of the stop grace, whose Dispatch record is then dated two
 # hours back, so the plugin recovers an attempt older than an hour. After the relaunch, T0 holds a
 # turn of the head's bridge, TR waits behind it, a row of TR's words is written, and the pane's
 # Claude Code is killed: an ordinary restart, whose journal holds a transcript read, so TR runs once.
 append_row() { helper append-row --claude-config "$state/claude/$token" --session "$session" --text "$1" >>"$cev/appended-rows.jsonl"; }
 run_case_M() {
   local plugin=$work/plugins/legacy s1 lf gen1 gen z1 z2 fm x y t0 tr text id claude pid watcher
-  local fm_text x_text y_text tr_text
+  local fm_text x_text y_text z1_text z2_text tr_text
   across_contracts M "$plugin"
   case_setup M
   put_plugin "$plugin"
@@ -856,8 +858,10 @@ run_case_M() {
   soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
   z1=$(token_of M Z1)
   z2=$(token_of M Z2)
-  send_now "$(spec Z1 "$z1" "Upgrade row case M, Send Z1, queued behind S1's turn: reply with $z1." "$session")" Z1
-  send_now "$(spec Z2 "$z2" "Upgrade row case M, Send Z2, queued behind S1's turn: reply with $z2." "$session")" Z2
+  z1_text="Upgrade row case M, Send Z1, whose words a folded row holds: reply with $z1."
+  z2_text="Upgrade row case M, Send Z2, whose words a folded row holds: reply with $z2."
+  send_now "$(spec Z1 "$z1" "$z1_text" "$session")" Z1
+  send_now "$(spec Z2 "$z2" "$z2_text" "$session")" Z2
   fm=$(token_of M FM1)
   fm_text="Upgrade row case M, Send FM1, whose words a row no Legion line names holds: reply with $fm."
   send_now "$(spec FM1 "$fm" "$fm_text" "$session")" FM1
@@ -872,6 +876,7 @@ run_case_M() {
   append_row "$x_text"
   append_row "$y_text"
   append_row "$y_text"
+  append_row "$z1_text"$'\n'"$z2_text"
   put_plugin "$work/plugins/head"
   gate_for "$root" "$head_contract"
   lf=$(token_of M LF)

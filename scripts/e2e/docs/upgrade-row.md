@@ -32,7 +32,8 @@ The old daemon then stops, the plugin directory (`LEGION_CLAUDE_PLUGIN_DIR`) tak
 
 Case M stages the parts of the first-start rule after a bridge that kept no journal:
 
-- Z1 and Z2 wait behind S1's held turn, where Claude Code folds inputs that waited behind a turn into one row.
+- Z1 and Z2 wait behind S1's held turn, and the driver writes one row that holds both their texts, one per line, as Claude Code folds inputs that waited behind a turn.
+  The old bridges hand a queued line over only at a step of the turn running, and the stand-in holds S1's one step open, so Claude Code never folds them itself.
 
 - FM1, X1 and X2, and Y1 to Y3 wait there too, and the driver writes rows that no Legion line names after their creation (`append-row`): one of FM1's words, one of the X text and two of the Y text.
   Claude Code runs under `claude -p` in stream-json, so nothing can type into its pane, and the bridge reads the file alone.
@@ -67,11 +68,18 @@ Every Send is a person's, posted to Dispatch (`POST /api/v1/agents/<session>/mes
 | no Send reaches the model twice | at most one main model request carries it as its newest user text, no request holds it in two user messages, and the transcript holds at most one user row of it |
 | no Send comes back as a card | every text block that carries the Send's token, in a model request's newest user message or a transcript user row, is the Send's body; any other is the envelope claude-envoy renders for a frame it does not take as the person's own turn, a notice among them |
 | the same session | the claim's session at the first generation (`claim-gen1.json`) is its session at the end (`claim-final.json`); in R the refusal was staged (`watch/swap.jsonl`), and in M LF's record is dated more than an hour back |
-| cannot-tell (FM, X, Y) | no main model request carries the Send as its newest user text, Dispatch holds no `written` receipt of it, and the dashboard's outcome of its latest attempt is `not-yet-known`, the cannot-tell reply |
-| the fold (Z) | a transcript user row or a model request's newest user message holds every fold input together; such a block is judged the fold, not a card, and each input is otherwise held to the ordinary gates |
+| cannot-tell (FM, X, Y, Z) | no main model request carries the Send as its newest user text, Dispatch holds no `written` receipt of it, and the dashboard's outcome of its latest attempt is `not-yet-known`, the cannot-tell reply |
+| the driver's own rows | a row `append-row` wrote (`appended-rows.jsonl`) is left out of every Send's transcript rows, its card check and its count in one model context, since it stands for another input of the same words |
 
 Case O is judged by no Send gate.
 It records the refusal's reason as the old daemon logged it (`api: refused a claim request`, its `reason`), every later refusal, the claim at the end, and S3's model requests, transcript rows and Dispatch record; it fails only UNSTAGED, where S3's row is not earlier than the first refusal and the relaunch it raised.
+
+The plugin's give-up notice of a Send whose row the restored transcript may hold is not staged here.
+At this checkout the plugin's words check answers such a Send cannot-tell before any refusal, so no relay gives its frame up.
+A notice of it would need a predecessor bridge that kept a journal and named its lines' UUIDs, and none exists to run: no production bridge kept a journal before this checkout's, and that bridge's own pre-merge builds are not a bridge any host runs.
+The notice's words rule is held at unit level instead, in `packages/claude-envoy/tests/inbox-receipts-send.test.ts` ("the give-up of a card of a Send whose words the first-start rule matched writes none of the Send's words into the session").
+
+Each row also names the layer that decided its Send (`decided by`): the bridge's first-start rule (an `outnumbered` record in its journal), the bridge's take on a row, a handover by the head bridge, the plugin's words check (Dispatch's `transcript_unread` with no bridge record), or the old pane before the relaunch.
 
 Each row also records Dispatch's attempts of the Send and the dashboard's outcome of the latest (`attemptOutcome` of `packages/dispatch/web/src/features/conversation/delivery.ts`), with each reply's body.
 

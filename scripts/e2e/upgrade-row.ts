@@ -718,12 +718,12 @@ async function watchB(args: string[]) {
   process.exit(relaunched && sent?.id ? 0 : 1);
 }
 
-// Send labels name what a Send stages beyond the ordinary gates: a Send the first-start rule must
-// answer cannot-tell (FM, the false match; X and Y, Sends of one text against fewer rows), and the
-// inputs Claude Code folds into one row (Z). Every other Send is judged by the ordinary gates.
-function expectationOf(label: string): "cannot-tell" | "fold" | "turn" {
-  if (/^(FM|X|Y)\d/.test(label)) return "cannot-tell";
-  if (/^Z\d/.test(label)) return "fold";
+// Send labels name what a Send stages beyond the ordinary gates: a Send the first-start rule or the
+// plugin's words check must answer cannot-tell (FM, the false match; X and Y, Sends of one text
+// against fewer rows; Z, Sends whose words a folded row holds). Every other Send is judged by the
+// ordinary gates.
+function expectationOf(label: string): "cannot-tell" | "turn" {
+  if (/^(FM|X|Y|Z)\d/.test(label)) return "cannot-tell";
   return "turn";
 }
 
@@ -975,6 +975,7 @@ type Row = {
   replies: { id: unknown; body: string }[];
   verdict: string;
   gate: boolean;
+  decidedBy: string;
 };
 type CaseVerdict = { case: string; verdict: string; gate: boolean; detail: unknown };
 // The case whose rows record what the pane did, judged by no Send gate: the current plugin behind a
@@ -984,6 +985,13 @@ const RECORDED_CASE = "O";
 // and a card where it holds the Send's token in anything else, the envelope claude-envoy renders
 // for a frame it does not take as the person's own turn, a notice among them.
 const carriedAs = (text: string, body: string) => (text.trim() === body.trim() ? "own" : "card");
+// rowFamily is a UUID outside its low 31 bits, which every row id of one message shares with the
+// message's own UUID (`inboxAttemptUUID` in packages/claude-envoy/src/inbox-uuid.ts).
+const rowFamily = (id: unknown) =>
+  typeof id === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? `${id.slice(0, 28).toLowerCase()}${String(Number.parseInt(id.slice(-8), 16) >>> 31)}`
+    : undefined;
 
 async function readTable(args: string[]) {
   const evidence = flag(args, "--evidence");
@@ -1040,24 +1048,45 @@ async function readTable(args: string[]) {
       .filter((name) => name.endsWith(".json"))
       .map((name) => JSON.parse(readFileSync(join(sendsDir, name), "utf8")) as Sent);
     sends.sort((a, b) => Number(a.firstTryAt ?? 0) - Number(b.firstTryAt ?? 0));
-    // The inputs of the folded part, which Claude Code folds into one row: a block that carries
-    // every one of them is that row, judged by the fold, never as a card.
-    const foldTokens = [
-      ...new Set(
-        sends.filter((sent) => expectationOf(sent.label) === "fold").map((sent) => sent.token)
-      ),
-    ];
-    const holdsFold = (text: string) =>
-      foldTokens.length > 1 && foldTokens.every((token) => text.includes(token));
-    const folded =
-      transcript.some(
-        (row) => row.type === "user" && holdsFold(textsOf(row.message?.content).join("\n"))
-      ) ||
-      requests.some(
-        (request) => request.main && holdsFold((request.lastUserBlocks ?? []).join("\n"))
-      );
-    const carried = (text: string, body: string) =>
-      holdsFold(text) ? "fold" : carriedAs(text, body);
+    // The rows the driver wrote itself (append-row) stand for another input of the same words, so
+    // no Send is judged by them: they are left out of its transcript rows and of its count in one
+    // model context, which holds them once they are in the conversation.
+    const appendedFile = join(dir, "appended-rows.jsonl");
+    const appended = new Set(
+      (existsSync(appendedFile) ? readFileSync(appendedFile, "utf8") : "")
+        .split("\n")
+        .filter(Boolean)
+        .flatMap((line) => {
+          try {
+            return [String(field(JSON.parse(line), "uuid"))];
+          } catch {
+            return [];
+          }
+        })
+    );
+    const isAppended = (row: TranscriptRow) => row.uuid !== undefined && appended.has(row.uuid);
+    const appendedTexts = transcript
+      .filter(isAppended)
+      .map((row) => textsOf(row.message?.content).join("\n"));
+    // The head bridge's journal of the case, every file of it: what the bridge recorded of each
+    // Send, which names the layer that decided a Send an earlier release accepted.
+    const journalDir = join(dir, "bridge-journal");
+    const journal = (
+      existsSync(journalDir)
+        ? readdirSync(journalDir).filter((name) => name.endsWith(".jsonl"))
+        : []
+    ).flatMap((name) =>
+      readFileSync(join(journalDir, name), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+    );
     for (const sent of sends) {
       const turns = requests.filter(
         (request) => request.main && request.lastUserTokens?.includes(sent.token)
@@ -1069,12 +1098,18 @@ async function readTable(args: string[]) {
         0,
         ...requests
           .filter((request) => request.main)
-          .map((request) => request.history?.[sent.token] ?? 0)
+          .map(
+            (request) =>
+              (request.history?.[sent.token] ?? 0) -
+              appendedTexts.filter((text) => text.includes(sent.token)).length
+          )
       );
       const transcriptRows = transcript
         .filter(
           (row) =>
-            row.type === "user" && textsOf(row.message?.content).join("\n").includes(sent.token)
+            row.type === "user" &&
+            !isAppended(row) &&
+            textsOf(row.message?.content).join("\n").includes(sent.token)
         )
         .map((row) => {
           const blocks = textsOf(row.message?.content).filter((text) => text.includes(sent.token));
@@ -1082,7 +1117,7 @@ async function readTable(args: string[]) {
             uuid: row.uuid,
             timestamp: row.timestamp,
             isMeta: row.isMeta,
-            carriedAs: [...new Set(blocks.map((text) => carried(text, sent.text)))]
+            carriedAs: [...new Set(blocks.map((text) => carriedAs(text, sent.text)))]
               .sort()
               .join("+"),
             text: blocks.join("\n").slice(0, 300),
@@ -1101,10 +1136,24 @@ async function readTable(args: string[]) {
           );
           const replyId = field(delivery, "reply_id");
           if (replyId) {
-            const reply = await getJson(`/api/v1/messages/${encodeURIComponent(String(replyId))}`);
+            // A read of a reply's own id answers its thread, whose message is the Send, so the
+            // reply is taken from the Send's thread by its id.
+            const listedReplies = field(stored, "replies");
+            const inThread = (Array.isArray(listedReplies) ? listedReplies : []).find(
+              (each) => field(each, "id") === replyId
+            );
+            const reply =
+              inThread ??
+              field(
+                await getJson(`/api/v1/messages/${encodeURIComponent(String(replyId))}`),
+                "message"
+              );
             replies.push({
               id: replyId,
-              body: String(field(field(reply, "message"), "body") ?? JSON.stringify(reply)),
+              body:
+                field(reply, "id") === replyId
+                  ? String(field(reply, "body"))
+                  : `unread: no message ${String(replyId)} in the thread`,
             });
           }
         }
@@ -1127,7 +1176,7 @@ async function readTable(args: string[]) {
           ...new Set(
             (request.lastUserBlocks ?? [])
               .filter((text) => text.includes(sent.token))
-              .map((text) => carried(text, sent.text))
+              .map((text) => carriedAs(text, sent.text))
           ),
         ]
           .sort()
@@ -1149,13 +1198,37 @@ async function readTable(args: string[]) {
           reached === 0 && !written && latestOutcome === "not-yet-known"
             ? "PASS"
             : `NOT CANNOT-TELL: reached the model ${reached} time(s), ${written ? "a written receipt" : "no written receipt"}, Dispatch ${latestOutcome ?? "no attempt"}`;
-      else if (expected === "fold" && !folded)
-        verdict = "UNSTAGED: no row or request holds the folded inputs together";
       else if (reached === 0) verdict = "LOST";
       else if (twice && card) verdict = "TWICE, AS A CARD";
       else if (twice) verdict = "TWICE";
       else if (card) verdict = "AS A CARD";
       else verdict = "PASS";
+      // A bridge record names a line by its own id and its row UUID, and only some carry the
+      // message: every row id of one message equals the message's UUID outside its low 31 bits
+      // (`inboxAttemptUUID`), so a record is the Send's where any id it holds is of that family.
+      const family = rowFamily(sent.id);
+      const kinds = new Set(
+        journal
+          .filter(
+            (record) =>
+              family !== undefined &&
+              [record.message, record.id, record.uuid, record.legacy_uuid].some(
+                (id) => rowFamily(id) === family
+              )
+          )
+          .map((record) => String(record.kind))
+      );
+      const unread = deliveries.some((delivery) => delivery.reply_reason === "transcript_unread");
+      let decidedBy: string;
+      if (kinds.has("outnumbered"))
+        decidedBy = "the bridge's first-start rule (outnumbered record)";
+      else if (kinds.has("take") && !kinds.has("handover"))
+        decidedBy = "the bridge's take on a row of the transcript (take record, no handover)";
+      else if (kinds.has("handover"))
+        decidedBy = "the head bridge, which handed it over (handover record)";
+      else if (unread) decidedBy = "the plugin's words check (transcript_unread, no bridge record)";
+      else if (reached > 0) decidedBy = "the old pane, before the relaunch (no bridge record)";
+      else decidedBy = "nothing recorded";
       rows.push({
         case: sent.case,
         label: sent.label,
@@ -1176,6 +1249,7 @@ async function readTable(args: string[]) {
         replies,
         verdict,
         gate,
+        decidedBy,
       });
     }
   }
@@ -1242,8 +1316,8 @@ async function readTable(args: string[]) {
   const said = (value: unknown) =>
     value === undefined || value === null || value === "" ? "" : String(value);
   const md = [
-    "| Send | case | reached-model count (answered/aborted), each request as own or card | most times in one model context | transcript user rows, each as own or card | Dispatch: latest attempt outcome; attempts; replies | verdict |",
-    "|---|---|---|---|---|---|---|",
+    "| Send | case | reached-model count (answered/aborted), each request as own or card | most times in one model context | transcript user rows, each as own or card | Dispatch: latest attempt outcome; attempts; replies | decided by | verdict |",
+    "|---|---|---|---|---|---|---|---|",
     ...rows.map((row) => {
       const attempts = row.deliveries
         .map(
@@ -1260,7 +1334,7 @@ async function readTable(args: string[]) {
       const rowsSaid = row.transcriptRows
         .map((r) => `${String(r.uuid)} ${r.carriedAs || "?"}`)
         .join(", ");
-      return `| ${row.label} \`${row.token}\` | ${row.case} | ${row.reachedModel} (${row.answered}/${row.aborted}) ${requestsSaid} | ${row.maxTimesInOneContext} | ${row.transcriptRows.length} (${rowsSaid}) | ${row.latestOutcome ?? "not sent"}; ${attempts || "no attempt"}${replies ? `; replies ${replies}` : ""} | ${row.verdict} |`;
+      return `| ${row.label} \`${row.token}\` | ${row.case} | ${row.reachedModel} (${row.answered}/${row.aborted}) ${requestsSaid} | ${row.maxTimesInOneContext} | ${row.transcriptRows.length} (${rowsSaid}) | ${row.latestOutcome ?? "not sent"}; ${attempts || "no attempt"}${replies ? `; replies ${replies}` : ""} | ${row.decidedBy} | ${row.verdict} |`;
     }),
     "",
     "| case | same session, or the recorded refusal | verdict |",
