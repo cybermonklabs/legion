@@ -481,11 +481,11 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
 	wantOutcomes := map[groupCancelEvent]map[string]string{
-		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003", "runs_read_from": "store"},
+		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
 		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
-		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]", "runs_read_from": "store"},
-		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]", "runs_read_from": "store"},
-		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004", "runs_read_from": "store"},
+		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
+		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
+		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
 	}
 	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
@@ -561,6 +561,13 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		func(line map[string]string) bool { return line["delivery_guid"] != eventC.delivery })
 	if len(waited) != 1 {
 		t.Errorf("%s logged %d lines of C waiting for its second snapshot, want one", stoppedName, len(waited))
+	}
+
+	// B, B2, C and F read their runs by their IDs as the intake recorded them, not from a listing.
+	for _, event := range []groupCancelEvent{eventB, eventB2, eventC, eventF} {
+		if lines := outcomes[event.delivery]; len(lines) == 1 && lines[0]["runs_read_from"] != "store" {
+			t.Errorf("the outcome line of %s is %v, want its runs read from the store", event.delivery, lines[0])
+		}
 	}
 
 	// B2 asked nothing for A's two runs, whose force-cancels were recorded accepted under B.
