@@ -235,8 +235,7 @@ const identifierMaintenanceSweepLease = "suggestion-outcomes"
 // identifierWindowSweeps names, by its lease, each leased sweep whose pass no window may start
 // inside, since the pass writes what the window's settle did not wait for.
 var identifierWindowSweeps = map[string]string{
-	identifierCompactionSweepLease:  "the hourly document compaction sweep",
-	identifierMaintenanceSweepLease: "the maintenance sweep, whose delivery sweep sends the attempts no claim holds",
+	identifierCompactionSweepLease: "the hourly document compaction sweep",
 }
 
 // identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
