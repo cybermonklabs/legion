@@ -308,8 +308,11 @@ type loadIssue struct {
 	rank              string
 	seq               int64
 	pr                int
-	completion        bool
-	session           string
+	// head is the commit at the head of the issue's pull request, one of the seed repository's
+	// commits on legion/<key> (seedRepository), "" for an issue with no pull request.
+	head       string
+	completion bool
+	session    string
 	// blockers is the open issues the root's blocked_by links name: each root of the seeded line
 	// waits on one, so only the roots a step mints compete for the free slots. Every event of the
 	// root carries them unchanged, and nil is an issue that names none.
@@ -549,6 +552,9 @@ type loadRig struct {
 	proxy    *delayProxy
 
 	home, stateDir, config, logPath, envoyURL string
+	// seedRepo is the repository every issue's repository starts from, and seedSHA the commit its
+	// main stands at (seedRepository).
+	seedRepo, seedSHA string
 	// standinLog is the stand-ins' stderr, which the run's output keeps (standinOMP).
 	standinLog   string
 	env          []string
@@ -790,6 +796,7 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
+	r.seedRepo, r.seedSHA = r.seedRepository()
 	r.seedRecords()
 	r.writeConfig()
 	r.seedBootWork()
@@ -1133,7 +1140,7 @@ func (r *loadRig) seedRecords() {
 			slot++
 			if i.pr != 0 && !i.completion {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
+					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: i.head,
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
 				}); err != nil {
 					return err
@@ -1212,7 +1219,7 @@ func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
 	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
-	seedRepo, seedSHA := r.seedRepository()
+	seedRepo, seedSHA := r.seedRepo, r.seedSHA
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -1222,8 +1229,9 @@ func (r *loadRig) writeConfig() {
 	git.Run(r.home, fixturegit.InitBare(local, "main")...)
 	// A full fetch, not --depth=1: git refuses a clone's refs from a shallow origin ("shallow roots
 	// are not allowed to be updated"), so the daemon's `jj git clone` would track no main, and every
-	// launch's workspace would be refused for an untracked main@origin.
-	git.Run(local, "git", "fetch", seedRepo, "refs/heads/main:refs/heads/main")
+	// launch's workspace would be refused for an untracked main@origin. Every branch, so each pull
+	// request's head is a commit the daemon can fetch.
+	git.Run(local, "git", "fetch", seedRepo, "refs/heads/*:refs/heads/*")
 	proxy, ca := loopbackGitHub(t, gitRoot, seedSHA, r.serveGitHub)
 	ln, err := testport.ListenLoopback()
 	if err != nil {
@@ -1300,7 +1308,10 @@ github_apps:
 }
 
 // seedRepository makes the one commit every issue's repository starts from, in a repository of
-// the run's own.
+// the run's own, and one commit on it for each issue's pull request, on legion/<key>: a reviewer's
+// launch reads its pull request's base and head commits from GitHub and fetches both
+// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID (Job
+// admission-pass-load-jpq2c: "pull request #10015 has no full base commit ID" on both arms).
 func (r *loadRig) seedRepository() (string, string) {
 	work := r.t.TempDir()
 	repo := filepath.Join(work, "seed")
@@ -1313,6 +1324,13 @@ func (r *loadRig) seedRepository() (string, string) {
 	tree := git.Run(repo, "git", "write-tree")
 	sha := git.Run(repo, "git", "commit-tree", tree, "-m", "Seed the admission load fixture")
 	git.Run(repo, "git", "update-ref", "refs/heads/main", sha)
+	for _, i := range r.seed.issues {
+		if i.pr == 0 {
+			continue
+		}
+		i.head = git.Run(repo, "git", "commit-tree", tree, "-p", sha, "-m", "The work of "+i.key)
+		git.Run(repo, "git", "update-ref", "refs/heads/legion/"+i.key, i.head)
+	}
 	return repo, sha
 }
 
@@ -1338,9 +1356,9 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"number": n, "state": "open", "merged": false, "draft": false,
 		"mergeable": true, "mergeable_state": "clean",
-		"head": map[string]any{"ref": "legion/" + issue.key, "sha": idleRigHead(issue.key),
+		"head": map[string]any{"ref": "legion/" + issue.key, "sha": issue.head,
 			"repo": map[string]string{"full_name": liveRepo}},
-		"base":                map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+		"base":                map[string]any{"ref": "main", "sha": r.seedSHA, "repo": map[string]string{"full_name": liveRepo}},
 		"requested_reviewers": []any{}, "requested_teams": []any{},
 	})
 	return true
@@ -1622,7 +1640,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": idleRigHead(holder.key),
+		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": holder.head,
 		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": n,
 		"snapshot": fmt.Sprintf("%s-settled-%d", holder.key, n), "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group("unit"), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
@@ -1637,7 +1655,7 @@ func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) str
 }
 
 func (r *loadRig) publishPush(holder *loadIssue, n int) string {
-	return r.publishBranchPush("legion/"+holder.key, idleRigHead(holder.key), n)
+	return r.publishBranchPush("legion/"+holder.key, holder.head, n)
 }
 
 func (r *loadRig) publishBasePush(n int) string {
