@@ -52,6 +52,7 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -82,8 +83,8 @@ const (
 	renewalLockFile = "lock"
 	// renewalUsedFile's modification time is when a command last used the sign-in.
 	renewalUsedFile = "used"
-	// renewalPendingDir holds one empty file for each request a command left waiting for a
-	// person, named by the request's id.
+	// renewalPendingDir holds one file for each request a command left or found waiting for a
+	// person, named by the request's id and holding what the command knows of it (pendingNote).
 	renewalPendingDir = "pending"
 	// renewalLogFile is the renewer's standard output and standard error.
 	renewalLogFile = "renewer.log"
@@ -213,13 +214,15 @@ func keepSignIn(person string) error {
 
 // keepPending records that signer's request requestID waits for a person, where signer is a
 // person's sign-in, so its renewer keeps the enrollment until the request is decided, cancelled or
-// expired. A request it could not record is said on stderr: the command goes on.
-func keepPending(signer Signer, requestID string, stderr io.Writer) {
+// expired, with note, what the command knows of it, for the sign-in's next use command to wait on
+// it rather than ask again (recordedPending). A request it could not record is said on stderr: the
+// command goes on.
+func keepPending(signer Signer, requestID string, note pendingNote, stderr io.Writer) {
 	person, ok := signInPerson(signer)
 	if !ok {
 		return
 	}
-	if err := renewalOf(person).notePending(requestID); err != nil {
+	if err := renewalOf(person).notePending(requestID, note); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(person, err))
 	}
 }
@@ -271,8 +274,9 @@ func notKept(person string, err error) string {
 }
 
 // notePending records requestID, which the renewer reads back with GET /v1/requests/{id}: an id
-// that call would refuse (pathID) is refused here.
-func (r keptSignIn) notePending(requestID string) error {
+// that call would refuse (pathID) is refused here. The file holds note, unless it already says what
+// the request asked for and note does not: that is the more a later command can know of it.
+func (r keptSignIn) notePending(requestID string, note pendingNote) error {
 	if err := pathID("a request id", requestID); err != nil {
 		return err
 	}
@@ -282,12 +286,15 @@ func (r keptSignIn) notePending(requestID string) error {
 	if err := r.prepare(); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(r.dir, renewalPendingDir, requestID), os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
+	path := filepath.Join(r.dir, renewalPendingDir, requestID)
+	if kept, ok := readPendingNote(path); !ok || !kept.asked() || note.asked() {
+		body, err := json.Marshal(note)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
+		}
 	}
 	return r.ensureRenewer()
 }
