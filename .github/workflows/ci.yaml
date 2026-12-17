@@ -32,6 +32,10 @@ on:
         description: Execute every selected test again (each leg's bazel test adds --nocache_test_results).
         type: boolean
         default: false
+      daily-comparison:
+        description: Run the daily comparison, as the schedule does.
+        type: boolean
+        default: false
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       migration-base:
         description: >-
@@ -78,6 +82,10 @@ concurrency:
 
 permissions:
   contents: read
+
+# why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
+env:
+  CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
@@ -610,7 +618,7 @@ jobs:
         run: .github/scripts/group-held.sh
       - &ordinary
         name: Run this leg's ordinary bazel test
-        env:
+        env: &test-env
           CI_LEG_FRESH: ${{ inputs.fresh }}
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
@@ -618,7 +626,12 @@ jobs:
       - &evidence
         name: Keep the ordinary run's evidence
         if: always()
-        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}"
+        run: bash .github/scripts/ci-leg.sh evidence "$GITHUB_JOB" "${{ matrix.leg }}" ordinary
+      - &daily
+        name: Run the daily pair from nothing and compare it
+        if: always() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true)
+        env: *test-env
+        run: bash .github/scripts/ci-leg.sh daily "$GITHUB_JOB" "${{ matrix.leg }}"
       # A failed-only re-run runs a failed leg again in the same run, where the artifact of that
       # name stays from the attempt before; overwrite deletes it first, as upload-artifact refuses
       # a name the run already holds, so each reader of the run's bazel-bep-* artifacts finds one
@@ -877,6 +890,7 @@ jobs:
       - *held-test
       - *ordinary
       - *evidence
+      - *daily
       - *upload
       - *upload-warning
       - *verdict
@@ -922,6 +936,7 @@ jobs:
       - *held-test
       - *ordinary
       - *evidence
+      - *daily
       # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - name: Keep this leg's evidence
         if: always()
@@ -930,6 +945,12 @@ jobs:
       - *verdict
       - *failed-targets
 
+  daily-report:
+    needs: [targets, test-arm64, test-x86_64, test-browser]
+    if: ${{ !cancelled() && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-daily-report.yaml
   # The verdict: success only where every job it needs succeeded, or was skipped while `targets`
   # succeeded, so that its skip came from its own `if:`, which reads the event alone. It runs on
   # every route that starts every job, and on no dispatch that names a job or a release. A
@@ -941,7 +962,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
     # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
     # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, private-names]
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
