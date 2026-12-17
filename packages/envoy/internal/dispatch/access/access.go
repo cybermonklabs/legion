@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -556,6 +557,17 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil
+}
+
+// ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
+// session on both or on neither, and an act for a person on both or on neither.
+func ResolvesAlike(a, b model.Actor) bool {
+	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
+		return false
+	}
+	return a.Credential == nil ||
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one

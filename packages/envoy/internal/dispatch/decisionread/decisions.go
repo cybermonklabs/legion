@@ -400,11 +400,10 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 // may see (refs.VisibleKind), in one statement, with the times a link's two facts compare: the
 // tuple's own event and time, and the event and time that wrote the version the target's text
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
-// owes its block index - has no such version. A target in a document a delete marked (its row of
-// artifact_deletions)
-// is left out, its tuple kept, so the restore answers the link again. It sets each link's
-// ChangedSinceTie; its Stale waits on the decision's own change, which the walk answers
-// (markStale).
+// owes its block index - has no such version. A target in a document an earlier build's delete
+// marked (its row of artifact_deletions) is left out and its tuple kept; this build marks and
+// restores no document. It sets each link's ChangedSinceTie; its Stale waits on the decision's own
+// change, which the walk answers (markStale).
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,

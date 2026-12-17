@@ -12,6 +12,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
 	legionFactsLeases, maintenanceSweepLeases, checkStatesLeases := leases.legionFacts, leases.maintenanceSweep, leases.checkStates
+	if wakes.gitHubAuthority != nil {
+		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
+	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed
@@ -20,11 +23,12 @@ func (state *startupState) startLateBackgroundLoops() {
 	// page twice.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
 	// Each change of the state of a `before_merge` check at an open pull request head, or at a
-	// head an open pull request left, is one check.state_changed event: the triggers of the tables
+	// head an open pull request left, is stored by this process's settler, which appends no
+	// check.state_changed for it in this release (api/check_states.go): the triggers of the tables
 	// a state is computed from mark the issue owed and notify api.CheckStatesOwedChannel at the
-	// writer's commit, and this process's settler publishes the change under the issue's lease,
-	// with a pass at start and one at most a second after the one before it for a mark no
-	// notification reached. It reads CI from the listener's record alone, never from GitHub.
+	// writer's commit, and the settler stores the change under the issue's lease, with a pass at
+	// start and one at most a second after the one before it for a mark no notification reached.
+	// It reads CI from the listener's record alone, never from GitHub.
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part

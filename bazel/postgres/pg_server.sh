@@ -6,11 +6,18 @@
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
 # the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
 # synchronous commit, 1039 connections, 10 prepared transactions, pg_textsearch preloaded and
-# pg_textsearch.compress_segments=off. The last is production's Cloud SQL
-# flag too: pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a
-# segment's end, and an index holding one refuses every read until REINDEX
-# (timescale/pg_textsearch#584, fixed in 1.6.0). The server listens on no Unix socket: a socket's
-# path must fit in 108 bytes, and Bazel's $TEST_TMPDIR is longer than that inside a sandbox.
+# pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
+# verifier at one iteration (scram_iterations=1, where the default is 4096), so every connection
+# still authenticates by SCRAM, and a wrong password is still refused, but a client's key
+# derivation is one HMAC rather than 4096: under the race detector those cost a test package's
+# connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL client
+# refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
+# at bun-v1.4.4), so a Bun client of this server needs a role whose password was set under
+# scram_iterations of 4,096 or more. The last setting above is production's Cloud SQL flag too:
+# pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
+# and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
+# 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
+# $TEST_TMPDIR is longer than that inside a sandbox.
 #
 # Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
@@ -104,8 +111,8 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions \
-  >>"$log" 2>&1; then
+  --auth-host=scram-sha-256 -c scram_iterations=1 -E UTF8 --locale=en_US.utf8 --no-sync \
+  --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
   if [ "$log" != /dev/stderr ]; then
     tail -n 20 -- "$log" >&2

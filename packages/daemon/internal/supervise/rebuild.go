@@ -331,6 +331,8 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeDecided: a test's hook.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
+//   - answering: the early answer of the decision HandleAnswering runs, set and cleared by that
+//     decision's handle, as launchWritten is.
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.

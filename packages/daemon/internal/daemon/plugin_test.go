@@ -76,6 +76,11 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 // (refreshStalePlugins) supervision.start runs before any unfinished launch. Driven through a real
 // daemon boot over claims seeded in the store first (seedWorkflowTree), since what this pins is what
 // the daemon's own boot does with claims it loaded from the store itself.
+//
+// The fake runtime refuses a Resume over a previous process nothing stopped, as the tmux runtime's
+// Resume does once its stop grace is spent (fake.Runtime.RefuseRunningPrevious): the relaunch
+// replaces a process that still runs, so it stops that process before its start, and its first
+// start comes up, charged no launch failure.
 func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -109,22 +114,27 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
 	)
 	rt := fake.NewRuntime()
+	rt.RefuseRunningPrevious = true
 	o := fakeRuntime(rt, &built{})
 	logs := &syncBuffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
 	for _, token := range []claim.Token{architect, implementer} {
+		stale := *pluginTestLocator(token)
 		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
-			return len(resumesOf(rt, token)) == 1
+			loc := d.claim(token).Locator
+			return loc != nil && loc.Incarnation != stale.Incarnation
 		})
-		resume := resumesOf(rt, token)[0]
-		if resume.Spec.ResumeSessionFile != sessionFiles[token] || resume.Spec.Generation != 2 {
-			t.Fatalf("resumed %+v, want %s's recorded session at generation 2", resume.Spec, token)
+		resumes := resumesOf(rt, token)
+		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
+			t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, token)
 		}
-		if budgets := d.claim(token).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
-			t.Fatalf("budgets of %s after the stale-plugin relaunch = %+v, want zero", token, budgets)
+		if c := d.claim(token); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
+			t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
+				token, c.Generation, c.Budgets)
 		}
+		wantStoppedBeforeResumed(t, rt, stale)
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin")
 	if len(lines) != 2 {
@@ -640,32 +650,91 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 // A process that registers with a plugin contract the daemon does not speak is relaunched at once
 // onto the current one — uncharged, the claim's first relaunch for this daemon's contract — and
 // the registration itself is refused naming both contracts and the relaunch under way.
+//
+// The relaunch stops the process that registered before its start, which the fake waits out as
+// the tmux runtime does (fake.Runtime.RefuseRunningPrevious), and the refusal goes out before
+// that stop: the stop is held until the test has read the answer, so a refusal written only once
+// the decision ended would come after it. A daemon that answers only then would hold the stop
+// for ever, so the hold gives up after refusalWait and the test reads the order it saw.
 func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
+	rt.RefuseRunningPrevious = true
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 	token := d.spawn(architect())
 	launch := lastLaunch(t, rt, token)
+	var registered runtime.Locator
+	testwait.Eventually(t, "the spawned process", func() bool {
+		loc := d.claim(token).Locator
+		if loc != nil {
+			registered = *loc
+		}
+		return loc != nil
+	})
+	answered := make(chan struct{})
+	var stoppedAfterAnswer atomic.Bool
+	rt.HoldSuspend(func(loc runtime.Locator) {
+		if loc.Claim != token {
+			return
+		}
+		select {
+		case <-answered:
+			stoppedAfterAnswer.Store(true)
+		case <-time.After(refusalWait):
+		}
+	})
 
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_architect", OmpSessionFile: "/sessions/architect.jsonl",
 		AgentID: "agent", PluginContract: 1,
 	}, false)
+	close(answered)
 
 	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
 	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
 		t.Fatalf("stale register = %d %s, want 409 naming %q", status, body, wantSentence)
 	}
 	testwait.Eventually(t, "the uncharged relaunch", func() bool {
-		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+		loc := d.claim(token).Locator
+		return loc != nil && loc.Incarnation != registered.Incarnation
 	})
-	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
-		t.Fatalf("the first stale registration was charged: %+v", c.Budgets)
+	if !stoppedAfterAnswer.Load() {
+		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
+	}
+	if c := d.claim(token); c.Generation != 2 || c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 0 {
+		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
+			c.State, c.Generation, c.Budgets)
 	}
 	if c := d.claim(token); c.PluginContract != 1 {
 		t.Fatalf("recorded pluginContract = %d, want 1", c.PluginContract)
+	}
+	if resumes := resumesOf(rt, token); len(resumes) != 1 {
+		t.Fatalf("resumed %+v, want one resume", resumes)
+	}
+	wantStoppedBeforeResumed(t, rt, registered)
+}
+
+// refusalWait is how long the stale registration's test holds the stop of the process that
+// registered for the refusal to reach it: a refusal that goes out first lets the stop go at once,
+// and one written only once the decision ended never comes while the stop is held.
+const refusalWait = 10 * time.Second
+
+// wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
+// Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
+func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
+	t.Helper()
+	stopped, resumed := -1, -1
+	for i, call := range rt.Calls() {
+		switch {
+		case stopped < 0 && call.Method == "Suspend" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
+			stopped = i
+		case resumed < 0 && call.Method == "Resume" && call.Spec.Claim == stale.Claim:
+			resumed = i
+		}
+	}
+	if stopped < 0 || resumed < 0 || stopped > resumed {
+		t.Fatalf("the runtime saw %v, want %s's process %s suspended before its claim's first resume", rt.Methods(), stale.Claim, stale.Incarnation)
 	}
 }
 

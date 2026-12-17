@@ -152,6 +152,8 @@ packages/envoy:
       - internal/dispatch/outbox/copyrule       # 2 s
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
+      - internal/dispatch/githubauthority
+      - internal/dispatch/githuboauth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
       - internal/dispatch/legion/legiontest
@@ -202,7 +204,7 @@ packages/envoy:
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime
-      - internal/dispatch/githubapp/githubapptest
+      - internal/dispatch/githubapp/ratelimit/ratelimittest
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode
@@ -262,6 +264,7 @@ packages/envoy:
       - internal/oidc/oidctest
       - internal/contracts
       - internal/dispatch/openapifiles
+      - internal/dispatch/toolspec
       - internal/testtmp
       - going
       - internal/cmdtest
@@ -288,6 +291,8 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/natsimage
+      - internal/testnats/cmd/natsimage/helper
       - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
@@ -339,7 +344,6 @@ packages/envoy:
       - tlsalert/tlsalerttest
       - sessiontiming
       - subjectforms
-      - testnatsimages
       - testnatsinprocess
       - testnatsstream
       - testnatscallout

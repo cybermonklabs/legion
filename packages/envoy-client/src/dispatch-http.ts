@@ -940,9 +940,9 @@ const ISSUE_EVENTS_PAGE_MAX = 200;
  *  a deadline the caller names remains that caller's budget (`DispatchWriteRetry`). */
 export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
 
-/** The minute a delivery reply or an AskGate record gives its write, so an agent's turn or delivery
- *  queue never waits for Dispatch's whole run. A write still running at this named deadline says
- *  so, with its key. */
+/** The minute an in-process delivery reply gives its write, so an agent's turn or delivery queue
+ *  never waits for Dispatch's whole run. A write still running at this named deadline says so,
+ *  with its key. */
 export const DISPATCH_IN_PROCESS_DEADLINE_MS = DISPATCH_TOOL_DEADLINE_MS;
 
 /**
@@ -1983,8 +1983,7 @@ export interface DispatchClientOptions {
    *  named deadline ends every request, including a write Dispatch is still running, which ends
    *  with `DispatchWriteUnsettledError.running` set. The default deadline extends once to the first
    *  such write's run window; later requests share that fixed deadline, never renew it.
-   *  Delivery replies and AskGate records name `DISPATCH_IN_PROCESS_DEADLINE_MS`; accept clients
-   *  name their own 10 s.
+   *  Delivery replies name `DISPATCH_IN_PROCESS_DEADLINE_MS`; accept clients name their own 10 s.
    *  A credential gets this budget less the request's reserve (`#credentialSignal`). */
   readonly deadlineMs?: number | undefined;
   readonly writeRetry?: DispatchWriteRetry | undefined;
@@ -2277,8 +2276,8 @@ export class DispatchClient {
   /**
    * `POST /api/v1/projects/{key}/artifacts`: an upload the project owns. `key` is the caller's own
    * `Idempotency-Key` for the upload, where the caller has one intent across calls and processes —
-   * AskGate's decision document, created once per session however many processes reach for it — and
-   * replaces the key this call would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   * a document made once however many processes reach for it — and replaces the key this call
+   * would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
    */
   async projectArtifact(
     project: string,
@@ -2409,6 +2408,24 @@ export class DispatchClient {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
     try {
       return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input);
+    } catch (error) {
+      throw this.#refusalOfNoRoute(error, path, (route) =>
+        statusChangeNoRouteRefusal(this.#baseUrl, route)
+      );
+    }
+  }
+
+  /**
+   * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
+   * checked under the owner locks of every issue it would write as the call itself is, with
+   * nothing written. It answers what the call would change, or the refusal the call would get,
+   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
+   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   */
+  async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
+    try {
+      await this.#writingNothing(path, WRITE_ROWS.dryRunStatusChange, { ...input, dry_run: true });
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         statusChangeNoRouteRefusal(this.#baseUrl, route)
@@ -3392,10 +3409,13 @@ export class DispatchClient {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
   }
 
-  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
-   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
-   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
-   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  /** `DELETE /api/v1/artifacts/{id}`: removes, for good, a document of an open issue that is still
+   *  untouched, and answers 204 with no body, or the write's recipients where it answers them. It
+   *  sends `actor`, which Dispatch takes and does not read: only a person's own credential removes a
+   *  document. Dispatch refuses any other document (409 `ARTIFACT_NOT_UNTOUCHED`, 400
+   *  `ARTIFACT_PROJECT_DOCUMENT`, 409 `ISSUE_CLOSED`) and a credential without the person scope (403
+   *  `OAUTH_SCOPE_REQUIRED`). A document a database already holds marked deleted is answered 204
+   *  and left as it is. */
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
     const answer = await this.#json<"" | WriteValue<null>>(
       "DELETE",
@@ -3409,8 +3429,8 @@ export class DispatchClient {
     return answer === "" ? undefined : answer;
   }
 
-  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
-   *  answers the document as the restore left it; a live document is answered as it is. */
+  /** `POST /api/v1/artifacts/{id}/restores`: this Dispatch restores no document, and refuses every
+   *  restore 409 `RESTORE_NOT_AVAILABLE`, which this throws. */
   async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
     return this.#write(
       "POST",
@@ -3554,8 +3574,8 @@ export class DispatchClient {
   /**
    * `POST /api/v1/artifacts/{id}/edits`: an edit of a document's text. `key` is the caller's own
    * `Idempotency-Key` for the edit, where the caller has one intent across calls and processes —
-   * AskGate's one append per decision, which a resumed session must not write twice — and replaces
-   * the key this call would mint for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
+   * an append a resumed session must not write twice — and replaces the key this call would mint
+   * for itself. It must match `IDEMPOTENCY_KEY_PATTERN`.
    */
   async docEdit(
     id: string,

@@ -111,6 +111,38 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `docs` — architecture, constraints, external repo touchpoints
 
+## Signed GitHub authority events
+
+With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/github` before it normalizes a delivery.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+
+The listener also publishes these repository-less events:
+
+| Event and action | Subject |
+| --- | --- |
+| `installation.deleted` and `installation.suspend` | `notifications.github.unknown.unknown.installation` |
+| `installation_repositories.removed` | `notifications.github.unknown.unknown.installation_repositories` |
+| `github_app_authorization.revoked` | `notifications.github.unknown.unknown.github_app_authorization` |
+
+Installation payloads carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
+The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
+A suspension with no listed repositories changes no repository authority.
+Authorization payloads carry the sender's numeric `github_user_id`.
+Each envelope keeps the existing GitHub delivery id and deduplication key.
+Unknown delivery fields remain readable, and unsupported actions publish nothing.
+
+Dispatch applies these events through its existing JetStream intake.
+The transaction records delivery deduplication and ends authority before acknowledgement.
+A failed transaction is retried, not acknowledged.
+The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
+No new table or migration is required.
+The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
+The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
+
+
 ## Development
 
 Run the Go commands from `packages/envoy`:
@@ -177,7 +209,8 @@ entry. With the variable unset, each call generates its own.
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
-`.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
+CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0ba29150f1a6`, at
+`MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
@@ -466,7 +499,7 @@ Evidence remains in `packages/envoy/out/e2e/` after the run:
 The OS chooses the NATS and listener ports, and the run builds each URL from the port its own process reports.
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
-CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+CI runs the driver as `//packages/envoy/scripts:e2e_local`, a Bazel target the build graph selects.
 
 ## The listener's session consumers
 
