@@ -276,6 +276,7 @@ Null answers can then recover from a temporary failure or a changed permission.
 
 A reader or connection change withdraws retained and in-flight source.
 Repository invalidation events withdraw matching source.
+This release's server appends no such event (`github_repository.invalidated` is withheld, as `packages/envoy/README.md` says), so an open page keeps source it drew until it reloads, while each new read of a repository whose authority ended is refused.
 An event with no repository ids, or an incomplete event replay, withdraws all source.
 Rendered bodies restore their original links.
 Proof widgets clear their owned contents without changing document nodes or editable DOM.
