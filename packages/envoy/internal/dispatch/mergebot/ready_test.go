@@ -99,6 +99,16 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"the carry of its approval was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Approvals[0].Proof = mergewindow.Readiness{Unread: "the approval carry of #7"}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactApprovalCarry}},
+		{"its code owners were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.ReviewRules, p.Unread = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, []string{mergewindow.UnreadCodeOwners}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactCodeOwners}},
+		{"its base's rules turn on a review rule Ready does not enforce", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, LastPushApproval: true}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergewindow.RuleLastPushApproval}},
+		{"no approval of the owner of a file it changes", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "skills/x/SKILL.md", Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
 		// A pull request whose queue place was not read may already be in the merge queue, and
 		// the window frees it to keep its verdict (mergewindow, onItsWayIn): a group must not
 		// hold a pull request GitHub may hold already.
