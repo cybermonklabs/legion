@@ -32,13 +32,16 @@ async function undrawnDiagnosis(
   };
 }
 
-/**
- * The comparison for L1's fixture: the same crash and resume with no fixture written, and a live
- * Send. Where this draws the live answer and L1 does not, the fixture is what L1 fails on.
- */
-export async function answerResumePlain(ctx: RowContext): Promise<void> {
+/** A resume after `kill`, a live Send, and whether the page drew its answer. */
+async function resumeAndSend(
+  ctx: RowContext,
+  kill: "crash" | "bridge",
+  shot: string
+): Promise<boolean> {
   const { session, view } = await ctx.anchored();
-  await session.crash();
+  if (kill === "crash") await session.crash();
+  else await session.killBridge();
+  const relaunchedAt = Date.now();
   session.launch();
   await session.registered();
   const histories: string[] = [];
@@ -52,10 +55,39 @@ export async function answerResumePlain(ctx: RowContext): Promise<void> {
   await view.send(`Answer comparison live Send: reply with ${live}.`);
   const drawn = await ctx.answeredAndDrawn(view, live).catch(() => undefined);
   view.page.off("response", keep);
-  await view.shot("resume-plain");
+  await view.shot(shot);
+  ctx.facts.kill = kill;
+  ctx.facts.oldClaudeStillRan = session
+    .lines(/the restart decides nothing yet: Claude Code \d+ .*still runs/, relaunchedAt)
+    .map((line) => line.line)
+    .slice(0, 3);
   ctx.facts.drawn = drawn;
   if (!drawn) ctx.facts.undrawn = await undrawnDiagnosis(ctx, session, view, live, histories);
-  check(drawn !== undefined, "after a resume with no fixture, the live answer is drawn", ctx.facts);
+  return drawn !== undefined;
+}
+
+/**
+ * The comparison for L1's fixture: the same resume after every process of the session has ended,
+ * with no fixture written, and a live Send. Where this draws the live answer and L1 does not, the
+ * fixture is what L1 fails on.
+ */
+export async function answerResumePlain(ctx: RowContext): Promise<void> {
+  const drawn = await resumeAndSend(ctx, "crash", "resume-plain");
+  check(drawn, "after a resume with no fixture, the live answer is drawn", ctx.facts);
+}
+
+/**
+ * The resume of a bridge killed alone, with no fixture: Claude Code and claude-envoy end on the
+ * bridge's parent-death SIGTERM, on their own time, while the next bridge starts on the session at
+ * once; the live Send's answer is drawn all the same.
+ */
+export async function answerResumeOverlap(ctx: RowContext): Promise<void> {
+  const drawn = await resumeAndSend(ctx, "bridge", "resume-overlap");
+  check(
+    drawn,
+    "after a resume that overlaps the old Claude Code's end, the live answer is drawn",
+    ctx.facts
+  );
 }
 
 /** Each assistant row of the page whose text holds a run token: its identity and its text. */
