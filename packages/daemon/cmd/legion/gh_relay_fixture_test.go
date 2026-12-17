@@ -133,7 +133,10 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 // A sequence consumes every member but its last, which repeats. Close sends no HTTP answer.
 // Delay holds the answer back, as a slow GitHub does. Arrived, a channel of capacity one, is
 // sent to once the request reaches the fake, and After, once given, holds the answer back until
-// it is closed: a handshake that orders the answer after an event of the test's own.
+// it is closed: a handshake that orders the answer after an event of the test's own. Details
+// answers as GitHub's API version 2022-11-28 answers a workflow dispatch: Status and Body where
+// the request's body asks for the run (`"return_run_details": true`), and 204 with no body where
+// it does not.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
@@ -143,6 +146,7 @@ type ghRelayReply struct {
 	Delay       time.Duration
 	Arrived     chan<- struct{}
 	After       <-chan struct{}
+	Details     bool
 }
 
 func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelayReply) {
@@ -195,6 +199,15 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body 
 			_ = conn.Close()
 		}
 		return true
+	}
+	if reply.Details {
+		var asked struct {
+			Details bool `json:"return_run_details"`
+		}
+		if json.Unmarshal(body, &asked) != nil || !asked.Details {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
 	}
 	for name, values := range reply.Headers {
 		w.Header()[name] = slices.Clone(values)
@@ -546,11 +559,12 @@ func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transpor
 
 // The curl stand-in still makes real HTTP to the capture proxy. It reads the actual Bearer
 // header on stdin, as CurlGet supplies it. The script fixes proxy and roots independently of
-// the environment CurlGet filters; no shell token or network curl is involved.
+// the environment CurlGet filters; no shell token or network curl is involved. It names
+// copyGORACE itself, since that filtered environment holds none.
 func ghRelayCurlProgram(t *testing.T, proxy *captureProxy) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "curl")
-	script := "#!/bin/sh\nexec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
+	script := "#!/bin/sh\nGORACE=" + shellWord(copyGORACE) + " exec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

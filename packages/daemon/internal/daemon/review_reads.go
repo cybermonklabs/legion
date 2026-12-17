@@ -74,7 +74,7 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 			"read a pull request's reviews; a decision its webhook never delivered stays unread until a later read of the issue reads it",
 			"repo", pr.Repo, "pullRequest", pr.Number)
 	}
-	review, ok, err := w.reviewToApply(read, github, pr, reviews)
+	deciding, ok, err := w.reviewToApply(read, github, pr, reviews)
 	if err != nil {
 		if ctx.Err() != nil {
 			return true
@@ -90,14 +90,18 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 	// A deciding review the pull request's record had not seen when this read looked it up: its
 	// webhook was lost, or is still on its way, and whichever copy comes second records nothing. A
 	// review an earlier read applied is not applied again.
-	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(review.ID, 10), clock(review.SubmittedAt))
-	if !w.unapplied(ctx, eventID) {
+	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(deciding.ID, 10), clock(deciding.SubmittedAt))
+	fresh, err := w.unapplied(ctx, eventID)
+	if err != nil {
+		return ctx.Err() != nil
+	}
+	if !fresh {
 		return false
 	}
 	w.log.Warn("workflow: GitHub holds a deciding review the daemon has not recorded; applying it as its webhook would",
-		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", review.ID, "author", review.Author, "state", review.State, "submitted_at", review.SubmittedAt)
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, review, w.handlers...); err != nil {
-		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", review.ID, "error", err)
+		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", deciding.ID, "author", deciding.Author, "state", deciding.State, "submitted_at", deciding.SubmittedAt)
+	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, deciding, w.handlers...); err != nil {
+		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", deciding.ID, "error", err)
 	}
 	return false
 }

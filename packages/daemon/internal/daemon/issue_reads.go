@@ -39,9 +39,11 @@ const issueRead = 30 * time.Second
 // GitHub lists on it would have carried is applied first, so the reads that follow judge the pull
 // request that leaves.
 //
-// It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
-// Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head,
-// a review or a mergeability GitHub has moved past, and every later decision judged against it.
+// It is the backstop for a webhook that never arrived or arrives late: GitHub can fail to deliver
+// one, and Dispatch's redelivery sweep asks GitHub for it again after 2, 4, 8, 16 and 32 minutes,
+// then every hour, until 72 hours after the first failure, so after an outage it can come hours
+// late, or never. Until it comes the record holds a head, a review or a mergeability GitHub has
+// moved past, and every later decision is judged against it.
 //
 // It runs at two moments and at no other: as the workflow runtime starts (readIssuesAtStart), for a
 // task whose branch the record holds no pull request open or merged on, and once an agent's handoff
@@ -534,7 +536,8 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 //
 // Once its reads end it logs one boot_read_summary line counting the open pull requests whose
 // record owed the start a read, those whose record owed none and that it skipped, and those of the
-// owed whose read failed or that a rate limit left unread.
+// owed whose read failed or that a rate limit left unread. A read the daemon's stop cuts short is
+// not counted as failed.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	reads, skipped, err := w.issuesInWorkflow(ctx)
 	if err != nil {
@@ -581,7 +584,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			}
 			return
 		}
-		if read.pull.number > 0 {
+		if read.pull.number > 0 && ctx.Err() == nil {
 			failed++
 		}
 		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",

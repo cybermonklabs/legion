@@ -20,9 +20,11 @@ body: |-
     delivery that was lost lies. A merge state GitHub recomputed as checks concluded is not such a
     fact.
     Once its reads end, the start read logs one `boot_read_summary` line with how many open pull
-    requests it read (`read`), how many failed or a rate limit left unread (`failed`), how many of
-    those read owed it a read (`owed`), and how many it recovered a fact of (`recovered`). The start
-    read reads GitHub exactly as before.
+    requests it listed (`listed`) and read (`read`), how many failed, could not read their reviews,
+    or a rate limit left unread (`failed`), how many of those read owed it a read (`owed`), and how
+    many it recovered a fact of (`recovered`). A read the daemon's stop cuts short counts in none of
+    them, so `read` below `listed` marks a start that read only part of the record. The start read
+    reads GitHub exactly as before.
 time: 2026-12-16T09:35:36Z
 custom:
     Issue: INFRA-4192

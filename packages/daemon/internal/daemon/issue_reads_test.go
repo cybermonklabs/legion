@@ -325,7 +325,8 @@ func currentPull(number int, issue string, updated time.Time) string {
 // read too, rather than stop the start's reads. A record that owes none is not read: a delivery its
 // events lost is Dispatch's redelivery sweep's. CAPTURE-1's #86 holds a current answer unless a case
 // approves its round, and CAPTURE-2's #87 holds what each case says. One boot_read_summary line
-// counts the open pull requests owed a read and those skipped.
+// counts the open pull requests owed a read and those skipped, and a read the daemon's stop cuts
+// short counts as no failed read.
 func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -334,6 +335,7 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 		approved86    bool
 		unreadable86  bool
 		hold87        string
+		cut87         bool
 		read86        int
 		read87        int
 		owed, skipped float64
@@ -345,6 +347,7 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 		{name: "a record read before its base moved", hold87: "merge_state = 'clean', mergeability = 'MERGEABLE', base_moved = 'main-2'", read87: 1, owed: 1, skipped: 1},
 		{name: "a record whose round an approval waits on", approved86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
 		{name: "a record whose debt cannot be worked out", unreadable86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
+		{name: "a read the daemon's stop cuts short", hold87: "merge_state = '', mergeability = ''", cut87: true, read87: 1, owed: 1, skipped: 1},
 		{name: "every record current", hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", owed: 0, skipped: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -363,6 +366,8 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 			if _, err := pool.Exec(context.Background(), "update pull_requests set "+tc.hold87+" where number = 87"); err != nil {
 				t.Fatalf("record #87's answer: %v", err)
 			}
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
 			var mu sync.Mutex
 			reads := map[string]int{}
 			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Record: func(r *http.Request) {
@@ -374,6 +379,14 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 				case "/repos/acme/widgets/pulls/86":
 					w.Write([]byte(currentPull(86, "CAPTURE-1", updated)))
 				case "/repos/acme/widgets/pulls/87":
+					if tc.cut87 {
+						cancel()
+						select {
+						case <-r.Context().Done():
+						case <-time.After(10 * time.Second):
+						}
+						return
+					}
 					w.Write([]byte(currentPull(87, "CAPTURE-2", updated)))
 				case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/pulls/87/reviews":
 					w.Write([]byte("[]"))
@@ -389,7 +402,7 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 				w.engineOver(issueUnreadable{Store: record.NewStore(), key: "CAPTURE-1", armed: armed})
 			}
 
-			w.readIssuesAtStart(context.Background())
+			w.readIssuesAtStart(ctx)
 
 			mu.Lock()
 			read86, read87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]

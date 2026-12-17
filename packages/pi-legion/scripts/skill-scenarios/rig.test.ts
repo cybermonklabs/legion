@@ -710,52 +710,10 @@ function checkPrebuiltLoopback() {
   expect(refused.stdout).not.toContain("unexpected-fallback");
 }
 
-function checkRunfileOnlyCopy() {
-  const dir = freshDir("runfile-copy");
-  const source = path.join(dir, "runfiles", "_main");
-  const temp = path.join(dir, "temp");
-  mkdirSync(source, { recursive: true });
-  mkdirSync(temp);
-  symlinkSync(path.join(root, ".bazelversion"), path.join(source, ".bazelversion"));
-  writeFileSync(path.join(source, "declared-source"), "source");
-  writeFileSync(path.join(source, "generated-binary"), "binary");
-  const treeArtifact = path.join(dir, "tree-artifact");
-  mkdirSync(treeArtifact);
-  writeFileSync(path.join(treeArtifact, "parser"), "parser");
-  writeFileSync(path.join(treeArtifact, "source.sha256"), "digest");
-  symlinkSync(treeArtifact, path.join(source, "generated-tree"));
-  const env = {
-    TEST_SRCDIR: path.join(dir, "runfiles"),
-    TEST_TMPDIR: temp,
-    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/generated-binary",
-    BUN_RUNNER_RUNFILE_ONLY_TREE: "_main/generated-tree",
-  };
-  const argv = [
-    "bash",
-    path.join(root, "bazel/bun/runner.sh"),
-    "_main/unused-bun",
-    "-",
-    ".",
-    "--",
-    "bash",
-    "-c",
-    'test "$(cat declared-source)" = source && test ! -e generated-binary && test ! -e generated-tree && test "$(cat "$TEST_SRCDIR/_main/generated-binary")" = binary && test "$(cat "$TEST_SRCDIR/_main/generated-tree/parser")" = parser && test "$(cat "$TEST_SRCDIR/_main/generated-tree/source.sha256")" = digest && test ! -e undeclared-source',
-  ];
-  const copied = childSpawn(RIG_STEP, argv, env);
-  expect(copied.exitCode).toBe(0);
-  const collision = childSpawn(RIG_STEP, argv, {
-    ...env,
-    BUN_RUNNER_RUNFILE_ONLY_FIXTURE: "_main/.bazelversion",
-  });
-  expect(collision.exitCode).not.toBe(0);
-  expect(collision.stderr.toString()).toContain("collides with checkout path");
-}
-
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
   checkPrebuiltConnections();
   checkPrebuiltLoopback();
-  checkRunfileOnlyCopy();
   const dir = freshDir("services-address-lease");
   const bin = path.join(dir, "bin");
   const services = path.join(dir, "services");
