@@ -63,6 +63,11 @@ type PgVersioned struct {
 	// a room batch's read transaction and its writes' for a room's own batch (appendRoomTx). Nil
 	// outside tests; tests count the appends that take that path.
 	storedHistoryHeld func(room string)
+	// beforeGuardMoveBatch runs before each batch of a landing's move (moveLandedGuards) and of a
+	// refusal's rewrite (RefuseGuarded) takes the room's lock; an error it answers ends the move or
+	// the rewrite there. Nil outside tests; a test ends one before a batch, as a process that stops
+	// between a commit and its batches leaves it.
+	beforeGuardMoveBatch func(room string) error
 	// processID is the id of the process this store writes for (Service.ProcessID), which every
 	// announcement of a stored change carries (documentHeadChannel) so that process's own room
 	// sync knows the change for its own. New sets it on the store it builds; a store built
