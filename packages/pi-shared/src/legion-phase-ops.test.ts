@@ -562,10 +562,7 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "request_backward_move", to: "integrating", reason: "r" },
       `request_backward_move's to is one of ${LEGION_PHASE_BACKWARD_TARGETS.join(", ")}`,
     ],
-    [
-      { op: "set_status" },
-      "op is one of read_record, handoff_complete, request_backward_move",
-    ],
+    [{ op: "set_status" }, "op is one of read_record, handoff_complete, request_backward_move"],
     [{}, "op is one of read_record, handoff_complete, request_backward_move"],
   ] as const;
   for (const [input, message] of refusals) {
