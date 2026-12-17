@@ -433,13 +433,13 @@ func TestEachMaintenanceSessionCarriesItsIdentity(t *testing.T) {
 // 4 GiB chunk at a time and commits each chunk before it checks the next, and its /dev/shm with no
 // size given holds half the memory it counts, more than its sandbox may use: there the segment
 // fills the server's memory before /dev/shm refuses it. It reads the size and the memory the server
-// may use (its cgroup's limit, else MemTotal) through the server (run by COPY FROM PROGRAM), so it
-// reads the /dev/shm the server allocates in, which a test process elsewhere cannot see. Where no
-// such build exists it skips t naming why, and fails t on GitHub Actions (testdb.SkipOutsideCI),
-// where indexupkeep_test's server is one that has it: a server that keeps its segments elsewhere
-// (dynamic_shared_memory_type is not posix), a login that may not run a program on the server, a
-// /dev/shm with no size limit, one larger than the memory the server may use, or one too large for
-// the build memory to pass within BuildMemoryCeiling.
+// may use, the smaller of its MemTotal and its cgroup's limit (serverMemory), through the server (run
+// by COPY FROM PROGRAM), so it reads the /dev/shm the server allocates in, which a test process
+// elsewhere cannot see. Where no such build exists it skips t naming why, and fails t on GitHub
+// Actions (testdb.SkipOutsideCI), where indexupkeep_test's server is one that has it: a server that
+// keeps its segments elsewhere (dynamic_shared_memory_type is not posix), a login that may not run a
+// program on the server, a /dev/shm with no size limit, one larger than the memory the server may
+// use, or one too large for the build memory to pass within BuildMemoryCeiling.
 func (h *harness) refusedBuildMemory() string {
 	h.t.Helper()
 	var kind string
@@ -469,10 +469,7 @@ func (h *harness) refusedBuildMemory() string {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	// shm is the size of the server's /dev/shm and memory the memory the server may use, in bytes,
-	// -1 where the server printed none.
-	shm, memory := int64(-1), int64(-1)
-	cgroup := int64(-1)
+	read := serverMemory{shm: -1, memTotal: -1, cgroup: -1}
 	for _, line := range lines {
 		fields := strings.Fields(line)
 		switch {
@@ -480,36 +477,108 @@ func (h *harness) refusedBuildMemory() string {
 			blocks, blocksErr := strconv.ParseInt(fields[1], 10, 64)
 			unit, unitErr := strconv.ParseInt(fields[2], 10, 64)
 			if blocksErr == nil && unitErr == nil {
-				shm = blocks * unit
+				read.shm = blocks * unit
 			}
 		case len(fields) == 3 && fields[0] == "MemTotal:" && fields[2] == "kB":
 			if kB, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
-				memory = kB << 10
+				read.memTotal = kB << 10
 			}
 		case len(fields) == 2 && fields[0] == "cgroup":
 			// A cgroup with no limit prints "max", or a number past any machine's memory.
 			if limit, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
-				cgroup = limit
+				read.cgroup = limit
 			}
 		}
 	}
-	if shm < 0 || memory < 0 {
+	if read.shm < 0 || read.memTotal < 0 {
 		h.t.Fatalf("the server printed %q, want its /dev/shm's blocks and block size and its MemTotal", lines)
 	}
-	if cgroup >= 0 && cgroup < memory {
-		memory = cgroup
-	}
-	if shm == 0 {
+	if read.shm == 0 {
 		testdb.SkipOutsideCI(h.t, "the server's /dev/shm has no size limit, so no build's segment is refused before it fills memory")
 	}
-	if shm > memory {
-		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, more than the %d bytes of memory the server may use: a build's segment past it fills that memory first where the kernel commits an allocation before it checks the whole of it against the file system's size, as gVisor's tmpfs does a 4 GiB chunk at a time", shm, memory)
+	if why, past := read.pastMemory(); past {
+		testdb.SkipOutsideCI(h.t, "%s", why)
 	}
+	shm := read.shm
 	buildMemory := shm>>30 + 1
 	if buildMemory<<30 > BuildMemoryCeiling {
 		testdb.SkipOutsideCI(h.t, "the server's /dev/shm holds %d bytes, and a build memory past it, %dGB, is more than the %d bytes a build with workers may take", shm, buildMemory, BuildMemoryCeiling)
 	}
 	return fmt.Sprintf("%dGB", buildMemory)
+}
+
+// serverMemory is what refusedBuildMemory reads through the server, in bytes: the size of its
+// /dev/shm, its MemTotal, and its cgroup's memory limit, -1 where the cgroup prints no number, as one
+// with no limit prints "max".
+type serverMemory struct {
+	shm, memTotal, cgroup int64
+}
+
+// pastMemory answers whether the server's /dev/shm holds more than the memory the server may use,
+// the smaller of its MemTotal and its cgroup's limit, and, where it does, why a refusal case skips,
+// naming the three readings and the smaller of the two.
+func (m serverMemory) pastMemory() (why string, past bool) {
+	memory, smaller := m.memTotal, "MemTotal"
+	cgroup := "none"
+	if m.cgroup >= 0 {
+		cgroup = strconv.FormatInt(m.cgroup, 10) + " bytes"
+		switch {
+		case m.cgroup < m.memTotal:
+			memory, smaller = m.cgroup, "the cgroup's limit"
+		case m.cgroup == m.memTotal:
+			smaller = "both, equal"
+		}
+	}
+	if m.shm <= memory {
+		return "", false
+	}
+	return fmt.Sprintf("the server's /dev/shm holds %d bytes, more than the %d bytes of memory the server may use: its MemTotal is %d bytes "+
+		"and its cgroup's limit %s, and the smaller is %s. A build's segment past /dev/shm fills that memory first where the kernel commits an "+
+		"allocation before it checks the whole of it against the file system's size, as gVisor's tmpfs does a 4 GiB chunk at a time",
+		m.shm, memory, m.memTotal, cgroup, smaller), true
+}
+
+// TestOnlyASharedMemoryPastTheServersMemorySkipsTheRefusalCases: refusedBuildMemory's skip of a
+// /dev/shm past the server's memory holds on the readings of the gVisor builds pod that measured
+// it, and on a /dev/shm one byte past the smaller of MemTotal and the cgroup's limit; it does not
+// hold on the native class's readings, on a Linux host's default /dev/shm of half its memory with or
+// without a cgroup limit, or on a /dev/shm exactly the memory the server may use. A skip names each
+// reading and which of MemTotal and the cgroup's limit is the smaller.
+func TestOnlyASharedMemoryPastTheServersMemorySkipsTheRefusalCases(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		read    serverMemory
+		past    bool
+		smaller string
+	}{
+		{"the native class (build-nosandbox): a 1 GiB /dev/shm under a 3 GiB cgroup", serverMemory{shm: 1 << 30, memTotal: 64818176 << 10, cgroup: 3 << 30}, false, ""},
+		{"a Linux host's default /dev/shm, half its memory, with no cgroup limit", serverMemory{shm: 8 << 30, memTotal: 16 << 30, cgroup: -1}, false, ""},
+		{"a Linux host's default /dev/shm under a cgroup v1 with no limit", serverMemory{shm: 8 << 30, memTotal: 16 << 30, cgroup: 9223372036854771712}, false, ""},
+		{"a /dev/shm exactly the cgroup's limit", serverMemory{shm: 3 << 30, memTotal: 16 << 30, cgroup: 3 << 30}, false, ""},
+		{"a /dev/shm one byte past the cgroup's limit", serverMemory{shm: 3<<30 + 1, memTotal: 16 << 30, cgroup: 3 << 30}, true, "the cgroup's limit"},
+		{"a /dev/shm one byte past MemTotal, with no cgroup limit", serverMemory{shm: 16<<30 + 1, memTotal: 16 << 30, cgroup: -1}, true, "MemTotal"},
+		{"the gVisor builds pod: /dev/shm with no size given, MemTotal and the cgroup's limit both 7.5 GiB", serverMemory{shm: 16300646400, memTotal: 8053063680, cgroup: 8053063680}, true, "both, equal"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			why, past := row.read.pastMemory()
+			if past != row.past {
+				t.Fatalf("pastMemory(%+v) = %t, %q, want %t", row.read, past, why, row.past)
+			}
+			if !past {
+				return
+			}
+			for _, want := range []string{strconv.FormatInt(row.read.shm, 10), strconv.FormatInt(row.read.memTotal, 10), "the smaller is " + row.smaller + "."} {
+				if !strings.Contains(why, want) {
+					t.Errorf("the skip reads %q, want it to name %q", why, want)
+				}
+			}
+			if row.read.cgroup >= 0 && !strings.Contains(why, strconv.FormatInt(row.read.cgroup, 10)+" bytes") {
+				t.Errorf("the skip reads %q, want it to name the cgroup's limit, %d bytes", why, row.read.cgroup)
+			}
+		})
+	}
 }
 
 // TestASharedMemoryRefusalIsAFailureRetried (cf-rebuild o): a rebuild with two workers and more
