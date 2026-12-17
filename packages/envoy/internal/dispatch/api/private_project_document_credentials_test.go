@@ -82,9 +82,10 @@ func (rig *privateProjectRig) namingTokenOf(person string) string {
 // else, one row each: that token's write to the public project's document, its read of that
 // document, its read of the private project's document as a missing one, and the write to the
 // private project's document by the same token held by the person the list names and by the
-// owner. Each request reads what its caller reads of the projects once (projectReads): the project
-// check of a write to a private project and the document check behind it share that read
-// (withRequestViewer).
+// owner. Each request reads what its caller reads of the projects at most once (projectReads): the
+// sight gate's read of a read, and the project check's of a write to a private project's document,
+// which every layer behind shares (withRequestViewer); the token's write to the public project's
+// document is the project check's alone, by its list, and reads none.
 func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -104,26 +105,32 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 		caller               documentCaller
 		method, target, body string
 		status               int
+		// reads is how many times the request reads what its caller reads of the projects: once
+		// for a read, which the sight gate holds, and once for a write of the private project's
+		// document by id, which the project check holds to what its person reads (R-35). A write
+		// of the public project's document by the token is the project check's alone, which reads
+		// no viewer for it, and no layer behind reads one.
+		reads int64
 		// missing is the same request for a document that does not exist, which the row's answer
 		// must be byte for byte, where the row's target is the private project's document hidden
 		// from its caller.
 		missing string
 	}{
 		{"writes the private project's document as a missing one", unlisted, http.MethodPost, comments(rig.private.document), note,
-			http.StatusForbidden, comments(missingDocument)},
-		{"writes the public project's document", unlisted, http.MethodPost, comments(rig.public.document), note, http.StatusCreated, ""},
-		{"reads the public project's document", unlisted, http.MethodGet, read(rig.public.document), "", http.StatusOK, ""},
+			http.StatusForbidden, 1, comments(missingDocument)},
+		{"writes the public project's document", unlisted, http.MethodPost, comments(rig.public.document), note, http.StatusCreated, 0, ""},
+		{"reads the public project's document", unlisted, http.MethodGet, read(rig.public.document), "", http.StatusOK, 1, ""},
 		{"reads the private project's document as a missing one", unlisted, http.MethodGet, read(rig.private.document), "",
-			http.StatusNotFound, read(missingDocument)},
-		{"writes the private project's document", listed, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, ""},
-		{"writes the private project's document", owner, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, ""},
+			http.StatusNotFound, 1, read(missingDocument)},
+		{"writes the private project's document", listed, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, 1, ""},
+		{"writes the private project's document", owner, http.MethodPost, comments(rig.private.document), note, http.StatusCreated, 1, ""},
 	} {
 		name := row.method + " " + row.target + ", " + row.caller.name + " " + row.name
 		reads.take()
 		answer := rig.answerOn(counted, row.caller, row.method, row.target, row.body, "")
-		if resolved := reads.take(); answer.Code != row.status || resolved != 1 {
-			t.Errorf("%s: answered %d %s and read the caller's projects %d times, want %d and once",
-				name, answer.Code, strings.TrimSpace(answer.Body.String()), resolved, row.status)
+		if resolved := reads.take(); answer.Code != row.status || resolved != row.reads {
+			t.Errorf("%s: answered %d %s and read the caller's projects %d times, want %d and %d reads",
+				name, answer.Code, strings.TrimSpace(answer.Body.String()), resolved, row.status, row.reads)
 		}
 		if row.missing == "" {
 			continue
