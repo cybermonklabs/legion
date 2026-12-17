@@ -584,6 +584,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '!$test'
@@ -803,6 +804,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -897,6 +900,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1186,6 +1191,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1367,6 +1374,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - github.com/sjawhar/envoy/going$
             - github.com/sjawhar/envoy/going/goingtest$
             - github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1530,6 +1539,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1758,6 +1769,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -1930,6 +1943,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2105,6 +2120,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
@@ -2313,6 +2330,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
@@ -2470,6 +2488,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/githubapi/**.go'
             - '**/packages/envoy/internal/dispatch/githubreads/**.go'
             - '**/packages/envoy/internal/dispatch/githubapp/**.go'
+            - '**/packages/envoy/internal/dispatch/brokertokens/**.go'
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
@@ -2578,6 +2597,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/mergewindow/mergewindowtest/**.go'
             - '!**/packages/envoy/internal/dispatch/docs/docstest/**.go'
             - '!**/packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest/**.go'
+            - '!**/packages/envoy/internal/dispatch/brokertokens/brokertokenstest/**.go'
             - '!**/packages/envoy/going/goingtest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphstore/graphseedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphstore/graphstoretest/**.go'
@@ -2610,6 +2630,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/brokertokens/brokertokenstest$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
