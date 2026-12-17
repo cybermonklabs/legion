@@ -45,7 +45,9 @@ async function loadEarlier(view: LiveView, tokens: string[]): Promise<number> {
  */
 export async function answerIdless(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
-  await session.killBridge();
+  // Every process of the session ends before the fixture is appended: Claude Code outlives a
+  // killed bridge until its parent-death SIGTERM takes effect, and could still write the file.
+  await session.crash();
   const rows = session.transcript();
   const userTemplate = [...rows].reverse().find((row) => row.type === "user" && !row.isMeta);
   const assistantTemplate = [...rows].reverse().find((row) => row.type === "assistant");

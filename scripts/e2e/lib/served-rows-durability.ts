@@ -72,12 +72,22 @@ export async function sendToHandoff(ctx: RowContext): Promise<void> {
   const anchor = token("anchor");
   await view.send(`Served rows anchor: reply with ${anchor}.`);
   await ctx.answeredAndDrawn(view, anchor);
+  // The bridge's write to Claude Code's stdin is seen by the sampler only where Claude Code leaves
+  // the bytes unread for a millisecond; otherwise the bound is Claude Code's echo of the line, which
+  // comes after the write. Claude Code echoes its next input only seconds after a turn's end (it
+  // finishes its own post-turn work first), so each Send goes to an idle Claude Code, as a
+  // person's later message does, and the echo bounds the handoff closely from above.
+  const IDLE_MS = 8_000;
+  await waitFor("the anchor's turn to end", () => session.turnsEnded() >= 1, 60_000, 100);
+  await sleep(IDLE_MS);
   const cohort: { token: string; id: string; clickedAt: number }[] = [];
   for (let i = 1; i <= 20; i++) {
     const t = token(`handoff${i}`);
     const sent = await view.send(`Send to handoff ${i}: reply with ${t}.`);
     cohort.push({ token: t, id: sent.id, clickedAt: sent.clickedAt });
     await ctx.answeredAndDrawn(view, t);
+    await waitFor(`Send ${i}'s turn to end`, () => session.turnsEnded() >= i + 1, 60_000, 100);
+    await sleep(IDLE_MS);
   }
   await view.shot("cohort-answered");
   const journal = session.journalFile();

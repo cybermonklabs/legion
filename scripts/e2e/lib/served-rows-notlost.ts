@@ -105,9 +105,20 @@ export async function goneUndecided(ctx: RowContext): Promise<void> {
 export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
   const f = token("F");
-  ctx.provider.plan(f, { kind: "hold" });
+  // F's turn runs a long tool call: its first answer reaches Claude Code, whose echo of F, which
+  // it writes only once the model's answer starts, makes F taken, so the plugin hands G to the
+  // bridge while that turn still runs.
+  ctx.provider.plan(f, { kind: "tool", command: `sleep 90 # ${f}` });
   const sentF = await view.send(`Gone row F, a running turn: reply with ${f}.`);
-  await waitFor("the stand-in to hold F's answer", () => ctx.provider.holding(f), 60_000);
+  await waitFor(
+    "F's tool call to run",
+    () =>
+      session
+        .transcript()
+        .some((row) => row.type === "assistant" && JSON.stringify(row).includes(`sleep 90 # ${f}`)),
+    60_000,
+    200
+  );
   const g = token("G");
   const sentG = await view.send(`Gone row G, behind the running turn: reply with ${g}.`);
   await waitFor(
@@ -122,7 +133,6 @@ export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   };
   await session.crash();
   const killedAt = Date.now();
-  ctx.provider.release(f);
   const past = await pastHorizon(ctx, view, sentG.id, NOT_DELIVERED, 150_000);
   await view.reload();
   await view.shot("gone-never-handed");

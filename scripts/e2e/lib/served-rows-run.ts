@@ -134,6 +134,9 @@ export class RowContext {
         cpSync(session.pluginData, join(keep, "plugin-data"), { recursive: true });
       const seams = join(session.seamDir, "seams.jsonl");
       if (existsSync(seams)) copyFileSync(seams, join(keep, "seams.jsonl"));
+      // Claude Code keeps each MCP server's stderr, the claude-envoy plugin's among them, here.
+      const mcpLogs = join(session.home, ".cache", "claude-cli-nodejs");
+      if (existsSync(mcpLogs)) cpSync(mcpLogs, join(keep, "claude-cli-logs"), { recursive: true });
     }
     writeFileSync(join(this.dir, "facts.json"), `${JSON.stringify(this.facts, null, 2)}\n`);
   }
