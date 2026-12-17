@@ -40,28 +40,6 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 	return relay, client.Connection(), registry
 }
 
-// cutLinks cuts every link of relay once its dropped request is out, and returns where the moment
-// conn has reconnected through it comes. Its watch of conn ends with the test.
-func cutLinks(t *testing.T, relay *testnats.UnansweredRelay, conn *natsgo.Conn) <-chan time.Time {
-	before := conn.Stats().Reconnects
-	relay.Drop()
-	ended := t.Context().Done()
-	reconnected := make(chan time.Time, 1)
-	go func() {
-		poll := time.NewTicker(time.Millisecond)
-		defer poll.Stop()
-		for conn.Stats().Reconnects == before {
-			select {
-			case <-ended:
-				return
-			case <-poll.C:
-			}
-		}
-		reconnected <- time.Now()
-	}()
-	return reconnected
-}
-
 // requireDeleteLostBeforeHalfItsBound arms relay to drop the next send of its subject, makes call
 // within leaderReadLostBound on a goroutine of its own, and cuts every link of the relay once that
 // send is out: the order of a request whose bytes reached the socket and died with it. It requires
@@ -90,7 +68,7 @@ func requireDeleteLostBeforeHalfItsBound(t *testing.T, relay *testnats.Unanswere
 		answers <- answer{err: err, at: time.Now()}
 	}()
 	testwait.WithinPolling(t, leaderReadLostBound, testwait.Poll, "the relay to count a send of "+relay.Subject(), func() bool { return relay.Sent() >= 1 })
-	reconnected := cutLinks(t, relay, conn)
+	reconnected := relay.DropAndWatchReconnect(t, conn)
 	got := testwait.Receive(t, what+" whose connection was cut to answer", answers)
 	took := got.at.Sub(began)
 	if errors.Is(got.err, bus.ErrRequestLostWithConnection) && took < leaderReadLostBound/2 {

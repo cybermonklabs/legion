@@ -71,30 +71,8 @@ type lostAnswer struct {
 	at  time.Time
 }
 
-// cutLinks cuts every link of relay once its dropped request is out, and returns where the moment
-// conn has reconnected through it comes. Its watch of conn ends with the test.
-func cutLinks(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) <-chan time.Time {
-	before := conn.Stats().Reconnects
-	relay.Drop()
-	ended := t.Context().Done()
-	reconnected := make(chan time.Time, 1)
-	go func() {
-		poll := time.NewTicker(time.Millisecond)
-		defer poll.Stop()
-		for conn.Stats().Reconnects == before {
-			select {
-			case <-ended:
-				return
-			case <-poll.C:
-			}
-		}
-		reconnected <- time.Now()
-	}()
-	return reconnected
-}
-
-// awaitRelayedReconnect waits, until the test's deadline, for the reconnect cutLinks watches, and
-// returns its moment.
+// awaitRelayedReconnect waits, until the test's deadline, for the reconnect
+// testnats.UnansweredRelay.DropAndWatchReconnect watches, and returns its moment.
 func awaitRelayedReconnect(t *testing.T, reconnected <-chan time.Time) time.Time {
 	t.Helper()
 	return testwait.Receive(t, "the connection to reconnect through the relay", reconnected)
@@ -104,30 +82,32 @@ func awaitRelayedReconnect(t *testing.T, reconnected <-chan time.Time) time.Time
 // conn has reconnected through it.
 func cutAndAwaitReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) time.Time {
 	t.Helper()
-	return awaitRelayedReconnect(t, cutLinks(t, relay, conn))
+	return awaitRelayedReconnect(t, relay.DropAndWatchReconnect(t, conn))
 }
 
-// requireLostAtTheReconnect requires the call to have answered ErrRequestLostWithConnection no
-// later than lostRequestAfterReconnect after the reconnect, a bound an answer at the drop meets.
-func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAnswer, reconnected time.Time) {
+// requireLostAtTheReconnect requires the call that began at began, within bound, to have answered
+// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect, and
+// sooner than bound less lostRequestAfterReconnect after it began. An answer at the drop meets
+// both; one at the bound misses the second however late the reconnect came.
+func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAnswer, began time.Time, bound time.Duration, reconnected time.Time) {
 	t.Helper()
 	var answer lostAnswer
 	select {
 	case answer = <-answers:
-	case <-time.After(lostRequestWait + time.Second):
-		t.Fatalf("%s whose connection was cut has not answered %s after the reconnect", what, lostRequestWait+time.Second)
+	case <-time.After(bound + time.Second):
+		t.Fatalf("%s whose connection was cut has not answered %s after the reconnect", what, bound+time.Second)
 	}
-	after := answer.at.Sub(reconnected)
-	if !errors.Is(answer.err, ErrRequestLostWithConnection) || after > lostRequestAfterReconnect {
-		t.Fatalf("%s whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it, not the %s deadline",
-			what, answer.err, after.Round(time.Millisecond), ErrRequestLostWithConnection, lostRequestAfterReconnect, lostRequestWait)
+	took, after := answer.at.Sub(began), answer.at.Sub(reconnected)
+	if !errors.Is(answer.err, ErrRequestLostWithConnection) || after > lostRequestAfterReconnect || took >= bound-lostRequestAfterReconnect {
+		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v within %s of the reconnect and sooner than %s after it began, not at its %s bound",
+			what, answer.err, took.Round(time.Millisecond), after.Round(time.Millisecond), ErrRequestLostWithConnection, lostRequestAfterReconnect, bound-lostRequestAfterReconnect, bound)
 	}
 }
 
 // loseWithTheConnection arms relay to drop the next send of its subject, makes call within bound on
 // conn's client, and cuts relay's links once that send is out: the order of a request whose bytes
 // reached the socket and then died with it. It returns when call began, where the moment conn
-// reconnects comes (cutLinks), and where call's answer comes.
+// reconnects comes (testnats.UnansweredRelay.DropAndWatchReconnect), and where call's answer comes.
 func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, bound time.Duration, call func(context.Context) error) (began time.Time, reconnected <-chan time.Time, answers <-chan lostAnswer) {
 	t.Helper()
 	relay.Arm(1)
@@ -140,19 +120,20 @@ func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *
 		answered <- lostAnswer{err: err, at: time.Now()}
 	}()
 	awaitRelaySent(t, relay, 1)
-	return began, cutLinks(t, relay, conn), answered
+	return began, relay.DropAndWatchReconnect(t, conn), answered
 }
 
 // requireLostWithTheConnection makes call within lostRequestWait on conn's client, loses its
 // request with the connection (loseWithTheConnection), and requires call to answer
-// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect. It
-// suits a call whose request waits on nats.go's response subscription with no flush behind it - a
-// KV read or write, a JetStream publish - which nats.go fails at no cut, so the one thing that can
-// end it early is the connection watch, which ends it at the drop.
+// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect and
+// before its bound (requireLostAtTheReconnect). It suits a call whose request waits on nats.go's
+// response subscription with no flush behind it - a KV read or write, a JetStream publish - which
+// nats.go fails at no cut, so the one thing that can end it early is the connection watch, which
+// ends it at the drop.
 func requireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
 	t.Helper()
-	_, reconnected, answers := loseWithTheConnection(t, relay, conn, lostRequestWait, call)
-	requireLostAtTheReconnect(t, what, answers, awaitRelayedReconnect(t, reconnected))
+	began, reconnected, answers := loseWithTheConnection(t, relay, conn, lostRequestWait, call)
+	requireLostAtTheReconnect(t, what, answers, began, lostRequestWait, awaitRelayedReconnect(t, reconnected))
 }
 
 // lostReadBound is the bound the reads requireLostBeforeHalfItsBound loses are held to: well above
@@ -233,6 +214,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	conn := consumers.client.Connection()
 
 	relay.Arm(1)
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -244,7 +226,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	awaitFlushedSinceDrop(t, relay)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected)
+	requireLostAtTheReconnect(t, "a consumer info", answers, began, lostRequestWait, reconnected)
 }
 
 // lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
@@ -688,6 +670,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 
 	relay.Arm(1)
+	began := time.Now()
 	readCtx, cancelRead := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancelRead()
 	answers := make(chan lostAnswer, 1)
@@ -698,7 +681,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 	testwait.Receive(t, "the read to enter its connection-watched wait for the reply", waiting)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a read of a kept lane", answers, reconnected)
+	requireLostAtTheReconnect(t, "a read of a kept lane", answers, began, lostRequestWait, reconnected)
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the lost read sent %d requests, want one: a request that may have reached the server is not sent again", sent)
 	}
@@ -808,6 +791,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	client.AddReconnectHook(link.hook)
 	conn := client.Connection()
 
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -825,7 +809,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	}
 	reconnected := link.cut(t)
 
-	requireLostAtTheReconnect(t, "a request to a subscriber that never answers", answers, reconnected)
+	requireLostAtTheReconnect(t, "a request to a subscriber that never answers", answers, began, lostRequestWait, reconnected)
 }
 
 // A pull whose watch reads the disconnect ends with ErrSessionPullReconnected at the drop, while
