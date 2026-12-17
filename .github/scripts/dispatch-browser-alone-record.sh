@@ -10,10 +10,9 @@
 # sampler's two files.
 # The runner sets $RUNNER_TEMP for every step.
 #
-# An alone or layout target that RUNNER_TEMP does not reach writes both under its own $TEST_TMPDIR
-# instead, and runs this script itself at its end with that directory as its one argument
-# (dispatch-browser-alone-suite.sh, dispatch-browser-layout-suite.sh), so the record holds the
-# same files.
+# An alone or layout target that RUNNER_TEMP does not reach writes both under a short directory of
+# its own in /tmp instead, and runs this script itself at its end with that directory as its one
+# argument (dispatch-browser-alone-suite.sh), so the record holds the same files.
 #
 # The shard job's step of this name is .github/scripts/dispatch-browser-shard-record.sh, a
 # script of its own: that job runs a file store beside its stacks, and collects its log too,

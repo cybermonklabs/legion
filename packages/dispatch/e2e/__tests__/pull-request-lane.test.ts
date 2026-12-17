@@ -28,6 +28,7 @@ import { laneArm, laneProjects, laneValue } from "../../web/src/__tests__/shard-
 import {
   clockSpecNames,
   type ListedRow,
+  nestingLayoutProjectName,
   nestingLayoutSpecs,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -212,8 +213,10 @@ const otherStepSpecs = starlarkList(stepSpecs, "E2E_OTHER_STEP_SPECS");
 const e2eDir = fileURLToPath(new URL("..", import.meta.url));
 /** The spec groups' union, as packages/dispatch/BUILD.bazel globs it: every spec file but the
  *  step targets' (e2e/browser-step-specs.bzl) and the two-process files. */
-const groupedSpecs = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })]
-  .map((path) => `e2e/${path}`)
+const specFiles = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })].map(
+  (path) => `e2e/${path}`
+);
+const groupedSpecs = specFiles
   .filter(
     (path) =>
       !path.endsWith(".multiprocess.e2e.ts") &&
@@ -255,47 +258,30 @@ test("a file one side holds and the other lacks is named, and equal sides have n
 const layoutSpecs = starlarkList(stepSpecs, "E2E_LAYOUT_SPECS");
 
 test("the layout target's specs are the files chromium-layout owns, and no spec group's", () => {
-  const specFiles = [...new Bun.Glob("**/*.e2e.ts").scanSync({ cwd: e2eDir })].map(
-    (path) => `e2e/${path}`
-  );
   expect(specFiles.filter((path) => nestingLayoutSpecs.test(path)).sort()).toEqual(
     [...layoutSpecs].sort()
   );
   expect(layoutSpecs.filter((path) => !otherStepSpecs.includes(path))).toEqual([]);
 });
 
-/** The layout target's command, whose Playwright selection the row below lists. */
-const layoutSuiteScript = readFileSync(
-  new URL("../../../../.github/scripts/dispatch-browser-layout-suite.sh", import.meta.url),
-  "utf8"
-);
-
-// The layout target is listed with its script's own selection, and only once the four listings
-// this file starts at its top have ended, fulfilled or rejected, so the file holds no more
-// listings at once than they do.
+// The layout target runs its project whole (dispatch-browser-alone-suite.sh <project> 4), and is
+// listed only once the four listings this file starts at its top have ended, fulfilled or
+// rejected, so the file holds no more listings at once than they do.
 test(
   "no lane's projects hold a nesting-layout row, and the layout target lists each once",
   async () => {
     await Promise.allSettled([lane, defaultSelection, fullSelection, askCardSelection]);
-    const selection = /--project=(\S+)\s*(?:\\\r?\n)?\s+'([^']+)'/u.exec(layoutSuiteScript);
-    expect(selection, "the layout suite's --project and file filter").not.toBeNull();
-    const [, project = "", filter = ""] = selection ?? [];
+    const project = nestingLayoutProjectName;
     const layout = rowsOfListing(
-      await listing(import.meta.url, "e2e/playwright.config.ts", {}, [
-        `--project=${project}`,
-        filter,
-      ])
+      await listing(import.meta.url, "e2e/playwright.config.ts", {}, [`--project=${project}`])
     );
     const inLayoutFile = (row: Pick<ListedRow, "file">) => nestingLayoutSpecs.test(row.file);
     expect(
       layout.filter((row) => !inLayoutFile(row) || row.project !== project).map(rowKey)
     ).toEqual([]);
-    for (const spec of layoutSpecs) {
-      expect(
-        layout.some((row) => `e2e/${row.file.replace(/^e2e\//u, "")}` === spec),
-        `the layout target's rows of ${spec}`
-      ).toBe(true);
-    }
+    expect([...filesOf(layout)].sort(), "the files the layout target's rows are in").toEqual(
+      [...layoutSpecs].sort()
+    );
     expect(new Set(layout.map(rowKey)).size).toBe(layout.length);
     expect(
       rowsOfListing(await defaultSelection)

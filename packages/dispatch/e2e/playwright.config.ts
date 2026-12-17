@@ -10,6 +10,7 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
   nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -316,7 +317,7 @@ const parallelProjects = [
 // duplicate-row and no-browser listings still read them; the regular shards name their projects
 // and omit it (e2e/README.md, "The Playwright configuration").
 const nestingLayoutProject = {
-  name: "chromium-layout",
+  name: nestingLayoutProjectName,
   testMatch: nestingLayoutSpecs,
   use: { ...devices["Desktop Chrome"] },
   retries: 0,

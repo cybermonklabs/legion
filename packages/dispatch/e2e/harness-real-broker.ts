@@ -50,6 +50,7 @@ import {
   clockProjectNames,
   type FileSelection,
   filesOnCommandLine,
+  nestingLayoutProjectName,
   projectsOnCommandLine,
   stubProjectNames,
   viewAckTimingProjectNames,
@@ -71,6 +72,7 @@ const projectsWithoutTheSpec: readonly string[] = [
   ...viewAckTimingProjectNames,
   ...busProjectNames,
   ...stubProjectNames,
+  nestingLayoutProjectName,
 ];
 
 /** Whether a run whose command line keeps `files` and names `projects` can run a row of the spec.

@@ -427,6 +427,11 @@ export const busSpecPattern = new RegExp(
 export const nestingLayoutSpecs =
   /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
 
+/** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
+ *  project the layout target runs, and one of the projects `e2e/harness-real-broker.ts` knows
+ *  select no row of its spec. */
+export const nestingLayoutProjectName = "chromium-layout";
+
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project
  *  (`busProjectNames`), false when none is. A run that selects both kinds is refused, naming

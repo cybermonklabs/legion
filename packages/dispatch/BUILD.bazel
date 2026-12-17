@@ -1301,26 +1301,31 @@ step_test(
     ],
 )
 
+_LAYOUT_PROJECT = "chromium-layout"
+
 # The layout job (the full lane): the complete nesting-layout specs (E2E_LAYOUT_SPECS) in the
-# chromium-layout project on four real-stack workers, apart from the spec groups, which leave
-# those files out (E2E_OTHER_STEP_SPECS). browser: the browser image's container, whose Chromium
-# and PostgreSQL the layout readings were taken with, as for the alone targets. e2e-project: the
-# identity ci-ok's browser row reader owes its blob report and row count under
-# (dispatch-browser-layout-suite.sh). exclusive runs it alone in its leg.
+# chromium-layout project (e2e/configurations.ts's nestingLayoutProjectName) on four real-stack
+# workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
+# alone suite runs it with a worker count of 4. browser: the alone targets' browser image, in
+# which the layout budget's reading was taken. e2e-project: the identity ci-ok's browser row
+# reader owes its blob report and row count under. exclusive runs it alone in its leg.
+# merge-group-placement: it runs longer than ten minutes, so pull requests leave it out.
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
     command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-layout-suite.sh",
+        "../../.github/scripts/dispatch-browser-alone-suite.sh",
+        _LAYOUT_PROJECT,
+        "4",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         ":e2e_harness_data",
         "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-layout-suite.sh",
+        "//.github/scripts:dispatch-browser-alone-suite.sh",
         "//.github/scripts:dispatch-browser-samples.sh",
     ] + E2E_LAYOUT_SPECS,
-    deadline = 1800,
+    deadline = 840,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "DISPATCH_E2E_PG_CONNECTIONS",
@@ -1331,8 +1336,9 @@ step_test(
     tags = [
         "browser",
         "cpu:4",
-        "e2e-project:chromium-layout",
+        "e2e-project:" + _LAYOUT_PROJECT,
         "exclusive",
+        "merge-group-placement",
         "no-sandbox",
     ],
 )

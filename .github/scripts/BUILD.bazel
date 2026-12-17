@@ -59,12 +59,8 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's pull-request-lane test reads each shard lane's project selection and the layout
-    # target's.
-    srcs = [
-        "dispatch-browser-layout-suite.sh",
-        "dispatch-browser-shard-suite.sh",
-    ],
+    # dispatch's pull-request-lane test reads each shard lane's project selection.
+    srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -80,7 +76,6 @@ exports_files(
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-built-inputs.sh",
-        "dispatch-browser-layout-suite.sh",
         "dispatch-browser-run-identity.sh",
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-by-name.sh",

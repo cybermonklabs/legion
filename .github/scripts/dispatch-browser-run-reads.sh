@@ -301,7 +301,7 @@ case "$mode" in
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
     # The `layout` job becomes `alone-chromium-layout`: its target's identity is the project
     # `chromium-layout`, so its blob report and row count carry the names an alone leg's do
-    # (.github/scripts/dispatch-browser-layout-suite.sh).
+    # (.github/scripts/dispatch-browser-alone-suite.sh runs both).
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
     # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
     # passes them over and reading three names them as holding no row. `visual` is in that filter

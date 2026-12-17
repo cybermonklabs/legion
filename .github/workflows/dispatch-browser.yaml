@@ -167,13 +167,16 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#layout-job
   layout:
     runs-on: ubuntu-24.04
-    # why: .github/ci-notes/dispatch-browser.md#alone-budget
+    # why: .github/ci-notes/dispatch-browser.md#layout-job
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#layout-budget
-    timeout-minutes: 45
+    # The browser step's 15 minutes; 440 s for the steps without a budget (the alone job's 433 s,
+    # with the shard job's four-copy PostgreSQL reading, 10 s, for alone's one-copy 3 s); the
+    # contracts build's 2 s; the three Bazel steps at 32 + 32 + 296 s.
+    timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,7 +198,7 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 4
       - name: Browser-test the complete nesting-layout specs
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
-        timeout-minutes: 30
+        timeout-minutes: 15
         run: >-
           bazel test --config=ci --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
@@ -204,7 +207,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-blob-layout-${{ github.run_attempt }}
+          name: ${{ inputs.job }}-blob-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ runner.temp }}/leg-report
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run
       - name: What the run left behind
@@ -213,13 +216,13 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-record-layout-${{ github.run_attempt }}
+          name: ${{ inputs.job }}-record-alone-chromium-layout-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
       # why: .github/ci-notes/dispatch-browser.md#alone-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: ${{ inputs.job }}-test-results-layout-${{ github.run_attempt }}
+          name: ${{ inputs.job }}-test-results-alone-chromium-layout-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
 
@@ -521,7 +524,7 @@ jobs:
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
     needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
-    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped') }}
+    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
