@@ -21,13 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Each path of the bm25 read orders its body list by its own score (searchBM25Path): the wide
-// read by the score each kind's ordered scan of the index over every kind answers from its
-// postings (bm25_get_current_score on searchBM25Index), except for each kind's first
-// searchBM25RescoreDepth candidates in that scan's order, which it scores from their text
-// (searchBM25BodyScan), and the narrow read by each candidate's score computed from its text on
-// that index (bm25_text_bm25query_score), since its scans' scores are on each kind's own
-// statistics. The two scores can order two candidates apart: pg_textsearch 1.5.1's index scores an
+// Each path of the bm25 read orders its body list by its own score (searchBM25Path): the score each
+// kind's ordered scan answers from its postings (bm25_get_current_score), of the index over every
+// kind on the wide read and of the kind's own index on the narrow read, except for each kind's
+// first searchBM25RescoreDepth candidates in that scan's order, which both paths score from their
+// text on the index over every kind (bm25_text_bm25query_score, searchBM25BodyScan). The two
+// scores can order two candidates apart: pg_textsearch 1.5.1's index scores an
 // unspilled row on its exact document length, and the text score on a rounded one
 // (TestBM25FreshAndSpilledDocumentLengths), which is 1,048 for every length from 1,048 to 1,175
 // tokens. The near issue says the word 30 times in about 1,060 tokens, and the far one 31 times in
@@ -37,13 +36,17 @@ import (
 // from a read by the text's, and then holds each path's body list, read through bm25ReadOn, to the
 // fixture's two issues and their two spec documents, every match it holds, in the order of its own
 // scores, with the read's own keys after the score (written_at desc, kind, id). Each kind's two
-// candidates are inside the wide read's depth, so both lists hold them in the texts' order, which
-// is not the index's; TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText holds a candidate
-// past the depth to the scan's score.
+// candidates are inside both reads' depth, so both lists hold them in the texts' order, which is
+// not the index's, and the documents among the issues by their text scores on every kind's
+// statistics; TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText and
+// TestTheNarrowReadScoresEachKindsFirstCandidatesFromTheirText hold a candidate past the depth to
+// its scan's score.
 //
 // Controls: with the wide read taking every candidate's score from its scan, as it did before the
 // rescore, its body list holds the near issue before the far one and this test fails; with the
-// narrow read taking its scans' scores, its list holds the near issue first and this test fails;
+// narrow read taking its scans' scores with no rescore, its list holds the near issue first and
+// this test fails; with the narrow read's rescore on each kind's own index rather than the index
+// over every kind, its list holds the issues and documents in another order and this test fails;
 // with the read's outer query keeping issues alone, both lists lack the documents and this test
 // fails.
 func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
@@ -152,19 +155,9 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 
 // The wide read scores each kind's first candidates in its scan's order, as many as its depth
 // (searchBM25RescoreDepth), from their text, every other candidate keeps the scan's score, and the
-// body list orders them all by the score each holds (searchBM25BodyScan). The fixture's three
-// comments are in one length of pg_textsearch 1.5.1's rounding, 1,048 for every length from 1,048 to
-// 1,175 tokens (TestBM25FreshAndSpilledDocumentLengths), so their text scores read one length for
-// all three and rank them by how often each says the word: long32 (32 times) before long31 (31)
-// before short30 (30). The index scores an unspilled row on its exact length, and short30 is about
-// 115 tokens shorter than the other two, so the scan answers short30, long32, long31. The test holds
-// the fixture to both orders first, since a fixture whose two orders agree cannot tell one depth
-// from another. The comments are written short30, long31, long32, an order neither score gives, so
-// a read that took the first written for the first in the scan's order cannot pass. Read with a
-// depth of 2, long32, inside the depth, takes its text score and the first place, and long31, past
-// the depth, keeps its scan's score and the last place, below short30, though its text score is
-// above short30's; read at searchBM25RescoreDepth, all three take their text scores, in the texts'
-// order.
+// body list orders them all by the score each holds (searchBM25BodyScan). The fixture and the reads
+// are requireEachKindsFirstCandidatesTextScored's, whose scan here is the ordered scan of the index
+// over every kind filtered to comments.
 //
 // Controls: with the wide read taking every candidate's score from its scan, as it did before the
 // rescore, both reads answer the scan's order and this test fails; with the read rescoring every
@@ -173,7 +166,47 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 // and this test fails.
 func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "RESCORE", "Rescore survey", "Readings of the old pump house.")
+	requireEachKindsFirstCandidatesTextScored(t, "RESCORE", searchBM25Wide)
+}
+
+// The narrow read scores each kind's first candidates in the order of the scan of its kind's own
+// index (searchBM25KindIndex), as many as its depth (searchBM25RescoreDepth), from their text on
+// the index over every kind, every other candidate keeps the kind index's score, and the body list
+// orders them all by the score each holds (searchBM25BodyScan). The fixture and the reads are
+// requireEachKindsFirstCandidatesTextScored's, whose scan here is the ordered scan of
+// search_items_bm25_comment. The kind index's score is on the comments' own statistics, three
+// rows that all hold the word, where the text score is on every kind's, so a comment past the depth
+// scores below every comment inside it: the reads hold that place, as the wide read's do.
+//
+// Controls: with the narrow read scoring every candidate from its text, as it did before, the read
+// of depth 2 answers the texts' order and this test fails; with every candidate keeping the kind
+// index's score, both reads answer the scan's order and this test fails; with the rescore numbering
+// its rows by written_at, the read of depth 2 rescores short30 and long31 and this test fails.
+func TestTheNarrowReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
+	t.Parallel()
+	requireEachKindsFirstCandidatesTextScored(t, "NRESCORE", searchBM25Narrow)
+}
+
+// requireEachKindsFirstCandidatesTextScored holds the read on path to scoring each kind's first
+// candidates in its body scan's order, as many as its depth, from their text on the index over
+// every kind, every other candidate to its scan's score, and its body list to ordering them all by
+// the score each holds (searchBM25BodyScan). It writes three comments on an issue of project. The
+// three are in one length of pg_textsearch 1.5.1's rounding, 1,048 for every length from 1,048 to
+// 1,175 tokens (TestBM25FreshAndSpilledDocumentLengths), so their text scores read one length for
+// all three and rank them by how often each says the word: long32 (32 times) before long31 (31)
+// before short30 (30). The index scores an unspilled row on its exact length, and short30 is about
+// 115 tokens shorter than the other two, so the scan answers short30, long32, long31. It holds the
+// fixture to both orders first, since a fixture whose two orders agree cannot tell one depth from
+// another, and to long31's scan score being below short30's text score, since otherwise long31
+// would take the same place whichever score it held. The comments are written short30, long31,
+// long32, an order neither score gives, so a read that took the first written for the first in the
+// scan's order cannot pass. Read with a depth of 2, long32, inside the depth, takes its text score
+// and the first place, and long31, past the depth, keeps its scan's score and the last place, below
+// short30, though its text score is above short30's; read at searchBM25RescoreDepth, all three
+// take their text scores, in the texts' order.
+func requireEachKindsFirstCandidatesTextScored(t *testing.T, project string, path searchBM25Path) {
+	t.Helper()
+	w := newSearchAtCutWorld(t, project, "Rescore survey", "Readings of the old pump house.")
 	ctx := context.Background()
 	short30 := w.comment(t, strings.Repeat("lodestar ", 30)+bm25Padding(1022))
 	long31 := w.comment(t, strings.Repeat("lodestar ", 31)+bm25Padding(1136))
@@ -187,20 +220,26 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	query := `to_bm25query('lodestar', ` + store.QuoteLiteral(searchBM25Index) + `)`
-	ordered := func(statement string) (order []string, scores []float64) {
+	// The body scan of comments on path, as searchBM25BodyScan writes it.
+	scan := `where (s.kind = 'comment') is true order by (s.text || '') <@> ` + query
+	if path == searchBM25Narrow {
+		scan = `where s.kind = 'comment' order by s.text <@> to_bm25query('lodestar', ` + store.QuoteLiteral(searchBM25KindIndex("comment")) + `)`
+	}
+	ordered := func(statement string) (order []string, scores map[string]float64) {
 		t.Helper()
 		rows, err := tx.Query(ctx, statement)
 		if err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 		defer rows.Close()
+		scores = make(map[string]float64)
 		for rows.Next() {
 			var id string
 			var score float64
 			if err := rows.Scan(&id, &score); err != nil {
 				t.Fatal(err)
 			}
-			order, scores = append(order, names[id]), append(scores, score)
+			order, scores[names[id]] = append(order, names[id]), score
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
@@ -212,30 +251,31 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatal(err)
 	}
-	index, indexScores := ordered(`select s.id, bm25_get_current_score() from search_items s
-		where (s.kind = 'comment') is true order by (s.text || '') <@> ` + query + ` limit 100`)
-	if !slices.Equal(index, []string{"short30", "long32", "long31"}) || !slices.Equal(text, []string{"long32", "long31", "short30"}) {
-		t.Fatalf("the scan orders the comments %v by %v and their texts %v by %v, want the scan short30, long32, long31 and the texts long32, long31, short30",
-			index, indexScores, text, textScores)
+	index, indexScores := ordered(`select s.id, bm25_get_current_score() from search_items s ` + scan + ` limit 100`)
+	if !slices.Equal(index, []string{"short30", "long32", "long31"}) || !slices.Equal(text, []string{"long32", "long31", "short30"}) ||
+		!(indexScores["long31"] > textScores["short30"]) {
+		t.Fatalf("on path %s the scan orders the comments %v by %v and their texts %v by %v, want the scan short30, long32, long31, "+
+			"the texts long32, long31, short30, and long31's scan score below short30's text score",
+			path, index, indexScores, text, textScores)
 	}
 
 	comments, _ := parseSearchKinds([]string{"comment"})
 	parameters := searchParameters{text: "lodestar", kinds: comments, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	shallow, _ := searchBM25ReadSQL(searchOneProject, searchSince, comments.candidateKinds(), 0, searchBM25Wide, 2)
+	shallow, _ := searchBM25ReadSQL(searchOneProject, searchSince, comments.candidateKinds(), 0, path, 2)
 	for _, read := range []struct {
 		name, text string
 		want       []string
 	}{
 		{"of depth 2", shallow, []string{"long32", "short30", "long31"}},
-		{"at searchBM25RescoreDepth", bm25ReadOn(parameters, searchBM25Wide), []string{"long32", "long31", "short30"}},
+		{"at searchBM25RescoreDepth", bm25ReadOn(parameters, path), []string{"long32", "long31", "short30"}},
 	} {
 		var body []string
-		for _, item := range bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read.text, searchBM25Wide, parameters)) {
+		for _, item := range bm25BodyList(bm25ReadAnswerOf(t, ctx, w.database, read.text, path, parameters)) {
 			body = append(body, names[strings.TrimPrefix(item, "comment ")])
 		}
 		if !slices.Equal(body, read.want) {
-			t.Errorf("the wide read %s answers the comments %v, want %v", read.name, body, read.want)
+			t.Errorf("the %s read %s answers the comments %v, want %v", path, read.name, body, read.want)
 		}
 	}
 }
@@ -497,12 +537,16 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 }
 
 // Missing the GIN count index does not change how the narrow read scores either
-// (searchBM25Narrow): each kind's body scan reads its kind's own index, whose scores are on its
-// kind's statistics, so the read scores every candidate from its text on the index over every
-// kind, and every candidate once. Each of the fixture's candidates holds the word in its text, so
-// a read that took its scans' scores would read no text. Control: with the narrow body scans taking
-// their scans' scores (bm25_get_current_score), the read reads no text and this test fails.
-func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
+// (searchBM25Narrow): each kind's body scan reads its kind's own index, its first
+// searchBM25RescoreDepth candidates take the score of the text that scan's own row holds, on the
+// index over every kind, and every other candidate the scan's score (searchBM25BodyScan), so the
+// read looks no body candidate's text up again by its ctid (candidate_text, which only a
+// title-only candidate needs). Each of the fixture's candidates holds the word in its text, so a
+// read that looked texts up would read one text for each. Controls: with the body scans on the
+// index over every kind, the plan names a scan of searchBM25Index and no scan of a kind's own index
+// and this test fails; with the read scoring each candidate from its text looked up by its ctid, as
+// the narrow read did before, it reads every candidate's text and this test fails.
+func TestBM25NarrowReadScoresFromTheKindScansWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXN")
 	dropSearchIndex(t, w.database, searchBM25CountIndex)
@@ -516,13 +560,17 @@ func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOn(parameters, searchBM25Narrow), searchBM25Narrow, parameters)
 	loops := bm25TextReadLoops(t, plan)
 	read := bm25ReadAnswerOf(t, ctx, w.database, bm25ReadOn(parameters, searchBM25Narrow), searchBM25Narrow, parameters)
-	candidates := make(map[string]bool)
-	for at, kind := range read.kinds {
-		candidates[kind+" "+read.ids[at]] = true
+	if len(read.ids) == 0 || loops != 0 {
+		t.Fatalf("missing GIN: the narrow read answered %d candidates and looked %v of their texts up by ctid, want candidates and no text looked up",
+			len(read.ids), loops)
 	}
-	if len(candidates) == 0 || loops != float64(len(candidates)) {
-		t.Fatalf("missing GIN: the narrow read scored %v of its %d candidates %v from their texts, want every one",
-			loops, len(candidates), candidates)
+	if strings.Contains(string(plan), `"Index Name": "`+searchBM25Index+`"`) {
+		t.Fatalf("missing GIN: the narrow read's plan scans %s, want each kind's body scan on its kind's own index:\n%s", searchBM25Index, plan)
+	}
+	for _, kind := range searchIndexedKinds {
+		if !strings.Contains(string(plan), `"Index Name": "`+searchBM25KindIndex(kind)+`"`) {
+			t.Fatalf("missing GIN: the narrow read's plan scans no %s, want %s's body scan on it:\n%s", searchBM25KindIndex(kind), kind, plan)
+		}
 	}
 }
 
