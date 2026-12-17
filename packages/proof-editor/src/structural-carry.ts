@@ -231,7 +231,8 @@ export interface PendingMoves {
  * The work `planCarry` has done since `resetCarryWork`, for tests: the transactions that passed
  * its fast path, the items of the document it walked, the structs a transaction added that it
  * scanned for block ids, and the elements it aligned, by their whole table or a band, leaving out
- * each one that took the fallback; and the work of the log of deliberate deletes
+ * each one that took the fallback; the page's own authored letters it left out because the update
+ * held a spare copy of them, by item; and the work of the log of deliberate deletes
  * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
  */
 export const carryWork = {
@@ -240,11 +241,13 @@ export const carryWork = {
   logScanned: 0,
   passed: 0,
   scanned: 0,
+  spared: [] as ItemId[],
   walked: 0,
 };
 
 export function resetCarryWork(): void {
   carryWork.alignments = 0;
+  carryWork.spared = [];
   carryWork.logBlocks = 0;
   carryWork.logScanned = 0;
   carryWork.passed = 0;
@@ -1481,8 +1484,12 @@ class Carry {
         return;
       }
       const { node } = token;
-      const copied = node.kind === "text" && (this.log.restored(token) || authored(node.marks));
-      if (copied && takeSpare(token)) return;
+      const restored = node.kind === "text" && this.log.restored(token);
+      const copied = restored || (node.kind === "text" && authored(node.marks));
+      if (copied && takeSpare(token)) {
+        if (!restored) carryWork.spared.push({ client: token.client, clock: token.clock });
+        return;
+      }
       let run = runs.at(-1);
       if (run?.offset !== anchor) {
         run = { content: [], offset: anchor };

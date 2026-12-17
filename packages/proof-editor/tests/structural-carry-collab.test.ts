@@ -2870,9 +2870,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Seeds a stated case was written from, which run whatever `SEEDS` holds: 96 for a break beside
    * a run of equal letters, 332 and 911 for the thirteenth case's letter Carol deleted over Bob's
-   * rewrite.
+   * rewrite, 174 for the eighth case's letter Alice typed before her edit, and 1105 and 1261, where
+   * the carry leaves out a letter Bob typed again and a letter of his Alice pasted.
    */
-  const STATED = [96, 332, 911];
+  const STATED = [96, 174, 332, 911, 1105, 1261];
   /** Who has Carol's edit before Alice's writes reach Bob; undefined where Carol makes none. */
   const CAROL = [undefined, "Alice", "Bob", "neither"] as const;
   const CAROL_EDITS = ["types over", "pastes over", "retypes"] as const;
@@ -3047,6 +3048,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
      * over a letter Bob's break wrote again, from a view without his rewrite.
      */
     readonly outlived: ReadonlyMap<string, number>;
+    /**
+     * Each letter the carry left out as one Alice's copy holds a spare of, by its authorship,
+     * that Alice's copy does not hold and the fourth case does not name.
+     */
+    readonly spareFaults: readonly string[];
     /** The looks of the letters typed by an edit y-prosemirror's diff wrote away from its caret. */
     readonly movedLooks: ReadonlySet<string>;
     /** How many letters of each character an edit the diff wrote away from its caret typed. */
@@ -3088,6 +3094,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     // The text Bob edits: the seed's, with her earlier letters where she typed them.
     const tokens = [...unitText];
     for (const { at, letter } of pretyped) tokens.splice(at, 0, letter);
+    // Past the first 1,000 seeds, drawn apart from `pick` and `extra`: a letter Bob types that
+    // every page has, which he may type again after his edits, unseen by Alice, and of which Alice
+    // may paste a copy, its authorship kept, before her structural edit.
+    const more = seeded(run + 2_000_003);
+    const bobLetter =
+      run > 1_000 && more(3) < 2
+        ? { at: more(tokens.length + 1), letter: ALPHABET[more(size)] }
+        : undefined;
+    if (bobLetter !== undefined) tokens.splice(bobLetter.at, 0, bobLetter.letter);
     const edited = tokens.filter((token) => token !== "\n").join("");
     const edits = bobsEdits(pick, edited, Math.max(0, tokens.indexOf("\n")), undoes);
     const merged = via === "one merged frame";
@@ -3103,6 +3118,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}${author === SEED_AUTHOR ? "" : `, written by ${author}`}`,
     ];
     let played: Played | undefined;
+    carryPlanner.resetCarryWork();
     await withRoom(markdown, options, async (room) => {
       if (mode === "main") for (const page of room.pages) structuralCarryOf(page.view)?.destroy();
       const { alice, bob, carol } = room;
@@ -3112,6 +3128,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         steps.push(`Alice types ${letter} at ${at}, and every page has it`);
       }
       if (pretyped.length > 0) {
+        room.sync();
+        await room.settle();
+      }
+      if (bobLetter !== undefined) {
+        typesAs(bob.view, unitId, bobLetter.at, bobLetter.letter, "human:bob");
+        // His later edits, his Undo among them, are steps of their own.
+        bob.view.dispatch(closeHistory(bob.view.state.tr));
+        steps.push(`Bob types ${bobLetter.letter} at ${bobLetter.at}, and every page has it`);
         room.sync();
         await room.settle();
       }
@@ -3136,7 +3160,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // caret, read from the typing page's own update (`diffMoved`).
       const movedLetters = new Set<string>();
       // Bob's text right after his edits, his inserted hard breaks among it.
-      const bobsText = liveTokens(bob.doc, unitId);
+      let bobsText = liveTokens(bob.doc, unitId);
       // Bob's view, edit by edit, and each letter he took, with the tokens beside it then.
       const bobView = [...seedView];
       const bobGone = new Map<
@@ -3165,6 +3189,29 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         }
       }
       expect(bobView.length).toBe(liveTokens(bob.doc, unitId).length);
+      // Bob types his letter again, where no letter beside it equals it, so y-prosemirror's diff
+      // puts it at his caret.
+      const againAt = (() => {
+        if (bobLetter === undefined || undoes || more(2) === 0) return undefined;
+        const places = Array.from({ length: bobView.length + 1 }, (_, k) => k).filter(
+          (k) =>
+            letterOf(bobView[k - 1] ?? "") !== bobLetter.letter &&
+            letterOf(bobView[k] ?? "") !== bobLetter.letter
+        );
+        return places.length === 0 ? undefined : places[more(places.length)];
+      })();
+      if (bobLetter !== undefined && againAt !== undefined) {
+        const was = new Set(bobsText.map(({ id }) => id));
+        typesAs(bob.view, unitId, againAt, bobLetter.letter, "human:bob");
+        bobsText = liveTokens(bob.doc, unitId);
+        const typed = bobsText[againAt];
+        expect(was.has(typed.id)).toBe(false);
+        sources.set(typed.id, "t0");
+        bobView.splice(againAt, 0, "t0");
+        letters.set("t0", bobLetter.letter);
+        looks.set("t0", typed.look);
+        steps.push(`Bob types ${bobLetter.letter} at ${againAt}`);
+      }
       const keptByBob = new Set(bobView);
       // The item Bob's document deleted for each letter he took, by edit and letter in order.
       const bobItems = new Map<string, { readonly id: string; readonly source: string }>();
@@ -3199,6 +3246,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // The letters y-prosemirror wrote again with new ids in Carol's edit, where it merged two
       // texts across a break she typed or pasted over, read from her page's own update.
       const carolRewritten = new Set<string>();
+      // Carol's item of each letter her edit wrote again, by item.
+      const carolRewriteIds = new Map<string, string>();
       const carolEdits = (page: Page): void => {
         const { view } = page;
         carolView = [...(carolSawBob ? bobView : seedView)];
@@ -3286,6 +3335,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           while (paired >= 0 && gone[paired].letter !== token.letter) paired--;
           if (paired < 0) break;
           carolRewritten.add(carolView[at]);
+          carolRewriteIds.set(token.id, carolView[at]);
           paired--;
         }
         for (const [j, source] of typedSources.entries()) {
@@ -3305,6 +3355,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // Alice's view, from her first edit to her last.
       const aliceModel: string[] = [];
       const typedAfter: AlicesLetter[] = [];
+      // The letters Alice typed before her structural edit.
+      const typedBefore = new Set<string>();
       let aliceTyped = 0;
       const aliceTypesAt = (offset: number, letter: string, afterward: boolean): void => {
         const mark = markOf();
@@ -3319,9 +3371,35 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         looks.set(source, tokens[offset].look);
         const marked = mark === undefined ? "" : ` (${mark})`;
         steps.push(`Alice types ${letter}${marked} at ${offset}${afterward ? ", after it" : ""}`);
-        if (!afterward) return;
+        if (!afterward) {
+          typedBefore.add(source);
+          return;
+        }
         const [before, after] = [aliceModel[offset - 1] ?? null, aliceModel[offset + 1] ?? null];
         typedAfter.push({ after, before, letter, source });
+      };
+      // Alice copies the letter Bob typed that every page has and pastes it, its marks and so its
+      // authorship kept, as the editor's paste keeps them.
+      const alicePastesBobs = (): void => {
+        const bobs = aliceModel.findIndex((source) => looks.get(source)?.includes("human:bob"));
+        if (bobs < 0) return;
+        const { doc, schema } = alice.view.state;
+        const marks = doc.nodeAt(positionIn(doc, unitId, bobs))?.marks ?? [];
+        const offset = more(aliceModel.length + 1);
+        const was = liveTokens(alice.doc, unitId);
+        alice.view.dispatch(
+          alice.view.state.tr
+            .insert(positionIn(doc, unitId, offset), schema.text(letterOf(aliceModel[bobs]), marks))
+            .setMeta("uiEvent", "paste")
+        );
+        const source = `a${aliceTyped++}`;
+        aliceModel.splice(offset, 0, source);
+        const tokens = liveTokens(alice.doc, unitId);
+        if (diffMoved(was, tokens, offset, 0, 1)) movedLetters.add(source);
+        expect(tokens.length).toBe(aliceModel.length);
+        letters.set(source, letterOf(aliceModel[bobs < offset ? bobs : bobs + 1]));
+        looks.set(source, tokens[offset].look);
+        steps.push(`Alice pastes Bob's ${letters.get(source)} at ${offset}`);
       };
       // Alice types beside a letter Bob deleted, mostly that letter: at its place, or beside
       // another letter equal to one of its neighbours then; or anything anywhere.
@@ -3355,6 +3433,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         aliceModel.push(...(carolSees === "Alice" ? carolView : seedView));
         expect(aliceModel.length).toBe(liveTokens(alice.doc, unitId).length);
         for (let count = pick(3); count > 0; count--) typesNear(false);
+        if (bobLetter !== undefined && more(2) === 0) alicePastesBobs();
         const stale = liveTokens(alice.doc, unitId).map(({ look }) => look);
         if (mode !== "no structural edit") {
           for (const write of moves ? aliceMovesUpInTwo() : [alicePresses("Tab")]) {
@@ -3560,6 +3639,38 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         const pair = pairOf.size / 2;
         pairOf.set(Math.min(index, other), { first: true, index: pair });
         pairOf.set(Math.max(index, other), { first: false, index: pair });
+      }
+      // v34's eighth case also takes a letter Alice typed before her structural edit at the place
+      // of a letter of her look that Bob deleted, where her copy no longer holds that letter and
+      // her letter reaches Bob with or after her structural edit, in one merged frame or on a
+      // reconnect: his page deletes it within the log entry's 60 s, which a trace never passes.
+      const firstIn = (around: readonly string[]) => {
+        for (const each of around) if (aliceModel.includes(each)) return aliceModel.indexOf(each);
+        return undefined;
+      };
+      if (merged || via === "a reconnect") {
+        for (const [index, source] of aliceModel.entries()) {
+          if (!typedBefore.has(source)) continue;
+          const taken = [...bobGone].some(([deleted, { after, before }]) => {
+            if (aliceModel.includes(deleted) || letterOf(deleted) !== letterOf(source))
+              return false;
+            if (looks.get(deleted) !== looks.get(source)) return false;
+            // Its place in Bob's view, read in Alice's copy by the nearest tokens it holds.
+            const at =
+              after !== null && bobView.includes(after)
+                ? bobView.indexOf(after)
+                : before !== null && bobView.includes(before)
+                  ? bobView.indexOf(before) + 1
+                  : before === null
+                    ? 0
+                    : -1;
+            if (at < 0) return false;
+            const lo = (firstIn(bobView.slice(0, at).reverse()) ?? -1) + 1;
+            const hi = firstIn(bobView.slice(at)) ?? aliceModel.length;
+            return lo <= index && index < hi;
+          });
+          if (taken) eighths.add(index);
+        }
       }
       // v34's family of a deleted run, for Bob and Alice alone: a run of letters Bob deleted next
       // to one another in the text he edited may come back whole, as at main, where a letter he
@@ -3781,6 +3892,20 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             named: "repeated letters" as const,
             needed: false,
           })),
+        // The letter Bob typed again, between the tokens around it in his view, lost only under
+        // the fourth case.
+        ...bobView.flatMap((source, at) => {
+          if (source !== "t0") return [];
+          const lost = clockOf(bobsText[at].id) <= bobBound;
+          return [
+            {
+              ...between(bobView, at),
+              look: looks.get(source) ?? "",
+              named: lost ? ("fourth" as const) : undefined,
+              needed: !lost,
+            },
+          ];
+        }),
         // Each hard break Bob inserted, between the tokens around it in his view, lost only
         // under the fourth case: at or below the clock of a letter of his equal to one in
         // Alice's copy, which the alignment may pair with it.
@@ -3801,6 +3926,18 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // absent, one of each eighth-case pair, and each carried letter at a place it may stand,
       // every needed one there. It answers which slots stood and which carried letters were
       // there.
+      // Every letter the carry left out because Alice's copy holds a spare of it in its look,
+      // authorship included, is one her copy holds, or one the fourth case lets go: at or below
+      // the clock of a letter of its writer equal to one in her copy.
+      const carolOf = new Map([...carolItems].map(([source, id]) => [id, source]));
+      const spareFaults = carryPlanner.carryWork.spared.flatMap(({ client, clock }) => {
+        const id = `${client}:${clock}`;
+        const byBob = client === bob.doc.clientID;
+        const source = byBob ? sources.get(id) : (carolOf.get(id) ?? carolRewriteIds.get(id));
+        if (source !== undefined && aliceModel.includes(source)) return [];
+        if (clock <= (byBob ? bobBound : bound)) return [];
+        return [`${byBob ? "Bob" : "Carol"}'s ${source ?? id} at clock ${clock}`];
+      });
       const fits = (read: readonly Token[], narrow = false) => {
         /** The token read, the slot, the carried letters used, the pairs whose first stood. */
         type State = readonly [number, number, number, number];
@@ -3996,6 +4133,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         rewrites,
         size: length + steps.length,
         twoWriters,
+        spareFaults,
         outlived: tally(
           [...bobs.breakWritten]
             .filter((source) => gone(source) && outlived(source) && bobView.includes(source))
@@ -4504,6 +4642,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         ...(familyRuns > 0 ? [`the diff family excused ${familyRuns} runs`] : []),
         ...(familyLetters > 0 ? [`the borrowed looks excused ${familyLetters} letters`] : []),
       ];
+      expect(head.spareFaults, report.join("\n")).toEqual([]);
       expect(worse.length > 0 ? [...head.failures, ...worse] : [], report.join("\n")).toEqual([]);
     });
   }

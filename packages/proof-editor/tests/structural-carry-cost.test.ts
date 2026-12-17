@@ -299,6 +299,7 @@ async function typedUpdates(room: Room, edit: number, draws: () => number): Prom
     logScanned: 0,
     passed: 0,
     scanned: UPDATES_PER_EDIT,
+    spared: [],
     walked: 0,
   });
   expect(promotionYieldWork.reads).toBe(0);

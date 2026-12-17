@@ -1913,6 +1913,7 @@ describe("no work for an ordinary transaction", () => {
       logScanned: 0,
       passed: 0,
       scanned: 0,
+      spared: [],
       walked: 0,
     });
   });
