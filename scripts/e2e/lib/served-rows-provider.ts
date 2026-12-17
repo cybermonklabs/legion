@@ -17,7 +17,10 @@ export type Plan =
   // A tool call: Bash running `command`; the request that carries its result gets "OK <token>".
   | { kind: "tool"; command: string; background?: boolean }
   // A text answer of `bytes` bytes, in deltas of 64 KiB.
-  | { kind: "large"; bytes: number };
+  | { kind: "large"; bytes: number }
+  // A text answer whose first bytes go at once and whose end waits until the row releases the
+  // token, so the model's answer has started and its step has not ended.
+  | { kind: "stall" };
 
 export interface ProviderRequest {
   seq: number;
@@ -179,10 +182,27 @@ export class Provider {
       this.write({ kind: "released", seq: record.seq, token: planned });
       plan = plan.after ?? { kind: "text" };
     }
-    return this.respond(record, plan, field(body, "model"));
+    // A stalled answer starts at once and finishes when the row releases its token.
+    let stalled: Promise<void> | undefined;
+    if (plan.kind === "stall" && planned !== undefined) {
+      const hold = Promise.withResolvers<void>();
+      this.holds.set(planned, hold);
+      this.held.add(planned);
+      this.write({ kind: "stalled", seq: record.seq, token: planned });
+      stalled = hold.promise.then(() => {
+        this.held.delete(planned);
+        this.write({ kind: "released", seq: record.seq, token: planned });
+      });
+    }
+    return this.respond(record, plan, field(body, "model"), stalled);
   }
 
-  private respond(record: ProviderRequest, plan: Plan, model: unknown): Response {
+  private respond(
+    record: ProviderRequest,
+    plan: Plan,
+    model: unknown,
+    stalled?: Promise<void>
+  ): Response {
     const id = `msg_sr_${record.seq}`;
     // A tool result's request carries no token of its own; its answer names the newest planned
     // token of the conversation, the turn's, so the page draws it under that token.
@@ -236,7 +256,7 @@ export class Provider {
     const encoder = new TextEncoder();
     const write = this.write.bind(this);
     const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
+      async start(controller) {
         const send = (type: string, value: object) =>
           controller.enqueue(encoder.encode(sseEvent(type, value)));
         send("message_start", {
@@ -251,17 +271,18 @@ export class Provider {
             usage: { input_tokens: 10, output_tokens: 0 },
           },
         });
-        blocks.forEach(({ start, deltas }, index) => {
+        for (const [index, { start, deltas }] of blocks.entries()) {
           send("content_block_start", { index, content_block: start });
-          deltas.forEach((delta, at) => {
+          for (const [at, delta] of deltas.entries()) {
+            send("content_block_delta", { index, delta });
             if (index === 0 && at === 0) {
               record.answeredAt = Date.now();
               write({ kind: "answered", seq: record.seq, answeredAt: record.answeredAt });
+              if (stalled) await stalled;
             }
-            send("content_block_delta", { index, delta });
-          });
+          }
           send("content_block_stop", { index });
-        });
+        }
         send("message_delta", {
           delta: { stop_reason: stopReason, stop_sequence: null },
           usage: { output_tokens: 5 },
