@@ -767,6 +767,13 @@ The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.dis
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
 
+`dispatch.first-load` records each first load of an issue tab and of the project Board (`web/src/lib/first-load.ts`), whether RUM tracks or not: the page writes it as a `performance` mark and sends it to RUM where RUM tracks.
+The load starts at the navigation, or at the press that opened the tab, and ends once no read has been in flight for 1,500 ms and its first screen has drawn, or at 15 s.
+`total_bytes` sums the decoded body of every answer and every `/ws/live` frame the load received, a repeated path each time; `refetch_bytes` is the part that answered a path already answered, and is never subtracted.
+Its first screen is the later of the header's Element Timing paint (`issue-page-content`) and the first paint inside the active tab panel of an element marked `issue-panel-content`, `issue-panel-empty`, `issue-page-content` or `issue-page-row`; on the Board, the paint of `board-card` or `board-empty`.
+A load with no panel paint by 15 s records `first_screen_missing`. The page's largest contentful paint is recorded apart as `lcp_ms`.
+`e2e/acceptance/page-reads-rum.sh` reads these records from RUM and judges them per view and per named issue; `e2e/acceptance/page-reads-replay.sh` sends a view's reads to a running Dispatch, production included, with GET only, and prints the bytes of each.
+
 The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser still sends `render_source: frame_bound` for an estimate.
 For named presses, **Draw estimate width** reports `render_bound_ms`, the time between the two animation callbacks.
