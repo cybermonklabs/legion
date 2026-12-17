@@ -64,7 +64,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine.go`); a person's write and the daemon's own take effect.
+- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
@@ -116,6 +116,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon serves a repository only where both role Apps are installed.
   Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
+  A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
@@ -142,7 +143,7 @@ Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sand
 
 - `internal/intake/facts.go`, at `ApplyFact`: the fact path.
 
-- `internal/workflow/engine.go`: the phase transition table.
+- `internal/workflow/table.go`: the phase transition table.
 
 ## Component notes
 

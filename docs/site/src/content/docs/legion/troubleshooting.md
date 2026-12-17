@@ -812,15 +812,16 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
-error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
-(below). A malformed request is the case it exists for. The claim fails with `why` reading
-`a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+**One provider error fails the claim**: an error whose HTTP status is a client error, 400 to 499,
+that is none of 401, 403, 408 and 429, and that does not carry the code `cyber_policy` (below). A
+malformed request is the case it exists for. The claim fails with `why` reading `a provider error
+that cannot clear ended this claim's turn: <cause>`, where the cause names the status or, for a
+cost cap or no route, the class Oh My Pi gave the error, and the
+workflow decides how to handle that failure, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
 
-**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+**OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
 Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
 model whose family its catalog cannot tell (a web search engine and an on-device model still
@@ -870,16 +871,21 @@ so the roll-forward runs the migration again and takes the key off, and clears `
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
-reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
-the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
-plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
-among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+`unprompted`. The same rule holds: a status that cannot clear, on a report with no code
+`cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
+ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
+`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it.
+Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
+them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
 every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
 report reaches the daemon after the report of a later turn that ended with no provider error: the
-run that refusal was part of ended at that later turn, so it counts in none. Nothing is sent again
-for such a turn: it carried no task.
+run that refusal was part of ended at that later turn, so it counts in none. A report too old for
+the window of reports the daemon keeps for the claim, or of an earlier launch, is judged not at
+all: it fails nothing and counts in no run. Nothing is sent again
+for such a turn: it carried no task. The code comes from Oh My Pi's own classifier alone: on a
+build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
+refusal by its status alone, so an uncoded 400 fails the claim as above.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
@@ -2210,7 +2216,7 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
 
 These arrive as messages on the Dispatch issue:
 
-- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the planner, the implementer, the tester and the reviewer to revise the plan and finish it together on Envoy, in place of another review round.`** The
+- **`Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the planner, the implementer, the tester and the reviewer to stop the rounds, agree one new plan at the root cause and work through it together in one pass.`** The
   task's counted rounds reached three (on the implementer's phases row where the issue has no plan
   rows) ([what counts a round](/legion/legion/concepts/#review-signalling)).
   A review's request for changes raises the count.
@@ -2222,21 +2228,23 @@ These arrive as messages on the Dispatch issue:
   A round counted at a head that only conflicts with its base counts.
   The daemon posts it,
   tells the architect and sends each agent of the task's planning, implementation, testing and
-  review steps a prompt on its role topic: the architect gives its choice of remedy to the planner
-  and the tester, who agree on Envoy a revised plan that answers every finding, and the
-  implementer, the tester and the reviewer finish it together on Envoy in place of another review
-  round. On a task with no planner step, the architect, who writes its plan, revises it with the
-  tester. The prompt is kept for its agent as a hook's words are: it
+  review steps a prompt on its role topic: the rounds stop, the planner, the tester and the
+  reviewer agree on Envoy one new plan that fixes the root cause of all the findings, with the
+  architect's diagnosis, and the implementer, the tester and the reviewer then work through it
+  together on Envoy in one pass. On a task with no planner step, the architect, who writes its
+  plan, writes the new plan with the tester and the reviewer. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
   session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
   and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
-  notice comes again at each counted round after it. The work goes
-  on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
-  let rounds that are converging run, and posts that decision on the issue; it asks you only for a
+  notice comes again at each counted round after it. The roles count a tester's fail as a round
+  too, and their prompts start no round after the third. The architect diagnoses in the same turn
+  the root cause that the new plan must fix, and may split work off (a sibling child, or, on a
+  root, an ask whether the rest needs an issue); it allows no further round, posts its decision on
+  the issue, and asks you only for a
   decision that needs your authority. For an issue with a plan, the rounds are one task's: the
   line names that task among the agents it prompted and ends with it:
-  `… the reviewer of task a to revise the plan … in place of another review round. Task: a.`
+  `… the reviewer of task a to stop the rounds … in one pass. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that

@@ -1719,10 +1719,11 @@ func storedStatus(status int, keepsFailure bool) bool {
 
 // storedAnswer reports whether the answer of status whose kept body is body is a key's answer:
 // each storedStatus keeps, including a 5xx when keepsFailure is set, and 503 CHECK_STATES_UNSETTLED,
-// a test handoff whose wait ran out (awaitCheckStatesSettled). That verdict is kept so a repeat
-// under the key, which a client sends after its attempt fell silent, is answered the refusal
-// again and never writes the handoff once the states settle later. The caller writes it again
-// under a new key. Other 503s release the key unless the run kept its failure.
+// a test handoff whose wait ran out in a release whose test handoff waits for its issue's check
+// states. That verdict is kept so a repeat under the key, which a client sends after its attempt
+// fell silent, is answered the refusal again and never writes the handoff once the states settle
+// later. The caller writes it again under a new key. Other 503s release the key unless the run kept
+// its failure.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	if storedStatus(status, keepsFailure) {
 		return true
