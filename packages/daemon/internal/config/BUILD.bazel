@@ -34,7 +34,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/lookpath",
@@ -70,6 +69,7 @@ go_test(
         "childenv_test.go",
         "config_test.go",
         "controller_launch_test.go",
+        "controller_only_exchange_test.go",
         "controller_p0_test.go",
         "controller_replacement_test.go",
         "controller_test.go",
@@ -108,6 +108,7 @@ go_test(
         "sandbox_test.go",
         "service_token_file_test.go",
         "spendattrs_test.go",
+        "staged_join_test.go",
         "stallbackstop_test.go",
         "stalldefaults_test.go",
         "stalled_tree_notice_hours_test.go",
@@ -124,6 +125,7 @@ go_test(
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":config"],
     tags = ["x86_64"],
     deps = [

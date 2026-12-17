@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
@@ -25,9 +26,8 @@ func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
 	pwPullRequest(t, pool, key, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour),
-		Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer), Summary: pwReviewSummary,
+		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
 	return slot
 }
 
@@ -146,7 +146,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		seedWaiting(t, pool, "LEGION-91", "Z")
 		inTx(t, pool, func(tx pgx.Tx) {
 			records, ctx := record.NewStore(), t.Context()
-			pr, err := records.PullRequest(ctx, tx, reviewed)
+			pr, err := records.PullRequestOnBranch(ctx, tx, reviewed, claim.IssueBranch(reviewed))
 			if err != nil || pr == nil {
 				t.Fatalf("read the pull request of %s: %v", reviewed, err)
 			}
@@ -207,7 +207,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 
 			signOffForKeptSlot(t, pool, admission, work)
 			standsIn(t, pool, work, tc.next, "the owner signed off without a reviewer approval")
-			role := phase.RoleFor(tc.next)
+			role := recordtest.LineRole(tc.next)
 			id, marked := keptWorkerStart(t, pool, work, role)
 			if tc.next == phase.Reviewing {
 				if holdsSlot(t, pool, work) || !marked || keptDue(t, pool, work, id) {
@@ -227,12 +227,10 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 	}
 }
 
-// seedKeptSlotPlan records the owner's plan with task a already running at the named step.
+// seedKeptSlotPlan replaces the seeded default plan with the owner's task a at the named step.
 func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int, words ...string) {
 	t.Helper()
-	version, tasks, _ := ownersPlanRows(t, key, key, 1, record.PlanTask{
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position},
-	})
+	version, tasks, _ := ownersPlanRows(t, key, key, 1, record.PlanTask{State: record.TaskWaiting})
 	roles := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
@@ -241,8 +239,21 @@ func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int
 			Position: i + 1, Role: role, Type: roles[role].Type, AgentKey: agent})
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
-			t.Fatalf("seed the plan of %s: %v", key, err)
+		ctx, records := t.Context(), record.NewStore()
+		at := record.PhaseAt(record.Line(steps, true), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning)
+		if err := replaceSeededPlan(ctx, tx, records, key, version, tasks, steps, at); err != nil {
+			t.Fatalf("place %s on its owner's plan: %v", key, err)
+		}
+		if at == phase.Reviewing {
+			if _, err := recordtest.SeedEntry(ctx, tx, records, key, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour)); err != nil {
+				t.Fatalf("seed task a's review entry: %v", err)
+			}
+			row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer),
+				StepTask: "a", StepPlace: position, Summary: pwReviewSummary, HandoffCommit: "head-42",
+				HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}
+			if err := records.PutPhase(ctx, tx, row); err != nil {
+				t.Fatalf("seed task a's completed review: %v", err)
+			}
 		}
 	})
 }
@@ -424,7 +435,7 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 		signOffForKeptSlot(t, pool, admission, work)
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
-			pr, err := records.PullRequest(t.Context(), tx, work)
+			pr, err := records.PullRequestOnBranch(t.Context(), tx, work, claim.IssueBranch(work))
 			if err != nil || pr == nil {
 				t.Fatalf("read approved PR: %v", err)
 			}
@@ -437,7 +448,7 @@ func TestTaskTransitionsClearOnlyObsoleteApprovalBindings(t *testing.T) {
 		pwApplied(t, pool, admission, "github", "forward-push", intake.PullRequestSynchronized{Repo: "acme/widgets",
 			Number: 42, Branch: claim.IssueBranch(work), Base: "main", Before: binding.Head, HeadSHA: head, UpdatedAt: fixedNow.Add(time.Minute)})
 		inTx(t, pool, func(tx pgx.Tx) {
-			pr, err := record.NewStore().PullRequest(t.Context(), tx, work)
+			pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, work, claim.IssueBranch(work))
 			if err != nil || pr == nil || pr.HeadSHA != head || pr.MergeForward == nil || pr.MergeForward.Landed != head {
 				t.Fatalf("forward merge did not record its landing: %+v, %v", pr, err)
 			}

@@ -362,12 +362,15 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 // index reads can be heap-only, and no write may touch a mention row whose excerpt it leaves as it
 // was (R2). refs_excerpt_drift reads excerpt_version, so each write of a row's stamp moves that
 // index; an index that read excerpt_block_id or excerpt_text would make every changed excerpt an
-// index write too. So each index of refs is a decision recorded here, and a new one fails
+// index write too. refs_to_block_range, the references read's range probe of the links into
+// blocks, reads to_kind and to_id alone, as refs_to does, so an excerpt write leaves it as it is.
+// So each index of refs is a decision recorded here, and a new one fails
 // TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves until it is made.
 var refsIndexes = map[string][]string{
-	"refs_pkey":          {"from_id", "from_kind", "to_id", "to_kind"},
-	"refs_to":            {"to_id", "to_kind"},
-	"refs_excerpt_drift": {"excerpt_version", "from_id", "from_kind"},
+	"refs_pkey":           {"from_id", "from_kind", "to_id", "to_kind"},
+	"refs_to":             {"to_id", "to_kind"},
+	"refs_to_block_range": {"to_id", "to_kind"},
+	"refs_excerpt_drift":  {"excerpt_version", "from_id", "from_kind"},
 }
 
 // refsIndexQuery lists every index of refs from the catalog: its name, its key columns in order

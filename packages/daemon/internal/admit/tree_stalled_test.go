@@ -1211,12 +1211,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
 		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
-		// Admission's measuring clock and the workflow's movement clock must agree. Otherwise
-		// a freshly promoted child retains the old fixture timestamp and a later rank-answer
-		// pass falsely reads that new planning work as already seven hours old.
-		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-			Repositories: testRepositories, Steps: config.DesignGate("").Steps(),
-			Clock: func() time.Time { return freeAdmission.now() }}, nil)
+		// The engine reads the admission's clock, as in the daemon: the start the pass gives the
+		// child is then a movement at the measure's own moment, and the pass of the fresh read
+		// that follows the grant measures a tree that moved just now.
+		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil)
 
 		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")

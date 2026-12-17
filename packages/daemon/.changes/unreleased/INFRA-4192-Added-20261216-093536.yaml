@@ -1,0 +1,30 @@
+kind: Added
+body: |-
+    The daemon's start read, which reads every open pull request the record holds again, now logs
+    what it recovers. A record owes the start a read where it holds no merge answer the merge-state
+    readers stop at (`unknown`, `mergeable` null, an incomplete `blocked`, none read, or one read
+    before its base moved), or where a check result of its head would owe a read of GitHub's merge
+    state: its review round waits on GitHub's answer or an approval ends it, a technical review
+    stands at a confirmed conflict, or a check result decides a conflict again. A record whose debt
+    cannot be worked out counts as owed too, and the start logs the error. Where a record comes to
+    hold no merge answer the readers stop at only after the listing (a push onto its base or a head
+    move the stream applies meanwhile), its `mergeable` is left out and its other facts compared:
+    that event owes a read of the merge answer, and brings no review.
+    For each record that owes none, it logs one `recovered_by_boot_read` line where GitHub answered
+    a fact the record did not hold: its state (a close or a merge), its head, its base, whether its
+    head merges, or a deciding review. Whether the head merges counts GitHub's `mergeable` null
+    (`UNKNOWN`) too, for the head and base the record held a computed answer for: GitHub answers
+    null to the first request after a push onto the base. The line names the repository, the number
+    and the issue, each such field with what the record held and what GitHub answered, and the
+    record's `head_updated_at` and `state_read_at` beside GitHub's `updated_at`, between which the
+    delivery that was lost lies. A merge state GitHub recomputed as checks concluded is not such a
+    fact.
+    Once its reads end, the start read logs one `boot_read_summary` line with how many open pull
+    requests it listed (`listed`) and read (`read`), how many failed, could not read their reviews,
+    or a rate limit left unread (`failed`), how many of those read owed it a read (`owed`), and how
+    many it recovered a fact of (`recovered`). A read the daemon's stop cuts short counts in none of
+    them, so `read` below `listed` marks a start that read only part of the record. The start read
+    reads GitHub exactly as before.
+time: 2026-12-16T09:35:36Z
+custom:
+    Issue: INFRA-4192

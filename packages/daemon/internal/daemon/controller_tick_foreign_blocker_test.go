@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -83,21 +84,21 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
 		// else. That pass ends the permitted run's wait, so the run takes its row back at once,
-		// without a rank answer, and the decision read while it waited no longer covers the line.
-		// No new run may take a row under that stale decision.
+		// without a rank answer; the decision read while it waited still ranks the line, and the
+		// turn asks for a fresh read for the slots reading.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
-		if unread := tickRankUnread(t, pool); unread == "" {
-			t.Fatal("the closing turn left the decision read while the issue waited current, want it stale: it saw the foreign blocker done")
+		if unread := tickRankUnread(t, pool); unread != "" {
+			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the line", unread)
 		}
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
-			t.Fatalf("slots under the stale decision = %v, want only the permitted run whose wait ended", slotted)
+			t.Fatalf("slots = %v, want only the permitted run whose wait ended", slotted)
 		}
 		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
-		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
-			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)
+		if _, decision := w.admission.RankDecision(); decision == nil || len(decision.Holders) != 1 || decision.Holders[0].Issue != "CAPTURE-50" {
+			t.Fatalf("the decision after the closing turn is %+v, want the fresh read the turn asked for, with CAPTURE-50 holding", decision)
 		}
 		if row := foreignMirrored(t, pool)[foreignBlocker]; row.Project != foreignProject || row.Status != "done" || row.Seq != 6 {
 			t.Fatalf("the mirror holds %s as project %q at %q seq %d, want (%s, done, 6)",
@@ -178,7 +179,7 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		at := time.Now().UTC()
 		// The tree runs: the slot rule counts an issue of a live tree alone (record.NeedsSlot).

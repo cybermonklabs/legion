@@ -313,6 +313,8 @@ describe("envoySettings", () => {
       enabled: true,
       url: "http://127.0.0.1:9020",
       token: undefined,
+      noCredential:
+        "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_URL names no secrets broker to trade it at",
       inbound: {
         natsUrls: ["nats://nats.internal.example:4222"],
         natsServersSetting: "ENVOY_NATS_URL",

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // openStepRuns is how many runs of key the store holds open (step_starts).
@@ -23,6 +24,23 @@ func openStepRuns(t *testing.T, pool *pgxpool.Pool, key string) int {
 		t.Fatalf("read the open runs of %s: %v", key, err)
 	}
 	return open
+}
+
+// countStart starts the step key stands at as the workflow's own start of it does (StartStepRecord),
+// in a fact of its own that the engine settles, so the run it opens is one the store counts.
+func countStart(t *testing.T, pool *pgxpool.Pool, engine intake.Handler, key string) {
+	t.Helper()
+	stored := issue(t, pool, key)
+	workflowEngine := engine.(*workflow.Engine)
+	ctx := workflowEngine.OpenFact(context.Background())
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := workflowEngine.StartStepRecord(ctx, tx, stored); err != nil {
+			t.Fatalf("start the step of %s: %v", key, err)
+		}
+		if err := workflowEngine.SettleFact(ctx, tx); err != nil {
+			t.Fatalf("settle the start of %s: %v", key, err)
+		}
+	})
 }
 
 // settleWithNoOperation runs write in a transaction of its own that takes the lock every fact

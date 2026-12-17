@@ -198,10 +198,10 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	}
 }
 
-// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link.
-// That release changes the line, so no new run starts until the daemon has a current decision.
-// With that decision, a tick still starts no new run, the P0 issue as the P1 issue. The signal
-// deadline's pass then starts both.
+// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link. The
+// decision read before that release still ranks the two queued roots, but a tick under the
+// signals starts no new run, the P0 issue as the P1 issue, with or without a current decision.
+// The signal deadline's pass then starts both.
 func TestASignalTickReleasesWaitersAndADeadlineAdmitsNewRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -441,7 +441,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return signals.Snapshot{}, false, unread
 	})
-	_, err := intake.ApplyFact(context.Background(), pool, "pause", "project-resumed", intake.ProjectResumed{},
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "pause", "project-resumed", intake.ProjectResumed{},
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if !errors.Is(err, unread) || !strings.Contains(err.Error(), "read the signals") {
 		t.Errorf("the resume's pass ended with %v, want the reader's error, wrapped with what the pass was reading", err)

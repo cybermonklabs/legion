@@ -275,6 +275,9 @@ smoke_commit_files() {
 
 # ---- the run's own pull requests ------------------------------------------------------------------
 
+# Every gh call here names its command before -R: the devbox shim's leak check can refuse a call
+# whose options come before its command.
+
 # run_pull_requests prints the number of every open pull request on the smoke repository whose
 # branch is one of this run's issue branches, the daemon's `legion/<project>-*`, so a lane running
 # beside this one is untouched. A fork's pull
@@ -282,7 +285,7 @@ smoke_commit_files() {
 # limit is far above the repository's open count: gh's default of 30 is a window of the newest, and
 # this run's own can sit outside it.
 run_pull_requests() {
-  gh -R "$repo" pr list --state open --limit 1000 --json number,headRefName,isCrossRepository \
+  gh pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
     --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 # close_run_pull_requests closes each of them with its branch, printing one line per pull request
@@ -300,9 +303,9 @@ close_run_pull_requests() {
     return 1
   }
   for pr in $prs; do
-    if out=$(gh -R "$repo" pr close "$pr" --delete-branch 2>&1); then
+    if out=$(gh pr close "$pr" -R "$repo" --delete-branch 2>&1); then
       printf 'closed %s#%s and deleted its branch\n' "$repo" "$pr"
-    elif [ "$(gh -R "$repo" pr view "$pr" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
+    elif [ "$(gh pr view "$pr" -R "$repo" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
       printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$out"
     else
       printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$out"

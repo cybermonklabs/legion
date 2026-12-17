@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -662,7 +663,7 @@ func TestRunsInFlightAtTheReleaseContinue(t *testing.T) {
 			t.Fatal(err)
 		}
 		got.Generation++
-		if err := r.PutIssue(t.Context(), tx, *got); err != nil {
+		if err := recordtest.WriteIssue(t.Context(), tx, r, *got); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.ReleaseSlot(t.Context(), tx, got.Key); err != nil {
@@ -763,7 +764,7 @@ func TestEndsOfARunEndItsPermit(t *testing.T) {
 				t.Fatal(err)
 			}
 			got.Generation++
-			if err := r.PutIssue(t.Context(), tx, *got); err != nil {
+			if err := recordtest.WriteIssue(t.Context(), tx, r, *got); err != nil {
 				t.Fatal(err)
 			}
 		})
