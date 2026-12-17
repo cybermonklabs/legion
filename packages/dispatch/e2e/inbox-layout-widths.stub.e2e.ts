@@ -507,14 +507,19 @@ const HEAD_AT_MOST = 128;
 /** The smallest press target of a control under a finger. */
 const TOUCH_TARGET = 44;
 
-/** Each control of the page's head as it is drawn: its name, its box, and the line it is centred
- *  on. Hidden controls and the bar's closed popovers are not read. */
+/** Each control of the page's head as it is drawn: its name, its box, the line it is centred on,
+ *  and its press square - the larger of its box and the box its `::after` draws, which a design
+ *  control lays over itself under a finger (`styles.css`'s `--bar-control-target`). Hidden
+ *  controls and the bar's closed popovers are not read. */
 function headControls(page: Page) {
   return page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>("[data-inbox-head] :is(button, a, input)")]
       .filter((element) => element.getClientRects().length > 0 && element.checkVisibility())
       .map((element) => {
         const box = element.getBoundingClientRect();
+        const after = getComputedStyle(element, "::after");
+        const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+        const pressed = after.content === "none" || after.content === "" ? null : after;
         return {
           bottom: Math.round(box.bottom),
           centre: Math.round(box.top + box.height / 2),
@@ -523,6 +528,8 @@ function headControls(page: Page) {
             element.getAttribute("aria-label") ??
             element.getAttribute("placeholder") ??
             (element.textContent ?? "").trim().slice(0, 40),
+          pressHeight: Math.round(Math.max(box.height, drawn(pressed?.height ?? ""))),
+          pressWidth: Math.round(Math.max(box.width, drawn(pressed?.width ?? ""))),
           width: Math.round(box.width),
         };
       })
@@ -612,9 +619,14 @@ twoQuestionsTest.describe("with touch", () => {
         expect
           .soft(
             controls
-              .filter((control) => control.width < TOUCH_TARGET || control.height < TOUCH_TARGET)
-              .map((control) => `${control.name} ${control.width}x${control.height}`),
-            `${named}: every control of the head is at least ${TOUCH_TARGET} by ${TOUCH_TARGET} px under a finger`
+              .filter(
+                (control) => control.pressWidth < TOUCH_TARGET || control.pressHeight < TOUCH_TARGET
+              )
+              .map(
+                (control) =>
+                  `${control.name} drawn ${control.width}x${control.height}, pressed ${control.pressWidth}x${control.pressHeight}`
+              ),
+            `${named}: every control of the head takes a press at least ${TOUCH_TARGET} by ${TOUCH_TARGET} px under a finger`
           )
           .toEqual([]);
       }
@@ -852,14 +864,14 @@ referenceTest.describe("with touch on", () => {
   );
 });
 
-/** What row 7 audits of the Inbox's head and layouts: beside the column its one-row head and the
- *  divider between the columns; in the phone layout its one bar, and the opened item's strip. The
- *  rows and the card inside are the rows' and the card's own audits. */
+/** What row 7 audits: the surfaces this task draws - beside the column its one-row head and the
+ *  divider between the columns, and in the phone layout its one bar. The opened item's strip is
+ *  `PhoneReadingView`'s, whose owner audits it, and the rows and the card inside are the rows'
+ *  and the card's own audits. */
 const HEAD_AND_LAYOUTS = [
   "[data-inbox-head]",
   '[data-testid="inbox-pane-divider"]',
   "[data-inbox-phone-bar]",
-  "[data-inbox-reading-bar]",
 ].join(", ");
 
 for (const width of [1440, SPLIT_WIDTH] as const) {
@@ -879,19 +891,15 @@ for (const width of [1440, SPLIT_WIDTH] as const) {
   );
 }
 
-// Row 7 on a phone, with a finger: the phone layout's bar over the list and the opened item's
-// strip, each control on its 44 px press square.
-// SLOW(>=2s): two loads, the list and an item open, every audit read over each.
+// Row 7 on a phone, with a finger: the phone layout's bar over the list, each control on its
+// 44 px press square.
+// SLOW(>=2s): one load of the list, every audit read over its bar.
 oneQuestionTest(
   "the Inbox head and layouts pass the design audits with a finger at 390 px @phone @phone-only @pr",
-  async ({ page, scene }) => {
+  async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
     await nextFrames(page);
     await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
-    await page.goto(`/?item=${scene.asks[0] ?? ""}`);
-    await expect(page.locator("[data-inbox-reading-bar]")).toBeVisible();
-    await nextFrames(page);
-    await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the opened item's strip");
   }
 );
