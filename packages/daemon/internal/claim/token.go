@@ -300,6 +300,20 @@ func splitClaimPrefix(prefix string) (project, key string) {
 	return project, key
 }
 
+// Issue is the key of the issue t is a claim of: its issue part after the project token,
+// upper-cased (`legion-acme-acme-204-reviewer` is a claim of ACME-204), the key AgentToken built
+// t from, since a token spells the issue's project lowercased. ok is false for a token that is no
+// claim of an issue's agent (Cut). Whether the key is an issue of the token's own project is the
+// caller's to ask (KeyOfProject).
+func (t Token) Issue() (string, bool) {
+	issue, _, ok := t.Cut()
+	if !ok {
+		return "", false
+	}
+	_, key, _ := strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	return strings.ToUpper(key), true
+}
+
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim
 // of an issue ends in (Cut), which can be no role (`implementer-2`), and the controller's name for
 // the controller's token, whose pod has that one slot. It is the one rule of a slot, and it reads

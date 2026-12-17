@@ -726,17 +726,20 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
     await expect(hint).toHaveText("Type a message first.");
     expect((await hint.boundingBox())?.height ?? 0).toBeGreaterThan(8);
     await field.press("Enter");
-    // Neither the forced click nor Enter may send while the box is empty, and a send that never
-    // happens marks nothing to wait on: this window is the check. One would be a POST made in
-    // the task of the gesture that made it and recorded by the fake Envoy a server hop later, so
-    // 500 ms of real time is many frames past where it would show.
-    await page.waitForTimeout(500);
-    expect(await getSentMessages()).toHaveLength(sent);
 
     await field.fill("status?");
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("aria-describedby");
     await expect(hint).toHaveText("");
+
+    // Neither the forced click nor Enter may send while the box is empty, and a send that never
+    // happens marks nothing to wait on. One would be a POST made in the task of the gesture that
+    // made it, and the fake Envoy records sends in the order they reach it, so the send this
+    // Enter makes is the later fact they are read after: it is the only message sent since.
+    await field.press("Enter");
+    await expect
+      .poll(async () => (await getSentMessages()).slice(sent).map(({ message }) => message))
+      .toEqual(["status?"]);
   } finally {
     await context.close();
   }
@@ -1608,7 +1611,10 @@ test("a turn whose thinking Claude Code hid reads as the turn's thinking, beside
   try {
     await page.goto(`/agents/${thinker.session_id}/live`);
     const turn = page.getByTestId("agent-message-assistant");
-    await expect(turn.getByTestId("agent-reasoning")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
+    // A settled turn's reasoning is folded away until a press opens it.
+    const reasoning = turn.getByTestId("agent-reasoning");
+    await reasoning.getByTestId("agent-reasoning-toggle").click();
+    await expect(reasoning.locator(".dispatch-markdown")).toHaveText(CLAUDE_THINKING_HIDDEN_TEXT);
     await expect(turn).toContainText("The release notes name two changes.");
   } finally {
     await context.close();
@@ -2174,6 +2180,8 @@ test("on a phone the live view keeps a reasoning link's padded box off the line 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/agents/${reasoning.session_id}/live`);
     const body = page.getByTestId("agent-reasoning");
+    // A settled turn's reasoning is folded away until a press opens it.
+    await body.getByTestId("agent-reasoning-toggle").click();
     // The first paint can be the plain-text fallback, which has no links: wait for the link.
     await expect(body.getByRole("link", { name: "Lower reasoning" })).toBeVisible();
     await expectConsecutiveLinksClear(body, "Upper reasoning", "Lower reasoning", {

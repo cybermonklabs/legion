@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `edited-migrations-base.sh`: the base envoy-go-build's edited-migrations check
-# compares a run's tree with, for each event the job runs on.
+# Tests for `edited-migrations-base.sh`: the base ci.yaml measures a run's tree against, for each
+# event a run of it starts on.
 #
 # Each case but the three whole-clone ones clones a fixture origin the way actions/checkout leaves a run's
 # tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
@@ -24,7 +24,7 @@
 # Actions with no event, which checks it all the same.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:edited_migrations_base_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

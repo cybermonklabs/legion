@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -35,9 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
-
-import "github.com/sjawhar/envoy/internal/clock"
 
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.
@@ -2762,7 +2762,7 @@ type BlockIDBackfill struct {
 // the gate refuses its stamp (gateAppend, ErrDocumentDeleted), and the document is as the delete
 // left it, which is what the delete asked for.
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `select a.id::text from artifacts a where a.kind = 'doc'
 		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`)
 	if err != nil {
@@ -3051,7 +3051,7 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // close does. The settlement a browser's departure runs, which takes it, runs on that browser's
 // goroutine once ygo has let the close go on (settleLastPeer). Nor does the close take a
 // connection of the shared pool on this goroutine: under a ctx the pool tracks, as the removal
-// lane's is, that would be refused (store.ErrNestedAcquire).
+// lane's is, that would be refused (poolguard.ErrNestedAcquire).
 //
 // The delete took the room's lock (LockDocumentRoom) before it wrote its mark, as this build's
 // removal takes it before it reads what the document holds, so every append the room made before
@@ -3248,7 +3248,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 		if s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
 			s.setRoomIssueOpen(ctx, room, false, true)
 			return
@@ -3298,7 +3298,7 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			s.beforeRefusedAppendClose(room)
 		}
 		if instance == nil {
-			s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
+			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
 			return
 		}
 		s.closeDeletedRefusalRoom(room, instance)
@@ -3507,7 +3507,7 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 				return
 			}
 		}
-		closed, err := s.closeRoomBehindHead(store.WithTransactionTracking(context.Background()), room, live)
+		closed, err := s.closeRoomBehindHead(poolguard.WithTransactionTracking(context.Background()), room, live)
 		switch {
 		case err != nil:
 			if s.srv.GetDoc(room) == live {
@@ -4016,7 +4016,7 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
-// the shared pool is what deadlocks it (store.ErrNestedAcquire).
+// the shared pool is what deadlocks it (poolguard.ErrNestedAcquire).
 func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx
