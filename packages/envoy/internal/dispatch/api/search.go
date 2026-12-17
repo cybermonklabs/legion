@@ -1336,8 +1336,7 @@ func (s *server) beginMeaningRead(ctx context.Context, parameters searchParamete
 // plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
 // search also cover the fill-progress read before the BM25 read; one that names a project or
 // several also adds searchCountWorkMem. A search at a cut adds neither: it runs no BM25 read and
-// counts with a statement of its own. cmd/dispatch/README.md's keyword search section says why a
-// search of every project keeps the default work_mem.
+// counts with a statement of its own.
 func (p searchParameters) readScan(scan []string) []string {
 	if p.versions != nil {
 		return scan
@@ -1354,7 +1353,8 @@ func (p searchParameters) readScan(scan []string) []string {
 // word of the query stays exact: lossy, it makes the count test the words again on every row of
 // each lossy block. The setting lasts the statement's whole transaction, so it also raises the
 // scan-memory cap of the meaning arms' HNSW walks. cmd/dispatch/README.md's keyword search section
-// holds the measurement, the choice of 16 MB and the memory it can take.
+// holds the measurement, the choice of 16 MB, why a search of every project keeps the default and
+// the memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem is the setting of searchCountWorkMemSize (searchParameters.readScan).

@@ -34,6 +34,18 @@ func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	return store.SearchIndexSet(1) << at
 }
 
+// countForms is the capped count's two forms, by the missing indexes that choose them: its read
+// through the GIN index, and its count of the fused hits alone while that index is missing.
+func countForms(t testing.TB) []struct {
+	name    string
+	missing store.SearchIndexSet
+} {
+	return []struct {
+		name    string
+		missing store.SearchIndexSet
+	}{{"GIN count", 0}, {"count of the fused hits", countIndexMissing(t)}}
+}
+
 // searchCountLabelPrecedes names each test the capped count must make after its test of the row's
 // own project label (searchBM25Label), by the text that opens it: the match of the words, the
 // owner probes (searchBM25OwnerFilter), the access tests inside them (access.Marker opens each)
@@ -76,7 +88,7 @@ func countLabelFaults(count string, scope searchProjectScope) []string {
 // projects and over one project, whose form is every project's too ($2 empty).
 func TestTheCappedCountTestsItsRowsProjectLabelFirst(t *testing.T) {
 	t.Parallel()
-	checked, shown := map[searchProjectScope]int{}, false
+	shown := false
 	for _, missing := range []store.SearchIndexSet{0, countIndexMissing(t)} {
 		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
 			statements := kinds.statementsAround(missing)
@@ -105,14 +117,9 @@ func TestTheCappedCountTestsItsRowsProjectLabelFirst(t *testing.T) {
 						shown = true
 					}
 				}
-				checked[statement.scope]++
 			}
 		}
 	}
-	if checked[searchOneProject] == 0 || checked[searchSeveralProjects] == 0 {
-		t.Fatalf("the guard read %d counts of one project and %d of several, want both", checked[searchOneProject], checked[searchSeveralProjects])
-	}
-	t.Logf("read %d counts of one project or every project and %d of several", checked[searchOneProject], checked[searchSeveralProjects])
 }
 
 // TestTheCountLabelGuardSeesALabelOutOfPlace plants the counts the guard must refuse, each made

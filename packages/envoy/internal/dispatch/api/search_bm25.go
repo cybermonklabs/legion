@@ -689,8 +689,8 @@ const searchIssueAboveItsDocument = 1e-9
 // meets the query's conditions (meets). The count's predicate tests the row's own project label
 // first (searchBM25Label), before the words and the filters. The GIN index answers the words, in
 // every project, so a row of another project that holds a word still reaches the count, and costs
-// it one comparison rather than the owner probes and the visibility test, unless a lossy block of
-// the bitmap tests the words again first (searchCountWorkMem keeps the bitmap exact). While the
+// it one comparison rather than the owner probes and the visibility test (searchCountWorkMem keeps
+// the bitmap it reads exact). While the
 // GIN index the count reads is missing (missing holds searchBM25CountIndex, as while it builds
 // after a deploy), the count tests the same predicate, the label first, on the fused hits alone,
 // by key, rather than scan search_items for every match.

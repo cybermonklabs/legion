@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // withoutCountLabel is statement, a statement of the present of scope, with its capped count's test
@@ -18,9 +17,10 @@ import (
 func withoutCountLabel(t *testing.T, statement string, scope searchProjectScope) string {
 	t.Helper()
 	label := searchBM25Label(scope) + " and "
-	if labels, counted := strings.Count(statement, label), strings.Count(countedCTE(t, statement), label); labels != 1 || counted != 1 {
+	count := countedCTE(t, statement)
+	if labels, counted := strings.Count(statement, label), strings.Count(count, label); labels != 1 || counted != 1 {
 		t.Fatalf("the statement tests the project label %d times, %d of them in its count, want once, in its count:\n%s",
-			labels, counted, countedCTE(t, statement))
+			labels, counted, count)
 	}
 	return strings.Replace(statement, label, "", 1)
 }
@@ -58,13 +58,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 	t.Parallel()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	for _, form := range []struct {
-		name    string
-		missing store.SearchIndexSet
-	}{
-		{"GIN count", 0},
-		{"count of the fused hits", countIndexMissing(t)},
-	} {
+	for _, form := range countForms(t) {
 		for _, row := range []struct {
 			name     string
 			text     string
@@ -116,13 +110,7 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 		returning id`).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}
-	for _, form := range []struct {
-		name    string
-		missing store.SearchIndexSet
-	}{
-		{"GIN count", 0},
-		{"count of the fused hits", countIndexMissing(t)},
-	} {
+	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
 			parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}

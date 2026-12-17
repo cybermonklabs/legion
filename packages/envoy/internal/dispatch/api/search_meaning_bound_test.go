@@ -319,7 +319,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 
 			var timeout, check, efSearch, iterativeScan string
 			if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('client_connection_check_interval'),
-		current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&timeout, &check, &efSearch, &iterativeScan); err != nil {
+				current_setting('hnsw.ef_search'), current_setting('hnsw.iterative_scan')`).Scan(&timeout, &check, &efSearch, &iterativeScan); err != nil {
 				t.Fatalf("read the settings the meaning transaction applies: %v", err)
 			}
 			if timeout != "15s" {
@@ -339,7 +339,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 			}
 			var pooled, pooledCheck string
 			if err := database.Pool.QueryRow(ctx, `select current_setting('statement_timeout'),
-		current_setting('client_connection_check_interval')`).Scan(&pooled, &pooledCheck); err != nil {
+				current_setting('client_connection_check_interval')`).Scan(&pooled, &pooledCheck); err != nil {
 				t.Fatalf("read statement_timeout and client_connection_check_interval outside a meaning transaction: %v", err)
 			}
 			if pooled == "15s" || pooledCheck == "1s" {
