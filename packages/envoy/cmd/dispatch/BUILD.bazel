@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -535,7 +536,7 @@ go_test_part(
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
 # packages among it, and the scripts the staging check runs: merge-group-entries.sh, and the
-# edited-migrations-base.sh and fetch-depth-if-shallow.sh it calls.
+# edited-migrations-base.sh it calls.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -548,7 +549,6 @@ go_test_part(
         ":commands_go_srcs",
         "//:.github/workflows/ci.yaml",
         "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:merge-group-entries.sh",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
@@ -797,4 +797,14 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: the control patch of issue-create-receiver.sh that mutates this command, applied
+# to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_unknown_off",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":dispatch_lib",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
 )

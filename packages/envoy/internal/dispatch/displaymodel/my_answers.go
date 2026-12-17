@@ -21,10 +21,12 @@ type MyAnswerReply struct {
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerRow is one row of a person's answer history: an answer or an ask reply, with the issue
-// context of its ask. Project and Root are absent for a standalone project document, which has no
-// issue tree.
-type MyAnswerRow struct {
+// MyAnswerItem is one answer or reply written by the caller, newest first, with the issue context
+// of its ask, as both versions of the answers read carry it: the whole of a GET /api/v2/me/answers
+// item, whose schema keeps the name MyAnswerRow (api's schemaNames). Project and Root are absent
+// for a standalone project document, which has no issue tree. GET /api/v1/me/answers carries it
+// inside MyAnswerRow, beside the answer marks /api/v1 alone carries.
+type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
 	AskID    string    `json:"ask_id"`
@@ -42,6 +44,21 @@ type MyAnswerRow struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 	Project      string             `json:"project,omitempty"`
 	Root         string             `json:"root,omitempty"`
+}
+
+// MyAnswerRow is the v1 history row: the shared item and the answer marks the Inbox's Done view
+// reads. V2 carries MyAnswerItem alone.
+type MyAnswerRow struct {
+	MyAnswerItem
+	// EventID identifies the earliest ask.answered event that records this answer. An agree
+	// mark names that exact answer by its event. Absent on a reply row.
+	EventID *int64 `json:"event_id,omitempty"`
+	// ThroughToken is the personal token recorded by the answer event's act. It is absent on
+	// a browser answer, an act that names no personal token, and a reply row.
+	ThroughToken *model.MyAnswerToken `json:"through_token,omitempty"`
+	// WaitingOnPerson is the current explicit recipient, else the issue assignee, else the
+	// project's default assignee, by the same rule every ask read shares.
+	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 }
 
 // MyAnswersResponse is a page of the caller's answers and ask replies.

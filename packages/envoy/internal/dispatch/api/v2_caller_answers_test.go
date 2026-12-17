@@ -53,7 +53,7 @@ func TestV2CallerAnswersSelectBeforePagingAndKeepContext(t *testing.T) {
 			query.Set("limit", "1")
 			for offset := 0; offset <= len(tc.want)+1; offset++ {
 				query.Set("offset", fmt.Sprint(offset))
-				got := readCallerHistoryV2[displaymodel.MyAnswerRow](t, f.handler, "answers", query)
+				got := readCallerHistoryV2[displaymodel.MyAnswerItem](t, f.handler, "answers", query)
 				if got.Total != len(tc.want) || got.Limit != 1 || got.Offset != offset || got.Items == nil {
 					t.Fatalf("%s: %+v, want total %d", query.Encode(), got, len(tc.want))
 				}
@@ -109,7 +109,7 @@ func TestV2CallerHistorySeparatesBooleanPresenceAndExactTokenNames(t *testing.T)
 			if through != "" {
 				query.Set("through_token", through)
 			}
-			answers := readCallerHistoryV2[displaymodel.MyAnswerRow](t, handler, "answers", query)
+			answers := readCallerHistoryV2[displaymodel.MyAnswerItem](t, handler, "answers", query)
 			reviews := readCallerHistoryV2[model.MyReviewRow](t, handler, "reviews", query)
 			want := 1
 			if through == "false" {
@@ -150,12 +150,16 @@ func TestV2CallerAnswersKeepRepliesAndIssueDocumentContext(t *testing.T) {
 		t.Fatalf("issue document answer: %d %s", answered.Code, answered.Body)
 	}
 	query := url.Values{"root": {f.child}, "through_token": {"false"}, "from": {reply.CreatedAt.Format(time.RFC3339Nano)}}
-	got := readCallerHistoryV2[displaymodel.MyAnswerRow](t, f.handler, "answers", query)
+	got := readCallerHistoryV2[displaymodel.MyAnswerItem](t, f.handler, "answers", query)
 	legacy := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?"+url.Values{
 		"root": {f.child}, "through_token": {"no"}, "since": {reply.CreatedAt.Format(time.RFC3339Nano)},
 	}.Encode(), nil, "alice")
 	v1 := decodeBody[displaymodel.MyAnswersResponse](t, legacy)
-	if got.Total != 2 || !reflect.DeepEqual(got.Items, v1.Rows) {
+	v1Items := make([]displaymodel.MyAnswerItem, len(v1.Rows))
+	for index := range v1.Rows {
+		v1Items[index] = v1.Rows[index].MyAnswerItem
+	}
+	if got.Total != 2 || !reflect.DeepEqual(got.Items, v1Items) {
 		t.Fatalf("reply/document context differs: v2=%+v v1=%s", got, legacy.Body)
 	}
 	foundReply, foundDocument := false, false

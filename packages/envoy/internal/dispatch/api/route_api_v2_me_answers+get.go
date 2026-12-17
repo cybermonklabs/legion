@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listMyAnswersV2,
 		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
 		Query:        historyV2Query{},
-		Shape:        routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerRow]{}},
+		Shape:        routeShape{Status: http.StatusOK, Response: page[displaymodel.MyAnswerItem]{}},
 		List:         listBounds{Default: myAnswersDefaultLimit, Max: myAnswersMaxLimit},
 		CrossProject: true,
 		OAuthScopes:  v2PersonScope,

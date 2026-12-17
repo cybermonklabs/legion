@@ -236,8 +236,11 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
 }
 
-// listMyAnswersV2 retains the shared rows, including project and whole-tree root.
-// An empty page reads its exact filtered total from the same selection's first row.
+// listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
+// (readMyAnswers), in the envelope, each row the item both versions carry
+// (displaymodel.MyAnswerItem), which holds the project and whole-tree root: the answer marks
+// /api/v1 alone carries stay off it. An empty page reads its exact filtered total from the same
+// selection's first row.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -259,7 +262,11 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(answers.Rows, answers.Total, query.pageQuery))
+	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query.pageQuery))
 }
 
 func (s *server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
