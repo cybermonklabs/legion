@@ -608,8 +608,10 @@ The plan restarts each side once, before the ninth reason, and `TestIdentifierR4
 `delivery-title/resolve-error` writes one comment as the person on `W`, `B` and `H` before its first window, so every side's stack holds the person graph node a comment's author takes before any window, whatever earlier cases left there.
 `target-read/moved-role-send` cuts the listener's NATS connection just after the proxy relays the answers to the role's two claim reads, so that the holder's session read starts on a reconnecting connection.
 The cut misses that read about a third of the time, so each side's native probe takes up to 10 tries on its stack and its Dispatch drive up to 14, each on a stack of its own (`r4NativeMovedRoleCutTries`, `r4NativeMovedRoleDispatchTries`).
-Each try's proxy record must show the cut just after those two answers with nothing in flight (`r4NativeMovedRoleCutLanded`), and a try is retried only where the listener's answer to the send is one of the four misses `r4NativeMovedRoleMiss` names by each build's own text; any other record or answer fails the case at once.
-Each miss is logged as `r4-cut-miss:` with its side, probe, stack, try, class and the proxy's record, and each win as `r4-cut-tries:` with the tries it took.
+Each try's proxy record must show the cut just after those two answers with nothing in flight (`r4NativeMovedRoleCutLanded`).
+A try wins where the listener's own answer to the send is the reconnect wait by its whole text, with the holder as the build shows it or as it is (`r4NativeMovedRoleHit`), so a holder that leaked reaches the case's scans and comparisons; in the Dispatch drive that answer decides, not the error Dispatch stores in its own words.
+A try is retried only where that answer is one of the five misses `r4NativeMovedRoleMiss` names by each build's own text; any other record or answer fails the case at once, naming the text with the holder's tokens masked.
+Each miss is logged as `r4-cut-miss:` with its side, probe, stack, try, class, its text's digest and the proxy's record, and each win as `r4-cut-tries:` with the tries it took.
 `TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database; `TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition` holds the partition a window's own project gets to that one table, and `TestIdentifierPartitionSettleNamesEachProjectWithoutItsPartition` and `TestIdentifierPartitionSettleRunsTheProductsStepOnce` hold the settle before a window to every project's partition.
 
 ## Synthetic evidence output format
