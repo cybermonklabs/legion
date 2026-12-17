@@ -756,14 +756,26 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 	return pending, settled, nil
 }
 
-// commitEmbeddings bulk-writes every row whose vector is finite in one statement (unnest instead
-// of one UPDATE per row), then reports which of them the database actually recorded: a row whose
-// content_hash no longer matches (a write changed its text between the scan and this call) is
-// silently skipped, not retried - the write's own trigger already reset its retry state with the
-// new text, and nothing this call could do would be better than what it already did. A row whose
-// vector came back non-finite (NaN or +/-Inf, which a model should never answer but pgvector's own
-// input parser would otherwise accept or reject with a much less specific error) is reported as
-// permanent: it is the one failure this package can attribute to the row's own content.
+// commitChunkRows is the most rows one commit statement writes. Each committed row of a
+// searchable kind is copied into its project's meaning-vector partition by the row's trigger
+// (store migration 20261212052520), and once that partition's HNSW graph is built each copy is
+// also a graph insert inside this statement, which holds its rows' locks throughout: about 59 ms
+// a vector on the 149,057-row INFRA graph of the production-count prototype, and about 276 ms
+// (median) on a 149,057-row graph of random vectors on a loaded test server, where a full batch
+// of 96 in one statement took 26.5 s and a statement of three rows 0.85 s (p90 0.91 s). The store
+// README's meaning-vector section has the measurement.
+const commitChunkRows = 3
+
+// commitEmbeddings bulk-writes every row whose vector is finite, commitChunkRows rows per statement
+// (unnest instead of one UPDATE per row), then reports which of them the database actually
+// recorded: a row whose content_hash no longer matches (a write changed its text between the scan
+// and this call) is silently skipped, not retried - the write's own trigger already reset its retry
+// state with the new text, and nothing this call could do would be better than what it already
+// did. Each statement commits on its own, so a failed statement leaves the earlier ones committed;
+// the rows it and the later statements held are claimed by the scan again once their claim ends. A
+// row whose vector came back non-finite (NaN or +/-Inf, which a model should never answer but
+// pgvector's own input parser would otherwise accept or reject with a much less specific error) is
+// reported as permanent: it is the one failure this package can attribute to the row's own content.
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
 	kinds := make([]string, 0, len(rows))
 	ids := make([]string, 0, len(rows))
@@ -789,6 +801,23 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	if len(kinds) == 0 {
 		return 0, permanent, nil
 	}
+	for start := 0; start < len(kinds); start += commitChunkRows {
+		end := min(start+commitChunkRows, len(kinds))
+		n, err := commitEmbeddingChunk(ctx, deps, kinds[start:end], ids[start:end], hashes[start:end], literals[start:end])
+		succeeded += n
+		if err != nil {
+			return succeeded, permanent, err
+		}
+	}
+	if raced := len(kinds) - succeeded; raced > 0 {
+		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
+	}
+	return succeeded, permanent, nil
+}
+
+// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
+// answers how many the database recorded.
+func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
 	queryRows, err := deps.Store.Pool.Query(ctx, `
 		update embeddings e
 		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
@@ -798,23 +827,21 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 		returning e.kind
 	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
 	if err != nil {
-		return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
+		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}
 	defer queryRows.Close()
+	recorded := 0
 	for queryRows.Next() {
 		var discard string
 		if err := queryRows.Scan(&discard); err != nil {
-			return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
+			return 0, fmt.Errorf("commit embeddings: %w", err)
 		}
-		succeeded++
+		recorded++
 	}
 	if err := queryRows.Err(); err != nil {
-		return 0, permanent, fmt.Errorf("commit embeddings: %w", err)
+		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}
-	if raced := len(kinds) - succeeded; raced > 0 {
-		slog.Info("dispatch embedqueue: skipped committing a stale embedding (a write changed the row's text first)", "count", raced)
-	}
-	return succeeded, permanent, nil
+	return recorded, nil
 }
 
 // retryRows schedules every row in rows for another attempt in one bulk statement (unnest), or -

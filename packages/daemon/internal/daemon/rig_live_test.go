@@ -62,7 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -162,6 +162,19 @@ type rig struct {
 	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
 	// that step, which r.t is while it runs.
 	root *testing.T
+	// afterPanes are the cleanups a proof gave cleanupAfterPanes.
+	afterPanes []func()
+}
+
+// cleanupAfterPanes registers cleanup to run once the runtime's cleanup has stopped every pane,
+// where a test's own t.Cleanup runs before it, since startRig registers the runtime's first. A
+// server the panes reach, such as a proof's proxy in front of the daemon, closes there:
+// httptest.Server.Close waits for every request it serves, and a pane's request that nothing
+// answers, held by the proxy or forwarded to the daemon's API socket, which the rig holds after
+// the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
+// first called, each one even when an earlier one fails or panics.
+func (r *rig) cleanupAfterPanes(cleanup func()) {
+	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
@@ -216,7 +229,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
 		// instead be answered by the front itself, with a 502, which is an answer.
-		held, err := testnats.ListenLoopback()
+		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
 		}
@@ -272,6 +285,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
+	// Registered before the runtime, so its cleanup has stopped every pane when this runs
+	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
+	t.Cleanup(func() {
+		for _, cleanup := range r.afterPanes {
+			defer cleanup()
+		}
+	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
@@ -444,11 +464,11 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 		}

@@ -12,6 +12,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {
@@ -213,6 +214,7 @@ function TitleCell({ item }: { item: PriorityItem }) {
         />
       ) : description === "" ? null : (
         <PlainText
+          taskComments={WHOLE_TEXT}
           markdown={description}
           max={EXCERPT_MAX}
           surface="priority-description"

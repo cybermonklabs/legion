@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
@@ -19,6 +19,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
+import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -321,37 +322,33 @@ function renderFoot() {
 test("the footer follows Conversation, document and Threads addresses without losing a hidden draft", async () => {
   const user = userEvent.setup();
   const page = renderFoot();
-  try {
-    await waitFor(() => expect(page.client.isFetching()).toBe(0));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-    await user.type(writeField(), "Half a thought");
+  await waitFor(() => expect(page.client.isFetching()).toBe(0));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+  await user.type(writeField(), "Half a thought");
 
-    page.follow(presetPath(KEY, "plan"));
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
-    page.follow(presetPath(KEY, "spec"));
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
+  page.follow(presetPath(KEY, "plan"));
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "spec"));
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
 
-    page.follow(presetPath(KEY, "conversation"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-    page.follow(`/issues/${KEY}/artifacts/spec`);
-    expect(composerBox()).toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Half a thought");
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "conversation"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+  page.follow(`/issues/${KEY}/artifacts/spec`);
+  expect(composerBox()).toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Half a thought");
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
 
-    page.follow(presetPath(KEY, "threads"));
-    expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
-    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
-    page.follow(presetPath(KEY, "conversation"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
-  } finally {
-    cleanup();
-  }
+  page.follow(presetPath(KEY, "threads"));
+  expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
+  expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+  page.follow(presetPath(KEY, "conversation"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
 });
 
 test("a pending send and its refusal stay in the footer through preset-only switches", async () => {
@@ -363,34 +360,28 @@ test("a pending send and its refusal stay in the footer through preset-only swit
       .mockResolvedValue(commentRecord("comment-9", ALICE, "Sent at rest"))
   );
   const page = renderFoot();
-  try {
-    await waitFor(() => expect(page.client.isFetching()).toBe(0));
-    await user.click(writeField());
-    await user.keyboard("Sent at rest{Enter}");
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    page.follow(presetPath(KEY, "plan"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Sent at rest");
+  await waitFor(() => expect(page.client.isFetching()).toBe(0));
+  await user.click(writeField());
+  await user.keyboard("Sent at rest{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  page.follow(presetPath(KEY, "plan"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Sent at rest");
 
-    await act(async () =>
-      pending.reject(
-        new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." })
-      )
-    );
-    await waitFor(() =>
-      expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
-    );
-    page.follow(presetPath(KEY, "spec"));
-    expect(composerBox()).not.toHaveAttribute("hidden");
-    expect(writeField()).toHaveValue("Sent at rest");
-    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
-    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
-    await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
-  } finally {
-    cleanup();
-  }
+  await act(async () =>
+    pending.reject(new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." }))
+  );
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+  );
+  page.follow(presetPath(KEY, "spec"));
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  expect(writeField()).toHaveValue("Sent at rest");
+  expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
+  await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
+  await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
 });
 
 // R2: with no target the box writes one of two kinds, Comment on at first and Question, drawn

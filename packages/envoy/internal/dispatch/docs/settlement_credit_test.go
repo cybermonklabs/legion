@@ -405,9 +405,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
 
-	// Carol connects before the transaction takes the document's locks: a socket's token step reads
-	// the document's count of deletes under its advisory lock, so a page that connects while a
-	// transaction holds it waits for that transaction.
+	// Carol connects before the transaction takes the document's locks, so the one thing of hers
+	// the locks hold back is the durable append of her edit below.
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 
 	// Hold the document's locks, in their order, for the whole agent transaction, from before
@@ -532,9 +531,12 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// ygo runs update observers in registration order (reearth/ygo crdt/doc.go, the onUpdate
-// snapshot loop), so this observer runs after the service's. Read the browser's clock before
-// the edit's transaction: that transaction holds the copy's lock.
+// ygo runs a commit's update observers in registration order, on the goroutine that committed
+// (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this observer runs after the
+// service's for the same commit. It reads the update its own commit carries, not the room's
+// state vector: another commit's observers can run after the browser's commit has landed and
+// before the room's observer has counted it, and the state vector would end the wait there. Read
+// the browser's clock before the edit's transaction: that transaction holds the copy's lock.
 func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, browser *docstest.Peer) (<-chan struct{}, func()) {
 	t.Helper()
 	client := browser.Doc.ClientID()
@@ -545,8 +547,13 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 	}
 	recorded := make(chan struct{})
 	var once sync.Once
-	unsubscribe := room.OnUpdate(func([]byte, any) {
-		if room.StateVector().Clock(client) > sentFrom {
+	unsubscribe := room.OnUpdate(func(update []byte, _ any) {
+		_, carries, err := crdt.ParseUpdateMeta(update)
+		if err != nil {
+			t.Errorf("read the clocks of an update the room committed: %v", err)
+			return
+		}
+		if carries.Clock(client) > sentFrom {
 			once.Do(func() { close(recorded) })
 		}
 	})
@@ -603,9 +610,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
-	// Dave connects before the transaction takes the document's lock: a socket's token step reads the
-	// document's count of deletes under that lock, so a page that connects while a transaction holds
-	// it waits for that transaction.
+	// Dave connects before the transaction takes the document's lock, so the one thing of his the
+	// lock holds back is the durable append of his edit below.
 	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 
 	// Hold the document's advisory lock for the whole agent transaction, as ApplyOps does for a

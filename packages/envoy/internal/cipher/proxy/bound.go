@@ -820,18 +820,38 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the
 	// call before it answered (refuse).
 	answerOf(w).carry()
+	// logCarried writes the call's one line once the service's answer has been carried. A copy of
+	// that answer that fails part way - the command went away, the service broke off its answer,
+	// or the watcher ended the call - makes ReverseProxy abort this handler with
+	// http.ErrAbortHandler. The service has answered such a call, and a reader that counts the
+	// calls a service answered (a GitHub GET it charged) reads this line, so the line is written
+	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
+	// that panicked.
+	logCarried := func(aborted bool) {
+		fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+		if result.upstreamStatus != 0 {
+			fields = append(fields, "upstream_status", result.upstreamStatus)
+		}
+		if result.cache != "" {
+			fields = append(fields, "cache", result.cache)
+		}
+		if aborted {
+			fields = append(fields, "aborted", true)
+		}
+		s.log.Info(callMessage, fields...)
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			logCarried(true)
+		}
+	}()
 	proxy.ServeHTTP(served, out)
+	returned = true
 	if refusedByCut {
 		return
 	}
-	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
-	if result.upstreamStatus != 0 {
-		fields = append(fields, "upstream_status", result.upstreamStatus)
-	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
-	}
-	s.log.Info(callMessage, fields...)
+	logCarried(false)
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
@@ -978,8 +998,9 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 // carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
 // call was ended, as joinMessage does for a joined connection. A call cut before its service
 // answered is refused after it (serveBound's ErrorHandler), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line alone, since ReverseProxy aborts the
-// handler that was copying it.
+// one line; one cut while its answer streams logs this line beside its call line, which serveBound
+// writes marked aborted as ReverseProxy aborts the handler that was copying it, so this one is no
+// second call line either.
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
@@ -1178,15 +1199,16 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 }
 
 // callMessage is the message of the one line a call to a bound host logs that the airlock carried
-// or failed. A call it refused logs the refusal's line in its place (refuse), so every such call
-// still logs exactly one.
+// or failed, a call whose answer's copy was cut part way among them (marked aborted). A call it
+// refused logs the refusal's line in its place (refuse), so every such call still logs exactly
+// one.
 const callMessage = "airlock proxy: a call to a bound host"
 
 // call is what is known of a call when the proxy answers it, for the answer's line: the grant
 // the proxy password proved (zero until one has), the host the call was for, and the (name,
 // slot) pair it was handled for (zero until one was chosen). A refusal of the outer server knows
-// the first two at most; a request on a decrypted connection knows its connection's
-// (connInfo.callFor).
+// the first two at most, and the password's hash where no grant was read for it (presented); a
+// request on a decrypted connection knows its connection's (connInfo.callFor).
 type call struct {
 	grant  requests.AirlockConnection
 	host   string
@@ -1195,6 +1217,10 @@ type call struct {
 	// minted for (Server.placeholderGrant), which the refusal of such a request names, and "" for
 	// every other call and where the broker holds no such grant.
 	placeholderGrant string
+	// presented is the start of the SHA-256 of the proxy password a request presented when no
+	// grant could be read for it (presentedPlaceholder), which the refusal of that read names,
+	// and "" for every other call and for a password that is no placeholder.
+	presented string
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
@@ -1234,26 +1260,43 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // (answer.RefusalLine), read for this port - no route, since it has no mux; caller class airlock,
 // and the grant and its enrollment as the caller once the proxy password has proved them; the
 // name the call was handled for as its secrets, once one was chosen, listed and counted by the API
-// port's rule (answer.SecretNames) - and beside them the host, the reason and the path before the
-// caller's correlation id, and the issue the grant was given for and the slot after it. Never the
-// value: no field is read from a header the swap puts one in, nor from the body. The method, the
-// host, the path and the correlation id (X-Correlation-Id) are the caller's own text, and a reason
-// may quote the host (serveConnect's target that is no host and port, and checkedAddresses' name
-// that does not resolve): RefusalLine.Fields cuts each of them, as it cuts every text field of the
-// line (answer.ClipFields), and the broker writes the line through its placeholder mask
+// port's rule (answer.SecretNames) - and beside them the host, the reason, the path and the
+// client's address before the caller's correlation id, and after it the issue the grant was given
+// for, the session and the runtime its enrollment names, the slot, and, for a refusal before any
+// grant, the start of the hash of the password presented (presentedPlaceholder). Never the value
+// and never the placeholder: no field is read from a header the swap puts one in, nor from the
+// body, and the password is written as a hash alone. The method, the host, the path and the
+// correlation id (X-Correlation-Id) are the caller's own text, and a reason may quote the host
+// (serveConnect's target that is no host and port, and checkedAddresses' name that does not
+// resolve): RefusalLine.Fields cuts each of them, as it cuts every text field of the line
+// (answer.ClipFields), and the broker writes the line through its placeholder mask
 // (logmask.Writer), which writes each placeholder such text holds as logmask.Mark, since a cut is
 // no redaction.
+//
+// The client's address is the connection's own (r.RemoteAddr, as net/http read it from the
+// socket), never a header, so a refusal names who sent it even where it comes before the proxy
+// password proved a grant, as PROXY_CREDENTIAL_INVALID and GRANT_NOT_LIVE do: the address of the
+// command, or of whatever between it and the broker rewrote the connection's source.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
 	if c.chosen.name != "" {
 		line.Secrets.Note(c.chosen.name)
 	}
-	trailing := make([]any, 0, 6)
+	trailing := make([]any, 0, 14)
 	if c.grant.GrantID != "" {
 		trailing = append(trailing, "issue", c.grant.Issue)
 		if c.grant.CheckRunID != "" {
 			trailing = append(trailing, "ci_check_run_id", c.grant.CheckRunID)
+		}
+		// The session and the runtime the grant's enrollment names (a pod's uid for a pod's
+		// enrollment), as the tunnel's line names them (dialFields), each where the grant names
+		// one: a minted capability's grant belongs to no enrollment, and names no runtime.
+		if c.grant.SessionID != "" {
+			trailing = append(trailing, "session", c.grant.SessionID)
+		}
+		if c.grant.RuntimeID != "" {
+			trailing = append(trailing, "runtime", c.grant.RuntimeID)
 		}
 	}
 	if slot := c.chosen.namedSlot(); slot != "" {
@@ -1262,11 +1305,15 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	if c.placeholderGrant != "" {
 		trailing = append(trailing, "placeholder_grant", c.placeholderGrant)
 	}
+	if c.presented != "" {
+		trailing = append(trailing, "placeholder_sha256_prefix", c.presented)
+	}
 	return line.Fields([]any{
 		"host", c.host,
 		"reason", reason,
 		// The path alone, as callFields: a query can carry anything a command put in it.
 		"path", r.URL.Path,
+		"client_address", r.RemoteAddr,
 	}, trailing...)
 }
 
