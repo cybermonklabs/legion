@@ -21,9 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The corpus, as c-write-cost states it. The two documents are a stated shape and not a guess:
@@ -685,7 +688,7 @@ func writeCostStoreWrite(t *testing.T, arm *costArm, nodes, relations int64) (ti
 		t.Fatalf("%s: take a connection for the store write: %v", arm.name, err)
 	}
 	defer conn.Release()
-	tx, err := conn.Begin(ctx)
+	tx, err := store.BeginOn(ctx, conn.Conn(), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("%s: open the store write's transaction: %v", arm.name, err)
 	}

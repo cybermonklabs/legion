@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
@@ -133,7 +134,7 @@ func TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress(t *testing.T) {
 	}
 	roll.requireLensLive(t, first, lb, "the backfill", first.address)
 
-	if err := pgx.BeginFunc(ctx, roll.pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, store.NewPool(roll.pool), func(tx pgx.Tx) error {
 		_, err := docs.RetireDocument(ctx, tx, first.b.id, model.Actor{Kind: "user", ID: dispatchTestLogin}, "The test retires B.")
 		return err
 	}); err != nil {

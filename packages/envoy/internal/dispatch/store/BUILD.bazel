@@ -23,6 +23,7 @@ go_library(
         "github_snippets.go",
         "github_token_seal.go",
         "graph_protocol.go",
+        "graph_transaction.go",
         "issue_resolved_fill.go",
         "issue_sessions_fill.go",
         "kept_delivery_expiries.go",
@@ -88,10 +89,11 @@ go_library(
     ],
 )
 
-# The module-wide source scan: it reads packages/envoy's tree and opens no database, so a part of
-# its own keeps it off the store's race legs.
+# The module-wide source scans: they read packages/envoy's tree and open no database, so a part of
+# their own keeps them off the store's race legs.
 MODULE_SOURCE_GUARDS = [
     "TestNoGoSourceNamesTheMigrationFile",
+    "TestOnlyTheCommitPathsSealAGraphTransaction",
 ]
 
 go_test(
@@ -140,6 +142,7 @@ go_test(
         "github_read_attempts_test.go",
         "github_snippets_test.go",
         "github_token_seal_test.go",
+        "graph_commit_flush_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
         "graph_index_runner_test.go",
@@ -159,6 +162,7 @@ go_test(
         "graph_migration_refusal_test.go",
         "graph_migrations_test.go",
         "graph_projections_migration_test.go",
+        "graph_transaction_test.go",
         "identity_test.go",
         "issue_resolved_test.go",
         "issue_role_holders_any_role_migration_test.go",
@@ -317,7 +321,7 @@ go_test(
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
     ],
-    # The race legs' second group and tests no group names, except the module-wide source scan.
+    # The race legs' second group and tests no group names, except the module-wide source scans.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + MODULE_SOURCE_GUARDS),
@@ -350,6 +354,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
@@ -419,8 +424,8 @@ go_test_part(
     services = ["postgres"],
 )
 
-# The module-wide source scan (MODULE_SOURCE_GUARDS), over packages/envoy's tree in its data. It
-# starts no database, so a change outside the store's data reaches this part alone.
+# The module-wide source scans (MODULE_SOURCE_GUARDS), over packages/envoy's tree in its data. They
+# start no database, so a change outside the store's data reaches this part alone.
 # keep
 go_test_part(
     name = "store_source_guards_test",

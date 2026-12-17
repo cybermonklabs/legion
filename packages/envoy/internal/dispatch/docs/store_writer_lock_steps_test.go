@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,33 +35,33 @@ const storeStepWait = 30 * time.Second
 // follow after them:
 //
 //   - the block-index tick's pass over an owed document (indexOwedDocument), which takes the
-//     document's owner lock in its read phase and, in its write phase, the document's
-//     document_block_versions row (the block index's queueStand), the blocks' nodes in ascending
-//     (kind, id), then their document_blocks rows; it then appends what the index stated under
-//     the event that recorded the version, an event the log held before the tick began
-//     (graphstore.QueueCaused), so it appends no event of its own and its tuples' cause is in the
-//     log before any step of it;
+//     document's owner lock in its read phase and, in its write phase, opens its graph transaction,
+//     then takes the document's document_block_versions row (the block index's queueStand), the
+//     blocks' nodes in ascending (kind, id), then their document_blocks rows; it then appends what
+//     the index stated under the event that recorded the version, an event the log held before the
+//     tick began (graphstore.QueueCaused), so it appends no event of its own and its tuples' cause
+//     is in the log before any step of it;
 //   - a settlement that writes a version (commitVersion): the owner lock, then, first in its write
-//     phase, the document's fence row (lockSettlementFence), the block index as the tick runs it,
-//     the artifact.version event, and then what the index stated under it (appendEvents);
+//     phase, the graph open, the document's fence row (lockSettlementFence), the block index as the
+//     tick runs it, the artifact.version event, and then what the index stated under it (appendEvents);
 //   - a settlement that opens an ask a session wrote as a block (createAskBlock, then
-//     appendEvents): the owner lock, the fence row, the ask's node and its asker's node, the
-//     session's, in one statement in ascending (kind, id) and marked for their cause before the
-//     asks row that carries the ask's id (graphstore.AskFacts, which states the ask's author beside
-//     it), that row, the session's follow of the ask, which finds the session's node there
+//     appendEvents): the owner lock, the graph open, the fence row, the ask's node and its asker's
+//     node, the session's, in one statement in ascending (kind, id) and marked for their cause
+//     before the asks row that carries the ask's id (graphstore.AskFacts, which states the ask's
+//     author beside it), that row, the session's follow of the ask, which finds the session's node there
 //     (asks.PlanFollowNewAsk), the ask.opened event, and then both nodes moved onto that event with
 //     what each node write stated appended under it (graphstore.QueueCaused). The edit that wrote
 //     the block wrote its version too, as an agent's edit through the API does, so the settlement
 //     writes no version, which the run reads back;
 //   - a settlement that does both: it opens the ask of a block a session wrote in a live edit and
 //     writes the version holding it, so the ask's node, its asker's node and its row come before
-//     the block index's, and the fence row comes before all of them.
+//     the block index's, after the graph open and the fence row.
 //   - the block-index tick's read of the events after its build's cursor (readEventsAfterCursor),
 //     which takes, in its read phase, the owner lock of each comment the events name whose row
-//     names no node (refs.LockCommentOwners), and in its write phase its build's cursor
-//     row, then marks the documents the events name in one statement that takes their
-//     document_block_versions rows `for no key update`, and only then writes those comments
-//     (refs.CommentWrite.Queue): the comment's node and its author's in one store write,
+//     names no node (refs.LockCommentOwners), and in its write phase opens its document-free graph
+//     transaction, takes its build's cursor row, then marks the documents the events name in one
+//     statement that takes their document_block_versions rows `for no key update`, and only then
+//     writes those comments (refs.CommentWrite.Queue): the comment's node and its author's in one store write,
 //     their tuples, and the node named on the comment's row. The fence rows come before the nodes
 //     because a settlement takes its document's fence row and then a session's node: a tick that
 //     took that node first and then waited for the fence row would hold what the settlement
@@ -79,8 +80,8 @@ const storeStepWait = 30 * time.Second
 // backend waits at, which has to be the statement that takes the step, and the table locks its
 // transaction holds, which have to include every earlier step's and none of a later step's
 // (requireEachDocsStepIsWaitedAtInTurn). Held at the revision fence, which every path takes right
-// after its owner lock or its event cursor row, the write holds no lock of a table or of a row but
-// the ones the steps before the fence take and the fence's own table lock
+// after its owner lock and graph open or its event cursor row, the write holds no lock of a table
+// or of a row but the ones the steps before the fence take and the fence's own table lock
 // (requireNothingBetweenTheStepsAndTheFence). These writers run on the service's own pool, so the
 // backend a run waits on is read from the holder: the one backend queued behind it. Every run is
 // then held to leaving no node or tuple row with a negative cause (storetest.RequireNoMarkedCause).
@@ -112,8 +113,9 @@ const (
 	docsOwnerStep docsOrderStep = iota
 	// docsCursorStep is the block-index tick's own event cursor row, which no writer but a tick
 	// takes, so the written order names no place for it; the tick takes it before anything else
-	// but the owner locks of the comments its events name.
+	// but its owner locks and the graph open.
 	docsCursorStep
+	docsGraphStep
 	docsFenceStep
 	docsNodeStep
 	docsProjectionStep
@@ -170,10 +172,10 @@ type docsStep struct {
 	at string
 	// takes are the table locks the step shows once it has run.
 	takes []docsTableLock
-	// row is the one row the step locks, for a step whose statement names that row by its key:
-	// the tick's event cursor row. A write held at the revision fence has locked no row but the
-	// ones the steps before the fence name (requireNothingBetweenTheStepsAndTheFence).
-	row docsRowLock
+	// rows are the rows the step locks, named from the run's fixture before the write starts.
+	// A write held at the revision fence has locked no row but the ones the steps before the
+	// fence name (requireNothingBetweenTheStepsAndTheFence).
+	rows func(docsRun) []docsRowLock
 }
 
 // docsWriter is one write path under test: the steps it takes, in the order it takes them, and
@@ -189,6 +191,8 @@ type docsWriter struct {
 type docsRun struct {
 	// document is the document the run writes.
 	document string
+	// graphRows are the graph open's existing lock targets in this run's fixture.
+	graphRows []docsRowLock
 	// made is the session node the run's follow makes, which no write before the run recorded,
 	// and the zero node for a path that follows nobody.
 	made graphstore.Node
@@ -208,12 +212,14 @@ var (
 )
 
 const (
+	// docsGraphOpenStatement takes the batch's gates and node heads before its queued statements.
+	docsGraphOpenStatement = "select public.graph_tx_open("
 	// docsStandStatement is the block index's record of the version it indexes on the
-	// document's document_block_versions row (refs' queueStand), the first statement of the tick's
-	// write phase that takes that row.
+	// document's document_block_versions row (refs' queueStand), its first queued statement
+	// after the graph open.
 	docsStandStatement = "insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)"
 	// docsSettlementFenceStatement is a settlement's take of its document's
-	// document_block_versions row, the first statement of its write phase (lockSettlementFence).
+	// document_block_versions row, its first queued statement after the graph open (lockSettlementFence).
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
 	// docsNodeStatement is graphstore's node write (queueNodes), which the block index, the
 	// comment write and createAskBlock queue.
@@ -254,6 +260,7 @@ func (r *docsWriterRig) tick() docsWriter {
 		name: "indexOwedDocument",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(true),
 			{
 				name: "the revision fence", order: docsFenceStep,
 				hold: holdFenceRow, at: docsStandStatement,
@@ -275,7 +282,7 @@ func (r *docsWriterRig) tick() docsWriter {
 			settle(t, r.database, document)
 			r.recordEvent(t, ctx, "artifact.created", map[string]any{"artifact": map[string]any{"id": document}})
 			r.awaitDurable(t, document)
-			return docsRun{document: document, write: func() error {
+			return docsRun{document: document, graphRows: r.readyGraphOpen(t, ctx, document), write: func() error {
 				indexed, liveAhead, err := r.service.indexOwedDocument(ctx, owedDocument{id: document, version: 1}, nil)
 				if err != nil {
 					return err
@@ -316,6 +323,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 		name: "readEventsAfterCursor",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(false),
 			{
 				name: "the event cursor", order: docsCursorStep,
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ docsRun) {
@@ -325,7 +333,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				// The row is there, so the insert that moves it waits on its conflict with the
 				// held row and then updates it.
 				takes: []docsTableLock{{"block_index_event_cursors", docsRowExclusiveMode}},
-				row:   docsRowLock{"block_index_event_cursors", ""},
+				rows:  func(docsRun) []docsRowLock { return []docsRowLock{{"block_index_event_cursors", ""}} },
 			},
 			{
 				name: "the revision fence", order: docsFenceStep,
@@ -406,6 +414,7 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 		name: "commitVersion",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(true),
 			settlementFenceStep(),
 			docsBlockNodesStep(),
 			docsBlockRowsStep("the block nodes"),
@@ -424,7 +433,7 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 			}
 			r.awaitDurable(t, r.versioned)
 			versions := r.versionCount(t, r.versioned)
-			return docsRun{document: r.versioned, write: func() error {
+			return docsRun{document: r.versioned, graphRows: r.readyGraphOpen(t, ctx, r.versioned), write: func() error {
 				if err := r.settle(ctx, r.versioned); err != nil {
 					return err
 				}
@@ -442,8 +451,8 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 // transaction, as POST /api/v1/artifacts/{id}/edits writes it (editAsVersion); the settlement then
 // writes the ask's node with its asker's, then its row, follows the ask for that session, and
 // appends ask.opened, and writes no version: the edit versioned the block's words already. It takes
-// the fence row all the same, first in its write phase, since whether it writes a version is
-// decided only after the follow (lockSettlementFence). The ask's node is the settlement's first
+// the fence row all the same, after its graph open, since whether it writes a version is decided
+// only after the follow (lockSettlementFence). The ask's node is the settlement's first
 // write of graph_nodes and its row the first write of asks, so each is held as its table; the
 // session is new, so its node, which comes after the ask's in the same statement, is held as a row
 // another transaction inserted and has not committed.
@@ -452,6 +461,7 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 		name: "appendEvents",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(true),
 			settlementFenceStep(),
 			askNodeStep(),
 			askerNodeStep(),
@@ -471,8 +481,9 @@ func (r *docsWriterRig) settledAsk() docsWriter {
 			r.awaitDurable(t, r.asked)
 			versions := r.versionCount(t, r.asked)
 			return docsRun{
-				document: r.asked,
-				made:     graphstore.SessionNode(session, asker, time.Now().UTC(), graphstore.NoEvent),
+				document:  r.asked,
+				graphRows: r.readyGraphOpen(t, ctx, r.asked),
+				made:      graphstore.SessionNode(session, asker, time.Now().UTC(), graphstore.NoEvent),
 				write: func() error {
 					if err := r.settle(ctx, r.asked); err != nil {
 						return err
@@ -506,6 +517,7 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 		name: "appendEvents beside commitVersion",
 		steps: []docsStep{
 			r.ownerStep(),
+			docsGraphOpenStep(true),
 			settlementFenceStep(),
 			askNodeStep(),
 			askerNodeStep(),
@@ -535,8 +547,9 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 			versions := r.versionCount(t, r.askedLive)
 			at := time.Now().UTC()
 			return docsRun{
-				document: r.askedLive,
-				made:     graphstore.SessionNode(session, asker, at, graphstore.NoEvent),
+				document:  r.askedLive,
+				graphRows: r.readyGraphOpen(t, ctx, r.askedLive),
+				made:      graphstore.SessionNode(session, asker, at, graphstore.NoEvent),
 				block: graphstore.Node{
 					Kind: refs.BlockNodeKind, ID: r.askedLiveRefKey + "#" + block, Supertag: refs.BlockSupertag,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
@@ -596,9 +609,95 @@ func (r *docsWriterRig) ownerStep() docsStep {
 	}
 }
 
-// settlementFenceStep is the document's fence row, which a settlement takes first in its write
-// phase (lockSettlementFence) and which is there from the document's first version, so it is held
-// as a row.
+// docsGraphOpenStep is the graph protocol's preamble, after the owner lock and before the
+// queued writes: gates, then heads, then the transaction identity. A document's gate is held
+// as a row; the event read names only new, document-free nodes, so its heads table is held.
+func docsGraphOpenStep(document bool) docsStep {
+	step := docsStep{
+		name: "the graph open", order: docsGraphStep,
+		hold: holdDocsTableWrites("graph_node_heads"), at: docsGraphOpenStatement,
+		takes: []docsTableLock{{"graph_node_heads", docsRowExclusiveMode}, {"graph_transactions", docsRowExclusiveMode}},
+		rows:  func(run docsRun) []docsRowLock { return run.graphRows },
+	}
+	if document {
+		step.hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
+			t.Helper()
+			holdDocsRow(t, ctx, holder, `
+				select 1 from graph_document_gates
+				where document_id = (select ref_key from artifacts where id = $1::uuid)
+				for update
+			`, run.document)
+		}
+		step.takes = append(step.takes, docsTableLock{"graph_document_gates", docsRowShareMode})
+	}
+	return step
+}
+
+// readyGraphOpen names the existing rows this fixture's open takes. Each settlement claims
+// copied_from for every indexed ask block, even a block that is no copy; nodes names the
+// additional heads a writer takes, such as the blocks it changes or deletes and the ask whose
+// state it writes. New heads are invisible to rowsLocked. The tick's fixture has no gate yet,
+// so seed its lock target too: without it, the open's insert is invisible to that row check.
+func (r *docsWriterRig) readyGraphOpen(t *testing.T, ctx context.Context, document string, nodes ...store.GraphNode) []docsRowLock {
+	t.Helper()
+	if _, err := r.database.Pool.Exec(ctx, `
+		insert into graph_document_gates (document_id)
+		select ref_key from artifacts where id = $1::uuid
+		on conflict do nothing
+	`, document); err != nil {
+		t.Fatalf("ready the graph gate of %s: %v", document, err)
+	}
+	kinds, ids := make([]string, len(nodes)), make([]string, len(nodes))
+	for index, node := range nodes {
+		kinds[index], ids[index] = node.Kind, node.ID
+	}
+	rows, err := r.database.Pool.Query(ctx, `
+		select 'graph_document_gates', ref_key from artifacts where id = $1::uuid
+		union all
+		select 'graph_node_heads', h.kind || ', ' || h.id
+		from document_blocks b join graph_node_heads h on h.kind = b.node_kind and h.id = b.node_address
+		where b.artifact_id = $1::uuid and b.type = 'ask'
+		union
+		select 'graph_node_heads', h.kind || ', ' || h.id
+		from unnest($2::text[], $3::text[]) n(kind, id)
+		join graph_node_heads h on h.kind = n.kind and h.id = n.id
+		order by 1, 2
+	`, document, kinds, ids)
+	if err != nil {
+		t.Fatalf("read the graph open's lock targets for %s: %v", document, err)
+	}
+	locked, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (docsRowLock, error) {
+		var lock docsRowLock
+		err := row.Scan(&lock.table, &lock.key)
+		return lock, err
+	})
+	if err != nil {
+		t.Fatalf("read the graph open's lock targets for %s: %v", document, err)
+	}
+	return locked
+}
+
+// blockGraphNodes names the block heads of the fixture subtree a writer changes or deletes.
+// It walks only that subtree, not every block the document holds.
+func (r *docsWriterRig) blockGraphNodes(t *testing.T, ctx context.Context, document string, root *pmdoc.Node) []store.GraphNode {
+	t.Helper()
+	var refKey string
+	if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, document).Scan(&refKey); err != nil {
+		t.Fatalf("read the graph address of document %s: %v", document, err)
+	}
+	var nodes []store.GraphNode
+	pmdoc.Walk(root, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			nodes = append(nodes, store.GraphNode{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(refKey, id)})
+		}
+		return true
+	})
+	return nodes
+}
+
+// settlementFenceStep is the document's fence row, which a settlement takes after its graph
+// open and before its queued writes (lockSettlementFence). Its first version left the row
+// present, so it is held as a row.
 func settlementFenceStep() docsStep {
 	return docsStep{
 		name: "the revision fence", order: docsFenceStep,
@@ -735,8 +834,8 @@ func holdDocsBlockNode(t *testing.T, ctx context.Context, holder pgx.Tx, run doc
 // invariants on markInboxReadThreads: the owner lock first, a node before the projection row
 // naming it, the event before every step appending tuples that carry it, and the revision fence's
 // row before every step of the block statement it guards, and before every write of a comment the
-// block-index tick's events name. The tick's own event cursor row, which the invariants do not
-// name, comes before every other step of its path but the owner lock. A path skips the steps it
+// block-index tick's events name. The graph open follows the owner lock and precedes the queued
+// writes, the tick's own event cursor row among them. A path skips the steps it
 // does not take, and is checked on the order of those it does. Several nodes of one write in
 // ascending (kind, id) is graphstore's own (queueNodes, WriteArms): every node step here is one
 // statement. A step of a path that appends several events names the one its tuples carry
@@ -772,8 +871,15 @@ func requireTheDocsOrderAdmits(t *testing.T, writer docsWriter) {
 		if step.order == docsOwnerStep && index != 0 {
 			t.Errorf("%s takes %s as its step %d: it comes first", writer.name, step.name, index+1)
 		}
-		if step.order == docsCursorStep && index != 0 && (index != 1 || writer.steps[0].order != docsOwnerStep) {
+		if step.order == docsGraphStep && index != 0 && (index != 1 || writer.steps[0].order != docsOwnerStep) {
 			t.Errorf("%s takes %s as its step %d: it comes first but for the owner lock", writer.name, step.name, index+1)
+		}
+		if step.order == docsCursorStep {
+			for _, earlier := range writer.steps[:index] {
+				if earlier.order != docsOwnerStep && earlier.order != docsGraphStep {
+					t.Errorf("%s takes %s after %s: it comes first but for the owner lock and graph open", writer.name, step.name, earlier.name)
+				}
+			}
 		}
 		if step.order == docsProjectionStep && step.names != "" {
 			if node, ok := named(step, step.names, docsNodeStep, -1); ok && node > index {
@@ -861,7 +967,7 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 				writer.name, step.name, locked)
 		}
 		if step.order == docsFenceStep {
-			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
+			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, run, index, backend, held)
 		}
 		release()
 		if err := testwait.Receive(t, writer.name+" to finish after being let go at "+step.name, done); err != nil {
@@ -888,13 +994,13 @@ func docsParseTimeMode(mode string) bool {
 
 // requireNothingBetweenTheStepsAndTheFence holds a write stopped at the revision fence to the
 // locks of the steps before it and the fence's own table lock, which its statement takes before
-// it waits on the row, and to nothing more. A settlement takes the fence first in its write phase
-// (lockSettlementFence), the tick's pass over an owed document first in its write phase too, and
-// its read of the events right after its event cursor row, so a lock the write holds there that
-// none of those steps takes is one it took between the step before the fence and the fence, and
-// the failure names it. It reads both kinds of lock: the table locks the transaction holds of a
-// mode a statement asks for when it runs (docsParseTimeMode), and the rows it has taken
-// (rowsLocked), each of which has to be a row a step before the fence names (docsStep's row),
+// it waits on the row, and to nothing more. A settlement and the tick's owed-document pass take
+// the fence after their graph open; the tick's event read takes it after its event cursor row.
+// A lock the write holds there that none of those steps takes is one it took between the step
+// before the fence and the fence, and the failure names it. It reads both kinds of lock: the table
+// locks the transaction holds of a mode a statement asks for when it runs (docsParseTimeMode),
+// and the rows it has taken (rowsLocked), each of which has to be a row a step before the fence
+// names (docsStep.rows),
 // since a lock of another row of a table an earlier step locks shows no table lock of its own.
 // Only the fence is held to this: past it, a path takes locks no step of the written order names
 // - a version's row, an ask's row.
@@ -905,7 +1011,7 @@ func docsParseTimeMode(mode string) bool {
 // among them: a row it has taken passes where a step before it names that row, or where one of
 // those steps takes the row's table, so the fence accepts the rows the path's earlier declared
 // steps take and no row of a table none of them declares.
-func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, ctx context.Context, writer docsWriter, index int, backend uint32, held []docsTableLock) {
+func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, ctx context.Context, writer docsWriter, run docsRun, index int, backend uint32, held []docsTableLock) {
 	t.Helper()
 	step := writer.steps[index]
 	before := "the start of its transaction"
@@ -920,8 +1026,8 @@ func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, c
 	}
 	var named []docsRowLock
 	for _, earlier := range writer.steps[:index] {
-		if earlier.row.table != "" {
-			named = append(named, earlier.row)
+		if earlier.rows != nil {
+			named = append(named, earlier.rows(run)...)
 		}
 	}
 	// declared is every table a step since the previous fence takes, none before the path's first

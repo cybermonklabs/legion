@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -93,9 +95,10 @@ func readRoleRows(ctx context.Context, database *store.Store) ([]roleRow, error)
 }
 
 // writeRoleBatch writes one batch's role and page nodes and each page's part_of its role, in one
-// statement. It answers the nodes it wrote and, as the upper bound the report states, the tuples:
-// the two base attributes of each node and one part_of per page, each of which the write appends
-// only where the store does not hold it already.
+// statement, the one statement of a transaction of its own, whose write batch the arms register
+// their nodes on (graphstore.WriteArms). It answers the nodes it wrote and, as the upper bound the
+// report states, the tuples: the two base attributes of each node and one part_of per page, each
+// of which the write appends only where the store does not hold it already.
 func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow) (int64, int64, error) {
 	var nodes []graphstore.Node
 	claims := make([]graphstore.Claim, 0, len(batch))
@@ -113,12 +116,18 @@ func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow)
 		})
 		nodes = nodes[:stated+len(owed)]
 	}
-	arms, params, err := graphstore.WriteArms(1, nodes, nil, claims)
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			arms, params, err := graphstore.WriteArms(b, 1, nodes, nil, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue("write the nodes of a role batch", "with "+arms+"\nselect 1", params...)
+			return nil
+		})
+	})
 	if err != nil {
 		return 0, 0, err
-	}
-	if _, err := database.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
-		return 0, 0, fmt.Errorf("write the nodes of a role batch: %w", err)
 	}
 	return int64(len(nodes)), 2*int64(len(nodes)) + int64(len(claims)), nil
 }
