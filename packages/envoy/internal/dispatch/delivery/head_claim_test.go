@@ -3,13 +3,74 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type diagTrace struct {
+	began time.Time
+	mu    sync.Mutex
+	lines []string
+}
+
+func (d *diagTrace) add(format string, args ...any) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lines = append(d.lines, fmt.Sprintf("%7.3fs ", time.Since(d.began).Seconds())+fmt.Sprintf(format, args...))
+}
+
+func diagSQL(sql string) string {
+	sql = strings.Join(strings.Fields(sql), " ")
+	if len(sql) > 60 {
+		sql = sql[:60]
+	}
+	return sql
+}
+
+func diagErr(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "ok"
+}
+
+func (d *diagTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	d.add("pid %d start %q", c.PgConn().PID(), diagSQL(data.SQL))
+	return ctx
+}
+
+func (d *diagTrace) TraceQueryEnd(_ context.Context, c *pgx.Conn, data pgx.TraceQueryEndData) {
+	d.add("pid %d end %s", c.PgConn().PID(), diagErr(data.Err))
+}
+
+func (d *diagTrace) TraceBatchStart(ctx context.Context, c *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	var parts []string
+	for _, q := range data.Batch.QueuedQueries {
+		parts = append(parts, diagSQL(q.SQL))
+	}
+	d.add("pid %d batch %q", c.PgConn().PID(), strings.Join(parts, " | "))
+	return ctx
+}
+
+func (d *diagTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (d *diagTrace) TraceBatchEnd(_ context.Context, c *pgx.Conn, data pgx.TraceBatchEndData) {
+	d.add("pid %d batch end %s", c.PgConn().PID(), diagErr(data.Err))
+}
 
 // TestTheHeadClaimTryRestoresTheExactLockTimeout pins the successful try's setting restore. The
 // head row is then held for longer than the internal 1 ms try, and its later read still waits
@@ -133,15 +194,24 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	if _, err := h.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead); err != nil {
 		t.Fatal(err)
 	}
+	diag := &diagTrace{began: time.Now()}
+	defer func() {
+		diag.mu.Lock()
+		defer diag.mu.Unlock()
+		for _, line := range diag.lines {
+			t.Log("diag " + line)
+		}
+	}()
 	w1, pid := beginOn(t, pool)
 	granted := make(chan error, 1)
 	go func() {
-		_, err := w1.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead)
+		tag, err := w1.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead)
+		diag.add("w1 insert returned rows=%d err=%v", tag.RowsAffected(), err)
 		granted <- err
 	}()
 	awaitBlocked(t, pool, pid, "the second earlier claim writer")
 	const name = "dispatch-successive-head-claim-probes"
-	writer := headWriterPool(t, pool, newHeadWriteTrace(""), name)
+	writer := storetest.Traced(t, pool, diag, map[string]string{"application_name": name})
 	stop := sampleNamed(t, pool, name)
 	done := make(chan error, 1)
 	go func() {
@@ -156,21 +226,29 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 		}
 		return queued, queued
 	})
+	diag.add("test saw the head write wait")
 	time.Sleep(each)
+	diag.add("h rollback sent")
 	if err := h.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	diag.add("h rolled back")
 	if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
 		t.Fatal(err)
 	}
+	diag.add("test received w1")
 	time.Sleep(each)
+	diag.add("w1 rollback sent")
 	if err := w1.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	diag.add("w1 rolled back")
 	if err := testwait.Receive(t, "the head effect after both older writers", done); err != nil {
 		t.Fatal(err)
 	}
+	diag.add("head write returned")
 	seen := stop()
+	t.Logf("diag sampler waiting=%v writing=%v longest=%s", seen.waiting, seen.writing, seen.longest)
 	requireShortWaiter(t, seen)
 	if len(seen.waiting) < 2 {
 		t.Fatalf("only saw claim wait virtualtransactions %v, want at least two bounded probes", seen.waiting)
