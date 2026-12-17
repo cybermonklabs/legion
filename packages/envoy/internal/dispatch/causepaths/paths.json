@@ -206,10 +206,13 @@
         "api.sweepClosedIssueAsksTx",
         "api.writeIssue",
         "docs.LiveWriteReservation",
+        "docs.PgVersioned.moveLandedBatch",
+        "docs.PgVersioned.refuseClients",
         "docs.backfillBlockIDs",
         "docs.forgetCompactionCandidate",
         "docs.historyReplacedUnderLock",
         "docs.persistLastActor",
+        "docs.refusalBatch",
         "docs.settleRoomWithin"
       ]
     },
