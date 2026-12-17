@@ -9,8 +9,9 @@ body: |-
   When that read finds an input missing, a passed implementing task, and the task that merges when
   it waits at the merge's gate, go back to their last implementation step through the ordinary
   start, which names the input to merge. A task whose own pull request merged is not sent back: it
-  stands as merged and holds neither a task that needs it nor the merge's gate. A task with no
-  implementation step joins its inputs again if the missing input is one its join takes.
+  stands as merged and holds neither a task that needs it, the merge's gate, nor a stopped merge's
+  move into verifying. A task with no implementation step joins its inputs again if the missing
+  input is one its join takes.
 
   A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
   done, so each such head is read once more after the upgrade.

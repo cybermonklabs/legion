@@ -17,13 +17,18 @@ import (
 )
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
-// this operation in the outbox makes GitHub outages and a head not yet repaired durable waits,
+// this operation in the outbox makes GitHub outages and an input still at work durable waits,
 // without making network calls under SerializeFacts or resetting any agent's branch. An input
-// still at work and a head that does not yet hold every attestation head are waits
-// (wait.ErrWaiting), not failures: each ends once that input passes or the task's agent merges.
+// still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
+// that lacks an input is a wait of the run that finds it, whose answer the engine keeps: a head
+// cannot change, so the engine returns the task to its implementer, or the task stands as merged,
+// and a retry of the row finds that read standing and finishes without acting.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
+		return nil
+	}
+	if task.JoinedHead != "" && task.JoinedInputs["head:"+task.Task] == task.JoinedHead {
 		return nil
 	}
 	inputs, ready := stored.JoinInputs(task.Task)

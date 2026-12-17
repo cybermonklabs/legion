@@ -433,10 +433,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	return nil
 }
 
-// returnToImplementation sends task id of issue, whose plan is stored, back to its last
-// implementation step through the ordinary start: one pass counted from phase from, and one review
-// round where countsRound, its start carrying why and the report of row. Open children hold that
-// start as they hold any other.
+// returnToImplementation is the one way a passed task, or the task that merges at the gate, goes
+// back to its last implementation step: through the ordinary start, so its implementer's session
+// takes the reason, and counted as any move back, so the cap and the hooks see the return.
 func (e *Engine) returnToImplementation(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, id string, from phase.Phase,
 	row record.PhaseRow, why string, countsRound bool,
 ) error {
@@ -744,15 +743,18 @@ func (e *Engine) returnLacking(ctx context.Context, tx pgx.Tx, key string) error
 		if err != nil {
 			return err
 		}
-		if err := e.returnToImplementation(ctx, tx, *current, latest, task.Task, s.at(), record.PhaseRow{}, why, false); err != nil {
+		// A passed task stands in done, which is no phase a move can leave: the return is counted
+		// from the step it passed, as a move back from that step would be.
+		from := record.PhaseAt(s.walk.Line, s.walk.Place, record.TaskRunning)
+		if err := e.returnToImplementation(ctx, tx, *current, latest, task.Task, from, record.PhaseRow{}, why, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// lackingInputs is each input task's attesters need that its head's read did not find, as
-// key=head, sorted.
+// lackingInputs is what a returned task's start names for its implementer to merge: each input its
+// attesters need that its head's read did not find, as key=head.
 func lackingInputs(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) []string {
 	expected, _ := stored.JoinInputs(task.Task)
 	if expected == nil {
@@ -786,6 +788,10 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		return false, err
 	}
 	s.plan = stored
+	task, _ := stored.TaskOf(s.walk.Task)
+	if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task); err != nil {
+		return false, err
+	}
 	for _, other := range stored.Tasks {
 		if other.Task == s.walk.Task {
 			continue
@@ -793,10 +799,6 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		if done, err := e.inputDone(ctx, tx, s.issue, stored, other); err != nil || !done {
 			return false, err
 		}
-	}
-	task, _ := stored.TaskOf(s.walk.Task)
-	if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task); err != nil {
-		return false, err
 	}
 	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
 		!containsAttestationHeads(stored, task, evidence) {
