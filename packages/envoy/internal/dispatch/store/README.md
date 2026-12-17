@@ -553,6 +553,7 @@ So the arms walk a project's graph only where the serving process holds it warm:
   A partition still held 10 minutes after its oldest dirty row (`marked_at`), the owner repair's stall bound, is warned of instead (`dispatch: a dirty meaning vector partition is still not clean 10 minutes after its oldest dirty row`).
   The dirty table is logged, so a dirty row outlives a restart, where the residency record does not.
 - A project whose graph is missing, not warm or dirty keeps the meaning half it had before the arms: its documents and comments are ranked by their keyword arms and the meaning of their own windows.
+  In a walked project, a document or comment its keyword arm keeps that the walk cannot find - an owner moved in whose repair has not yet copied it into the partition, or one whose every window the reader may see changed text since it was embedded - keeps that meaning of its own windows, and one the walk can find takes its meaning from the walk alone (`searchOwnWindowLegs`).
   A search none of whose projects is walkable runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
 
 The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.

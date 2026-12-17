@@ -691,10 +691,12 @@ func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 }
 
 // TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows holds the own-window legs to leaving a
-// warm project's documents and comments to the vector arms (searchOwnWindowLegs): a search whose
-// words the comment and the document hold reads none of their windows through
-// embeddings_window_owner in the statement's vector form, where the arms give their meaning, and
-// the search still finds both. The control is the statement of before the arms over the same
+// warm project's documents and comments that the vector arms can find to those arms
+// (searchOwnWindowLegs): a search whose words the comment and the document hold reads none of their
+// windows through embeddings_window_owner in the statement's vector form, where the arms give their
+// meaning, and the search still finds both. The legs test that the arms can find each candidate by
+// its copies in the partition and their source rows by key, not by its windows through their owner,
+// so the count holds under that test. The control is the statement of before the arms over the same
 // search, whose legs read their windows.
 func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	t.Parallel()
@@ -732,17 +734,97 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	}
 }
 
+// TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning holds the own-window legs to
+// giving a keyword candidate of a walked project the meaning of its own windows exactly where its
+// kind's vector arm cannot find it (searchOwnWindowLegs), and to one meaning row for it either way.
+// The comment and the notes hold the query's words, and their windows mean the query. Before any
+// change the arm finds both, and each has one meaning row, the arm's: the legs give neither one. In
+// "text changed" their windows' text changes after they were embedded, which hides no owner, so the
+// graph stays walked and the walk leaves the windows out (embedded_hash is not content_hash). In
+// "moved in" the issue and the notes move from another warm project into the searched one, whose
+// partition holds no copy of them until their repair, which no loop runs here, copies them. In
+// each the search still walks the graph (+vectors), and each of the two has one meaning row, its
+// own windows' (own_window_comment, own_window_document): the legs before this rule, which left
+// every candidate of a walked project to the arm, gave them none.
+func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *testing.T) {
+	t.Parallel()
+	const query = "varnish almanac"
+	for _, row := range []struct{ name, from, to string }{{"text changed", "VOTX", "VOTX"}, {"moved in", "VOMF", "VOMT"}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newVectorArmWorld(t, row.from)
+			w.embedder.vectors[query] = queryVector()
+			warm := []string{row.from}
+			if row.to != row.from {
+				createInteractionIssue(t, w.handler, row.to, "Another subject", "Its text.")
+				warm = append(warm, row.to)
+			}
+			graphs(t, w.database)
+			w.prewarm(t, warm...)
+			items := []string{"comment/" + w.comment, "document/" + w.document}
+			if meaning, own := w.ownWindowMeaningRows(t, query, row.from, items); !slices.Equal(meaning, items) || len(own) != 0 {
+				t.Fatalf("control: before any change the meaning rows of %v are %v, %v of them the legs', want one each, the arm's", items, meaning, own)
+			}
+			ctx := context.Background()
+			if row.to == row.from {
+				seedExec(t, w.database, "change the comment's and the notes' text after they were embedded",
+					`update embeddings set content_hash = content_hash || '-edited'
+					  where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
+					     or kind = 'document_block' and split_part(id, '#', 1) = $2`, w.comment, w.document)
+			} else {
+				seedExec(t, w.database, "move the comment's issue to "+row.to, `update issues set project_key = $2, number = 1000 where key = $1`, w.issue, row.to)
+				seedExec(t, w.database, "move the notes to "+row.to, `update artifacts set project_key = $2 where id = $1::uuid`, w.document, row.to)
+				drainSearchItems(t, ctx, w.database)
+				var copied int
+				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors
+					where project_key = $1 and (kind = 'comment_block' and owner_id = $2 or kind = 'document_block' and owner_id = $3)`,
+					row.to, w.comment, w.document).Scan(&copied); err != nil || copied != 0 {
+					t.Fatalf("%s holds %d copies of the moved comment and notes before any repair (error %v), so this reads nothing", row.to, copied, err)
+				}
+			}
+			target := "/api/v1/search/results?" + url.Values{"q": {query}, "project": {row.to}}.Encode()
+			if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Contains(documents, w.document) ||
+				shape != searchShapeMeaningScoped+searchShapeVectors {
+				t.Errorf("the search of %s answered the comments %v and documents %v with shape %q, want %s and %s among the documents through a walk",
+					row.to, comments, documents, shape, w.comment, w.document)
+			}
+			if meaning, own := w.ownWindowMeaningRows(t, query, row.to, items); !slices.Equal(meaning, items) || !slices.Equal(own, items) {
+				t.Errorf("the meaning rows of %v are %v, %v of them the legs', want one each, the legs'", items, meaning, own)
+			}
+		})
+	}
+}
+
+// ownWindowMeaningRows reads the vector form of the scoped meaning statement for query in project,
+// walking project's graph as runMeaningSearch binds it, and answers each of its meaning rows of
+// items ("kind/id") that legs holds (meaning) and each that the own-window legs gave (own), sorted.
+func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
+	t.Helper()
+	parameters := searchParameters{text: query, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	arguments := append(presentMeaningArguments(t, t.Context(), w.database, parameters, queryVector(), w.embedder.Identity()), []string{project})
+	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: parameters.kinds.statements().vectors.meaningScoped, Args: arguments},
+		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
+		        array(select kind || '/' || id from (select kind, id from own_window_comment union all select kind, id from own_window_document) o order by 1)`), 2)
+	of := func(rows []string) []string {
+		return slices.DeleteFunc(rows, func(row string) bool { return !slices.Contains(items, row) })
+	}
+	return of(read[0]), of(read[1])
+}
+
 // TestAVectorArmLeavesOutADeletedDocument holds the document vector arm to the delete rule every
 // other search path applies (the arm over embeddings, the keyword arms' owner filter): once the
 // database holds the notes marked deleted in artifact_deletions, as a build of the marked delete
-// leaves them in a database this build serves (markDeleted: no route of this build writes the mark,
-// and its removal takes only a document that holds nothing, so no window), a search with the arms
-// on no longer answers them. The mark's write marks the partition dirty, so the search falls back
-// to the statement of before the arms until a pass cleans it ("dirty"); with the mark's triggers
-// disabled, as a write they missed would leave the partition walked over the notes' copies, the
-// arm's re-check still leaves the notes out of its walk ("re-check"). The control is the same
-// search before the mark, which answers the notes by meaning alone;
-// TestTheSearchArmsLeaveOutADeletedDocument, which runs no residency, never reaches this arm.
+// leaves them in a database this build serves (markDeleted: no route of this build writes the
+// mark), a search with the arms on no longer answers them. This build's removal deletes the
+// document's windows, and with them their copies (TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows),
+// and its artifact row in one transaction, whose delete trigger (meaning_vectors_artifact_hidden_delete)
+// marks the partition dirty in that transaction: the store holds that hiding write
+// (TestAWriteThatHidesAnOwnerMarksItsPartitionDirty, "a document deleted"). The mark's write marks
+// the partition dirty, so the search falls back to the statement of before the arms until a pass
+// cleans it ("dirty"); with the mark's triggers disabled, as a write they missed would leave the
+// partition walked over the notes' copies, the arm's re-check still leaves the notes out of its walk
+// ("re-check"). The control is the same search before the mark, which answers the notes by meaning
+// alone; TestTheSearchArmsLeaveOutADeletedDocument, which runs no residency, never reaches this arm.
 func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

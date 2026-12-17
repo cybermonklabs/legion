@@ -1846,7 +1846,8 @@ type searchOwnWindowKind struct {
 	budget int
 	// project is the candidate row l's project, its document's for a document and its issue's or
 	// its document's for a comment (searchMeaningCommentProject), which the leg tests against the
-	// projects a statement's vector arms walk (searchOwnWindowLegs).
+	// projects a statement's vector arms walk and whose partition it reads the candidate's copies
+	// in (searchOwnWindowLegs).
 	project string
 }
 
@@ -1901,8 +1902,15 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 //
 // vectorProjects is the parameter a statement binds the projects its vector arms walk at
 // (searchMeaningVectorArms), and 0 for a statement with none. A candidate of one of those projects
-// takes its meaning from its kind's vector arm, so its leg reads none of its windows and counts
-// none of them against the budget: it neither has a second meaning row nor stops the walk.
+// that its kind's vector arm can find takes its meaning from that arm, so its leg reads none of its
+// windows and counts none of them against the budget: it neither has a second meaning row nor stops
+// the walk. The arm can find it where the reader may see a window of it whose copy stands in its
+// project's partition and passes the walk's tests of the window's source (searchOwnWindowLeg). A
+// candidate the arm cannot find keeps the meaning of its own windows, as in a project no arm walks,
+// so it ranks as it did before the arms until the arm can: an owner moved into the project whose
+// repair has not yet copied its windows there, and one each of whose windows the reader may see
+// changed text since it was embedded, which the walk leaves out until the new vector is written
+// (TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning).
 func searchOwnWindowLegs(kinds searchKinds, seen, vectorProjects int) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
@@ -1992,9 +2000,23 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
 //
-// walked, where it is not empty, is true of a candidate whose meaning a vector arm gives
-// (searchOwnWindowLegs): both reads of its windows read none, so it counts no window and takes no
-// meaning row.
+// walked, where it is not empty, is true of a candidate of a project a vector arm walks
+// (searchOwnWindowLegs). Where the arm can also find that candidate (found), both reads of its
+// windows read none, so it counts no window and takes no meaning row. found is true where one of
+// the candidate's copies in its project's partition, of the query embedder's model, has a source
+// row that passes the walk's own tests (meaningVectorSourceRead: the vector of the current text,
+// under that model) and covers only blocks the reader may see: the tests the walk makes of a
+// window, so a candidate found has a window the walk can take, and one not found has none. It
+// reads the candidate's copies by their owner (meaning_vectors_owner_idx) up to the first that
+// passes, in its project's partition alone, since the executor prunes every other partition by the
+// candidate's project, and that copy's source row and covered blocks by their keys; it never reads
+// the candidate's windows through embeddings_window_owner. The walk's tests of the owner itself - its
+// delete, the reader's access and the query's filters - the keyword read made of every candidate
+// already. Each read evaluates found once per candidate it reads: the walk for each candidate it
+// reaches, the meaning CTE for each that fits. On a walked project of 100 document and 100 comment
+// keyword candidates the arm found, that took the scoped statement from 17,789 shared buffers to
+// 23,386, about 14 a candidate for each read, and its time from a median of 257 ms to 252 over 25
+// runs, within their spread (measured on 2026-12-17).
 func searchOwnWindowLeg(own searchOwnWindowKind, visible, walked string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	// seen is true of a window of alias the reader may see: every block it covers passes visible.
@@ -2006,8 +2028,12 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible, walked string) string 
 	}
 	unwalked := ""
 	if walked != "" {
+		found := `select from meaning_vectors v` + meaningVectorSourceRead(windowKind, "$11") + `
+                            where v.project_key = ` + own.project + ` and v.kind = '` + windowKind + `'
+                              and v.owner_id = l.id and v.model = $11
+                              and ` + seen("e")
 		unwalked = `
-                   and not ` + walked
+                   and not (` + walked + ` and exists (` + found + `))`
 	}
 	count := func(limit string) string {
 		return `cross join lateral (
