@@ -20,8 +20,9 @@ import (
 )
 
 // Introspect is what the broker knows about token, for a reader inside the broker that asks
-// through no listed caller, the NATS auth service: IntrospectAs is the introspection route's, for
-// the listed caller that asks there, and the one that holds a token to its entry's binding.
+// through no listed caller and that no binding holds: IntrospectAs is the introspection route's,
+// for the listed caller that asks there, and the NATS auth service's, as the reader nats
+// (cmd/cipherd's natsIntrospect), each holding a token to its entry's binding.
 //
 // It is built on the library's IntrospectToken rather than NewIntrospectionRequest: that one
 // authenticates its caller as an OAuth client, and this route's caller is Dispatch, authenticated
@@ -79,8 +80,9 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 	return p.introspectFor(ctx, token, nil)
 }
 
-// IntrospectAs is Introspect for reader, the listed caller (BROKER_API_ACCOUNTS) that asks at the
-// introspection route. A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the
+// IntrospectAs is Introspect for reader: the listed caller (BROKER_API_ACCOUNTS) that asks at the
+// introspection route, or the NATS auth service's reader, config.NATSAuthReader, for a session's
+// token at the hub. A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the
 // accounts its entry names alone (ClaimIntrospectors): to a reader that is not one of them it is
 // answered not live, as a token the broker never issued is, before any other claim or the hold is
 // read, so that reader learns nothing more of it, and the answer is logged at WARN naming the
