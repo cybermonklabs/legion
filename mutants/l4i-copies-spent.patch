@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index 42282fd85a..cc516ef75c 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -550,10 +550,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
+ 		}
+ 	}
+ 	if notice.Resends >= len(noticeReholdDelays) {
+-		if err := r.handToController(ctx, tellsHeldRefresh, issue, reported.row, notice, key, reported.architect,
+-			"it was sent again the most times a notice is"); err != nil {
+-			return err
+-		}
++		// Mutant l4i-copies-spent: a notice whose copies are spent ends with no hand-off to the
++		// controller.
+ 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
+ 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+ 		// No copy carries a catch-up's claims on now, so what it named is handed over rather than

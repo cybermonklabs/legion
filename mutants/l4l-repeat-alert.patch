@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..b157c305a7 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3798,10 +3798,8 @@ func (r *outbox) alertHeldCopy(ctx context.Context, row record.OutboxRow, copied
+ 	}
+ 	key := record.OutboxKey(row.ID)
+ 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := r.records.MarkProcessed(ctx, tx, heldCopyAlertSource, key)
+-		if err != nil || !fresh {
+-			return err
+-		}
++		// Mutant l4l-repeat-alert: the alert has no once-only mark, so each run of the copy that is not
++		// published queues one more alert.
+ 		store.OnCommit(ctx, func() {
+ 			r.log.Info("outbox alert queued: the controller's copy of a refresh-held telling is not published",
+ 				"row", row.ID, "issue", row.Issue, "role", copied.Role, "key", key)

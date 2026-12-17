@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..04d327476e 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2970,15 +2970,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+ 	}
+-	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
+-	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
+-	// below), so the controller is told it here, before the wake and the fence, while the row
+-	// keeps waiting for the architect and reaches it once its claim resumes.
+-	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
+-		if err := r.handToController(ctx, tellsHeldRefresh, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+-			return err
+-		}
+-	}
++	// Mutant l4j-suspended-owner: a telling to an owner whose claim is suspended waits behind the
++	// fence with no hand-off to the controller.
+ 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
+ 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
+ 	// for an architect that is relaunching, and publishes once the woken session holds its role.

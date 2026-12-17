@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 8a05bef4ed..676ff870ba 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3710,6 +3710,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 	if err == nil || payload.Kind != record.RefreshHeldNotice {
+ 		return err
+ 	}
++	// Mutant l4l-wait-gone: the wait for the registered controller session to hold the role live
++	// (controllerHolds: no holder, an unresponsive holder or another session) owes no alert.
++	if errors.Is(err, wait.ErrWaiting) && !errors.As(err, new(routineWaiting)) && !errors.Is(err, notify.ErrNoHolder) {
++		return err
++	}
+ 	if queued := r.alertHeldCopy(ctx, row, payload); queued != nil {
+ 		return queued
+ 	}

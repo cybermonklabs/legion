@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index c4918100ab..2500a4b4d7 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -1287,6 +1287,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
+ 	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
+ 	// every send of a claim holding nothing would otherwise pay for it.
+ 	if m.staleRefusesClaim(ctx) {
++		// Mutant task-arrival: a task that reaches a claim whose stale refresh is held relaunches
++		// the claim past that hold.
++		if m.refreshHold.hold != HoldNone {
++			return m.relaunchStale(ctx, WakePluginRefresh, "task")
++		}
+ 		return nil
+ 	}
+ 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
