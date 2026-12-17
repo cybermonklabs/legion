@@ -59,22 +59,17 @@ type githubReview struct {
 // nothing; facts apply one at a time (intake.ApplyFact), so the two copies never both pass that
 // order.
 //
-// ctx bounds the apply, and read the reads before it. It answers the id of the deciding review it
-// found that the record had not recorded and no read had applied, 0 for none, which the start read
-// names as a fact no event brought (readIssuesAtStart); whether it could not read the reviews -
-// GitHub's list of them failed, a review in it could not be judged, or whether that review was
-// applied already could not be read - so a deciding review may have gone unseen, which the start
-// read counts as failed (countStartRead); and whether the read must stop: ctx ended, or GitHub
-// answered the reviews read with its rate limit, which every later read on the same installation
-// meets. Each such failure is logged and applies nothing, and the next read of the issue asks
-// again.
-func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) (review int64, unread, stop bool) {
+// ctx bounds the apply, and read the reads before it. It says whether the read must stop: ctx
+// ended, or GitHub answered the reviews read with its rate limit, which every later read on the
+// same installation meets. Any other failure is logged and applies nothing, and the next read of
+// the issue asks again.
+func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) bool {
 	reviews, err := githubrest.GetPages[githubReview](read, github, fmt.Sprintf("/pulls/%d/reviews", pr.Number))
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0, false, true
+			return true
 		}
-		return 0, true, w.logReadFailure(err,
+		return w.logReadFailure(err,
 			"read a pull request's reviews: GitHub's rate limit; this read asks GitHub no more",
 			"read a pull request's reviews; a decision its webhook never delivered stays unread until a later read of the issue reads it",
 			"repo", pr.Repo, "pullRequest", pr.Number)
@@ -82,15 +77,15 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 	deciding, ok, err := w.reviewToApply(read, github, pr, reviews)
 	if err != nil {
 		if ctx.Err() != nil {
-			return 0, false, true
+			return true
 		}
-		return 0, true, w.logReadFailure(err,
+		return w.logReadFailure(err,
 			"read what a pull request's listed reviews decide: GitHub's rate limit; this read asks GitHub no more",
 			"apply none of a pull request's reviews this read; a later read of the issue reads them again",
 			"repo", pr.Repo, "pullRequest", pr.Number)
 	}
 	if !ok {
-		return 0, false, false
+		return false
 	}
 	// A deciding review the pull request's record had not seen when this read looked it up: its
 	// webhook was lost, or is still on its way, and whichever copy comes second records nothing. A
@@ -98,17 +93,17 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 	eventID := readEventID("review-read", w.dispatchProject, pr.Repo, pr.Number, strconv.FormatInt(deciding.ID, 10), clock(deciding.SubmittedAt))
 	fresh, err := w.unapplied(ctx, eventID)
 	if err != nil {
-		return 0, ctx.Err() == nil, ctx.Err() != nil
+		return ctx.Err() != nil
 	}
 	if !fresh {
-		return 0, false, false
+		return false
 	}
 	w.log.Warn("workflow: GitHub holds a deciding review the daemon has not recorded; applying it as its webhook would",
 		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", deciding.ID, "author", deciding.Author, "state", deciding.State, "submitted_at", deciding.SubmittedAt)
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, deciding, w.handlers...); err != nil {
 		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", deciding.ID, "error", err)
 	}
-	return deciding.ID, false, false
+	return false
 }
 
 // reviewToApply is the review of reviews, GitHub's list of pr's, that the workflow would hold as
@@ -143,8 +138,9 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 // Nothing is applied for a review this passes over, so no event id of it is marked applied and
 // the pull request's newest deciding review stands where it was: a review-App review refused
 // because the record had not yet reached the head its footer names is judged again by the next
-// read of the issue - the read the runtime makes as it starts, and the one a handoff of the issue
-// queues, there being no other moment it reads one (readIssuePullRequest) - and decides the round
+// read of the issue - the one a handoff of the issue queues, and the read the runtime makes as it
+// starts where the record owes it one (startReadOwed), there being no other moment it reads one
+// (readIssuePullRequest) - and decides the round
 // once that head has arrived. So is one that waits because the reviewer's claim records no session
 // yet (workflow.RefusedWhileNoSession), which that next read judges by the session recorded then.
 // The refusal a reviewer's own mistake leaves on its row for the stuck notice

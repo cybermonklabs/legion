@@ -230,8 +230,8 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The start read is the daemon's one read of every issue in the workflow: it covers the
-		// deliveries GitHub made while the daemon was down, which nothing redelivers.
+		// The start read takes the place of the reads a restart ended (startReadOwed), and reads
+		// the pull request of each task whose branch the record holds none open or merged on.
 		w.readIssuesAtStart(store.ForConcurrentWorker(running))
 		return nil
 	})

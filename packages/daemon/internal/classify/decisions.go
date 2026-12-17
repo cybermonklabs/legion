@@ -1545,9 +1545,10 @@ func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
 // where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
 // state. The workflow applies it like any other answer, and `unknown` moves nothing.
 //
-// A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
-// the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch
-// takes its place (startReadFailed).
+// A push to the base queues the one read in its batch (workflow's basePush), and marks the record
+// owed that read (record.PullRequest.BaseMoved). At daemon start, the start read of a record owed a
+// read counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch takes its place
+// (startReadFailed).
 func MergeStateReadOnce(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }

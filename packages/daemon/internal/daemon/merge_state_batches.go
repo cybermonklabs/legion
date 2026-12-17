@@ -427,8 +427,9 @@ const (
 // nothing is owed any more, before a wait or during it (baseFollowWait), since the ladder then
 // climbs or ends (baseLadderNext), and when ctx ends. A read that fails is logged and followed by
 // the next wait, since the record follows GitHub only while something reads it. It is held in
-// memory, and a restart ends it; the daemon's start read queues a ladder for a head GitHub still
-// answers `unknown` for (readIssuesAtStart), which climbs and follows in turn.
+// memory, and a restart ends it; the record of a head it follows holds `unknown`, so the daemon's
+// start reads it (startReadOwed) and queues a ladder while GitHub still answers `unknown` for it
+// (readIssuesAtStart), which climbs and follows in turn.
 func (w *workflowRuntime) followBase(ctx context.Context, key string) {
 	for w.baseFollowWait(ctx, key) {
 		w.readBase(ctx, key)
