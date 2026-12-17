@@ -1,5 +1,6 @@
 // c-output-durability's served rows whose fault is the bridge's own sync, on the seam bridge.
 import { statSync } from "node:fs";
+import { join } from "node:path";
 import type { RowContext } from "./served-rows-run";
 import { check, sleep, token } from "./served-rows-stack";
 import type { LiveView, RowState } from "./served-rows-view";
@@ -15,22 +16,45 @@ function unsaved(text: string): boolean {
   return text.includes(TAKEN_UNSAVED) || text.includes(NOT_YET_KNOWN);
 }
 
-/** The text of each element of Dispatch's Agents page that holds `t`, the cards of the Sends that
- *  name it among them, read in a page of its own. */
-async function agentsCards(view: LiveView, t: string): Promise<string[]> {
+/**
+ * The Agents page's cards that hold `t`, read as a person reads them, in a page of its own: the
+ * page draws a row's conversation only once the row is opened (`AgentRowDetails`), and only the
+ * newest exchange until "Show N older" opens, so the session's row is opened, its older exchanges
+ * where the card is folded among them, and each card of the row's conversation list
+ * (`TargetedMessageCard`'s item) holding `t` is read, with a screenshot of the open row.
+ */
+async function agentsCards(
+  ctx: RowContext,
+  view: LiveView,
+  session: string,
+  t: string,
+  name: string
+): Promise<{ cards: string[]; shot: string }> {
   const page = await view.page.context().newPage();
   try {
     await page.goto(new URL("/agents", view.page.url()).toString(), {
       waitUntil: "domcontentloaded",
     });
-    await page.waitForTimeout(5000);
-    return await page.evaluate(
-      (t) =>
-        [...document.querySelectorAll("article, li, section")]
-          .filter((element) => (element.textContent ?? "").includes(t))
-          .map((element) => (element as HTMLElement).innerText),
-      t
-    );
+    const row = page.locator(`article[data-agent-row="${session}"]`);
+    await row.waitFor({ state: "attached", timeout: 30_000 });
+    await row.scrollIntoViewIfNeeded();
+    const toggle = row.locator("button[data-agent-toggle]");
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+    const conversation = row.locator('ol[aria-label^="Conversation with"]');
+    await conversation.waitFor({ state: "visible", timeout: 30_000 });
+    const cards = conversation.locator(":scope > li").filter({ hasText: t });
+    if ((await cards.count()) === 0) {
+      const older = conversation.getByRole("button", { name: /^Show \d+ older$/ });
+      if ((await older.count()) > 0) await older.first().click();
+      await cards
+        .first()
+        .waitFor({ state: "visible", timeout: 15_000 })
+        .catch(() => undefined);
+    }
+    const shot = join(ctx.dir, `agents-row-${name}.png`);
+    await row.screenshot({ path: shot });
+    ctx.record.emit({ kind: "screenshot", session, name: `agents-row-${name}`, path: shot });
+    return { cards: await cards.allInnerTexts(), shot };
   } finally {
     await page.close();
   }
@@ -84,7 +108,7 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
     90_000,
     "F's row to read taken, its record not saved"
   );
-  const cardsBefore = await agentsCards(view, f);
+  const cardsBefore = await agentsCards(ctx, view, session.id, f, "before");
   await view.shot("taken-unsaved");
   await session.relaunch("crash");
   await view.reload();
@@ -97,7 +121,7 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
     90_000,
     "F's row to read taken after the restart"
   );
-  const cardsAfter = await agentsCards(view, f);
+  const cardsAfter = await agentsCards(ctx, view, session.id, f, "after");
   await sleep(10_000);
   receipts.add(String((await ctx.dispatch.latest(sent.id))?.write_receipt ?? "none"));
   await view.shot("taken-unsaved-restarted");
@@ -112,12 +136,12 @@ export async function transcriptSyncDisplay(ctx: RowContext): Promise<void> {
     before,
   });
   check(
-    cardsBefore.some(unsaved),
+    cardsBefore.cards.some(unsaved),
     "F's card on the Agents page reads taken, its transcript record not saved",
     cardsBefore
   );
   check(
-    after !== undefined && cardsAfter.some(unsaved),
+    after !== undefined && cardsAfter.cards.some(unsaved),
     "after the restart F's row and card still read so",
     {
       after,

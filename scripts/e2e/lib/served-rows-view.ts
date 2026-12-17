@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import type {
   BrowserContext,
+  Locator,
   Page,
 } from "../../../packages/dispatch/node_modules/@playwright/test";
 import { field, PERSON, type RunRecord, type Stack, waitFor } from "./served-rows-stack";
@@ -140,6 +141,26 @@ export class Dispatch {
   }
 }
 
+/** What a press of the composer's Send meets: the box's draft, whether Send says it takes no
+ *  press (`aria-disabled`), its label, where it is, and what a press at its middle reaches. */
+async function sendState(box: Locator, button: Locator): Promise<Record<string, unknown>> {
+  return {
+    draft: await box.inputValue().catch(() => null),
+    ariaDisabled: await button.getAttribute("aria-disabled").catch(() => null),
+    label: await button.innerText().catch(() => null),
+    at: await button.boundingBox().catch(() => null),
+    reaches: await button
+      .evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        if (hit === null) return null;
+        if (hit === element || element.contains(hit)) return "the Send button";
+        return `${hit.tagName.toLowerCase()} "${(hit.textContent ?? "").trim().slice(0, 60)}"`;
+      })
+      .catch(() => null),
+  };
+}
+
 export class LiveView {
   page!: Page;
   session = "";
@@ -169,31 +190,44 @@ export class LiveView {
   }
 
   /** Sends `body` from the composer, as the person does, and gives the stored message's id, the
-   *  time of the click and the time the POST's answer came. */
+   *  time of the click and the time the POST's answer came. The person presses Send once the box
+   *  shows what they wrote and Send takes a press: Dispatch's Send swallows a press while it is
+   *  refused or busy, and says so with `aria-disabled` (`components/RefusableButton.tsx`). One
+   *  press: a press that posts nothing fails the row with why the click did not land. */
   async send(body: string): Promise<{ id: string; clickedAt: number; answeredAt: number }> {
     const composer = this.page.getByTestId("agent-composer");
+    const box = composer.locator("textarea");
+    const button = composer.getByRole("button", { name: "Send", exact: true });
     const path = `/api/v1/agents/${this.session}/messages`;
-    await composer.locator("textarea").fill(body);
+    await box.fill(body);
+    const ready = await waitFor(
+      "the composer to hold the draft with Send taking a press",
+      async () =>
+        (await box.inputValue()) === body &&
+        (await button.getAttribute("aria-disabled")) !== "true",
+      10_000
+    ).catch(() => false);
+    const before = await sendState(box, button);
+    if (!ready)
+      throw new Error(
+        `the composer never held the draft with Send taking a press: ${JSON.stringify(before)}`
+      );
     const answer = this.page.waitForResponse(
       (response) =>
         response.request().method() === "POST" && new URL(response.url()).pathname === path,
       { timeout: 30_000 }
     );
     const clickedAt = Date.now();
-    const button = composer.getByRole("button", { name: "Send", exact: true });
-    const clicked = button.click({ timeout: 30_000 });
-    clicked.catch(() => undefined);
+    let clickError: unknown;
+    const clicked = button.click({ timeout: 30_000 }).catch((error: unknown) => {
+      clickError = error;
+    });
     const response = await answer.catch(async (error: unknown) => {
-      // A Send that never reached Dispatch says what the composer held, so the run tells a draft
-      // the page lost from a press that did not land.
-      const draft = await composer
-        .locator("textarea")
-        .inputValue()
-        .catch(() => null);
-      const enabled = await button.isEnabled().catch(() => null);
+      await clicked;
+      const after = await sendState(box, button);
       const shot = await this.shot("send-not-posted").catch(() => null);
       throw new Error(
-        `${String(error)}; the composer held ${JSON.stringify(draft)} with Send ${enabled ? "enabled" : "disabled"} (${shot})`
+        `${String(error)}; the click ${clickError === undefined ? "resolved" : `failed: ${String(clickError)}`}; before the press ${JSON.stringify(before)}; at the failure ${JSON.stringify(after)} (${shot})`
       );
     });
     await clicked;
