@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -108,7 +109,7 @@ func (m *Membership) flight(ctx context.Context, email string) <-chan singleflig
 		defer cancel()
 		m.started.Store(email, time.Now())
 		defer m.started.Delete(email)
-		err := m.refresh(refreshCtx, email)
+		err := m.recoveredRefresh(refreshCtx, email)
 		if errors.Is(err, ErrSignInUnavailable) {
 			m.paused.Store(email, time.Now())
 		} else {
@@ -116,6 +117,20 @@ func (m *Membership) flight(ctx context.Context, email string) <-chan singleflig
 		}
 		return nil, err
 	})
+}
+
+// recoveredRefresh is refresh with a panic in it read as a refresh that failed as if the issuer
+// could not be reached (ErrSignInUnavailable), so it holds and forgets nobody, and logged at ERROR
+// with the person and the stack. The flight runs on a goroutine of its own, where no HTTP server's
+// recover catches a panic, so one would otherwise end the process.
+func (m *Membership) recoveredRefresh(ctx context.Context, email string) (err error) {
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			slog.Error("dispatch: the refresh of a lapsed membership panicked; the request is refused and the sign-in kept", "email", email, "panic", fmt.Sprint(panicked), "stack", string(debug.Stack()))
+			err = fmt.Errorf("%w: the refresh panicked: %v", ErrSignInUnavailable, panicked)
+		}
+	}()
+	return m.refresh(ctx, email)
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) error {

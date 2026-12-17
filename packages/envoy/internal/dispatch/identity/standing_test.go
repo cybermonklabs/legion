@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -701,5 +703,55 @@ func TestStandingAsOfIsTheReadItRestsOn(t *testing.T) {
 		if err != nil || answer.Held != tc.held || !answer.AsOf.Equal(at) {
 			t.Errorf("Standing of %s on a database whose now() is %s = %+v, %v; want held %t as of that instant", tc.email, at, answer, err, tc.held)
 		}
+	}
+}
+
+// A refresh that panics is a refresh that failed as if Google could not be reached, and the
+// process goes on. Confirm answers an error matching ErrSignInUnavailable. The panic is logged at
+// ERROR naming the person. Nothing of the row or the sessions is written, so nobody is held or
+// forgotten by it. Within the pause, Standing starts no refresh and answers the 24-hour rule. The
+// next refresh, in another process, confirms the person.
+//
+// Control: take the recover out of the shared refresh. The panic ends the test binary.
+func TestARefreshThatPanicsIsARefreshThatFailed(t *testing.T) {
+	// Not parallel: it reads the default logger, which it swaps for its own.
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	r := newHoldRig(t, DomainRule{Domain: holdDomain})
+	ada := r.signIn(googleClaims(adaEmail, adaSubject))
+	r.refresher.began = func() {
+		if r.refresher.calls.Load() == 1 {
+			panic("the issuer's client broke")
+		}
+	}
+	r.confirmedAgo(ada, 25*time.Hour)
+	before := r.row(ada)
+	generation := r.generation(ada)
+	if err := r.membership.Confirm(context.Background(), ada); !errors.Is(err, ErrSignInUnavailable) || errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("Confirm when the refresh panics: err = %v, want ErrSignInUnavailable and not ErrNoIdentity", err)
+	}
+	if line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {
+		return line["level"] == "ERROR" && line["email"] == ada
+	}); !found {
+		t.Errorf("no ERROR line names %s after the refresh panicked:\n%s", ada, logged.String())
+	} else if panicked, _ := line["panic"].(string); !strings.Contains(panicked, "the issuer's client broke") {
+		t.Errorf("the ERROR line does not carry the panic: %v", line)
+	}
+	if after := r.row(ada); after.HeldSince != nil || after.RefreshToken == nil || *after.RefreshToken != *before.RefreshToken ||
+		!after.ConfirmedAt.Equal(*before.ConfirmedAt) || r.generation(ada) != generation {
+		t.Fatalf("ada's row after the panic = %+v, generation %d; want nothing written (before %+v, generation %d)", after, r.generation(ada), before, generation)
+	}
+	if standing := r.standing(ada); !standing.Held || standing.Rule != RuleGrace {
+		t.Fatalf("Standing at 25 hours within the pause the panic started = %+v, want held by the 24-hour rule", standing)
+	}
+	if calls := r.refresher.calls.Load(); calls != 1 {
+		t.Fatalf("refreshes within the pause = %d, want the one that panicked", calls)
+	}
+	r.newProcess()
+	if standing := r.standing(ada); standing.Held {
+		t.Fatalf("Standing after another process's refresh = %+v, want not held", standing)
+	}
+	if after := r.row(ada); after.HeldSince != nil || after.ConfirmedAt == nil || !after.ConfirmedAt.After(*before.ConfirmedAt) {
+		t.Fatalf("ada's row after the next refresh = %+v, want confirmed after %s and no hold", after, before.ConfirmedAt)
 	}
 }
