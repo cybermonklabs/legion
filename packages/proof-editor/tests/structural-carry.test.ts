@@ -151,6 +151,7 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     if (plan === undefined) return;
     watch.fallbacks.push(...plan.fallbacks);
     books?.pending.settle(plan);
+    books?.log.follow(plan.moves);
     watch.kept.push(...plan.pending);
     const { attributes, blocks, deletes, units } = plan;
     if (units.length + attributes.length + blocks.length + deletes.length > 0) {

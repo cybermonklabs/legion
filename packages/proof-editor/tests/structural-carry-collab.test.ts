@@ -343,6 +343,24 @@ function readUnit(doc: Y.Doc, unitId: string) {
   };
 }
 
+/** Each live character of `element`'s texts with its item id, in order. */
+function liveTextItems(
+  element: Y.XmlElement
+): { text: string; id: { client: number; clock: number } }[] {
+  const characters: { text: string; id: { client: number; clock: number } }[] = [];
+  for (const child of element.toArray()) {
+    if (!(child instanceof Y.XmlText)) continue;
+    for (let item = child._start; item !== null; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+      const { client, clock } = item.id;
+      [...item.content.str].forEach((text, offset) => {
+        characters.push({ id: { client, clock: clock + offset }, text });
+      });
+    }
+  }
+  return characters;
+}
+
 function caretAt(view: EditorView, pos: number): void {
   view.dom.focus();
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
@@ -1114,7 +1132,7 @@ describe("a copy of a deliberately deleted list item stays deleted", () => {
   }
 });
 
-describe("the carry's own deletes do not enter the log", () => {
+describe("the carry's own deletes do not enter the log, and an entry they explain follows the copy", () => {
   for (const delivery of DELIVERIES) {
     const relay = delivery === "the sender relay" ? "sender" : "room";
     test(`a character the carry deletes in the copy, through ${delivery}`, async () => {
@@ -1134,7 +1152,16 @@ describe("the carry's own deletes do not enter the log", () => {
         if (delivery === "a reconnect") room.reconnect(bob);
         await room.settle();
         expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
-        expect(log.characters(unitId)).toEqual([logged]);
+        const copy = elementById(bob.doc, unitId);
+        const visible = liveTextItems(copy);
+        expect(visible.map(({ text }) => text)).toEqual(["a", "b"]);
+        const [a, b] = visible.map(({ id }) => id);
+        const item = copy._item;
+        if (a === undefined || b === undefined || item === null) throw new Error("no copy to read");
+        const { client, clock } = item.id;
+        expect(log.characters(unitId)).toEqual([
+          { ...logged, after: b, before: a, unit: { client, clock } },
+        ]);
         expect(log.size).toBe(1);
       });
     });
@@ -1159,6 +1186,30 @@ describe("the carry's own deletes do not enter the log", () => {
         expect(findElement(bob.doc, unitId)).toBeUndefined();
         expect(log.element(itemId)).toEqual(logged);
         expect(log.size).toBe(1);
+      });
+    });
+  }
+});
+
+describe("a deliberate delete holds through a second stale replacement of the copy the carry deleted in", () => {
+  for (const relay of ["sender", "room"] as const) {
+    test(`Alice Tabs, then Shift-Tabs from a view that missed both Bob's delete and the carry's, through the ${relay} relay`, async () => {
+      await withRoom(AZB_LIST, { relay }, async (room) => {
+        const { alice, bob } = room;
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        deletesTheZ(bob.view, unitId);
+        alicePresses("Tab")(room, unitId);
+        room.send(alice);
+        await endOfTask();
+        expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
+        alicePresses("Shift-Tab")(room, unitId);
+        room.send(alice);
+        await endOfTask();
+        expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
+        await room.settle();
+        expectConverged(room);
+        for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
+        expect(textOf(elementById(room.server, unitId))).toBe("ab");
       });
     });
   }

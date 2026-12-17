@@ -68,15 +68,16 @@ export interface LoggedPlace {
  * apart. It explains one live character the replacer inserted that the first alignment left
  * over, between the counterparts of the nearest matched characters on either side, and that
  * character is deleted by its id (case 8). A character the update kept explains nothing (case
- * 7), and a copy that already lacks the logged character leaves nothing over to explain.
+ * 7), and a copy that already lacks the logged character leaves nothing over to explain. Answers
+ * each explained character with the logged one that explains it and its index in `target`.
  */
-export function explainLogged(
+export function explainLogged<Logged extends LoggedPlace>(
   unit: readonly UnitToken[],
   target: readonly TargetToken[],
   matches: Int32Array,
   replacer: number | undefined,
-  logged: readonly LoggedPlace[]
-): ItemRange[] {
+  logged: readonly Logged[]
+): { readonly logged: Logged; readonly at: number; readonly range: ItemRange }[] {
   if (logged.length === 0 || replacer === undefined) return [];
   const count = unit.length;
   const index = new Map(
@@ -100,7 +101,7 @@ export function explainLogged(
       return gap === undefined ? [] : [{ character, gap, order }];
     })
     .sort((a, b) => a.gap - b.gap || a.order - b.order);
-  const explained: ItemRange[] = [];
+  const explained: { logged: Logged; at: number; range: ItemRange }[] = [];
   for (const { character, gap } of placed) {
     let low = gap;
     let high = gap;
@@ -111,7 +112,8 @@ export function explainLogged(
       if (used[at] === 1 || !token.live || !token.fresh || token.client !== replacer) continue;
       if (token.key !== character.content) continue;
       used[at] = 1;
-      explained.push({ id: { client: token.client, clock: token.clock }, length: token.length });
+      const range = { id: { client: token.client, clock: token.clock }, length: token.length };
+      explained.push({ at, logged: character, range });
       break;
     }
   }

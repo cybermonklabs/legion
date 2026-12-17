@@ -125,6 +125,11 @@ export interface CarryPlan {
    * that, or the platform cannot allocate its table or band. The page reports it.
    */
   readonly fallbacks: readonly (readonly [number, number])[];
+  /**
+   * The logged characters whose copies `deletes` deletes, each to follow its copy: the page hands
+   * them to its log as it settles the plan. A character two copies explain follows the first.
+   */
+  readonly moves: readonly CharacterMove[];
 }
 
 /** A list item or row the page deleted deliberately, and when. */
@@ -147,6 +152,20 @@ export interface LoggedCharacter {
   readonly before: ItemId | null;
   readonly after: ItemId | null;
   readonly at: number;
+}
+
+/**
+ * Where a logged character goes once the carry deleted the copy of it that a replacement wrote:
+ * into that copy's textblock, between the copy's visible characters around it, so a later
+ * replacement of the copy, made from a view that still held the character, is explained again.
+ */
+export interface CharacterMove {
+  /** The entry the log holds, which keeps its number, content and time. */
+  readonly entry: LoggedCharacter;
+  readonly unit: ItemId;
+  readonly unitBlockId: string;
+  readonly before: ItemId | null;
+  readonly after: ItemId | null;
 }
 
 /** The page's log of its deliberate deletes, as `planCarry` reads it: entries within their window. */
@@ -387,6 +406,8 @@ interface AlignedUnit extends AlignmentInput {
   readonly copyClock: number;
   /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
   readonly deletes: readonly CarryDelete[];
+  /** Each logged character that explains one of `deletes`, to follow it into the target. */
+  readonly moves: readonly CharacterMove[];
   /** For a unit that took the fallback, its tokens and its target's: its matches are then none. */
   readonly fallback: readonly [number, number] | undefined;
 }
@@ -449,6 +470,7 @@ class Carry {
       blocks: this.blocks(blocks, aligned),
       deletes: [...aligned.flatMap(({ deletes }) => deletes), ...this.pasteDeletes()],
       fallbacks: aligned.flatMap(({ fallback }) => (fallback === undefined ? [] : [fallback])),
+      moves: firstMoves(aligned.flatMap(({ moves }) => moves)),
       pending,
       taken: pastes.map(({ record }) => record.unitBlockId),
       units: aligned.flatMap((unit) => {
@@ -747,17 +769,33 @@ class Carry {
         copyClock = Math.max(copyClock, matched.clock + matched.length - 1);
       }
     }
-    const deletes = fallback
+    const explained = fallback
       ? []
-      : explainLogged(tokens, targetTokens, matches, replacer, logged).map(
-          ({ id, length }): CarryDelete => ({ id, kind: "fresh-character", length })
-        );
+      : explainLogged(tokens, targetTokens, matches, replacer, logged);
+    const deletes = explained.map(
+      ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
+    );
+    const deleted = new Set(explained.map(({ at }) => at));
+    const targetItem = target._item?.id;
+    const moves =
+      targetItem === undefined
+        ? []
+        : explained.map(
+            ({ at, logged: entry }): CharacterMove => ({
+              after: visibleNeighbour(targetTokens, at + 1, 1, deleted),
+              before: visibleNeighbour(targetTokens, at - 1, -1, deleted),
+              entry,
+              unit: { client: targetItem.client, clock: targetItem.clock },
+              unitBlockId: input.targetBlockId,
+            })
+          );
     return {
       ...input,
       copyClock,
       deletes,
       fallback: fallback ? [tokens.length, targetTokens.length] : undefined,
       matches,
+      moves,
     };
   }
 
@@ -1348,6 +1386,34 @@ class Carry {
     }
     return false;
   }
+}
+
+/** `moves` with each logged character once, as its first move says. */
+function firstMoves(moves: readonly CharacterMove[]): CharacterMove[] {
+  const seen = new Set<LoggedCharacter>();
+  return moves.filter(({ entry }) => {
+    if (seen.has(entry)) return false;
+    seen.add(entry);
+    return true;
+  });
+}
+
+/**
+ * The nearest live token of `target` from `from` on in `step`'s direction that `deleted` does not
+ * hold, as the item a logged character stands beside once the carry deleted those, or `null` at
+ * the target's start or end.
+ */
+function visibleNeighbour(
+  target: readonly TargetToken[],
+  from: number,
+  step: 1 | -1,
+  deleted: ReadonlySet<number>
+): ItemId | null {
+  for (let at = from; at >= 0 && at < target.length; at += step) {
+    const token = target[at];
+    if (token.live && !deleted.has(at)) return { client: token.client, clock: token.clock };
+  }
+  return null;
 }
 
 /** The index of each live child element of `element` that holds a block id, by that id. */

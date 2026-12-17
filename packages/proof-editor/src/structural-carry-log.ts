@@ -20,6 +20,7 @@ import {
   addedBy,
   blockIdBefore,
   type CarryPlan,
+  type CharacterMove,
   type DeletionLog,
   forEachNewStruct,
   isCarryContainer,
@@ -196,31 +197,64 @@ export class DeliberateDeleteLog implements DeletionLog {
     }
   }
 
+  /**
+   * Moves each entry a plan's `moves` names into the copy the carry deleted it in, under the same
+   * number, so it keeps its place among the entries, its content and its time: the count bound and
+   * the 60 s from the page's own delete hold as before. An entry the log no longer holds, aged out
+   * or dropped, stays gone.
+   */
+  follow(moves: readonly CharacterMove[]): void {
+    for (const { after, before, entry, unit, unitBlockId } of moves) {
+      const number = this.numberOf(entry);
+      if (number === undefined) continue;
+      this.unindex(number);
+      const value: LoggedCharacter = { ...entry, after, before, unit, unitBlockId };
+      this.entries.set(number, { kind: "character", value });
+      this.index(number, value);
+    }
+  }
+
+  private numberOf(entry: LoggedCharacter): number | undefined {
+    for (const [number, value] of this.characterEntries.get(entry.unitBlockId) ?? []) {
+      if (value === entry) return number;
+    }
+    return undefined;
+  }
+
   private add(entry: Entry): void {
     const number = this.next++;
     this.entries.set(number, entry);
+    if (entry.kind === "element") this.elements.set(entry.value.blockId, number);
+    else this.index(number, entry.value);
+  }
+
+  private remove(number: number): void {
+    const entry = this.entries.get(number);
+    if (entry === undefined) return;
     if (entry.kind === "element") {
-      this.elements.set(entry.value.blockId, number);
-      return;
+      if (this.elements.get(entry.value.blockId) === number)
+        this.elements.delete(entry.value.blockId);
+    } else {
+      this.unindex(number);
     }
-    const { unit, unitBlockId } = entry.value;
+    this.entries.delete(number);
+  }
+
+  /** Files character entry `number` under its unit's block id and its unit's item. */
+  private index(number: number, value: LoggedCharacter): void {
+    const { unit, unitBlockId } = value;
     const characters = this.characterEntries.get(unitBlockId) ?? new Map<number, LoggedCharacter>();
-    characters.set(number, entry.value);
+    characters.set(number, value);
     this.characterEntries.set(unitBlockId, characters);
     const item = this.unitItems.get(idKey(unit));
     if (item === undefined) this.unitItems.set(idKey(unit), { count: 1, id: unit });
     else item.count += 1;
   }
 
-  private remove(number: number): void {
+  /** Takes character entry `number` out of `index`'s files; the entry itself stays. */
+  private unindex(number: number): void {
     const entry = this.entries.get(number);
-    if (entry === undefined) return;
-    this.entries.delete(number);
-    if (entry.kind === "element") {
-      if (this.elements.get(entry.value.blockId) === number)
-        this.elements.delete(entry.value.blockId);
-      return;
-    }
+    if (entry?.kind !== "character") return;
     const { unit, unitBlockId } = entry.value;
     const characters = this.characterEntries.get(unitBlockId);
     characters?.delete(number);

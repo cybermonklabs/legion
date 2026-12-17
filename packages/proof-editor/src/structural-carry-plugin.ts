@@ -316,6 +316,7 @@ export class StructuralCarry {
     }
     const work = workOf(plan, caret, this.view.state.schema);
     this.pendingMoves.settle(plan);
+    this.log.follow(plan.moves);
     const { attributes, blocks, deletes, units } = plan;
     if (units.length + attributes.length + blocks.length + deletes.length === 0) return;
     this.queue.push({ deletes, work });
