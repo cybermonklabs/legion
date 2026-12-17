@@ -3987,15 +3987,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		err error
 	}
 	resent := false
-	// send makes one send, one request, and returns the moment it began, the message nats.go sent,
-	// and the first of its own answer and the server's refusal of it (deniedPublish), which is an
-	// ErrPublishDenied. The message is the send's own copy once nats.go has returned from the send,
-	// with the headers nats.go wrote into it, so a refusal names what nats.go weighed (refused). It
-	// is nil when the refusal answered first or the watch of the send's connection gave up on it
-	// (RequestOnConnection), since nats.go can still be writing into the copy then: such a send's
-	// error is the denial, the loss or ctx's, never the nats.ErrMaxPayload that refused reads the
-	// message for.
-	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
+	// send makes one send, one request, and returns the moment it began with the first of its own
+	// answer and the server's refusal of it (deniedPublish), which is an ErrPublishDenied.
+	send := func() (time.Time, *nats.PubAck, error) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
@@ -4010,21 +4004,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
-			var returned atomic.Bool
 			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
 				// One request per send (nats.RetryAttempts(0)), bound to the connection's life.
-				ack, err := js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
-				returned.Store(true)
-				return ack, err
+				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
-			got := answer{ack: ack, err: err}
-			if returned.Load() {
-				got.sent = out
-			}
-			answered <- got
+			answered <- answer{ack: ack, err: err}
 		}()
 		for {
 			select {
