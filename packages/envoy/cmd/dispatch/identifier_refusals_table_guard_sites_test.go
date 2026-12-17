@@ -2533,7 +2533,7 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 		return false
 	}
 	fromKind, fromID := field(image, "from_kind"), field(image, "from_id")
-	fromOwn := ownNode(fromKind, fromID) || fromKind == refs.BlockNodeKind && blocks[fromID] && ownEvent(field(image, "source_event"))
+	fromOwn := ownNode(fromKind, fromID) || false && fromKind == refs.BlockNodeKind && blocks[fromID] && ownEvent(field(image, "source_event"))
 	toKind, toID := field(image, "to_kind"), field(image, "to_id")
 	created := slices.ContainsFunc(rows, func(other identifierChangedRow) bool { return other.before == nil && isNode(other, toKind, toID) })
 	return fromOwn && (!created || ownNode(toKind, toID))
