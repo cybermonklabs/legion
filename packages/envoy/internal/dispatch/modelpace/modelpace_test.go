@@ -411,6 +411,26 @@ func TestASettledCallThatUsedMoreTakesTheRestAsDebt(t *testing.T) {
 	}
 }
 
+// A refund never lifts the deployment above a minute's tokens: a call settled to nothing after the
+// deployment has refilled gives back nothing past its burst, so two calls of 60,000 on a quota of
+// 100,000 cannot both go at once after it.
+func TestARefundStopsAtAMinutesTokens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caller := chatCaller(100_000, 0)
+		first := reserve(t, caller, 45_000)
+		time.Sleep(time.Minute)
+		first.Settle(0)
+		start := time.Now()
+		reserve(t, caller, 60_000)
+		second := reserveLater(t.Context(), caller, 60_000)
+		synctest.Wait()
+		if second.servedAt(start) {
+			t.Fatal("a second call of 60,000 went at once after a refund on a full deployment of 100,000: the refund passed a minute's tokens")
+		}
+		<-second.done
+	})
+}
+
 // A settlement refunds the caller's own ceiling as well as the deployment: a call that waits on
 // its caller's ceiling, with the deployment's quota to spare, goes once the call before it is
 // settled.

@@ -286,6 +286,61 @@ func TestAMeteredTrySettlesToItsUsage(t *testing.T) {
 	}
 }
 
+// anthropicStream is an Anthropic Messages service that streams reply in one text block, with
+// start as message_start's usage and delta as message_delta's.
+func anthropicStream(t *testing.T, reply string, start, delta map[string]int) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(event string, data any) {
+			encoded, err := json.Marshal(data)
+			if err != nil {
+				panic(err)
+			}
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded)
+			w.(http.Flusher).Flush()
+		}
+		send("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+			"id": "msg_test", "type": "message", "role": "assistant", "model": "rewriter", "content": []any{},
+			"stop_reason": nil, "stop_sequence": nil, "usage": start,
+		}})
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": reply}})
+		send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": delta})
+		send("message_stop", map[string]any{"type": "message_stop"})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// A metered try on Anthropic Messages, the kind Rewrite and Define's group speaks in production,
+// settles to all four counts it reported: input, cache writes, cache reads and output. The
+// deployment holds the quota less their sum after it, exactly.
+func TestAnAnthropicTrySettlesToItsCacheCountsToo(t *testing.T) {
+	charge := rewriteCharge(t)
+	url := anthropicStream(t, rewriteReply(t, keptRewrite()),
+		map[string]int{"input_tokens": 100, "output_tokens": 1, "cache_creation_input_tokens": 2_000, "cache_read_input_tokens": 3_000},
+		map[string]int{"output_tokens": 400})
+	fake := clocktest.New(time.Now())
+	m := pacedOn(anthropicModel(url, "rewriter"), fake, charge)
+	rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+	if err != nil || len(rewritten.Calls) != 1 {
+		t.Fatalf("Rewrite = %+v, %v, want one call", rewritten.Calls, err)
+	}
+	u := rewritten.Calls[0].Usage
+	if !u.Metered || u.CacheWrite == 0 || u.CacheRead == 0 {
+		t.Fatalf("usage %+v, want it metered with the stream's cache writes and reads", u)
+	}
+	left := charge - (u.Input + u.CacheWrite + u.CacheRead + u.Output)
+	if holds(t, m.Pace, fake, left+1) {
+		t.Errorf("the deployment serves %d tokens after the try, more than its quota less every token the try used: the settlement left out a count", left+1)
+	}
+	if !holds(t, m.Pace, fake, left) {
+		t.Errorf("the deployment does not serve %d tokens after the try, its quota less what the try used", left)
+	}
+}
+
 // The control of a metered try: a provider that reports zero tokens reports a free call, which
 // gives back the whole charge.
 func TestAMeteredZeroUsageTrySettlesToZero(t *testing.T) {
