@@ -896,11 +896,11 @@ export function IssueBoard({
   ]);
   // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
   // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
-  // list keeps the controls that did it: the search box, **Filters** over the labels and the
-  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
-  // press here makes the header taller: the bar is one line that never wraps, the chips stand in
-  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
-  // Show lanes stay in the project's header.
+  // list keeps the controls that did it: the search box, **Filters** over the labels, the three
+  // flags and Roots only, and the chips, which the trigger's panel lists at its top too. Nothing
+  // they can press here makes the header taller: the bar is one line that never wraps, the chips
+  // stand in it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox &
+  // Done and Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
@@ -930,6 +930,9 @@ export function IssueBoard({
                 selected={filters.unclaimed}
               >
                 Unclaimed
+              </Chip>
+              <Chip onClick={() => filters.setRoots(!filters.roots)} selected={filters.roots}>
+                Roots only
               </Chip>
             </>
           ),

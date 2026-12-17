@@ -683,6 +683,49 @@ test("within a lane, Shift+L moves a card to the next status in the same lane wi
   }
 });
 
+// Todo of the P1 lane: Root one, its child, Root two, Root three. Roots only hides the child, so
+// Root three moved up one place lands between the two roots shown, never next to the child.
+test("with lanes on, Roots only hides each child in its lane, and a keyboard move names only the roots shown", async () => {
+  const user = userEvent.setup();
+  const patchIssue = patchInFlight();
+  const list = [
+    issue({ key: "CORE-1", priority: 1, rank: "a", status: "todo", title: "Root one" }),
+    issue({
+      key: "CORE-2",
+      parent: "CORE-1",
+      priority: 1,
+      rank: "b",
+      status: "todo",
+      title: "Child one",
+    }),
+    issue({ key: "CORE-3", priority: 1, rank: "c", status: "todo", title: "Root two" }),
+    issue({ key: "CORE-4", priority: 1, rank: "d", status: "todo", title: "Root three" }),
+  ];
+  const { cleanup } = renderBoard({}, undefined, list, "/projects/CORE?roots=1", true);
+  try {
+    const lane = await screen.findByRole("region", { name: "P1 lane" });
+    const todo = within(lane).getByRole("region", { name: "Todo" });
+    await waitFor(() =>
+      expect(
+        within(todo)
+          .getAllByRole("article")
+          .map((node) => node.getAttribute("aria-label"))
+      ).toEqual(["CORE-1 Root one", "CORE-3 Root two", "CORE-4 Root three"])
+    );
+    expect(within(todo).getByTestId("board-column-header")).toHaveTextContent("3");
+    act(() => within(todo).getByRole("article", { name: "CORE-4 Root three" }).focus());
+    await user.keyboard("{Shift>}K{/Shift}");
+    expect(patchIssue).toHaveBeenCalledWith(
+      "CORE-4",
+      { rank: { after: "CORE-1", before: "CORE-3" } },
+      keyedAttempt
+    );
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
 /** What the board and its priority picker read for the child of ACME-1. */
 const inheritedP0 = {
   parent: "ACME-1",
@@ -1527,6 +1570,39 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
     expect(screen.getByRole("link", { name: /CORE-1.*Unread/ })).toBeTruthy();
     expect(screen.queryByText("Read")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?unread=1");
+  } finally {
+    view.unmount();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+  }
+});
+
+test("Roots only keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
+  const user = userEvent.setup();
+  const { getMyState, listIssues, view } = renderControlRow([
+    issue({ key: "CORE-1", title: "Root" }),
+    issue({ key: "CORE-2", parent: "CORE-1", title: "Child" }),
+  ]);
+  const roots = () => screen.getByRole("button", { name: "Roots only" });
+  try {
+    await screen.findByText("Child");
+    await openFilters();
+    expect(roots()).toHaveAttribute("aria-pressed", "false");
+    await user.click(roots());
+    expect(roots()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Root")).toBeTruthy();
+    expect(screen.queryByText("Child")).not.toBeInTheDocument();
+    expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
+    expect(screen.getByRole("button", { name: "Filters · 1" })).toBeTruthy();
+
+    await user.click(roots());
+    expect(screen.getByTestId("location-search").textContent).toBe("");
+    expect(await screen.findByText("Child")).toBeTruthy();
+
+    await user.click(roots());
+    await user.click(within(bar()).getByRole("button", { name: "Remove Roots only filter" }));
+    expect(screen.getByTestId("location-search").textContent).toBe("");
+    expect(await screen.findByText("Child")).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
