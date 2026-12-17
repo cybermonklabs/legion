@@ -270,9 +270,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         # text, so it can neither run an effect nor take the fold turn's tool call.
         main = bool(body.get('tools'))
         with LOCK:
-            fold = c.fold_tool and main
+            fold = c.fold_tool > 0 and main
             if fold:
-                c.fold_tool = False
+                c.fold_tool -= 1
             held_turn = c.bg_hold and main and not fold and not tool_result
             if held_turn:
                 c.bg_hold = False
@@ -299,8 +299,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
                                  'run_in_background': True}}]
             reason, kind = 'tool_use', 'background'
         elif fold:
-            # The first answer of the native's own background turn keeps that turn in a tool call,
-            # so a frame written meanwhile can only be folded into it.
+            # Each of the first fold_tool answers of the native's own background turn keeps that
+            # turn in a tool call, so a frame written meanwhile can only be folded into it.
             blocks = [{'type': 'tool_use', 'id': 'toolu_' + str(number), 'name': 'Bash',
                        'input': {'command': 'sleep 1; printf CF_FOLD_STEP',
                                  'description': 'Keep self-started turn open for native queued_command fold'}}]
@@ -378,7 +378,8 @@ class Case:
         self.hold_tool_result = False
         self.tool = False
         self.background = False
-        self.fold_tool = False
+        # How many of the native's next main-loop answers keep its turn in a short tool call.
+        self.fold_tool = 0
         self.bg_hold = False
         self.spawn = None
         # env is what each bridge of the case gets on top of the fixture's environment, a None value
@@ -1049,7 +1050,7 @@ def fold(c):
     before_target = c.snapshots('before-target')
     before = len(c.requests)
     c.response_gate = threading.Event()
-    c.fold_tool = True
+    c.fold_tool = 1
     c.hold_tool_result = True
     c.control('arm_pipe')
     wait_for(lambda: len(c.requests) > before, 'native self-started background completion request')
@@ -2173,33 +2174,33 @@ def aux_first(c):
            other_requests=sorted({(o['method'], o['path']) for o in c.others}))
 
 
-REFUSE = '''import json, os, sys
+REFUSE = '''import json, os, sys, time
 event = json.load(sys.stdin)
 prompt = event.get('prompt') or ''
 with open({runs!r}, 'a') as runs:
-    runs.write(json.dumps(dict(prompt=prompt, pid=os.getpid())) + '\\n')
+    runs.write(json.dumps(dict(prompt=prompt, pid=os.getpid(), at=time.time())) + '\\n')
 if {token!r} in prompt and os.path.exists({once!r}):
-    if not {every!r}:
-        os.unlink({once!r})
+    os.unlink({once!r})
     sys.stderr.write('CF_REFUSED_BY_HOOK\\n')
     sys.exit(2)
+deadline = time.monotonic() + 90
+while {token!r} in prompt and os.path.exists({hold!r}) and time.monotonic() < deadline:
+    time.sleep(0.05)
 '''
 
 
-def refused_fold(c, identical=False):
-    """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
-    after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
-    hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
-    nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
-    drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
-    handed over once and its turn writes one row of it.
-    refused-fold-identical: the same, but another writer puts D2's exact line, its uuid and words,
-    into Claude Code's stdin too, as a plugin or native input of the same line would, and the hook
-    refuses every input of D2's words; a drop naming D2's uuid then cannot be tied to the bridge's
-    line alone, so D2 stays unknown and owned: no handoff and no decision of it."""
-    runs, once = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once'
-    (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once), every=identical))
-    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}]}]}})
+def own_turn_with_hook(c, folds, timeout=None):
+    """Installs REFUSE as a UserPromptSubmit hook of the person's own settings: while hook-refuse-once
+    exists, it refuses the first input of the target's words, and while hook-hold exists, it holds
+    every later one. Then starts Claude Code's own turn P1, the turn after a background task, whose
+    first folds answers keep it in a tool call, with the bridge's reader held. Answers the hook's
+    files and P1's first model request, which waits at the provider's gate."""
+    runs, once, hold = c.d / 'hook-runs.jsonl', c.d / 'hook-refuse-once', c.d / 'hook-hold'
+    (c.d / 'refuse.py').write_text(REFUSE.format(runs=str(runs), token=c.token, once=str(once), hold=str(hold)))
+    hook = {'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'refuse.py'))}
+    if timeout:
+        hook['timeout'] = timeout
+    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [hook]}]}})
     c.prepare()
     c.background = True
     bg = dict(id='bg-start', uuid=str(uuid.uuid4()), content='CF_START_BG')
@@ -2208,31 +2209,14 @@ def refused_fold(c, identical=False):
     c.background = False
     before = len(c.requests)
     c.response_gate = threading.Event()
-    c.fold_tool = True
+    c.fold_tool = folds
     c.control('arm_pipe')
     own = wait_for(lambda: next((r for r in c.requests[before:] if r['body'].get('tools')), None), "Claude Code's own turn P1 asks its model")
-    once.touch()
-    c.send()
-    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
-    h = c.appended_handovers()[0]
-    if identical:
-        line = base64.b64decode(h['line'])
-        stdin = os.open(f'/proc/{c.native["pid"]}/fd/0', os.O_WRONLY)
-        try:
-            setup(os.write(stdin, line) == len(line), "the identical line was not written whole to Claude Code's stdin")
-        finally:
-            os.close(stdin)
-        c.event('identical_input_written', sha256=sha(line), bytes=len(line))
-    c.response_gate.set()
-    if identical:
-        wait_for(lambda: any(c.token in (r.get('prompt') or '') for r in records(runs)), 'the hook refuses D2', 30)
-    else:
-        wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
-    result = wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None), "P1's result unread in the stdout pipe", 60)
-    durable = c.crash()
-    coverage_preconditions(c, durable)
-    authentic = c.snapshots('authentic-at-kill')
-    rows = [row for _, row in c.native_rows(authentic)]
+    return runs, once, hold, before, own
+
+
+def descent(rows):
+    """The chain of ancestors of a transcript row, by parentUuid, from the row itself up."""
     parents = {r['uuid']: r.get('parentUuid') for r in rows if r.get('uuid')}
 
     def chain(at):
@@ -2241,6 +2225,29 @@ def refused_fold(c, identical=False):
             seen.append(at)
             at = parents.get(at)
         return seen
+    return chain
+
+
+def refused_fold(c):
+    """refused-fold: the Send D2 is handed over into Claude Code's own running turn P1, the turn
+    after a background task, with the bridge's reader held as in fold-attachment; a UserPromptSubmit
+    hook of the person's own settings refuses D2 once, P1's output follows D2's handover, and
+    nothing descends from D2. With the transcript as Claude Code left it, which holds the hook's
+    drop of D2, the restart does not take D2 from P1's output, and D2 gets one safe handoff: it is
+    handed over once and its turn writes one row of it."""
+    runs, once, _, _, own = own_turn_with_hook(c, folds=1)
+    once.touch()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
+    h = c.appended_handovers()[0]
+    c.response_gate.set()
+    wait_for(lambda: not once.exists(), 'the hook refuses D2', 30)
+    result = wait_for(lambda: next((r for r in c.unread_stdout() or [] if r.get('type') == 'result'), None), "P1's result unread in the stdout pipe", 60)
+    durable = c.crash()
+    coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-at-kill')
+    rows = [row for _, row in c.native_rows(authentic)]
+    chain = descent(rows)
     drops = [r for r in rows if r.get('type') == 'queue-operation' and r.get('commandUuid') == c.uuid]
     after = [r for r in rows if r.get('type') == 'assistant' and r.get('timestamp') and instant(r['timestamp']) > instant(h['at'])]
     setup(after, "no output of P1 follows D2's handover")
@@ -2268,17 +2275,6 @@ def refused_fold(c, identical=False):
     c.fact(p1_request=own['number'], p1_result=dict(subtype=result.get('subtype'), uuids=result.get('user_message_uuids')),
            drop_rows=drops, p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
            hook_runs=records(runs))
-    if identical:
-        def stays_unknown():
-            restart = first_restart_line(c, 'restart decision of D2')
-            require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
-            c.assert_pending()
-            return restart
-        c.start()
-        restart = stays_unknown()
-        c.fact(restart_log=restart, absent_context_answer=c.last_answer, drops_naming_d2=len(drops),
-               hook_runs_on_d2=sum(c.token in (r.get('prompt') or '') for r in records(runs)))
-        return
     c.start()
     restart = safe_handoff()
     c.fact(restart_log=restart, handoff_answer=c.last_answer)
@@ -2293,6 +2289,89 @@ def refused_fold(c, identical=False):
             lambda: dict(answer=c.last_answer, replay_handovers=len(c.appended_handovers()), restart_log=c.restart_lines(),
                          decided_taken=[r for _, r in c.committed('decided', uuid=c.uuid, outcome='taken')]))
     require(any('takes attempt' in l for l in c.restart_lines()), 'the control did not take D2: ' + repr(c.restart_lines()))
+
+
+def refused_fold_identical(c):
+    """refused-fold-identical: Claude Code's own turn P1 runs after a background task, with the
+    bridge's reader held. Another input X, with D2's exact words and a uuid of its own, as a
+    plugin's prompt or a person's typed input would carry, goes into Claude Code's stdin first, and
+    the hook drops it at P1's first fold point: the transcript then holds a dropped_by_hook removal
+    naming X's uuid and a block notice that quotes D2's words. D2 is handed over after that, P1's
+    output follows its handover, and the hook holds D2 at P1's next fold point until the kill, so no
+    row names D2. With the transcript as Claude Code left it, the restart leaves D2 undecided: no
+    handoff and no decision of it, since no drop names D2."""
+    runs, once, hold, before, own = own_turn_with_hook(c, folds=2, timeout=120)
+    once.touch()
+    hold.touch()
+
+    def enqueued():
+        return sum(r.get('type') == 'queue-operation' and r.get('operation') == 'enqueue' for _, r in c.native_rows())
+
+    def runs_on_words():
+        return [r for r in records(runs) if c.token in (r.get('prompt') or '')]
+    x_uuid = str(uuid.uuid4())
+    # The bridge's own line shape, with X's uuid in place of D2's.
+    x_line = json.dumps(dict(message=dict(content=[dict(text=c.token, type='text')], role='user'), type='user', uuid=x_uuid),
+                        sort_keys=True, separators=(',', ':')).encode() + b'\n'
+    queued = enqueued()
+    stdin = os.open(f'/proc/{c.native["pid"]}/fd/0', os.O_WRONLY)
+    try:
+        setup(os.write(stdin, x_line) == len(x_line), "X was not written whole to Claude Code's stdin")
+    finally:
+        os.close(stdin)
+    c.event('other_input_written', uuid=x_uuid, sha256=sha(x_line), bytes=len(x_line))
+    wait_for(lambda: enqueued() > queued, "Claude Code queues X during P1's model call")
+    first, c.response_gate = c.response_gate, threading.Event()
+    first.set()
+
+    def x_dropped():
+        rows = [r for _, r in c.native_rows()]
+        removal = [r for r in rows if r.get('type') == 'queue-operation' and r.get('operation') == 'remove' and r.get('commandUuid') == x_uuid]
+        notice = [r for r in rows if r.get('type') == 'system' and c.token in json.dumps(r.get('content'))]
+        return removal and notice
+    wait_for(x_dropped, "the hook's drop of X at P1's first fold point", 30)
+    wait_for(lambda: sum(bool(r['body'].get('tools')) for r in c.requests[before:]) >= 2, "P1's next model request waits")
+    queued = enqueued()
+    c.send()
+    wait_for(lambda: len(c.appended_handovers()) == 1, "D2's durable handover during P1")
+    h = c.appended_handovers()[0]
+    wait_for(lambda: enqueued() > queued, 'Claude Code queues D2')
+    c.response_gate.set()
+    wait_for(lambda: len(runs_on_words()) == 2, "the hook holds D2 at P1's next fold point", 30)
+
+    def after_handover(rows):
+        return [r for r in rows if r.get('type') == 'assistant' and r.get('timestamp') and instant(r['timestamp']) > instant(h['at'])]
+    wait_for(lambda: after_handover([r for _, r in c.native_rows()]), "P1's output after D2's handover")
+    durable = c.crash(together=True)
+    hold.unlink()
+    coverage_preconditions(c, durable)
+    authentic = c.snapshots('authentic-at-kill')
+    rows = [row for _, row in c.native_rows(authentic)]
+    chain = descent(rows)
+    naming = [r for r in rows if c.uuid in json.dumps(r)]
+    setup(not naming, 'a transcript row names D2: ' + json.dumps(naming)[:2000])
+    removal = [r for r in rows if r.get('type') == 'queue-operation' and r.get('commandUuid') == x_uuid]
+    setup(len(removal) == 1 and removal[0].get('operation') == 'remove' and removal[0].get('reason') == 'dropped_by_hook',
+          "the transcript holds no hook's drop of X: " + json.dumps(removal))
+    notice = [r for r in rows if r.get('type') == 'system' and c.token in json.dumps(r.get('content'))]
+    setup(len(notice) == 1, f"the transcript holds {len(notice)} block notices that quote D2's words, not 1")
+    after = after_handover(rows)
+    setup(after, "no output of P1 follows D2's handover")
+    words = runs_on_words()
+    setup(len(words) == 2 and not once.exists(), f"the hook ran {len(words)} times on D2's words before the kill, not twice")
+    c.restore_projects(authentic)
+
+    def stays_unknown():
+        restart = first_restart_line(c, 'restart decision of D2')
+        require('takes attempt' not in restart, "the restart took D2 from P1's output: " + restart)
+        c.assert_pending()
+        return restart
+    c.fact(p1_request=own['number'], other_input=dict(uuid=x_uuid, line_sha256=sha(x_line)), other_input_removal=removal[0],
+           block_notice=notice[0], p1_rows_after_handover=[dict(uuid=r['uuid'], chain=chain(r['uuid'])) for r in after],
+           hook_runs=records(runs))
+    c.start()
+    restart = stays_unknown()
+    c.fact(restart_log=restart, absent_context_answer=c.last_answer)
 
 
 ROWS = {
@@ -2316,7 +2395,7 @@ ROWS = {
     'surviving-subagent': surviving_subagent,
     'failed-read-pending': failed_read_pending,
     'refused-fold': refused_fold,
-    'refused-fold-identical': lambda c: refused_fold(c, identical=True),
+    'refused-fold-identical': refused_fold_identical,
     'auxiliary-count-tokens': lambda c: auxiliary(c, 'count-tokens'),
     'auxiliary-models': lambda c: auxiliary(c, 'models'),
     'auxiliary-me': lambda c: auxiliary(c, 'me'),
