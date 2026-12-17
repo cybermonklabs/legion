@@ -9,6 +9,7 @@ import {
   recordName,
   recordSlug,
 } from "../graph/record-doc.ts";
+import { Unreadable } from "../graph/source.ts";
 import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 
 const DAY = "2026-12-10";
@@ -175,11 +176,22 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
   const route =
     "NOT_FOUND: no route for GET /api/v1/projects/REC/artifacts/x; GET /api/v1 lists every route";
   deps.dispatchGet = async () => ({ status: 404, body: { error: route } });
+  const read = await readDayRecord(deps.dispatchGet, "REC", DAY).catch((e: unknown) => e);
+  expect(read).toBeInstanceOf(Unreadable);
+  const why = (read as Unreadable).message;
+  const path = `/api/v1/projects/REC/artifacts/${SLUG}`;
+  // The document, its project, the path read and what Dispatch answered, in words of its own; the
+  // path and the answer name the project too, so the project is looked for outside them.
+  expect(why).toContain(NAME);
+  expect(why.replace(path, "").replace(route, "")).toContain("REC");
+  expect(why).toContain(path);
+  expect(why).toContain("404");
+  expect(why).toContain(route);
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
     ok: false,
     sends: 0,
     full: false,
-    reason: `${NAME} of project REC cannot be read: /api/v1/projects/REC/artifacts/${SLUG} answered 404: ${route}`,
+    reason: why,
   });
   expect(docs.calls).toEqual([]);
 });
@@ -364,8 +376,14 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     };
     return deps;
   };
-  const why = `${NAME} of project REC cannot be read: ${metaPath} answered no document`;
-  await expect(readDayRecord(kinded("file").dispatchGet, "REC", DAY)).rejects.toThrow(why);
+  const read = await readDayRecord(kinded("file").dispatchGet, "REC", DAY).catch((e: unknown) => e);
+  expect(read).toBeInstanceOf(Unreadable);
+  const why = (read as Unreadable).message;
+  // The reason names the document, its project and the path read, in words of its own; the path
+  // names the project too, so the project is looked for outside it.
+  expect(why).toContain(NAME);
+  expect(why).toContain(metaPath);
+  expect(why.replace(metaPath, "")).toContain("REC");
   expect(await appendRecordEntry(kinded("file"), "REC", CLOSED)).toEqual({
     ok: false,
     sends: 0,

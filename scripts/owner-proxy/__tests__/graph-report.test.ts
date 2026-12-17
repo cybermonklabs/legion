@@ -52,17 +52,25 @@ test("the report counts the entries of its day and later that the day documents 
   expect(await line(["--config", "c.yaml", "--day", "2026-12-11"])).toBe(
     "graph_items entries not yet in the record: 0"
   );
-  expect(await line([])).toBe(
-    "graph_items entries not yet in the record: UNKNOWN (no --config, so the records project is not known)"
-  );
+  // UNKNOWN, never a count, naming what it could not know from; its wording is the report's own.
+  const unknown = "graph_items entries not yet in the record: UNKNOWN (";
+  const noConfig = await line([]);
+  expect(noConfig).toStartWith(unknown);
+  expect(noConfig).toContain("--config");
   const get = h.deps.dispatchGet;
   h.deps.dispatchGet = async (path) =>
     path.includes("/artifacts/")
       ? { status: 500, body: { error: "OVERLOADED: the server had no room for the request" } }
       : get(path);
-  expect(await line(["--config", "c.yaml"])).toBe(
-    `graph_items entries not yet in the record: UNKNOWN (${RECORD_NAME} of project REC cannot be read: /api/v1/projects/REC/artifacts/${RECORD} answered 500: OVERLOADED: the server had no room for the request)`
-  );
+  const unread = await line(["--config", "c.yaml"]);
+  const path = `/api/v1/projects/REC/artifacts/${RECORD}`;
+  expect(unread).toStartWith(unknown);
+  // The document, its project apart from the path read, the path, and what Dispatch answered.
+  expect(unread).toContain(RECORD_NAME);
+  expect(unread?.replace(path, "")).toContain("REC");
+  expect(unread).toContain(path);
+  expect(unread).toContain("500");
+  expect(unread).toContain("OVERLOADED: the server had no room for the request");
   h.deps.dispatchGet = get;
   h.deps.dispatchDocEdit = edit;
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);

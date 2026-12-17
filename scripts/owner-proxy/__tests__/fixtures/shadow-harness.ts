@@ -263,3 +263,15 @@ export function readEntries(state: string): GraphEntry[] {
     .split("\n")
     .map((line) => parseGraphEntry(JSON.parse(line)));
 }
+
+/** The runner's wake records, `wakes.jsonl` of `state`, one record per line. */
+export function readWakes(state: string): Record<string, unknown>[] {
+  return readFileSync(join(state, "wakes.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+export function byItem(list: GraphEntry[]): GraphEntry[] {
+  return [...list].sort((x, y) => (x.item < y.item ? -1 : x.item > y.item ? 1 : 0));
+}

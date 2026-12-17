@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   actedOn,
+  COST_LINE,
   costLine,
   dayCost,
   dayOutcomes,
@@ -135,21 +136,28 @@ test("an outcome with no date on the day makes the count a floor and the figure 
 });
 
 test("an unreadable series reads UNKNOWN", async () => {
+  const why = "Cloud Monitoring answered 403 PERMISSION_DENIED: no access";
   const get: MetricsGet = async () => {
-    throw new Unreadable("Cloud Monitoring answered 403 PERMISSION_DENIED: no access");
+    throw new Unreadable(why);
   };
-  expect(await costLine(PROJECT, DAY, get, never)).toBe(
-    "graph_items cost per acted-on item: UNKNOWN (the ctx-agent-cost-usd series of acme-metrics cannot be read: Cloud Monitoring answered 403 PERMISSION_DENIED: no access)"
-  );
+  const line = await costLine(PROJECT, DAY, get, never);
+  // The series, its project and why its read failed, in words of the line's own.
+  expect(line).toStartWith(`${COST_LINE} UNKNOWN (`);
+  expect(line).toContain("ctx-agent-cost-usd");
+  expect(line).toContain(PROJECT);
+  expect(line).toContain(why);
 });
 
 test("items acted on that cannot be read make the line UNKNOWN, never n/a", async () => {
+  const why = "the history of questions/a.md cannot be read";
   const unreadable = async (): Promise<RecordOutcomes> => {
-    throw new Unreadable("the history of questions/a.md cannot be read");
+    throw new Unreadable(why);
   };
-  expect(await costLine(PROJECT, DAY, metrics(POINTS).get, unreadable)).toBe(
-    "graph_items cost per acted-on item: UNKNOWN (the items acted on 2026-12-09 cannot be read: the history of questions/a.md cannot be read)"
-  );
+  const line = await costLine(PROJECT, DAY, metrics(POINTS).get, unreadable);
+  // The day and why its items' read failed, in words of the line's own.
+  expect(line).toStartWith(`${COST_LINE} UNKNOWN (`);
+  expect(line).toContain(DAY);
+  expect(line).toContain(why);
 });
 
 test("graph.metrics_project absent reads off", async () => {
@@ -289,14 +297,24 @@ test("a metric that does not exist yet is unreadable, with the answer's status a
   ];
   const api = answering(notFound, notFound);
   const get = monitoringGet(async () => "token-1", api.fetch);
-  await expect(get(PROJECT, "f", "s", "e")).rejects.toThrow(
-    new Unreadable(
-      "Cloud Monitoring answered 404 NOT_FOUND for projects/acme-metrics/timeSeries: Cannot find the metric."
-    )
+  const error = await get(PROJECT, "f", "s", "e").then(
+    () => null,
+    (e: unknown) => e
   );
-  expect(await costLine(PROJECT, DAY, get, never)).toBe(
-    "graph_items cost per acted-on item: UNKNOWN (the ctx-agent-cost-usd series of acme-metrics cannot be read: Cloud Monitoring answered 404 NOT_FOUND for projects/acme-metrics/timeSeries: Cannot find the metric.)"
-  );
+  expect(error).toBeInstanceOf(Unreadable);
+  const message = (error as Unreadable).message;
+  for (const fact of [
+    "404",
+    "NOT_FOUND",
+    "projects/acme-metrics/timeSeries",
+    "Cannot find the metric.",
+  ]) {
+    expect(message).toContain(fact);
+  }
+  const line = await costLine(PROJECT, DAY, get, never);
+  expect(line.startsWith(`${COST_LINE} UNKNOWN (`)).toBe(true);
+  expect(line).toContain("ctx-agent-cost-usd");
+  expect(line).toContain(message);
 });
 
 test("a point that is not a distribution is unreadable, never read as $0", async () => {
