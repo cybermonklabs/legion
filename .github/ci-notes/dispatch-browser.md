@@ -295,7 +295,7 @@ install falls back to a source build, and a DejaVu core font added. So this job 
 no browser and installs no browser host package from Ubuntu's mirror pool at run time
 (dispatch://INFRA-1443). The digest is written out as a literal rather than through an
 expression because .github/scripts/check-ci-images.sh reads a `container:` image out of
-the parsed YAML and refuses one holding a `${{ }}`, which it cannot resolve to a row.
+the parsed YAML and refuses one holding a `${{ }}`, which it cannot read as a reference.
 
 --user 1001 is the image's own pwuser, and the uid the runner owns $GITHUB_WORKSPACE and
 every bind mount with: initdb refuses to run as root and refuses a uid with no passwd
@@ -1199,7 +1199,7 @@ The project stays in Playwright's default selection, so the duplicate-row and no
 
 The target is `//packages/dispatch:e2e_layout`, a step target of the `browser` class with the identity `e2e-project:chromium-layout`.
 Its command is `.github/scripts/dispatch-browser-alone-suite.sh chromium-layout 4`: the alone legs' script, with a worker count of 4, since these rows call no `measureDraw`, which refuses a run of more than one worker.
-It runs the project over four workers, one stack each, in the alone targets' browser image, in which [its budget](#layout-budget)'s reading was taken.
+It runs the project over four workers, one stack each, in the browser image the alone targets run in.
 The project sets `retries: 0`.
 `packages/dispatch/e2e/harness-real-broker.ts` lists `chromium-layout` among the projects that select their own files alone, so a run of it starts no real broker.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
@@ -1216,7 +1216,7 @@ The merge job needs it and its verdict reads its result; it carries no `continue
 ## Layout budget
 
 The budget follows this file's rule, from the one completed reading of the target on CI's runners.
-The reading is pull-request run 50108911372 at 06f0e5898d00, before the target carried `slow`: in its `test-browser (2)` leg (job 154504851854), on the alone targets' browser image `ci@sha256:16a42335`, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
+The reading is pull-request run 50108911372 at 06f0e5898d00, before the target carried `slow`: in its `test-browser (2)` leg (job 154504851854), on the browser image `ci@sha256:16a42335` that ci.yaml then pinned, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
 The two failed rows are the shallow parts that met two corpus documents the server refuses; they ran every other document of their parts, and the refused documents are left out of every run, so the reading holds the work a passing run does.
 681.251 s is above 600 s, so the target leaves pull requests.
 681.251 x 1.15 = 783.4 s, rounded up to 14 minutes: the target's `deadline` is 840 s, which takes Bazel's `long` timeout of 900 s.
