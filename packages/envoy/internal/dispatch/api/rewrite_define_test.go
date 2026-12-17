@@ -863,69 +863,56 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	}
 }
 
-// A refine belongs to its run: a person who presses Rewrite again after the first rewrite applied
-// starts a new run, the first run's refine then writes nothing over it, and the new run goes on to
-// its own rewrite and refine.
+// A refine belongs to its run: a person who presses Rewrite again after the first rewrite applied,
+// while its side question still waits, starts a new run, which keeps that question on its row and
+// sends the session no second one. The session's one answer refines the new run alone: the
+// replaced run makes no refine call and writes nothing over it.
 func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	t.Parallel()
-	const (
-		answerA = "The node is the test runner, says the first run's answer."
-		answerB = "The node is the test runner, says the second run's answer."
-		bodyA   = "Ship the reviewer?\nThe first run's refine: the node's first call fails; ship it today or wait."
-		bodyB   = "Ship the reviewer?\nThe second run's refine: the node's first call fails; ship it today or wait."
-	)
-	refine := func(answer, body string) modeltest.Rule {
-		return modeltest.Rule{Contains: "<writer_answer>\n" + answer, Reply: modeltest.Reply{Text: rewriteJSON(t, body, false,
-			option("Ship it", "Release it today."), option("Do not file", "Wait."))}}
-	}
+	const body = "Ship the reviewer?\nThe refine: the node's first call fails; ship it today or wait."
 	logged, logger := serverLog()
-	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{
-		refine(answerA, bodyA), refine(answerB, bodyB),
-	}})
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{{
+		Contains: "<writer_answer>\n" + agentAnswer, Reply: modeltest.Reply{Text: rewriteJSON(t, body, false,
+			option("Ship it", "Release it today."), option("Do not file", "Wait."))},
+	}}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteRewritten)
-	firstRun, firstQuestion := rig.runRow(id).run, rig.sideQuestionOf(id)
+	firstRun, question := rig.runRow(id).run, rig.sideQuestionOf(id)
 
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", again)
 	}
-	var secondQuestion string
-	pollUntil(t, 20*time.Second, "the second run's side question", func() bool {
+	pollUntil(t, 20*time.Second, "the new run's rewrite, keeping the side question already out", func() bool {
 		row := rig.runRow(id)
-		if row.run == firstRun || row.questionMessage == nil || *row.questionMessage == firstQuestion {
-			return false
-		}
-		secondQuestion = *row.questionMessage
-		return true
+		return row.run != firstRun && row.state == model.RewriteRewritten && row.questionMessage != nil && *row.questionMessage == question
 	})
 	secondRun := rig.runRow(id).run
 
-	rig.answerSideQuestion(firstQuestion, answerA)
-	if record := awaitRunRecord(t, logged, firstRun); record["refined_ms"] != "0" {
-		t.Fatalf("the replaced run's record is %v, want no refine", record)
-	}
-	if requests := rig.rewriteRequests(); !slices.ContainsFunc(requests, func(r modeltest.Request) bool {
-		return strings.Contains(r.Text, "<writer_answer>\n"+answerA)
-	}) {
-		t.Fatal("the replaced run made no refine call, so the test shows nothing of its write")
-	}
-	if got := rig.question(id); got == bodyA {
-		t.Fatal("the replaced run's refine was written over the new run")
-	}
-
-	rig.answerSideQuestion(secondQuestion, answerB)
+	rig.answerSideQuestion(question, agentAnswer)
 	if record := awaitRunRecord(t, logged, secondRun); record["outcome"] != "rewritten" || record["refined_ms"] == "0" {
 		t.Fatalf("the new run's record is %v, want its rewrite refined", record)
 	}
-	if got := rig.question(id); got != bodyB {
+	if record := awaitRunRecord(t, logged, firstRun); record["refined_ms"] != "0" {
+		t.Fatalf("the replaced run's record is %v, want no refine", record)
+	}
+	if frames := rig.listener.frames(); len(frames) != 1 {
+		t.Fatalf("the writer session got %d frames, want the one side question", len(frames))
+	}
+	refineCalls := 0
+	for _, request := range rig.rewriteRequests() {
+		if strings.Contains(request.Text, "<writer_answer>") {
+			refineCalls++
+		}
+	}
+	if refineCalls != 1 {
+		t.Fatalf("the stand-in got %d refine calls, want the new run's alone", refineCalls)
+	}
+	if got := rig.question(id); got != body {
 		t.Fatalf("the ask asks %q, want the new run's refine", got)
 	}
 	refines := 0
 	for _, edit := range rig.edits(id) {
-		if edit.Previous.Question == bodyA {
-			t.Fatal("the replaced run's refine was written, since an edit holds it as the wording it replaced")
-		}
 		if edit.Rewrite != nil && edit.Rewrite.AgentAnswer {
 			refines++
 		}
@@ -1121,30 +1108,6 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	}
 	release()
 	rig.waitRewrite(id, model.RewriteRewritten)
-}
-
-// A press while the run before still waits for the asking session's answer sends the session no
-// second side question: the new run keeps the question already out on its row and waits for its
-// answer, which refines the new run's rewrite.
-func TestASecondPressWhileTheSideQuestionWaitsSendsNoSecondQuestion(t *testing.T) {
-	t.Parallel()
-	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
-	id := rig.ask(rewriteQuestion)
-	rig.rewrite(id)
-	rig.waitRewrite(id, model.RewriteRewritten)
-	question, first := rig.sideQuestionOf(id), rig.runRow(id).run
-	if again := rig.rewrite(id); !again.Started {
-		t.Fatalf("the second press answered %+v, want a new run", again)
-	}
-	pollUntil(t, 20*time.Second, "the second run keeping the side question already out", func() bool {
-		row := rig.runRow(id)
-		return row.run != first && row.state == model.RewriteRewritten && row.questionMessage != nil && *row.questionMessage == question
-	})
-	rig.answerSideQuestion(question, agentAnswer)
-	pollUntil(t, 20*time.Second, "the second run's refine", func() bool { return rig.runRow(id).refinedAt != nil })
-	if frames := rig.listener.frames(); len(frames) != 1 {
-		t.Fatalf("the writer session got %d frames, want the one side question", len(frames))
-	}
 }
 
 // The asking session's lookup on the listener goes beside the model call, not before it: with the
@@ -1530,8 +1493,9 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 			where a.name = 'rollout.md' order by v.number desc limit 1`).Scan(&markdown)
 		return err == nil && strings.Contains(markdown, "the test fails until the store answers")
 	})
-	if got := rig.question(id); got != refinedBody {
-		t.Fatalf("the refined block asks %q, want %q", got, refinedBody)
+	// A decision block's ask row holds its question as one line of text.
+	if got := rig.question(id); got != strings.ReplaceAll(refinedBody, "\n", " ") {
+		t.Fatalf("the refined block asks %q, want the refine %q", got, refinedBody)
 	}
 }
 
