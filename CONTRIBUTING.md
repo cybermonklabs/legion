@@ -32,8 +32,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
-  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+- A pull request labelled `priority` is enqueued as soon as it is approved, without GitHub's jump option (`jump: true` on `enqueuePullRequest`), and an Envoy message asks the owner's proxy, the agent that acts for the repository's owner, to jump it to the front of the queue.
+  Only the proxy jumps a pull request, and only at a rebuild (within a minute after a group ahead fails or its entry leaves, when the groups behind restart anyway) or for P0 work, because each jump cancels and rebuilds every merge group behind it.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
   After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
