@@ -244,7 +244,7 @@ func newsLine(t *testing.T, text, opening string) string {
 			return line
 		}
 	}
-	t.Fatalf("no line opens %q in the news:\n%s", opening, text)
+	t.Fatalf("no line opens %q in the text:\n%s", opening, text)
 	return ""
 }
 

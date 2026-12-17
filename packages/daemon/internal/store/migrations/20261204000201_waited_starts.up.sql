@@ -12,7 +12,7 @@
 --   - plan_tasks.step_wait_from, the phase the start moved the issue from, which its entry names
 --     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
 --     merging raised names that phase whether or not its step waited, and the admission pass leaves
---     its start alone (workflow's acceptedEntry);
+--     its start alone (the entry exemption read by record.Run.AcceptedEntry);
 --   - plan_tasks.start_report, what the start tells between where the work stands and its reason:
 --     the report of the step before it (its handoff, its commit, its verdict) and the task's pull
 --     request, as the move read them (workflow's startReport), so the tester after a wait still reads
@@ -52,6 +52,9 @@
 -- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
 -- for its agent at the rollback reads under the release before as a running step whose start is
 -- due, and it starts with no phase its move left, no report and no move back.
+-- Run it in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- the destination release.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_from, drop column if exists start_report,

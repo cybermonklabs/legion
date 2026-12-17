@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { chmod, mkdir, rename, rm, stat } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { createServer, type Server } from "node:net"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { realTimeDeadline } from "@legion/test-fixtures/deadline"
@@ -267,6 +267,48 @@ test("binds the path the mod computes, answers the liveness marker, and keeps th
   // The socket is only as private as the directory it sits in: another user who can write that
   // directory binds the path first and reads the conversation (INFRA-1026 review).
   expect((await stat(dirname(link.socketPath))).mode & 0o777).toBe(0o700)
+})
+
+// A Legion pane under tmux names `<state_dir>/claude/<claim token>` as its CLAUDE_CONFIG_DIR, and
+// gets no run directory under a pane user: once its state directory and claim token together pass
+// 54 bytes, the socket path under it passes the bound, and the link must still bind where the mod
+// will look.
+test("a configuration directory too deep for its socket links under the home's .claude, says where, and carries the mod's rows", async () => {
+  const home = await modSocketScratch("home-", "HOME")
+  scratch.push(home)
+  const env = { CLAUDE_CONFIG_DIR: join(home, "c".repeat(100)), HOME: home }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "deep", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(home, ".claude", "claude-envoy"))
+  expect(modSocketPath("deep", env)).toBe(link.socketPath)
+  const passedOver = join(env.CLAUDE_CONFIG_DIR, "claude-envoy", basename(link.socketPath))
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(link.socketPath)
+  expect(warned[0]).toContain(`${passedOver} (${Buffer.byteLength(passedOver)} bytes)`)
+  const row: ModEvent = {
+    kind: "append",
+    uuid: "row-deep",
+    door: "prompt",
+    origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+    message: { type: "user", role: "user", content: [{ type: "text", text: "a person's Send" }] },
+  }
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [row] })).toEqual({
+    status: 200,
+    body: { ok: true },
+  })
+  expect(await readEvents(link, 1)).toEqual([row])
+})
+
+test("a configuration directory whose socket fits keeps it there, and says nothing", async () => {
+  const config = await directory()
+  const env = { CLAUDE_CONFIG_DIR: config, HOME: "/home/kim" }
+  const warned: string[] = []
+  const link = await startModLink({ sessionId: "fits", env, warn: (text) => warned.push(text) })
+  links.push(link)
+  expect(dirname(link.socketPath)).toBe(join(config, "claude-envoy"))
+  expect(modSocketPath("fits", env)).toBe(link.socketPath)
+  expect(warned).toEqual([])
 })
 
 test("refuses a socket directory another user could use, rather than binding in it", async () => {

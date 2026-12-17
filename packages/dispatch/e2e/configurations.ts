@@ -241,6 +241,24 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
+/** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
+ *  each by the part of its file name that is its own: the GitHub line snippets' access and
+ *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer
+ *  and subject, two Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth,
+ *  so it runs only under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`
+ *  (e2e/harness-signin.ts), and every other project ignores it: the one-process projects, which
+ *  would otherwise see the snippet spec, and the dev-sign-in two-process project, which would see
+ *  the other two. A row then runs in one profile, never in two. */
+export const verifiedGithubSpecNames: readonly string[] = [
+  "github-line-snippets",
+  "github-account-link.multiprocess",
+  "github-snippet-cache.multiprocess",
+];
+
+export const verifiedGithubSpecs = new RegExp(
+  `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
+);
+
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
  *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
@@ -401,8 +419,8 @@ export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
 );
 
-/** The complete nesting-layout specs, which `chromium-layout` alone runs, on the full lane's
- *  layout job: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
+/** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's
+ *  layout target: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
  *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
  *  others drop. The tests that check that ownership read a listed row's file with this one value.
  *  The pattern matches a whole file name, after a `/` or at the start of the path. */
