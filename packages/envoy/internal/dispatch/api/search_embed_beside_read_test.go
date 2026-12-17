@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// bm25ReadSQLStart is how the statement of the BM25 read (searchBM25ReadSQL) begins.
+const bm25ReadSQLStart = "select list, kind, id, written_at"
+
 // bm25ReadTracer watches the server's pool for the BM25 read (searchBM25ReadSQL's statement):
 // once armed, it counts each read that answered, and closes answered at the first. pgx traces a
 // query's end once its rows are read and closed, so answered closes after the read has answered
@@ -39,7 +42,7 @@ func newBM25ReadTracer() *bm25ReadTracer { return &bm25ReadTracer{answered: make
 type bm25ReadTraceKey struct{}
 
 func (r *bm25ReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && strings.HasPrefix(data.SQL, "select list, kind, id, written_at"))
+	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && strings.HasPrefix(data.SQL, bm25ReadSQLStart))
 }
 
 func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -188,7 +191,7 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	testwait.Until(t, "the search's BM25 read to wait on search_items", func() (string, bool) {
 		events := trace.recorded()[mark:]
 		at := slices.IndexFunc(events, func(event statementTraceEvent) bool {
-			return !event.ended && strings.HasPrefix(event.sql, "select list, kind, id, written_at")
+			return !event.ended && strings.HasPrefix(event.sql, bm25ReadSQLStart)
 		})
 		if at < 0 {
 			return "it has not begun", false
@@ -200,16 +203,33 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	return pid
 }
 
+// heldBM25Read is a full search heldReadSearch serves, whose BM25 read waits on a lock of
+// search_items the test holds.
+type heldBM25Read struct {
+	// cancel ends the search's request, as a client that leaves does.
+	cancel context.CancelFunc
+	// pid is the backend the read waits on, and mark the length of trace before the search began.
+	pid  uint32
+	mark int
+	// release lets go of the lock.
+	release  func()
+	served   *server
+	database *store.Store
+	trace    *statementTrace
+	// answered carries the search's answer.
+	answered <-chan *httptest.ResponseRecorder
+}
+
 // heldReadSearch serves a full search of sextant whose BM25 read waits on a lock of search_items
-// the test holds, on a server whose embedder answers at once, and answers the request's cancel,
-// the read's backend, the release of the lock, the server and its store, and a channel the search
-// answers on. The test drains search_items_queue itself and then marks the server as one whose
-// worker drains it (Deps.SearchItemsWorkerRuns), so the search's own drain, which writes
-// search_items, does not run and wait on the lock before the read.
-func heldReadSearch(t *testing.T) (context.CancelFunc, uint32, func(), *server, *store.Store, <-chan *httptest.ResponseRecorder) {
+// the test holds, on a server whose embedder holds the query's embedding until the search ends it
+// (a gatedQueryEmbedder whose gate never opens), so the embedding's step spans the read and what
+// follows it, as a slow model service's does. The test drains search_items_queue itself and then
+// marks the server as one whose worker drains it (Deps.SearchItemsWorkerRuns), so the search's own
+// drain, which writes search_items, does not run and wait on the lock before the read.
+func heldReadSearch(t *testing.T) heldBM25Read {
 	t.Helper()
 	trace := &statementTrace{}
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
+	embedder := newGatedQueryEmbedder("sextant", nil)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, clock: clocktest.Held()})
 	endSearchStatementsAt(t, served, time.Hour)
 	served.searchFallbackBudget = pastTheRun
@@ -226,33 +246,48 @@ func heldReadSearch(t *testing.T) (context.CancelFunc, uint32, func(), *server, 
 		handler.ServeHTTP(recorder, searchAs("/api/v1/search?q=sextant", "alice", "").WithContext(ctx))
 		answered <- recorder
 	}()
-	return cancel, bm25ReadWaits(t, database, trace, mark), release, served, database, answered
+	return heldBM25Read{
+		cancel: cancel, pid: bm25ReadWaits(t, database, trace, mark), mark: mark, release: release,
+		served: served, database: database, trace: trace, answered: answered,
+	}
+}
+
+// endRead ends the waiting read with pg_cancel_backend, which Postgres answers with the error of a
+// statement_timeout (searchStatementEnded), and returns once the read's statement has ended with
+// an error on its backend (statementTrace). It waits for that end and not for the backend to leave
+// the lock's queue: the search's keyword fallback can take the same backend back from the pool and
+// wait on the same lock before pg_stat_activity is read, and that backend then waits until the
+// test lets the lock go.
+func (h heldBM25Read) endRead(t *testing.T) {
+	t.Helper()
+	var cancelled bool
+	if err := h.database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(h.pid)).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the BM25 read on backend %d: cancelled %t, %v", h.pid, cancelled, err)
+	}
+	testwait.Until(t, "the cancelled read to end", func() (string, bool) {
+		ended := slices.ContainsFunc(h.trace.recorded()[h.mark:], func(event statementTraceEvent) bool {
+			return event.ended && event.err != nil && event.pid == h.pid && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+		})
+		return fmt.Sprintf("the read on backend %d has ended with an error: %t", h.pid, ended), ended
+	})
 }
 
 // A search whose BM25 read Postgres ends falls back to a keyword read, and its record says
 // meaning_timeout, as a search whose meaning statement Postgres ended does: the embedding it made
 // beside the read, which it never collected, is a step of the record and decides neither its
 // fallback reason nor its embed_us, and no embed_wait step follows, since the search waited for no
-// vector. The test ends the waiting read with pg_cancel_backend, which Postgres answers with the
-// error of a statement_timeout (searchStatementEnded), then lets the keyword read take the lock.
+// vector. The test ends the waiting read (endRead), then lets the keyword read take the lock.
 func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *testing.T) {
 	t.Parallel()
-	_, pid, release, served, database, answered := heldReadSearch(t)
-	var cancelled bool
-	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
-		t.Fatalf("cancel the BM25 read on backend %d: cancelled %t, %v", pid, cancelled, err)
-	}
-	testwait.Until(t, "the cancelled read to leave the lock's queue", func() (string, bool) {
-		state, waiting := searchBackendState(t, database, pid)
-		return fmt.Sprintf("backend %d is %s, waiting on a lock: %t", pid, state, waiting), !waiting
-	})
-	release()
-	answer := testwait.Receive(t, "the search to answer", answered)
-	served.detached.Wait()
+	held := heldReadSearch(t)
+	held.endRead(t)
+	held.release()
+	answer := testwait.Receive(t, "the search to answer", held.answered)
+	held.served.detached.Wait()
 	if got := decodeBody[displaymodel.SearchResponse](t, answer); answer.Code != http.StatusOK || got.Degraded != contracts.SearchDegradedMeaningTimeout {
 		t.Fatalf("the search answered %d degraded %q, want 200 marked %q", answer.Code, got.Degraded, contracts.SearchDegradedMeaningTimeout)
 	}
-	record := oneSearchRecord(t, database, "words = $1", "sextant")
+	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 	names := searchStepNames(record.Steps)
 	embedAt := slices.Index(names, searchStepEmbed)
 	if deref(record.FallbackReason) != searchFallbackMeaningTimeout || record.EmbedUS != nil || embedAt < 0 || slices.Contains(names, searchStepEmbedWait) {
@@ -267,12 +302,12 @@ func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *
 // noted before the read.
 func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	t.Parallel()
-	cancel, _, release, served, database, answered := heldReadSearch(t)
-	cancel()
-	testwait.Receive(t, "the search its client left to end", answered)
-	release()
-	served.detached.Wait()
-	record := oneSearchRecord(t, database, "words = $1", "sextant")
+	held := heldReadSearch(t)
+	held.cancel()
+	testwait.Receive(t, "the search its client left to end", held.answered)
+	held.release()
+	held.served.detached.Wait()
+	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 	if record.Shape != searchShapeMeaningEvery || record.Status != searchOutcomeCanceled {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
 			record.Shape, record.Status, searchShapeMeaningEvery, searchOutcomeCanceled)
