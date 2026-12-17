@@ -1827,27 +1827,34 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	}
 }
 
-// C is the task that merges, its issue links the pull request L, and C's reviewer approved C's own
-// pull request at its head, which then merged. A maintainer requests changes on L, through the
-// review round that works the issue's links.
+// C is the task that merges, its issue links the pull request L, and C's own pull request merged,
+// approved first by C's reviewer at its head or not decided at all. A maintainer requests changes on
+// L, through the review round that works the issue's links.
 //
 //   - C implements: L is work that is not C's own, so C's merge says nothing of it. The rejection is
-//     applied, C goes back to its implementer to work L, and nobody is told of main.
+//     applied, C goes back to its implementer to work L, and nobody is told of main, with or without
+//     a decision on C's own pull request.
 //   - C implements nothing and reviews A, whose own pull request merged: C fails its inputs, never
 //     itself, and every input it fails is merged, so the failure is main's. A is not sent back, C
-//     does not wait for an attestation, and C's reviewer is told once.
+//     does not wait for an attestation, and C's reviewer is told once, of L.
 //
 // The faults it catches are a linked rejection judged by C's own merged pull request, under which
-// unmerged L is called the failure of main, and a linked rejection that skips the failure-of-main
-// check of a task that implements nothing, under which C waits for an attestation no return brings.
+// unmerged L is called the failure of main, a linked rejection that skips the failure-of-main check
+// of a task that implements nothing, under which C waits for an attestation no return brings, and a
+// notice that names C's own approved pull request as the one rejected.
 func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
 	t.Parallel()
-	for _, implements := range []bool{true, false} {
-		name := "a task that implements nothing"
-		if implements {
-			name = "a task that implements"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		implements bool
+		approved   bool
+	}{
+		{name: "a task that implements, its own pull request approved", implements: true, approved: true},
+		{name: "a task that implements, its own pull request not decided", implements: true},
+		{name: "a task that implements nothing, its own pull request approved", approved: true},
+	} {
+		implements := tc.implements
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var f *attestationFixture
 			if implements {
@@ -1871,17 +1878,20 @@ func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
 			}
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			mustTake(t, "the approval of C's own pull request", apply("approve-own", intake.PullRequestReview{Repo: own.Repo, Number: own.Number,
-				State: "approved", CommitID: own.HeadSHA, HeadSHA: own.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C is right."}))
+			if tc.approved {
+				mustTake(t, "the approval of C's own pull request", apply("approve-own", intake.PullRequestReview{Repo: own.Repo, Number: own.Number,
+					State: "approved", CommitID: own.HeadSHA, HeadSHA: own.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C is right."}))
+			}
 			own.State = record.PullRequestMerged
 			seedPR(t, f.pool, own)
 			mustTake(t, "the request for changes on L", apply("reject-linked", intake.PullRequestReview{Repo: deployLink.Repo, Number: deployLink.Number,
 				State: "changes_requested", CommitID: "head-6990", HeadSHA: "head-6990", Author: "maintainer", AuthorCanWrite: true, Body: "L fails."}))
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-			told := 0
+			told, namesL := 0, true
 			for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
 				if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "failure is main's") {
 					told++
+					namesL = namesL && strings.Contains(message.Body, linkedPR) && !strings.Contains(message.Body, "task c's pull request")
 				}
 			}
 			if c := tasks["c"]; implements && (c.Place != stepPlace(1) || c.Counts.Pass <= before.Counts.Pass || told != 0) {
@@ -1893,8 +1903,8 @@ func TestALinkedPullRequestsRejectionIsJudgedByWhatTheTaskFails(t *testing.T) {
 			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 				t.Fatalf("A, whose own pull request merged, after the request for changes on L = %+v, want it passed and not returned", a)
 			}
-			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || told != 1 {
-				t.Fatalf("C, which implements nothing, after the request for changes on L = %+v, told %d times; want no attestation wait, told once", c, told)
+			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || told != 1 || !namesL {
+				t.Fatalf("C, which implements nothing, after the request for changes on L = %+v, told %d times, naming L %t; want no attestation wait, told once of L", c, told, namesL)
 			}
 		})
 	}

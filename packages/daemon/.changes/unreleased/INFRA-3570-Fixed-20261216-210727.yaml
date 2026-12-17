@@ -20,10 +20,12 @@ body: |-
   returns nothing of it, and a failure that names only such tasks is refused
   `409 FAILED_INPUTS_ON_MAIN` (contract entry 20261217042417, failed-inputs-on-main), a task's own
   tester or reviewer failing it included; a pull request review that requests changes of only such
-  tasks on the task's own pull request is not applied, and its reviewer is told the failure is
-  main's. A request for changes on a pull request the issue links is of other work and is applied,
-  so it sends the task back to work that pull request. A task with no implementation step joins its
-  inputs again if the missing input is one its join takes.
+  tasks is not applied, and its reviewer is told the failure is main's. A task that implements is
+  failed by a review of its own pull request alone: a request for changes on a pull request the
+  issue links is of other work, and sends it back to work that pull request. A task with no
+  implementation step fails its inputs, never itself, whichever pull request the review rejected.
+  A task with no implementation step joins its inputs again if the missing input is one its join
+  takes.
 
   A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
   done, so each such head is read once more after the upgrade, under a fact key no release before

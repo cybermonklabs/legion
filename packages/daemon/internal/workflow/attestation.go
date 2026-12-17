@@ -887,23 +887,24 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 }
 
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied. A rejection of a pull request the issue links (linked) is of work that is not the task's
-// own, so whether the task's own pull request merged says nothing of it: it is applied as it was,
-// and only a rejection of the task's own pull request can be the failure of main. A task that
-// implements is failed by its own review: the rejection is applied unless its own pull request
-// merged (rejectionReturnsWork). A task that implements nothing fails the inputs its evidence or
-// the review names.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, linked bool) (bool, error) {
+// applied. rejected is the pull request the issue links that the review rejected, nil for the
+// task's own. A task that implements is failed by its own review. A rejection of its own pull
+// request is applied unless its own pull request merged (rejectionReturnsWork). A rejection of a
+// linked pull request is of other work, of which the task's merge says nothing, so it is applied
+// and the task goes back to work it. A task that implements nothing fails its inputs, never itself,
+// whichever pull request the review rejected: the inputs its evidence or the review names, and
+// where every one is merged the failure is main's (rejectionReturnsWork).
+func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) (bool, error) {
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	if s.plan.Implements(task.Task) {
-		if linked {
+		if rejected != nil {
 			return true, nil
 		}
 		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 		if err != nil {
 			return false, err
 		}
-		return e.rejectionReturnsWork(ctx, tx, s, row, run, []string{task.Task})
+		return e.rejectionReturnsWork(ctx, tx, s, row, run, []string{task.Task}, nil)
 	}
 	position := task.Place.Position
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
@@ -930,10 +931,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 				return false, nil
 			}
 		}
-		if linked {
-			return true, nil
-		}
-		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed)
+		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed, rejected)
 	}
 	if len(inputs) != 1 || row.Decision == nil {
 		if row.Decision != nil {
@@ -948,11 +946,9 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
 		return false, nil
 	}
-	if !linked {
-		ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task})
-		if err != nil || !ready {
-			return false, err
-		}
+	ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task}, rejected)
+	if err != nil || !ready {
+		return false, err
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
@@ -963,8 +959,11 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 // rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
 // them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
 // on it or starts its reviewer again, and the reviewer is told once, as onMainFailure tells a
-// completion.
-func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string) (bool, error) {
+// completion, of the pull request the review rejected: rejected where the issue links it, else the
+// task's own, at the head of the round's decision.
+func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
+	rejected *record.PullRequest,
+) (bool, error) {
 	if onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, failed); err != nil || !onMain {
 		return err == nil, err
 	}
@@ -972,15 +971,22 @@ func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return false, err
 	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, row.Decision.Head)
+	pull, head := fmt.Sprintf("task %s's pull request", s.walk.Task), ""
+	if row.Decision != nil {
+		head = row.Decision.Head
+	}
+	if rejected != nil {
+		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
+	}
+	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, head)
 	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
 	if err != nil || !fresh {
 		return false, err
 	}
 	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("A review of task %s's pull request at head %s requested changes, and every implementation task it fails, %s, is "+
-		"merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", s.walk.Task, row.Decision.Head, strings.Join(sorted, ", "))
+	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
+		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
+		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
 	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
