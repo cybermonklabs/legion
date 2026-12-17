@@ -396,23 +396,10 @@ A range that fails gives up its relation; a failover's cut or the end of the pro
 It writes `dispatch: cache replay began`, `dispatch: cache replay loaded a relation` (with `relation`, `list`, `mode`, `bytes`, `blocks`, `ranges` and `elapsed_ms`) and `dispatch: cache replay ended` at INFO, and `dispatch: cache replay gave up a relation` and `dispatch: cache replay stopped` at WARN.
 It holds its lease on the lease pool's connection reserved for R25's boot fix, which the boot finishes with before it starts any loop, so the replay adds no connection to a process; `DISPATCH_CACHE_REPLAY=off`, read once at boot, starts no replay.
 
-**BM25 word counts.**
-`search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
-The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read that scores from text.
-A check (`search_items_bm25_counts_elements`) refuses a NULL vector or length and a row with fewer lengths than vectors or more.
-Two AFTER triggers on `search_items` write the table: an insert of a long text writes its counts, and an update that changes the text replaces them, or deletes them where the new text is at or below the threshold.
-An upsert that leaves the row as it was fires neither, so a text is tokenized once when it is written and once each time it changes, and never by an unchanged write.
-Any other writer of `search_items`, an older binary's worker included, fires them the same way.
-The fill (`FillBM25CountsWhen`) writes the counts of each long text that has none or whose stamp is not the current fingerprint, every long text when its record says `force`, and deletes those of each text at or below the threshold.
-It walks `search_items` in key order from the cursor in `search_items_bm25_fill`, holding the worker's lock before each batch's transaction begins, and commits each batch with the cursor; a batch writes at most the size the last one's time allows, the first item of each kind alone, rests as long as it took, and waits while answers reads are slow.
-A batch takes the cursor's row `NOWAIT`: one that finds it held, by an operator's update or a boot's one-statement reopen of this build or an earlier one, writes nothing and answers `ErrBM25CountsFillYielded`, and the fill tries again after its retry.
-It reads each item it writes `FOR SHARE`, so a writer that holds no search items lock and changes the text meanwhile either commits first, and its text is the one the fill tokenizes, or waits for the fill's commit, and its trigger then replaces the fill's counts.
-A fill already finished costs one read of its record, takes no lease and writes no line.
-The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; it holds no lock before its transaction and tries the cursor's row once, so where another transaction holds that row it writes nothing, answers `ErrBM25CountsFillYielded`, and the next boot tries again.
-Search still scores candidates from their original text.
+**The bm25 indexes' configuration.**
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
+Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
 ## Meaning vectors
 

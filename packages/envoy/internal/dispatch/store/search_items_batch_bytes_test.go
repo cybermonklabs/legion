@@ -63,7 +63,7 @@ func seedChangedDocuments(t *testing.T, db, worker *Store, n, size int, marker s
 	for i, document := range documents {
 		seedSearchItemsVersion(t, db, document, 2, marker+"\n"+batchMarkdown(size-len(marker)-1, uint64(i), 2))
 	}
-	seedSearchItemsExec(t, db, "the tables' statistics", `vacuum (analyze) search_items, search_items_bm25_counts, search_items_queue, artifacts, artifact_versions, document_search`)
+	seedSearchItemsExec(t, db, "the tables' statistics", `vacuum (analyze) search_items, search_items_queue, artifacts, artifact_versions, document_search`)
 }
 
 // drainEverySearchItem runs the worker's batches until one leaves nothing queued.

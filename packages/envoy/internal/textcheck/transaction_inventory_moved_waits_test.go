@@ -53,12 +53,6 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "the search items lock is held before BEGIN; a batch reads at most SearchItemsQueueBatch queue rows, 64 at a time, and writes the items whose text fits SearchItemsBatchBytes, " +
 			"past its first item, which it writes whatever its size; with the bm25 indexes' compaction manual, a batch at that budget stayed under 1.5 s with every page it read charged at 0.687 ms, " +
 			"and one document of the largest size under 2.5 s; no statement_timeout"}},
-	"internal/dispatch/store.(*Store).fillBM25CountsBatch": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the search items lock is held before BEGIN and the progress row taken NOWAIT, a held one answered with ErrBM25CountsFillYielded; " +
-			"the batch's size follows the time its last one held the lock (nextBM25CountsFillBatch); no statement_timeout"}},
-	"internal/dispatch/store.(*Store).ReopenStaleBM25CountsFill": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "it holds no lock before BEGIN; its one update of the progress row, whose condition reads the stamp index's two ends, is a try (store.TryWrite, lock_timeout 1 ms), " +
-			"and a held row ends it with ErrBM25CountsFillYielded, waiting for nothing; no statement_timeout"}},
 	"internal/dispatch/mergewindow.(*Evaluator).recoverLostCreates": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "on the lease connection; each write is a try (store.TryWrite, lock_timeout 1 ms), so a row another transaction holds, a lost session's receipt (publicationReceipt) among them, " +
 			"ends it with an error and the pass leaves the head unread for the next; no statement_timeout"}},
