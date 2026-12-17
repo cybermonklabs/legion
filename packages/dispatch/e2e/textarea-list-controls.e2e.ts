@@ -1,13 +1,51 @@
 /** @stack real
- * Dispatch serves each seeded box and stores a comment once its held send goes out, while a real
- * browser draws the box and takes its keys. These rows read what a box keeps around its list
- * keys: no key instruction or help control, the new issue page's description and Send,
- * maxLength, a held comment, Escape in the decline note and the reason, and the keyboard exit. */
-import { listComments } from "./api";
-import { holdPosts } from "./sends";
+ * Dispatch serves each seeded box, while a real browser draws it. These rows read that a box
+ * carries no key instruction or help control of its own, that the app's list of keys names the
+ * list keys and the way out, and the new issue page's description and Send. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { filterRow } from "./issue-page";
+import { expectIssuePageDrawn } from "./issue-page-g";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./textarea-list-test";
-import { caret, expectCaret, openBox, strings } from "./textarea-lists";
+import { openBox } from "./textarea-lists";
 import { SESSION, seedWritingBoxes } from "./writing-boxes";
+
+/** The list keys and the way out as the app's list of keys names them, with their keys. */
+const LIST_KEYS = [
+  ["After a list item's marker, start the next item", ["Enter", "Shift+Enter"]],
+  ["On a list item that holds only its marker, end the list", ["Enter", "Shift+Enter"]],
+  ["Indent a list item", ["Tab"]],
+  ["Outdent a list item", ["Shift+Tab"]],
+  ["Leave a list to the next control", ["Control+M", "Tab"]],
+  ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+] as const;
+
+// SLOW(>=2s): Opens the new issue page, then its list of keys with the Keys control and with `?`.
+test("issue page: Keys and ? open the list of keys, which names the list keys and the way out", async ({
+  page,
+}) => {
+  const world = await seedWritingBoxes();
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${world.host}/conversation`);
+  await expectIssuePageDrawn(page);
+  const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  for (const opener of ["Keys", "?"] as const) {
+    if (opener === "Keys") {
+      await filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
+    } else {
+      await page.locator("body").focus();
+      await page.keyboard.press("?");
+    }
+    await expect(keys, `${opener} opens the list of keys`).toBeVisible();
+    const writing = keys.getByRole("region", { exact: true, name: "Writing" });
+    for (const [label, pressed] of LIST_KEYS) {
+      const row = writing.getByRole("listitem").filter({ hasText: label });
+      await expect(row.locator("kbd"), `${opener}: ${label}`).toHaveText([...pressed]);
+    }
+    await page.keyboard.press("Escape");
+    await expect(keys).toBeHidden();
+  }
+});
 
 for (const { box, controls, instruction, recipients } of [
   {
@@ -117,98 +155,4 @@ test("issue page composer: Send describes its refusal at rest, after a refused p
   await expect(send).toHaveAccessibleDescription(refusal);
   await expect.poll(describedLines).toEqual([refusal]);
   await expect(pressedReason).toHaveCount(0);
-});
-
-// SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
-test("list indentation respects maxLength without truncating text", async ({ page }) => {
-  const world = await seedWritingBoxes();
-  const { field } = await openBox(page, world, "comment");
-  const source = "- Parent\n- Target";
-  const nested = "- Parent\n  - Target";
-  const at = source.indexOf("Target") + 3;
-  await field.fill(source);
-  await field.evaluate(
-    (element, maximum) => element.setAttribute("maxlength", maximum),
-    String(nested.length)
-  );
-  await caret(field, at);
-  await field.press("Tab");
-  await expect(field).toHaveValue(nested);
-  await expectCaret(field, at + 2);
-
-  await field.evaluate(
-    (element, maximum) => element.setAttribute("maxlength", maximum),
-    String(source.length)
-  );
-  await field.press("Shift+Tab");
-  await expect(field).toHaveValue(source);
-  await expectCaret(field, at);
-  await field.press("Tab");
-  await expect(field).toHaveValue(source);
-  await expectCaret(field, at);
-});
-
-// SLOW(>=2s): Holds a real comment request while both Tab keys leave its frozen draft unchanged.
-test("a held comment keeps list text and permits native Tab", async ({ page }) => {
-  const world = await seedWritingBoxes();
-  const { field, scope } = await openBox(page, world, "comment");
-  const body = "- Parent\n- Target";
-  await field.fill(body);
-  const held = await holdPosts(page, `**/api/v1/issues/${world.host}/comments`);
-  try {
-    await field.press("ControlOrMeta+Enter");
-    await expect.poll(held.posts).toBe(1);
-    await expect(scope.locator('fieldset[aria-disabled="true"]')).toBeVisible();
-    for (const key of ["Tab", "Shift+Tab"]) {
-      await caret(field, body.indexOf("Target") + 3);
-      await field.press(key);
-      await expect(field).toHaveValue(body);
-      await expect(field).not.toBeFocused();
-    }
-  } finally {
-    held.release();
-    await held.settled();
-  }
-  await expect.poll(async () => strings(await listComments(world.host))).toContain(body);
-});
-
-for (const box of ["decline note", "reason"] as const) {
-  // SLOW(>=2s): Opens a dialog or anchored suggestion and checks its existing draft-close contract.
-  test(`Escape keeps its existing close action in a list: ${box}`, async ({ page }) => {
-    const world = await seedWritingBoxes();
-    const { field } = await openBox(page, world, box);
-    await field.fill("- Parent\n- Target");
-    await field.press("Tab");
-    await field.press("Escape");
-    if (box === "decline note") {
-      await expect(page.getByRole("dialog", { name: "Decline to answer" })).toHaveCount(0);
-    } else {
-      const confirmation = page.getByRole("alert").filter({ hasText: "Discard draft?" });
-      await expect(confirmation).toBeVisible();
-      await confirmation.getByRole("button", { exact: true, name: "Keep" }).click();
-      await expect(field).toHaveValue("- Parent\n  - Target");
-      await expect(field).toBeFocused();
-    }
-  });
-}
-
-// SLOW(>=2s): Arms the keyboard exit in a real comment, then presses another key or leaves the box.
-test("the keyboard exit arms only the next key", async ({ page }) => {
-  const world = await seedWritingBoxes();
-  const { field } = await openBox(page, world, "comment");
-  const source = "- Parent\n- Target";
-  const nested = "- Parent\n  - Target";
-  for (const between of ["a key", "leaving the box"] as const) {
-    await field.fill(source);
-    await caret(field, source.length);
-    await field.press("Control+m");
-    if (between === "a key") await field.press("ArrowLeft");
-    else {
-      await field.blur();
-      await caret(field, source.length);
-    }
-    await field.press("Tab");
-    await expect(field, between).toHaveValue(nested);
-    await expect(field, between).toBeFocused();
-  }
 });

@@ -1291,7 +1291,6 @@ test("staged row's ask answer: Tab and Shift+Tab in a list indent in place and k
   await expect(field).toBeFocused();
   const { redo, undo } = await chords(page);
   await page.keyboard.type("- a");
-  // The newline key continues the list with the second item's marker.
   await page.keyboard.press("Enter");
   await page.keyboard.type("b");
   expect(await reading(field)).toEqual(at("- a\n- b"));

@@ -1,7 +1,8 @@
 /**
- * The writing boxes the textarea list specs (`textarea-list-*.e2e.ts`) drive: each box's name, how
- * a row opens it, how a row sets and reads its caret and selection, and where its send goes and
- * how a row reads what Dispatch stored or delivered for it.
+ * The writing boxes the textarea list specs (`textarea-list-continue.e2e.ts`,
+ * `textarea-list-controls.e2e.ts`) drive: each box's name, how a row opens it, how a row sets and
+ * reads its caret, and where its send goes and how a row reads what Dispatch stored or delivered
+ * for it.
  */
 
 import { getSentMessages } from "./agents";
@@ -10,9 +11,9 @@ import { pressMenuItem } from "./ask-card";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
-import { composer, composerField, wordsInField } from "./issue-page-l";
+import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { type CDPSession, expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page } from "./test";
 import { ANCHOR, type BoxWorld, SESSION } from "./writing-boxes";
 
 export const boxes = [
@@ -92,48 +93,28 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
   return { field, scope };
 }
 
+/** Focuses `field` and puts its caret at `at`. */
 export async function caret(field: Locator, at: number) {
-  await select(field, at, at);
-}
-
-export async function expectCaret(field: Locator, at: number) {
-  await expectSelected(field, at, at);
-}
-
-/** Focuses `field` and selects `start`..`end`. */
-export async function select(
-  field: Locator,
-  start: number,
-  end: number,
-  direction: "backward" | "forward" | "none" = "none"
-) {
   await field.focus();
-  await field.evaluate(
-    (element, [from, to, way]) => {
-      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      element.setSelectionRange(from, to, way);
-    },
-    [start, end, direction] as const
-  );
+  await field.evaluate((element, offset) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+    element.setSelectionRange(offset, offset);
+  }, at);
 }
 
-/** `field` keeps the focus, with `start`..`end` selected, and `direction` where it is given. */
-export async function expectSelected(
-  field: Locator,
-  start: number,
-  end: number,
-  direction?: "backward" | "forward" | "none"
-) {
+/** `field` keeps the focus, with its caret at `at`. */
+export async function expectCaret(field: Locator, at: number) {
   await expect(field).toBeFocused();
   expect(
     await field.evaluate((element) => {
       if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-      return [element.selectionStart, element.selectionEnd, element.selectionDirection];
+      return [element.selectionStart, element.selectionEnd];
     })
-  ).toEqual([start, end, direction ?? expect.any(String)]);
+  ).toEqual([at, at]);
 }
 
-export function strings(value: unknown): string[] {
+/** Every string in `value`, however deep. */
+function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (value === null || typeof value !== "object") return [];
   return Object.values(value).flatMap(strings);
@@ -178,64 +159,4 @@ export async function expectSent(
   await field.press(sendsOnEnter(box) ? "Enter" : "ControlOrMeta+Enter");
   expect((await response).ok()).toBe(true);
   await expect.poll(readSent).toContain(markdown);
-}
-
-/** Puts `words` in at the caret as an input method does, through Chrome DevTools: one
- *  composition of them, `during` while it is open, then its commit. */
-export async function composeText(
-  page: Page,
-  words: string,
-  during?: (cdp: CDPSession) => Promise<void>
-) {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    await cdp.send("Input.imeSetComposition", {
-      selectionEnd: words.length,
-      selectionStart: words.length,
-      text: words,
-    });
-    await during?.(cdp);
-    await cdp.send("Input.insertText", { text: words });
-  } finally {
-    await cdp.detach();
-  }
-}
-
-/** Drags `word`, selected, with the mouse to the place `at` of `field`'s text. */
-export async function dragOnto(field: Locator, word: Locator, at: number) {
-  const page = field.page();
-  const before = await field.inputValue();
-  await field.scrollIntoViewIfNeeded();
-  await expect(word).toBeInViewport();
-  // The place `at` of the box's text on the screen, from the box's own padding, border, line
-  // height and scroll, and the width of the text before it on its line in the box's font: half
-  // a line down that line, and one pixel past that width, inside the next character's first
-  // half, so the drop lands at `at`.
-  const { width } = await wordsInField(
-    field,
-    before.slice(before.lastIndexOf("\n", at - 1) + 1, at)
-  );
-  const text = await field.evaluate((element) => {
-    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
-    const style = getComputedStyle(element);
-    const box = element.getBoundingClientRect();
-    const lineHeight =
-      style.lineHeight === "normal"
-        ? Number.parseFloat(style.fontSize) * 1.2
-        : Number.parseFloat(style.lineHeight);
-    const left = box.left + element.clientLeft + Number.parseFloat(style.paddingLeft);
-    const top = box.top + element.clientTop + Number.parseFloat(style.paddingTop);
-    return { left: left - element.scrollLeft, lineHeight, top: top - element.scrollTop };
-  });
-  const lines = before.slice(0, at).split("\n").length;
-  const place = { x: text.left + width + 1, y: text.top + text.lineHeight * (lines - 0.5) };
-  await word.selectText();
-  const from = await word.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  });
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(place.x, place.y, { steps: 5 });
-  await page.mouse.up();
 }

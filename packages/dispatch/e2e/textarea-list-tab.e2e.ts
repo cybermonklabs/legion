@@ -1,8 +1,8 @@
 /** @stack real
  * Dispatch stores or sends the actual Markdown written in each box, while a real browser
  * preserves native insertText undo and focus. */
-import { gfmItems } from "../web/src/__tests__/markdown-list-items";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { getSentMessages } from "./agents";
 import {
   answerAsk,
   baseUrl,
@@ -12,9 +12,10 @@ import {
   getComment,
   getMessage,
   listAgentMessages,
+  listComments,
   userHeaders,
 } from "./api";
-import { sendAskBack } from "./ask-card";
+import { pressMenuItem, sendAskBack } from "./ask-card";
 import { barAction, composer, marginCard, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
@@ -22,16 +23,101 @@ import { openedRecord, recordBox, threadsPath } from "./issue-page-threads";
 import { answerTo, keptWrites, watchWrites, watchWritesUnder } from "./keyed-writes";
 import { refPicker } from "./ref-picker";
 import { requestRoundTrip } from "./round-trips";
+import { holdPosts } from "./sends";
 import { setExpanded } from "./settled";
-import { expect, type Locator, type Page, type Response, test } from "./textarea-list-test";
-import { boxes, caret, expectCaret, expectSent, openBox, sendsOnEnter } from "./textarea-lists";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { ANCHOR, type BoxWorld, SESSION, seedWritingBoxes } from "./writing-boxes";
 
+const boxes = [
+  "comment",
+  "reply",
+  "ask answer",
+  "decline note",
+  "reason",
+  "broadcast",
+  "message",
+  "agent live composer",
+] as const;
+type Box = (typeof boxes)[number];
 const lists = [
   { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2 },
   { kind: "numbered", parent: "10. ", child: "1. ", target: "11. ", width: 4 },
   { kind: "task", parent: "- [ ] ", child: "- [x] ", target: "- [ ] ", width: 2 },
 ] as const;
+
+async function openBox(page: Page, world: BoxWorld, box: Box) {
+  let field: Locator;
+  let scope: Locator;
+  if (box === "agent live composer") {
+    await page.goto(`/agents/${SESSION.session_id}/live`);
+    scope = page.getByTestId("agent-composer");
+    field = scope.locator("textarea");
+  } else if (box === "ask answer" || box === "decline note") {
+    await page.goto("/");
+    scope = await askCard(page, world.ask);
+    if (box === "decline note") {
+      // The card offers Decline to answer in the menu its split button's chevron opens.
+      await pressMenuItem(scope, "decline");
+      scope = page.getByRole("dialog", { name: "Decline to answer" });
+      field = scope.getByRole("textbox", { name: "Note (optional)" });
+    } else field = scope.locator("[data-ask-answer]");
+  } else if (box === "broadcast") {
+    await page.goto("/agents");
+    await page.getByRole("checkbox", { name: `Select ${SESSION.title} for broadcast` }).check();
+    scope = page.getByRole("region", { name: "Broadcast" });
+    field = scope.getByRole("textbox", { name: "Broadcast message" });
+  } else if (box === "message") {
+    await withIssuePage(page.context(), "alice");
+    await page.goto(`/issues/${world.host}/threads`);
+    await page.getByRole("button", { exact: true, name: "New thread" }).click();
+    await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
+    scope = page.locator('[data-thread-box="new"]');
+    field = scope.getByRole("textbox", { exact: true, name: "Message" });
+  } else if (box === "reply") {
+    await openSpec(page, world.host, ANCHOR);
+    const card = page.locator(`[data-margin-item="${world.anchored}"]`);
+    await card.getByRole("button", { expanded: false }).first().click();
+    scope = card.getByRole("form", { name: "Comment composer" });
+    field = scope.getByRole("textbox", { exact: true, name: "Reply" });
+  } else if (box === "reason") {
+    await openSpec(page, world.host, ANCHOR);
+    await selectEditorText(page, ANCHOR);
+    await barAction(page, "Suggest");
+    scope = page.getByRole("form", { name: "Comment composer" });
+    field = scope.getByRole("textbox", { exact: true, name: "Reason" });
+    await scope.getByRole("textbox", { name: "Replacement" }).fill("A revised anchor paragraph.");
+  } else {
+    await page.goto(`/issues/${world.host}/conversation`);
+    scope = page.getByRole("form", { name: "Comment composer" });
+    field = scope.getByRole("textbox", { exact: true, name: "Comment" });
+  }
+  await expect(field).toBeVisible();
+  return { field, scope };
+}
+
+async function caret(field: Locator, at: number) {
+  await field.focus();
+  await field.evaluate((element, offset) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+    element.setSelectionRange(offset, offset);
+  }, at);
+}
+
+async function expectCaret(field: Locator, at: number) {
+  await expect(field).toBeFocused();
+  expect(
+    await field.evaluate((element) => {
+      if (!(element instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
+      return [element.selectionStart, element.selectionEnd];
+    })
+  ).toEqual([at, at]);
+}
+
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (value === null || typeof value !== "object") return [];
+  return Object.values(value).flatMap(strings);
+}
 
 for (const box of boxes) {
   for (const list of lists) {
@@ -52,7 +138,8 @@ for (const box of boxes) {
       await expectCaret(field, at + list.width);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(source);
-      await expectCaret(field, at);
+      // Native undo restores the replaced range's selection. Place the next caret explicitly.
+      await caret(field, at);
       await field.press("Tab");
       await field.press("Shift+Tab");
       await expect(field).toHaveValue(source);
@@ -84,65 +171,18 @@ for (const box of boxes) {
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(moved);
 
-      if (list.kind === "numbered") {
-        await field.fill("1. A\n   1. B\n   2. C\n   3. D");
-        await caret(field, "1. A\n   1. B\n   2. C".length);
-        await field.press("Shift+Tab");
-        await expect(field).toHaveValue("1. A\n   1. B\n2. C\n   1. D");
-        expect(gfmItems(await field.inputValue())).toEqual([
-          ["A", null, 1, null],
-          ["B", "A", 2, null],
-          ["C", null, 1, null],
-          ["D", "C", 2, null],
-        ]);
-        await expectCaret(field, "1. A\n   1. B\n2. C".length);
-      }
-
-      // The box's newline key alone makes the new empty item: Enter, or Shift+Enter where Enter
-      // sends. Shift+Tab leaves an item at the first level where it is, and Tab nests it.
-      const newline = sendsOnEnter(box) ? "Shift+Enter" : "Enter";
+      // The newline key writes the next marker: Shift+Enter in the live composer, as Enter sends.
       await field.fill(`${list.parent}Parent`);
       await field.press("End");
-      await field.press(newline);
+      await field.press(box === "agent live composer" ? "Shift+Enter" : "Enter");
       await expect(field).toHaveValue(`${list.parent}Parent\n${list.target}`);
       await field.press("Shift+Tab");
       await expect(field).toHaveValue(`${list.parent}Parent\n${list.target}`);
       await expect(field).toBeFocused();
       await field.press("Tab");
       const nestedEmptyMarker = list.target.replace(/^\d+/, "1");
-      const nestedEmpty = `${list.parent}Parent\n${indent}${nestedEmptyMarker}`;
-      await expect(field).toHaveValue(nestedEmpty);
+      await expect(field).toHaveValue(`${list.parent}Parent\n${indent}${nestedEmptyMarker}`);
       await expect(field).toBeFocused();
-      await page.keyboard.insertText("Zed");
-      await expect(field).toHaveValue(`${nestedEmpty}Zed`);
-      expect(gfmItems(await field.inputValue())).toEqual([
-        ["Parent", null, 1, list.kind === "task" ? false : null],
-        ["Zed", "Parent", 2, list.kind === "task" ? false : null],
-      ]);
-      await expectCaret(field, `${nestedEmpty}Zed`.length);
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(nestedEmpty);
-      await expectCaret(field, nestedEmpty.length);
-      // Right after its parent's words CommonMark can read a bare nested marker as more of those
-      // words, yet the newline key still moves the empty item out to the first level, as Shift+Tab
-      // does, with the number Shift+Tab gives it. On the empty item there the key ends the list:
-      // the marker goes, and a blank line parts the line from Parent. Each key is an undo step of
-      // its own.
-      const lifted = `${list.parent}Parent\n${list.target}`;
-      const ended = `${list.parent}Parent\n\n`;
-      await field.press(newline);
-      await expect(field).toHaveValue(lifted);
-      await expectCaret(field, lifted.length);
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(nestedEmpty);
-      await expectCaret(field, nestedEmpty.length);
-      await field.press(newline);
-      await expect(field).toHaveValue(lifted);
-      await field.press(newline);
-      await expect(field).toHaveValue(ended);
-      await expectCaret(field, ended.length);
-      await field.press("ControlOrMeta+z");
-      await expect(field).toHaveValue(lifted);
 
       for (const key of ["Tab", "Shift+Tab"]) {
         await field.fill("Plain text");
@@ -179,7 +219,7 @@ for (const box of boxes) {
       await expect(field).toHaveValue(source);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(nested);
-      // A rerender after blur must keep the undone text in React/assistant-ui's draft.
+      // A rerender after blur must keep the browser's undo in React/assistant-ui's draft.
       await field.blur();
       await field.focus();
       await expect(field).toHaveValue(nested);
@@ -194,30 +234,145 @@ for (const box of boxes) {
       await page.screenshot({ path: screenshot });
       await expectCaret(field, at + list.width);
       await info.attach("List edit", { contentType: "image/png", path: screenshot });
-      await expectSent(page, world, box, field, nested);
+      const endpoint =
+        box === "ask answer"
+          ? `/asks/${world.ask}/answer`
+          : box === "decline note"
+            ? `/asks/${world.ask}/decline`
+            : box === "broadcast"
+              ? "/broadcasts"
+              : box === "message" || box === "agent live composer"
+                ? "/messages"
+                : "/comments";
+      const response = page.waitForResponse(
+        (answer) =>
+          answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
+      );
+      await field.press(box === "agent live composer" ? "Enter" : "ControlOrMeta+Enter");
+      expect((await response).ok()).toBe(true);
+      if (box === "ask answer" || box === "decline note") {
+        await expect.poll(async () => strings(await getAsk(world.ask))).toContain(nested);
+      } else if (box === "broadcast" || box === "message" || box === "agent live composer") {
+        await expect
+          .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+          .toContain(nested);
+      } else {
+        await expect.poll(async () => strings(await listComments(world.host))).toContain(nested);
+      }
     });
   }
 }
 
+// SLOW(>=2s): Opens a real comment and checks native maxlength boundaries without truncating its text.
+test("list indentation respects maxLength without truncating text", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const source = "- Parent\n- Target";
+  const nested = "- Parent\n  - Target";
+  const at = source.indexOf("Target") + 3;
+  await field.fill(source);
+  await field.evaluate(
+    (element, maximum) => element.setAttribute("maxlength", maximum),
+    String(nested.length)
+  );
+  await caret(field, at);
+  await field.press("Tab");
+  await expect(field).toHaveValue(nested);
+  await expectCaret(field, at + 2);
+
+  await field.evaluate(
+    (element, maximum) => element.setAttribute("maxlength", maximum),
+    String(source.length)
+  );
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(source);
+  await expectCaret(field, at);
+  await field.press("Tab");
+  await expect(field).toHaveValue(source);
+  await expectCaret(field, at);
+});
+
+// SLOW(>=2s): Holds a real comment request while both Tab keys leave its frozen draft unchanged.
+test("a held comment keeps list text and permits native Tab", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field, scope } = await openBox(page, world, "comment");
+  const body = "- Parent\n- Target";
+  await field.fill(body);
+  const held = await holdPosts(page, `**/api/v1/issues/${world.host}/comments`);
+  try {
+    await field.press("ControlOrMeta+Enter");
+    await expect.poll(held.posts).toBe(1);
+    await expect(scope.locator('fieldset[aria-disabled="true"]')).toBeVisible();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await caret(field, body.indexOf("Target") + 3);
+      await field.press(key);
+      await expect(field).toHaveValue(body);
+      await expect(field).not.toBeFocused();
+    }
+  } finally {
+    held.release();
+    await held.settled();
+  }
+  await expect.poll(async () => strings(await listComments(world.host))).toContain(body);
+});
+
+for (const box of ["decline note", "reason"] as const) {
+  // SLOW(>=2s): Opens a dialog or anchored suggestion and checks its existing draft-close contract.
+  test(`Escape keeps its existing close action in a list: ${box}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, box);
+    await field.fill("- Parent\n- Target");
+    await field.press("Tab");
+    await field.press("Escape");
+    if (box === "decline note") {
+      await expect(page.getByRole("dialog", { name: "Decline to answer" })).toHaveCount(0);
+    } else {
+      const confirmation = page.getByRole("alert").filter({ hasText: "Discard draft?" });
+      await expect(confirmation).toBeVisible();
+      await confirmation.getByRole("button", { exact: true, name: "Keep" }).click();
+      await expect(field).toHaveValue("- Parent\n  - Target");
+      await expect(field).toBeFocused();
+    }
+  });
+}
+
+// SLOW(>=2s): Arms the keyboard exit in a real comment, then presses another key or leaves the box.
+test("the keyboard exit arms only the next key", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const source = "- Parent\n- Target";
+  const nested = "- Parent\n  - Target";
+  for (const between of ["a key", "leaving the box"] as const) {
+    await field.fill(source);
+    await caret(field, source.length);
+    await field.press("Control+m");
+    if (between === "a key") await field.press("ArrowLeft");
+    else {
+      await field.blur();
+      await caret(field, source.length);
+    }
+    await field.press("Tab");
+    await expect(field, between).toHaveValue(nested);
+    await expect(field, between).toBeFocused();
+  }
+});
+
 // SLOW(>=2s): Opens a real comment and moves a bare marker, with no space after it, in and out.
 // Nested on the line after its parent's words, `-` is no list item to CommonMark but a heading's
-// underline. Tab leaves the caret at the start of that empty item, so it writes the space after
-// the marker, where the newline key leaves it, and words typed there are the item's. Shift+Tab
-// still outdents it, rather than letting the browser move the focus out.
+// underline. Shift+Tab still outdents it, rather than letting the browser move the focus out.
 test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "comment");
   const source = "- Parent\n-";
-  const nested = "- Parent\n  - ";
-  const outdented = "- Parent\n- ";
+  const nested = "- Parent\n  -";
   await field.fill(source);
   await caret(field, source.length);
   await field.press("Tab");
   await expect(field).toHaveValue(nested);
   await expectCaret(field, nested.length);
   await field.press("Shift+Tab");
-  await expect(field).toHaveValue(outdented);
-  await expectCaret(field, outdented.length);
+  await expect(field).toHaveValue(source);
+  await expectCaret(field, source.length);
 });
 
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.

@@ -21,7 +21,8 @@ It installs Playwright's Chromium and runs each row of the row list that `--rows
 A row of `expect: pass` holds when Playwright exits 0 with a test passed and none failed.
 A row of `expect: fail`, a negative control served the control client, names a grep and a `fail_at`: a Python regular expression for the assertion its tests must fail at, matched against the first line of a failed test's first error, such as `Error: expect(received).toBe(expected) // Object.is equality`, or against that error's first stack frame under `e2e/`, such as `e2e/textarea-list-tab.e2e.ts:23:36`.
 It holds only when Playwright exits 1 with a test failed, the first error of each failed test an assertion (`expect(`) that `fail_at` matches, and none interrupted, skipped or unrun, never on `No tests found`, a fixture or hook that throws, or an assertion of the test's setup, such as a box's `toBeVisible`, that fails before the one `fail_at` names.
-`packages/dispatch/e2e/textarea-list.rows.json` holds the rows of the textareas' list keys.
+`packages/dispatch/e2e/textarea-list.rows.json` holds the rows of the textareas' list keys, run with `--control-commit 2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2`, whose newline key adds no list marker and whose Tab in a comment or an ask's answer leaves the box.
+`packages/dispatch/e2e/textarea-list-timing-control.rows.json` holds the newline key's timing control, run with `--control-commit 03d940d3ea78ffd29531774687d8d7e86c2d2940`, whose newline key reads the whole text: a Job builds one control commit, so each file is a run of its own.
 
 ## The harness and its verdict
 
