@@ -20,6 +20,11 @@ const CheckRunName = contracts.MergeWindowCheck
 // Requiring this check would make readiness circular.
 const BotCheckRunName = "merge-bot"
 
+// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
+// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
+// circular.
+const OrderCheckRunName = "Legion merge order"
+
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).
 const (
@@ -64,6 +69,22 @@ const (
 // It is a Readiness.Fact, never a stored PullRequest.Unread entry.
 const UnreadCarry = "approval_carry"
 
+// UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
+// require a code owner's review and the code owners of the pull request's change were not read:
+// the base's CODEOWNERS file, a team it names, or the pull request's changed files at its head and
+// base. No facts row stores it.
+const UnreadCodeOwners = "code_owners"
+
+// The parameters of a pull_request rule that Ready names as an unread Readiness.Fact where the
+// base's rules turn one on that Ready does not enforce in the repository's mode (unenforcedRule):
+// the last two in either mode, the first two in check mode, where Ready reads no review.
+const (
+	RuleApprovals        = "required_approving_review_count"
+	RuleCodeOwners       = "require_code_owner_review"
+	RuleLastPushApproval = "require_last_push_approval"
+	RuleThreadResolution = "required_review_thread_resolution"
+)
+
 // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
 // then the issue's board rank. Known is false while the issue could not be read, and Unread then
 // says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
@@ -89,6 +110,24 @@ type Approval struct {
 	ReviewID         int64
 	At               time.Time
 	Proof            Readiness `json:"-"`
+}
+
+// ReviewRules is what the pull_request rules of a pull request's base require of its reviews, as
+// the reconcile's last complete read of the base's rules found them: the most approvals any rule
+// requires (required_approving_review_count), and each of the other three parameters that any rule
+// turns on. The zero value requires nothing beyond the one approval Ready always requires.
+type ReviewRules struct {
+	Approvals                                      int
+	CodeOwners, LastPushApproval, ThreadResolution bool
+}
+
+// CodeOwnerSet is one set of owners that the base's CODEOWNERS file gives a changed file of a pull
+// request (CodeOwners.Sets): Path is the first such file in path order, Owners the owners its line
+// names as written (@login, @org/team or an email), and Members the logins whose approval counts
+// for the set, each named user and each member of each named team, lower-cased and sorted.
+type CodeOwnerSet struct {
+	Path            string
+	Owners, Members []string
 }
 
 // StackPlace is a pull request's GitHub stack and that stack's trunk branch.
@@ -128,6 +167,10 @@ type StackPlace struct {
 // at another head or base, or because no read has answered yet. The window refuses a conflicting
 // pull request and asks nothing of the other two; the merge bot takes MergeableYes alone
 // (mergebot.Ready).
+//
+// ReviewRules is what the base's pull_request rules require of its reviews, and CodeOwners, where
+// they require a code owner's review, each set of owners of its change, which Ready requires an
+// approval of; UnreadCodeOwners in Unread marks those owners not read.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -146,6 +189,8 @@ type PullRequest struct {
 	Unread                            []string
 	QueueStay                         bool
 	Mergeable                         string
+	ReviewRules                       ReviewRules
+	CodeOwners                        []CodeOwnerSet
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
