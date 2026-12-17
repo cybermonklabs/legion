@@ -415,9 +415,10 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, the page's own region drew too little, or a
-       *  reading held to the column rule compared no column. */
-      readonly type: "viewport" | "too-few-elements" | "no-column";
+      /** The viewport was not the width asked for, the page's own region drew too little, a
+       *  reading held to the column rule compared no column, or one of its columns ran past the
+       *  region's room. */
+      readonly type: "viewport" | "too-few-elements" | "no-column" | "past-room";
       readonly place: ReadingPlace;
     }
   | {
@@ -439,18 +440,21 @@ export interface ReadingNeeds {
 }
 
 /** Whether a reading held to the column rule compared no column at all: it compared none of the
- *  page's columns with its room and reported none stopping short, so a capped region, which
- *  leaves the walk below it unread, is no such reading. */
+ *  page's columns with its room, reported none stopping short and found none past it. A capped
+ *  region, or a column past the room, leaves the walk below it unread and is no such reading. */
 export function comparedNoColumn(reading: LayoutReading): boolean {
   return (
-    reading.columns === 0 && !reading.breaches.some((breach) => breach.kind === "capped-column")
+    reading.columns === 0 &&
+    (reading.pastRoom ?? []).length === 0 &&
+    !reading.breaches.some((breach) => breach.kind === "capped-column")
   );
 }
 
 /** Judges one reading of `place`. Failures, in this order: a viewport of another width, a page
  *  whose own region drew too little, a reading held to the column rule that compared no column,
- *  and each breach and each missing required group, those of one kind on one element counted as
- *  one failure. Nothing is accepted: every breach fails. */
+ *  each of its columns that runs past the region's room (`pastRoom`), and each breach and each
+ *  missing required group, those of one kind on one element counted as one failure. Nothing is
+ *  accepted: every breach fails. */
 export function judgeReading(
   place: ReadingPlace,
   reading: LayoutReading,
@@ -481,6 +485,13 @@ export function judgeReading(
         "nothing and reads as no pass",
       place,
       type: "no-column",
+    });
+  }
+  for (const past of reading.pastRoom ?? []) {
+    failures.push({
+      message: `${where}: ${past}: remove the margin that pulls it past the page's padding`,
+      place,
+      type: "past-room",
     });
   }
   const found = [

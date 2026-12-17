@@ -201,6 +201,19 @@ test("the layout measure holds each column to the room it is laid out in, the pa
     "beside navigation and open panels: remove the fixed maximum width from this container"
   );
 
+  // A column a negative margin pulls past the region's room fails the reading, though the cap it
+  // holds is left unread.
+  const pulled = await measure(
+    page,
+    '<section style="margin-right: -16px"><div style="max-width: 100px">words</div></section>' +
+      entries(120),
+    true
+  );
+  expect(pulled.pastRoom).toHaveLength(1);
+  expect(
+    judgeReading({ route: "settings", width: 360 }, pulled).map((failure) => failure.type)
+  ).toEqual(["past-room"]);
+
   // Navigation beside the region takes its room; navigation above it takes none.
   const beside = await measureBody(
     page,

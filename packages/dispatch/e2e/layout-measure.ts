@@ -128,8 +128,8 @@ export interface LayoutReading {
    *  none is a reading that saw no column of the page, whatever the region itself measured. */
   readonly columns?: number;
   /** With `column`, each column that runs past the content box of the page's own region, by its
-   *  path and edges: a page's own negative margin, say. Not a breach kind: the layout rows read it
-   *  through their other kinds; a real-stack row's `expectColumnFills` reads it here. */
+   *  path and edges: a page's own negative margin, say. The walk goes no further into such a
+   *  column, so `judgeReading` fails a layout row on each, as `expectColumnFills` does. */
   readonly pastRoom?: readonly string[];
   readonly breaches: readonly LayoutBreach[];
 }
