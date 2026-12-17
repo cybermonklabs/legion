@@ -653,31 +653,49 @@ func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
 // Who owns a child's agents follows the owner walk the pod routes take (podOwner): while the
 // child's own architect holds its role it owns the child, and the root's architect is refused its
 // resume of the child's architect 403 ISSUE_NOT_OWNED, naming the child's architect. Once the
-// controller suspends the child's architect, which then holds its role no longer, the walk goes up
-// to the root's architect, and its resume of the child's architect is served. The resumed
-// architect holds its role again, so the root's next resume of it is refused once more.
+// child's architect is suspended it holds its role no longer, and the walk goes up to the root's
+// architect. Where the controller placed that suspension, it stands against the root architect's
+// resume: 409 SUSPENDED_BY_CONTROLLER, naming the controller, and the session is not resumed. Where
+// the daemon placed it, the root's resume is served, and the resumed architect holds its role
+// again, so the root's next resume of it is refused ISSUE_NOT_OWNED once more.
 //
-// The negative control is an owner check that reads the issue's own architect alone: the root's
-// resume of the suspended child's architect is then refused ISSUE_NOT_OWNED.
+// The negative controls: an owner check that reads the issue's own architect alone refuses the
+// root's resume of the suspended child's architect ISSUE_NOT_OWNED in both parts, and a resume
+// with no placer check lifts the controller's suspension.
 func TestTheArchitectAboveResumesAChildsArchitectThatDoesNotHoldItsRole(t *testing.T) {
-	h := freshSessionHarness(t, &phaseRestarter{})
-	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	seedTree(t, h, "LEGION-208", "LEGION-209")
-	child := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+	tree := func(t *testing.T) (*harness, liveClaim, liveClaim) {
+		t.Helper()
+		h := freshSessionHarness(t, &phaseRestarter{})
+		root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		seedTree(t, h, "LEGION-208", "LEGION-209")
+		child := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+		m, _ := h.supervisor.Machine(child.token)
+		if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+			t.Fatalf("end the turn of %s: %v", child.token, err)
+		}
+		return h, root, child
+	}
 
+	h, root, child := tree(t)
 	if text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
 		http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
 		t.Errorf("the refusal of the root architect's resume of LEGION-209 says %q, want it to name the owner %s", text, child.token)
 	}
-
-	m, _ := h.supervisor.Machine(child.token)
-	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
-		t.Fatalf("end the turn of %s: %v", child.token, err)
+	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleArchitect),
+		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+	if text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusConflict, suspendedByController); !strings.Contains(text, "a suspension that the project's controller placed") {
+		t.Errorf("the refusal of the root architect's resume of the controller-suspended child says %q, want it to name the controller as the placer", text)
 	}
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the refused resume resumed the child architect's session %d times, want none", len(resumes))
+	}
+
+	h, root, child = tree(t)
+	m, _ := h.supervisor.Machine(child.token)
 	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: child.token, Reason: "the issue left the workflow", By: supervise.SuspendedByDaemon}); err != nil {
 		t.Fatalf("the daemon's suspend of %s: %v", child.token, err)
 	}
-
 	wantAgentActionAnswer(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
 		http.StatusAccepted, AgentActionResponse{State: "launching"})
 	startEnded(h, child.token)
