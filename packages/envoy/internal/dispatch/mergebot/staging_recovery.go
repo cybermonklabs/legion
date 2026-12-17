@@ -159,6 +159,8 @@ var stagingSetupSteps = [...]string{
 	// that wrote no events reads as setup, so the staging runs again within recovery's bound and
 	// never lands on that failure.
 	"Keep this leg's evidence",
+	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
+	"Warn that this leg's evidence was not kept",
 	"Upload the go test events",
 }
 
