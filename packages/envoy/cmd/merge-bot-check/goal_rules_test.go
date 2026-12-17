@@ -171,6 +171,24 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 				group("before", goalAt(-h), goalIn(1)).group("both", goalAt(h), goalIn(1), goalIn(2)).
 				group("unread", goalAt(2*h), goalOut(1, "beyond_size"), goalOut(2, "fact_not_read")).record()
 		}, []string{"UNKNOWN: whether more are ready and not merged at the end than at the start is unknown: 1 at the start and 1 at the end, and the readiness of #2 at the end is unknown"}, []string{"FAIL: ready and not merged"}},
+		{"the backlog is UNKNOWN, not failed, when more wait at the end than are known at the start but no more than may be", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).pr(3, 3, goalAt(-3*h), goalAt(20*m)).
+				group("early", goalAt(-2*h), goalIn(3)).group("unread", goalAt(-h), goalOut(3, "fact_not_read")).group("again", goalAt(10*m), goalIn(3)).
+				group("late", goalAt(h), goalOut(1, "beyond_size")).record()
+		}, []string{"UNKNOWN: whether more are ready and not merged at the end than at the start is unknown: 0 at the start and 1 at the end, and the readiness of #3 at the start is unknown"}, []string{"FAIL: ready and not merged"}},
+		{"of one judgement at one pass_at the higher id is the latest group, whichever was recorded first", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalNotMerged).
+				group("a", goalAt(h), goalOut(1, "beyond_size")).judged(2).group("b", goalAt(h)).judged(2).record()
+		}, []string{"2026-12-16T05:00:00Z: 0 ready pull requests"}, nil},
+		{"a group a higher judgement replaces at its own pass_at makes nothing ready", func() *goalRecord {
+			return newGoalBuild().pr(1, 1, goalAt(-h), goalAt(3*h)).
+				group("a", goalAt(h), goalIn(1)).judged(2).group("b", goalAt(h), goalOut(1, "check_not_passed")).judged(3).group("c", goalAt(2*h), goalIn(1)).record()
+		}, []string{"top-ranked 10%: 1 of 1 ready pull requests; median wait 1h0m0s"}, nil},
+		{"a merged-search number with no GitHub facts", func() *goalRecord {
+			r := newGoalBuild().record()
+			r.Merged = append(r.Merged, 9)
+			return r
+		}, []string{"UNKNOWN: #9 is in GitHub's merged search of the window and has no GitHub facts"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
