@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/src/agent-stream-runner.ts b/packages/claude-envoy/src/agent-stream-runner.ts
+index 877aea8f69..27eb8317ee 100644
+--- a/packages/claude-envoy/src/agent-stream-runner.ts
++++ b/packages/claude-envoy/src/agent-stream-runner.ts
+@@ -386,7 +386,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
+       logPress("cannot_stop")
+       return { v, outcome: "cannot_stop", reason }
+     }
+-    if (turnStop === undefined || turn?.running !== true || turn.turn !== request.turnId) {
++    if (turnStop === undefined) {
+       logPress("nothing")
+       return { v, outcome: "nothing_to_stop" }
+     }

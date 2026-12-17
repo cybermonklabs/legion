@@ -1,0 +1,15 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+index 80922f6e5e..901dc01b0a 100644
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -2805,10 +2805,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+         await settleGivenUp(owner, frame, error)
+         return
+       }
+-      if (error instanceof InboxUnrecordedSendError) {
+-        frame.nak()
+-        return
+-      }
+       throw frameFailure(owner, frame, error)
+     } finally {
+       owner.handoffs.delete(handoff)

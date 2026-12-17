@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+index 043b8bc5b9..1a7da70cac 100644
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -1208,6 +1208,11 @@ func (b *bridge) deliver(d delivery) {
+ 		b.holdBehind()
+ 	case b.turn != "" || b.holdingStartup():
+ 		b.log.Printf("Envoy delivery %s waits for the next step", d.id)
++		if b.awaitsHandoff() {
++			a := JournalAttempt{ID: b.queue[0].id, UUID: b.queue[0].uuid}
++			b.handingOff = &handoffWait{attempt: a, sent: make(map[*receiptsWatch]bool), asked: b.cfg.clock().Now()}
++			b.announceHandoff()
++		}
+ 	case b.awaitsRehand():
+ 		b.log.Printf("Envoy delivery %s waits behind a frame the bridge hands over again once its client acknowledges the frame's row", d.id)
+ 	case b.awaitsHandoff() && b.sendableBeforeHandoff():
