@@ -447,6 +447,7 @@ const ROWS: Row[] = [
 const CONTROLS: Record<string, string[]> = {
   "handoff-delay": ["send-to-handoff"],
   "undecided-unreasoned": ["held-undecided-behind"],
+  "count-leaves-undecided": ["held-undecided-behind"],
   "stop-keeps-what-it-took": ["stop-frozen"],
   "stop-targets-nothing": ["stop-bound-durable", "stop-bound-durable-intent"],
   "not-taken-withdraws-queue": ["stop-bound-durable", "stop-bound-durable-intent"],

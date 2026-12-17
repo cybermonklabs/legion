@@ -43,8 +43,11 @@ function order(session: Session, tokens: string[]): number[] {
  * each show "Held: waiting behind an earlier message the session has not confirmed" on their live
  * row within 30 s of their own wait start (L1, L2), taken from the answer to their POST; F's row
  * shows the undecided input's held line in place of the waiting line, with no waiting line beside
- * it (L-reason); the session line reads "3 messages held, starting with one the session has not
- * confirmed" (L-count); a reload keeps them (L3). Then the transcript is readable again and
+ * it (L-reason). At F's 30 s bound G goes past F to the frozen Claude Code and waits for its own
+ * take (awaiting_take, which no count counts), and H waits behind G: from G's handover to its own
+ * bound the session line reads "2 messages held, starting with one the session has not
+ * confirmed", Dispatch's count of F, the undecided input, and H (L-count); a reload keeps F's and
+ * H's held lines and G's waiting line alone (L3). Then the transcript is readable again and
  * Claude Code continues: F, then G, then H, are written once each (L4).
  */
 export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
@@ -60,13 +63,16 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
     await sleep(Math.max(0, sentF.answeredAt + 4000 - Date.now()));
     const sentH = await view.send(`Held row H: reply with ${h}.`);
     // The first time the page showed each line, read every half second until all have shown or
-    // 45 s past F's handoff bound, before F's pass bound would hand G over to the frozen process.
+    // 50 s past F's wait start: G goes past F at F's 30 s bound, and H would go past G at G's own
+    // bound, 30 s after that.
     const seen: Record<string, number | undefined> = {};
     const mark = (name: string, holds: boolean) => {
       if (holds && seen[name] === undefined) seen[name] = Date.now();
     };
+    const countLine = "2 messages held, starting with one the session has not confirmed";
     const until = sentF.answeredAt + 50_000;
     let last: { f: RowState[]; g: RowState[]; h: RowState[]; line: string | null } | undefined;
+    let countRead: Record<string, unknown> | undefined;
     while (Date.now() < until) {
       last = {
         f: await view.rows(f),
@@ -78,10 +84,31 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
       mark("fWaitingBeside", shows(last.f, UNDECIDED_LINE) && shows(last.f, WAITING_LINE));
       mark("gBehind", shows(last.g, BEHIND_LINE));
       mark("hBehind", shows(last.h, BEHIND_LINE));
-      mark(
-        "count",
-        last.line === "3 messages held, starting with one the session has not confirmed"
-      );
+      if (
+        seen.count === undefined &&
+        session
+          .journalFile()
+          .some((record) => record.kind === "handover" && record.message === sentG.id)
+      ) {
+        // The page's line is read after Dispatch's holds show G past F, never before them.
+        const read = {
+          f: (await ctx.dispatch.latest(sentF.id))?.held_reason,
+          g: (await ctx.dispatch.latest(sentG.id))?.held_reason,
+          h: (await ctx.dispatch.latest(sentH.id))?.held_reason,
+          session: await ctx.dispatch.held(session.id),
+          line: await view.sessionLine(),
+        };
+        countRead = read;
+        mark(
+          "count",
+          read.f === "undecided_input" &&
+            read.g === "awaiting_take" &&
+            read.h === "behind_undecided" &&
+            Number(read.session.count) === 2 &&
+            read.session.reason === "behind_undecided" &&
+            read.line === countLine
+        );
+      }
       if (seen.fUndecided && seen.gBehind && seen.hBehind && seen.count) break;
       await sleep(500);
     }
@@ -95,6 +122,10 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
     );
     const handedAt = handoverF ? Date.parse(String(handoverF.at)) : undefined;
     const undecidedAt = undecidedF ? Date.parse(String(undecidedF.at)) : undefined;
+    const handoverG = journal.find(
+      (record) => record.kind === "handover" && record.message === sentG.id
+    );
+    const gHandedAt = handoverG ? Date.parse(String(handoverG.at)) : undefined;
     const stored = {
       f: await ctx.dispatch.latest(sentF.id),
       g: await ctx.dispatch.latest(sentG.id),
@@ -108,7 +139,10 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
       handedAt,
       undecidedAt,
       undecidedAfterMs: handedAt && undecidedAt ? undecidedAt - handedAt : undefined,
+      gHandedAt,
+      gPassedAfterMs: gHandedAt && undecidedAt ? gHandedAt - undecidedAt : undefined,
     };
+    ctx.facts.countRead = countRead;
     ctx.facts.stored = stored;
     check(
       handedAt !== undefined &&
@@ -139,10 +173,13 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
       { seen: seen.fUndecided, waitingBeside: seen.fWaitingBeside, row: last?.f }
     );
     check(
-      seen.count !== undefined,
-      "L-count: the session line counts F, G and H, starting with the unconfirmed one",
+      seen.count !== undefined && gHandedAt !== undefined && seen.count < gHandedAt + 30_000,
+      "L-count: once G has gone past F, the session line counts F, the undecided input, and H, behind G, starting with the unconfirmed one",
       {
-        line: last?.line,
+        seen: seen.count,
+        gHandedAt,
+        gBound: gHandedAt === undefined ? undefined : gHandedAt + 30_000,
+        read: countRead,
         stored: stored.session,
       }
     );
@@ -158,7 +195,8 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
             line: await view.sessionLine(),
           };
           return shows(read.f, UNDECIDED_LINE) &&
-            shows(read.g, BEHIND_LINE) &&
+            shows(read.g, WAITING_LINE) &&
+            !shows(read.g, BEHIND_LINE) &&
             shows(read.h, BEHIND_LINE)
             ? read
             : undefined;
@@ -167,11 +205,11 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
       )
       .catch(() => undefined);
     await view.shot("reloaded");
-    check(reloaded !== undefined, "L3: a reload keeps F's, G's and H's held lines", {
-      f: await view.rows(f),
-      g: await view.rows(g),
-      h: await view.rows(h),
-    });
+    check(
+      reloaded !== undefined,
+      "L3: a reload keeps F's and H's held lines, and G's waiting line with no held line",
+      { f: await view.rows(f), g: await view.rows(g), h: await view.rows(h) }
+    );
     for (const sent of [sentF, sentG, sentH]) {
       const rows = await view.rowOf(sent.id);
       check(
