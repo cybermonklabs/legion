@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -99,6 +100,9 @@ type repositories struct {
 	// entries: a restart empties them while the records still name the repositories their trees
 	// work in, and an entry holds a read for the repository of an issue Legion never records.
 	live map[string]ghrepo.Repository
+	// liveRead is closed, once (liveOnce), by the first setLive (liveReadDone).
+	liveRead chan struct{}
+	liveOnce sync.Once
 }
 
 // repositoryEntry is what GitHub, and Dispatch of its webhook App, last answered for one name.
@@ -164,7 +168,8 @@ func (a appInstallations) missing() []appauth.AppRole {
 }
 
 func newRepositories(project string, renames ghrepo.Renames) *repositories {
-	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{}}
+	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{},
+		liveRead: make(chan struct{})}
 }
 
 // entry is key's entry, a lowercased <owner>/<name>, made empty where none is held. Its caller
@@ -352,11 +357,19 @@ func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Reposit
 
 // setLive replaces the repositories the project's live issue records name (live) with repos, by
 // their lowercased <owner>/<name>, as a read of the records found them. The set owns repos from
-// here on.
+// here on. The first one closes liveReadDone's channel.
 func (r *repositories) setLive(repos map[string]ghrepo.Repository) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live = repos
+	r.liveOnce.Do(func() { close(r.liveRead) })
+}
+
+// liveReadDone is closed once the first read of the live records has set the live set (setLive):
+// what the rate reading waits for before its first pass, whose read leases name the project's
+// repositories.
+func (r *repositories) liveReadDone() <-chan struct{} {
+	return r.liveRead
 }
 
 // addLive adds repo to the repositories the project's live issue records name (live), for a
@@ -377,6 +390,30 @@ func (r *repositories) liveNames() map[string]ghrepo.Repository {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return maps.Clone(r.live)
+}
+
+// liveRepositories is the repositories the project's live records name (live), sorted by their
+// lowercased <owner>/<name>: the repositories the controller's gh bundle names
+// (appauth.ControllerCredential) and the drift check reads the controller's pod against
+// (appauth.GitHubDirs), each of which turns a name through the renames itself. A nil repository
+// state names none.
+func (r *repositories) liveRepositories() []ghrepo.Repository {
+	if r == nil {
+		return nil
+	}
+	return sortedRepositories(r.liveNames())
+}
+
+// servedLiveRepositories is liveRepositories each under the name GitHub holds it by now
+// (serving), sorted by that name: what the rate reading names in each installation's read lease
+// (rateReader.readCounters), which mints on the installation GitHub lists the owner under.
+func (r *repositories) servedLiveRepositories() []ghrepo.Repository {
+	served := map[string]ghrepo.Repository{}
+	for _, repo := range r.liveRepositories() {
+		serving := r.serving(repo)
+		served[strings.ToLower(serving.String())] = serving
+	}
+	return sortedRepositories(served)
 }
 
 // isLive is whether a live record of the project names repo, compared without case (live).
@@ -2151,7 +2188,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // runtime keep a repository cache of it, and legion state report it, from the moment a record
 // first names it, with no restart. The workflow calls it inside the transaction that writes the
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
-// transaction has committed and never before (store.OnCommit), so an admission rolled back
+// transaction has committed and never before (pg.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
 // fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
 // connection to the pool and released the advisory lock the serializer holds for the
@@ -2164,7 +2201,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
 // an admission back.
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
-	if recorded == "" || !store.CommitScoped(ctx) {
+	if recorded == "" || !pg.CommitScoped(ctx) {
 		return
 	}
 	repo, err := ghrepo.Parse("GitHub's spelling of the repository an issue was recorded on", recorded)
@@ -2172,7 +2209,7 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 		w.log.Warn("workflow: a record names a repository GitHub intake cannot hear", "repo", recorded, "error", err)
 		return
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
 		w.hearOrPend(ctx, repo)
@@ -3341,7 +3378,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.Transact(writing, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(writing, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the follow of Dispatch's resolution with every fact: %w", err)
 		}

@@ -62,11 +62,11 @@ The `sjawhar` account owns both Apps.
 The secrets broker holds them as `github-app` secrets, which release installation tokens and never the App's private key:
 `LEGION_IMPLEMENT_APP` (agent tier) and `LEGION_REVIEW_APP` (human tier: each new grant waits for a person's approval in Dispatch, and a later release reuses a live grant only for the same profile and the same target).
 A caller asks the broker for a profile of such a secret, never for the secret itself: the broker's profiles file (`BROKER_PROFILES_FILE`, [the airlock](site/src/content/docs/broker/concepts.md#the-airlock)) names each profile, its source secret, its accounts, its permissions and who may ask for it, and the broker refuses a `github-app` secret that no profile names.
-Each role's `token_command` names two profiles of its App's secret: the profile of the secret's own name for the write token, and the profile of that name with `_READ` after it for the read token.
+Each role's `token_command` names two profiles of its App's secret: the profile of the secret's own name for the write token, and a read profile for the read token: `GITHUB_LEGION_READ` for the implement App, and `LEGION_REVIEW_APP_READ` for the review App.
 The review App's command names `--ttl 12h`, because a human-tier request that names no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one:
 without the flag every renewal would wait for a person, and with it the approver reads the twelve hours on the card and decides them for that one profile and target.
-The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and owner:
-one for the release of every account its boot reads (no target), and one each for the write and the read profile of each of its N owners, up to 2N+1 every twelve hours.
+The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and target:
+one for the release of every account its boot reads (no target), and one each for the write and the read profile of each set of repositories it mints for, every twelve hours.
 While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`, and the daemon reads that as it reads exit 75: no answer about the App, so it asks again once the first is decided.
 A daemon that holds no App key uses both Apps through `token_command`, as the live proofs do for the implement App (`scripts/e2e/lib/github-apps.sh`, `app_token_command`):
 
@@ -74,10 +74,10 @@ A daemon that holds no App key uses both Apps through `token_command`, as the li
 github_apps:
   implement:
     app_id: "5341240"
-    token_command: "P=LEGION_IMPLEMENT_APP${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets \"$P\" --reason=legion-daemon-github-app-token ${LEGION_GITHUB_OWNER:+--target \"$LEGION_GITHUB_OWNER\"} -- printenv \"$P\""
+    token_command: "P=LEGION_IMPLEMENT_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=GITHUB_LEGION_READ; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- \"$@\" --target \"$r\"; done; [ $# -gt 0 ] || [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
   review:
     app_id: "5341243"
-    token_command: "P=LEGION_REVIEW_APP${LEGION_GITHUB_READ_ONLY:+_READ}; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token ${LEGION_GITHUB_OWNER:+--target \"$LEGION_GITHUB_OWNER\"} -- printenv \"$P\""
+    token_command: "P=LEGION_REVIEW_APP; [ -z \"$LEGION_GITHUB_READ_ONLY\" ] || P=LEGION_REVIEW_APP_READ; set --; for r in $LEGION_GITHUB_REPOSITORY; do set -- \"$@\" --target \"$r\"; done; [ $# -gt 0 ] || [ -z \"$LEGION_GITHUB_OWNER\" ] || set -- --target \"$LEGION_GITHUB_OWNER\"; agent-secrets \"$P\" --ttl 12h --reason=legion-daemon-github-app-token \"$@\" -- printenv \"$P\""
 ```
 
 The broker's profiles file declares the four profiles those commands name.
@@ -101,7 +101,7 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
     }
   },
   {
-    "name": "LEGION_IMPLEMENT_APP_READ",
+    "name": "GITHUB_LEGION_READ",
     "source": "LEGION_IMPLEMENT_APP",
     "requesters": ["operator@example.com"],
     "github": {
@@ -153,14 +153,22 @@ At boot it runs each App's command once to read the App's login and once more to
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
 The command's environment is the daemon's, less the NATS seeds and every variable whose name starts
-`LEGION_GITHUB_`, with two variables the daemon sets:
+`LEGION_GITHUB_`, with three variables the daemon sets:
 `LEGION_GITHUB_OWNER`, the account whose installation token the daemon wants (empty for every
-installation the command may release, which the boot's read of the App's login asks for), and
-`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise.
-The command maps the first onto `--target`, which narrows the profile to that one account, and the second onto the name of the read profile.
-The profiles above name no repositories, so a token reaches every repository the account's
-installation holds: the account chooses those when it installs the App, and the daemon asks for no
-narrowing by repository.
+installation the command may release, which the boot's read of the App's login asks for);
+`LEGION_GITHUB_READ_ONLY`, `1` for a read-only token and empty otherwise; and
+`LEGION_GITHUB_REPOSITORY`, the repositories the token is to reach, each as `owner/name` of that
+account, sorted, each once and separated by single spaces, empty where the daemon names no owner.
+The command maps each repository onto a `--target owner/name` of its own, which narrows the
+profile to those repositories, falls back to `--target "$LEGION_GITHUB_OWNER"` only where the list
+is empty, and maps the read-only flag onto the read profile.
+Every token the daemon mints names the repositories of the task it serves: a role's, its issue's
+repository and those of its issue's pull requests (for an architect, those of every live issue of
+its tree); the controller's, the repositories of the project's live issues; and each of the
+daemon's own reads, the one repository it reads.
+A profile whose `repositories` is `"project"` refuses a target outside the repositories the
+requesting project's issues resolve to, and a request that names no repository, so the release of
+every account the boot's login read asks for needs a profile without it.
 Its stdout must be the broker's release of a profile whose `value` is `installations`,
 `{"installations":{"<account login>":{"installation_id":<id>,"token":"ghs_…","expires_at":"<RFC 3339>"}}}`,
 and the daemon takes the owner's entry, matched without regard to case.
@@ -224,10 +232,12 @@ The daemon resolves at boot a
 jj of 0.38 or later — the jj bound it refuses to boot below (`resolveTools`, naming
 `LEGION_JJ_PATH`, its own override for the jj it runs) — and the real `gh` (`LEGION_GH_PATH`, or the
 first `gh` on its `PATH` past `bin/`, refused when that is a script), which every pane is told as `LEGION_GH_PATH`. A pane's GitHub identity is
-a set of files that binary reads, one directory per GitHub owner the role's App is installed on,
-one more per owner a configured rename moved a repository away from while the project serves the
-name it moved to, and one for the issue's own recorded owner, less each, save the one the issue's
-repository routes to, whose lease GitHub definitively refuses: the
+a set of files that binary reads, one directory per GitHub owner the role's App is installed on
+that a repository of the claim is of — the issue's repository and those of its issue's recorded
+pull requests, and for an architect those of every live issue of its tree — one more per owner a
+configured rename moved a repository away from while the project serves the name it moved to, and
+one for the issue's own recorded owner, less each, save the one the issue's repository routes to,
+whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
 `config.yml` under `<state_dir>/secrets/<claim>-gh/<dir>` (0700, files 0600; 02750 and 0640 under
 a pane user, so that user's group reads them) when it opens the
@@ -245,9 +255,9 @@ empty so nothing outranks the files, and rewrites each directory's `hosts.yml` i
 minute from its cached leases (the log lines `tmux runtime: github credential written` and `github
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
-daemon's own state, never one read from the pane's directory. Each of those tokens reaches every
-repository its own installation holds, which the account chose when it installed the App, and the
-daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
+daemon's own state, never one read from the pane's directory. Each of those tokens names the
+claim's repositories of its owner, and GitHub holds it to them: it reaches no other repository of
+the installation (an answer naming another is refused). The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
 (`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
@@ -2397,7 +2407,7 @@ Rotate the keys in the broker's `github-app` secrets, not on the daemon's machin
    its value is the JSON document `{"app_id": …, "private_key": "<the new PEM>"}`, set with `agent-secrets secret set <NAME> < app-key.json`, never the bare PEM.
    Keep the secret's `github-app` type and its GitHub owners.
 
-3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER` and `LEGION_GITHUB_READ_ONLY` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
+3. Open a registered shell of your own (`agent-secrets register --wait 10 --exec -- sh`; the daemon's session cannot be entered from another terminal), then run each role's `token_command` from [the App section](#the-legion-implementer-and-legion-reviewer-apps) there, with `LEGION_GITHUB_OWNER`, `LEGION_GITHUB_READ_ONLY` and `LEGION_GITHUB_REPOSITORY` unset, and confirm it prints the installations' tokens (`LEGION_REVIEW_APP` waits for a person's approval).
    Then confirm a fresh worker pane's `gh auth status` succeeds with account `x-access-token`.
    The daemon needs no restart: `token_command` gets fresh tokens as its cached leases near expiry.
 

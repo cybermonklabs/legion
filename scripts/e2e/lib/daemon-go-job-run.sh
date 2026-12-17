@@ -64,7 +64,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
+    GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.4
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
