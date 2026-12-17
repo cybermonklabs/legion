@@ -2,7 +2,7 @@ load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -196,17 +196,14 @@ go_vet_darwin(
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go version, which is
-# that gofmt's.
+# files in its runfiles, with the declared gofmt (the SDK's, which go.work selects).
 # keep
-harness_test(
+tool_harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
+    data = [":tree"],
+    tools = ["gofmt"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the lock check's harness

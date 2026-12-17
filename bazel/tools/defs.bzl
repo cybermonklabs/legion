@@ -6,8 +6,10 @@ target's args. The Go test macros use it around their inner Go binary or their c
 runner; deadline_test adds the outer deadline without another test target. With `services`,
 deadline_test's service path starts the servers of bazel/go/services.bzl before the run, and
 with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
-complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
-repository's resolved-library manifest.
+complete SDK are runfiles. Under --config=ci a test's PATH is one constant (.bazelrc), so a tool a
+job step installs, or a copy the runner image has of a declared tool's program, reaches a test
+whose result may be reused only as one of these declared tools; the PostgreSQL repository's
+resolved-library manifest keys the host libraries its clients load.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there) under with-tools.sh, for a harness that runs tools.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
@@ -41,7 +43,10 @@ TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"]),
+    # The publisher extracts the install and archives an existing one with tar: the declared tar,
+    # first on PATH before with-tools.sh runs it.
     "bun_checkout": struct(
+        path = ["@tar//:tar"],
         files = {
             "LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
             "LEGION_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
@@ -66,6 +71,8 @@ TOOLS = {
         "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
     }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    # The GitHub CLI release the gh rows of .github/ci-tools.yaml pin.
+    "gh": struct(path = ["//bazel/tools:gh"]),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -109,6 +116,8 @@ TOOLS = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
+    # Node.js: bin/, which holds node, npm and npx, first on PATH, and the whole tree as runfiles.
+    "node": struct(path = ["//bazel/tools:node"], data = ["//bazel/tools:node_tree"]),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
     # the binary's archive reads it here rather than from the repository's name (rig.sh
@@ -117,6 +126,8 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # Ubuntu 24.04's patch (bazel/deb/packages.lock.json), in place of the runner image's.
+    "patch": struct(path = ["@patch//:patch"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -158,6 +169,8 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Ubuntu 24.04's tar (bazel/deb/packages.lock.json), in place of the runner image's.
+    "tar": struct(path = ["@tar//:tar"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
     # libraries the repository's host-runtime.json keys.
@@ -166,6 +179,8 @@ TOOLS = {
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # The yq release the yq rows of .github/ci-tools.yaml pin.
+    "yq": struct(path = ["//bazel/tools:yq"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -299,24 +314,32 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
-    src is a file of this package; data, every file it reads; args, its arguments. parts and
-    deadline_variable are harness_test's: the flag that makes src list its parts, each run as one
-    call of src over the target's shard_count shards, and the variable each part reads its
-    deadline from. A tool's own repository is not copied: harness.sh copies the main tree alone. A
-    requires-docker harness names its images (with_tools_test), with tools = [] where it runs no
-    tool."""
+    src is a file of this package; or a label of another package, which with-tools.sh runs itself
+    from the runfiles tree, as harness_test runs one. data, every file it reads; args, its
+    arguments. parts and deadline_variable are harness_test's: the flag that makes src list its
+    parts, each run as one call of src over the target's shard_count shards, and the variable each
+    part reads its deadline from. A tool's own repository is not copied: harness.sh copies the main
+    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
+    it runs no tool."""
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
-    if parts and args:
-        fail("%s: a harness run in parts takes no argument but its part" % name)
-    package = native.package_name()
-    runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+    if src.startswith("//"):
+        if parts:
+            fail("%s: parts takes src as a file of this package" % name)
+        test, runner_args, runner_data = src, [], [src]
+    else:
+        if parts and args:
+            fail("%s: a harness run in parts takes no argument but its part" % name)
+        package = native.package_name()
+        path = package + "/" + src if package else src
+        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+        test, runner_args, runner_data = "//bazel/sh:harness.sh", runner_args + [path], [src]
     with_tools_test(
         name = name,
-        test = "//bazel/sh:harness.sh",
+        test = test,
         tools = tools,
-        args = runner_args + [package + "/" + src if package else src] + args,
-        data = [src] + data + ["//:bazel_pins"],
+        args = runner_args + args,
+        data = runner_data + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

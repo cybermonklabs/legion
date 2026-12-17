@@ -121,9 +121,10 @@ When `data` is omitted, a part takes the data of its base go_test; explicit `dat
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree, in parts over shards with `parts` and `deadline_variable`) under the wrapper.
 `with_tools_test` takes `services` through `deadline_test`'s service path (`bazel/sh/defs.bzl`): the wrapper then runs as `<name>_run`, the test of a `service_test`, and the deadline bounds the servers' startup and cleanup too.
-The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `clustered_hub`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `go_licenses`, `gofmt`, `golangci_lint`, `helm`, `jj`, `jq`, `lean`, `model_tools`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `prepush_strace`, `pulumi`, `pyyaml`, `quint`, `shellcheck`, `source_tree`, `source_tree_git`, `squawk`, `tmux` and `uv`.
+The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `clustered_hub`, `codex`, `crane`, `docker_compose_2_12_2`, `gh`, `go`, `go_licenses`, `gofmt`, `golangci_lint`, `helm`, `jj`, `jq`, `lean`, `model_tools`, `nats_servers`, `node`, `omp`, `patch`, `postgresql`, `postgresql_server`, `prepush_strace`, `pulumi`, `pyyaml`, `quint`, `shellcheck`, `source_tree`, `source_tree_git`, `squawk`, `tar`, `tmux`, `uv` and `yq`.
 `clustered_hub` and `model_tools` name sets of other tools' files, each described at its entry of `TOOLS` in `bazel/tools/defs.bzl`.
 Each other tool but those described below is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
+`node` puts the pinned Node.js's `bin/` first on `PATH`, so `npm` and `npx`, links into its `lib/node_modules`, answer from the same tree.
 `omp` and `uv` have an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy, and its control checks that import.
 `//bazel/tools:tool_<name>_test` is the control of each of those tools and of `go`, `go_licenses`, `golangci_lint` and `prepush_strace`: under the wrapper, its name answers to the declared runfile and prints the pinned release.
@@ -159,6 +160,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `prepush_strace` declares the push recorder a build action makes with `.github/actions/install-strace/install.sh --archive` from the archive `source.json` pins (`@prepush_strace_source`), and sets `LEGION_PREPUSH_STRACE` to it.
   The action builds it with the host's C compiler and links the host's C library, so its key holds the recipe and the archive and not that toolchain.
 
+- `patch` and `tar` declare Ubuntu 24.04's `patch` and `tar` (`bazel/deb/packages.lock.json`, unpacked by `bazel/deb/repositories.bzl` as the PostgreSQL clients are), in place of the runner image's copies, which differ between images.
+  `bun_checkout` holds `tar` too, since its publisher extracts and archives the install with it.
+
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
@@ -176,8 +180,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
 Tool declaration alone does not install or start a service.
-`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
-`setup-bazel` writes `LEGION_RUNNER_TOOLS` and empty service identities; the test leg's service step writes a container job's own container (test-browser's image and options), and no job service, into a frozen runtime rc file.
+Under `--config=ci` a test's `PATH` is one constant, `/opt/legion-undeclared-tools` and then the runner image's system directories, so a test whose result may be reused runs a declared tool's program (node, gh, yq, go, jj, bun, tar, patch, psql...) only as that declared tool, keyed by its pin: a host test leg fills that first directory with compiled programs that refuse every such name but jq.
+The image's other programs a test runs (bash, coreutils, python3, jq, git, the C toolchain go's cgo runs, and their libraries) are in `LEGION_PLATFORM`, the digest of their Debian packages' bytes that `setup-bazel` exports (`.github/scripts/platform-identity.sh`), which every test's key holds; an `external` test inherits the job's `PATH` (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
+`.bazelrc`'s `ci` config forwards `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+The test leg's service step writes them for a container job's own container (test-browser's image and options), and for no job service, into a frozen runtime rc file.
 Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.

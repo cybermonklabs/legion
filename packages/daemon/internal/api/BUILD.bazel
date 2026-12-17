@@ -440,8 +440,10 @@ go_test(
     # Its tests use a Postgres server of the target's own (services), and the census its args skip
     # is the one test of the package that runs a go command (api_census_test). So it runs in the
     # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -534,6 +536,8 @@ go_test_part(
     # none of api_test's servers, and a pass of them may be reused.
     services = [],
     tags = ["x86_64"],
+    # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
+    tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 

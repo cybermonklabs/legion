@@ -363,9 +363,10 @@ tool_harness_test(
 
 # Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
+# a deployment file names by a bare name from this directory's committed mixes, and packs what it
+# ships with the declared tar.
 # keep
-harness_test(
+tool_harness_test(
     name = "vm_test",
     src = "vm/vm.test.sh",
     data = glob(
@@ -376,6 +377,7 @@ harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # Job test-x86_64: vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs).

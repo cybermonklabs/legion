@@ -153,8 +153,9 @@ def images_targets():
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
-    # case reads this repository's own tool list.
-    harness_test(
+    # case reads this repository's own tool list. ci-tools.sh takes a member out of an archive with
+    # the declared tar.
+    tool_harness_test(
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
         data = [
@@ -162,10 +163,12 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
+        tools = ["tar"],
     )
 
-    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
-    harness_test(
+    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies, which
+    # ci-tools.sh reads with the declared tar.
+    tool_harness_test(
         name = "mirror_ci_tools_test",
         src = "mirror-ci-tools.test.sh",
         data = [
@@ -173,6 +176,7 @@ def images_targets():
             "mirror-ci-tools.sh",
             "test-lib.sh",
         ],
+        tools = ["tar"],
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
@@ -281,10 +285,9 @@ def images_targets():
         tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own.
-    harness_test(
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The declared
+    # go, the one go.work selects, fetches from a file:// proxy of the harness's own.
+    tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
         data = [
@@ -292,6 +295,7 @@ def images_targets():
             "test-lib.sh",
             "//packages/daemon:go.mod",
         ],
+        tools = ["go"],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
