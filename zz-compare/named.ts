@@ -35,7 +35,7 @@ import {
   withDocumentBoxes,
 } from "./items.ts";
 import { PLACEHOLDER } from "./cases.ts";
-import { boxReadingText, type DropJudgment, type NoOpKind, READ_BACK_REASONS, type ReadBackRefusal, splitColumnKept, widthOf } from "./noop.ts";
+import { boxReadingText, type DropJudgment, type NoOpKind, READ_BACK_REASONS, type ReadBackRefusal, type RespellingJudgment, splitColumnKept, widthOf } from "./noop.ts";
 import { type BoxConduct, shapesAt, type TypingPath } from "./typing.ts";
 
 /** One comparison of the two boxes, as a named difference's test reads it. Items' words carry
@@ -1990,14 +1990,19 @@ export const MODEL_THREW = "model-threw";
  *  split must, or a mark that split keeps (`dropJudgment`'s `unneeded`): right after the key, it
  *  comes after `box-threw` and `native-edit-breach` and before every other class (`judgedClass`). */
 export const UNNEEDED_DROP = "unneeded-drop";
+/** The newline key's result writes a respelling or an escape inside the words that GFM reads alike
+ *  without (`respellingJudgment`'s `unneeded`): right after the key, it comes after `unneeded-drop`
+ *  and before every other class but `box-threw` and `native-edit-breach` (`judgedClass`). */
+export const UNNEEDED_RESPELLING = "unneeded-respelling";
 /** The classes that fail the gate: `differs` (the items or blocks differ), `path-differs` (after
  *  typing, the textarea's paths disagree where the editor's agree: `pathsDiffering`),
  *  `taken-differs` (the items and blocks are the same, and one box took the key and the other did
  *  not), `no-op-changed` (`NO_OP_CHANGED`), `held-editor-moved` and `held-unwitnessed` (a kept box
  *  the editor's document does not hold to), `box-threw` and `native-edit-breach` (what the box's
  *  own code did besides its text), `render-error` (the writer refused the document),
- *  `model-threw` (`MODEL_THREW`) and `unneeded-drop` (`UNNEEDED_DROP`). */
-export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, HELD_EDITOR_MOVED, HELD_UNWITNESSED, BOX_THREW, NATIVE_EDIT_BREACH, "render-error", MODEL_THREW, UNNEEDED_DROP];
+ *  `model-threw` (`MODEL_THREW`), `unneeded-drop` (`UNNEEDED_DROP`) and `unneeded-respelling`
+ *  (`UNNEEDED_RESPELLING`). */
+export const FAILING = ["differs", "path-differs", "taken-differs", NO_OP_CHANGED, HELD_EDITOR_MOVED, HELD_UNWITNESSED, BOX_THREW, NATIVE_EDIT_BREACH, "render-error", MODEL_THREW, UNNEEDED_DROP, UNNEEDED_RESPELLING];
 /** The editor's stored Markdown loses words or list items that the textarea keeps, where no named
  *  difference applies, right after the key or after typing: the textarea's items and blocks read
  *  as the editor's own document's (`editorItems`, `editorBlocks` of its document), and the stored
@@ -2102,16 +2107,24 @@ export type HeldKey = NonNullable<Compared["noOp"]> & { readonly editorChanged: 
 
 /** A comparison's class from `classify`'s (`classified`): `box-threw` where the box's own code
  *  threw during the key or the input (`conduct`), else `native-edit-breach` where it broke one
- *  native edit per change; else `unneeded-drop` where the newline key's result drops more marks
- *  than the model's own split must (`drops`, `dropJudgment`); else, where `classify` held the key
- *  (`held-no-op`), held where the editor's own command left its document unchanged, where the
- *  box's reading of the input decided `first-item` or `first-level` (R7 holds such a key to no
- *  editor result), or for a read-back refusal where its witness holds (`witnessHolds`), and else
- *  `held-editor-moved` or `held-unwitnessed`; else `classified`. */
-export function judgedClass(classified: string, conduct: BoxConduct | undefined, held: HeldKey | undefined, drops?: DropJudgment): string {
+ *  native edit per change; else, for the newline key's result (`written`), `unneeded-drop` where
+ *  it drops more marks than the model's own split must (`dropJudgment`), and else
+ *  `unneeded-respelling` where it writes a respelling or an escape GFM reads alike without
+ *  (`respellingJudgment`); else, where `classify` held the key (`held-no-op`), held where the
+ *  editor's own command left its document unchanged, where the box's reading of the input decided
+ *  `first-item` or `first-level` (R7 holds such a key to no editor result), or for a read-back
+ *  refusal where its witness holds (`witnessHolds`), and else `held-editor-moved` or
+ *  `held-unwitnessed`; else `classified`. */
+export function judgedClass(
+  classified: string,
+  conduct: BoxConduct | undefined,
+  held: HeldKey | undefined,
+  written?: { readonly drops?: DropJudgment; readonly respellings?: RespellingJudgment }
+): string {
   if ((conduct?.errors?.length ?? 0) > 0) return BOX_THREW;
   if ((conduct?.breaches?.length ?? 0) > 0) return NATIVE_EDIT_BREACH;
-  if (drops?.verdict === "unneeded") return UNNEEDED_DROP;
+  if (written?.drops?.verdict === "unneeded") return UNNEEDED_DROP;
+  if (written?.respellings?.verdict === "unneeded") return UNNEEDED_RESPELLING;
   if (classified !== HELD_NO_OP || held === undefined || !held.editorChanged) return classified;
   if (held.kind !== "read-back-refusal") return held.byBox === true ? HELD_NO_OP : HELD_EDITOR_MOVED;
   return witnessHolds(held.witness) ? HELD_NO_OP : HELD_UNWITNESSED;

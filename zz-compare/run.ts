@@ -114,8 +114,9 @@ import {
   pathsDiffering,
   type ReadBackWitness,
   UNNEEDED_DROP,
+  UNNEEDED_RESPELLING,
 } from "./named.ts";
-import { boxEmptySinkColumns, type DropJudgment, dropJudgment, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
+import { boxEmptySinkColumns, type DropJudgment, dropJudgment, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, NO_OP_KINDS, type NoOpKind, noOpDecision, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, type ReadBackRefusal, readBackRefusalAt, type RespellingJudgment, respellingJudgment } from "./noop.ts";
 import { boundRule, boundsInWords, type Overran, type Overrun, PRESS_CHILD, PressChild, servePresses, type TimeAndMemory } from "./presses.ts";
 import {
   type BoxConduct,
@@ -964,8 +965,8 @@ interface Comparison {
   readonly words?: KeptWords;
   /** For a `model-threw` case, the independent model's error on the text the key met. */
   readonly modelError?: string;
-  /** For an `unneeded-drop` case, the class it has otherwise (`judgedClass`). */
-  readonly classWithoutDrops?: Class;
+  /** For an `unneeded-drop` or `unneeded-respelling` case, the class it has otherwise (`judgedClass`). */
+  readonly classOtherwise?: Class;
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -1001,6 +1002,9 @@ interface Result {
   /** For Enter, where the box's result drops a mark of the person's text, the drops on each side
    *  of the cut beside the independent model's, and the model's verdict (`dropJudgment`). */
   readonly drops?: DropJudgment;
+  /** For Enter, where the box's result respells a mark or writes an escape inside the words, each
+   *  of them and whether undoing it alone changes GFM's reading (`respellingJudgment`). */
+  readonly respellings?: RespellingJudgment;
 }
 
 /** A case record with each document it names read (`EditorAt`): right before the key and right
@@ -1739,6 +1743,7 @@ async function compare(args: Args) {
         boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
         decision,
         drops: plan === undefined || caret === undefined ? undefined : dropJudgment(record.text, readers.parse, plan.items, plan.spec, { caret, text }),
+        respellings: plan === undefined || caret === undefined ? undefined : respellingJudgment(record.text, readers.parse, plan.items, plan.spec, { caret, text }),
         movedEmptyMarkers: plan === undefined ? undefined : movedEmptyMarkersAt(record.text, readers.parse, plan.items, plan.spec),
         movedLines: plan === undefined ? undefined : movedLinesAt(record.text, readers.parse, plan.items, plan.spec),
         movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
@@ -1785,17 +1790,19 @@ async function compare(args: Args) {
       record.asParsedAt
     );
     // Right after the key, a newline key's result that drops more marks than the independent
-    // model's split must takes a class of its own, the class it has otherwise kept beside it.
-    const dropped = judgedClass(judged.class, record.textarea, undefined, model?.drops);
+    // model's split must, or writes a respelling or an escape GFM reads alike without, takes a class
+    // of its own, the class it has otherwise kept beside it.
+    const written = judgedClass(judged.class, record.textarea, undefined, { drops: model?.drops, respellings: model?.respellings });
     return {
       // The independent model threw on the text the key met: the case is listed under a class of
       // its own, which fails the gate, and judged no further, but where the box's own code threw or
       // broke one native edit, which come before every other class.
       afterKey: modelError !== undefined && judged.class !== BOX_THREW && judged.class !== NATIVE_EDIT_BREACH
         ? { ...judged, class: MODEL_THREW, modelError }
-        : dropped === judged.class ? judged : { ...judged, class: dropped, classWithoutDrops: judged.class },
+        : written === judged.class ? judged : { ...judged, class: written, classOtherwise: judged.class },
       boxKept: kept,
       ...(model?.drops === undefined ? {} : { drops: model.drops }),
+      ...(model?.respellings === undefined ? {} : { respellings: model.respellings }),
       ...(model?.plain === undefined ? {} : { plain: model.plain }),
       editor: { selection: record.editor.selection, taken: record.editor.taken },
       editorAsParsed: record.editorAsParsed === undefined ? undefined : { taken: record.editorAsParsed.taken },
@@ -2105,7 +2112,14 @@ async function compare(args: Args) {
   const unneeded = results.filter((result) => result.afterKey.class === UNNEEDED_DROP);
   say(`${UNNEEDED_DROP} (fails the gate): ${unneeded.length} cases, where the key's result drops more marks than the independent model's split must, or a mark that split keeps (marks by kind, left and right of the cut):`);
   for (const result of unneeded.slice(0, args.list))
-    say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: text ${JSON.stringify(result.text)}, textarea ${JSON.stringify(result.afterKey.textarea.text)}: key drops ${JSON.stringify(result.drops?.keyDrops)}, model drops ${JSON.stringify(result.drops?.modelDrops)}; otherwise ${result.afterKey.classWithoutDrops}`);
+    say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: text ${JSON.stringify(result.text)}, textarea ${JSON.stringify(result.afterKey.textarea.text)}: key drops ${JSON.stringify(result.drops?.keyDrops)}, model drops ${JSON.stringify(result.drops?.modelDrops)}; otherwise ${result.afterKey.classOtherwise}`);
+  const respelling = results.filter((result) => result.respellings !== undefined);
+  say(`Enter cases where the key respells a mark or writes an escape inside the words: ${respelling.length}`);
+  say(`of them with each respelling and escape needed: ${respelling.filter((result) => result.respellings?.verdict === "needed").length}`);
+  const unneededRespellings = results.filter((result) => result.afterKey.class === UNNEEDED_RESPELLING);
+  say(`${UNNEEDED_RESPELLING} (fails the gate): ${unneededRespellings.length} cases, where the key's result writes a respelling or an escape that GFM reads alike without (each change at its offset in the textarea's text):`);
+  for (const result of unneededRespellings.slice(0, args.list))
+    say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: text ${JSON.stringify(result.text)}, textarea ${JSON.stringify(result.afterKey.textarea.text)}: ${result.respellings?.changes.map(({ at, kind, needed }) => `${kind} at ${at} ${needed ? "needed" : "unneeded"}`).join(", ")}; otherwise ${result.afterKey.classOtherwise}`);
   say();
   // The typing: which listener of the checkout's the textarea ran, then the classes of the typed
   // comparisons per word shape and path, per word shape, and per path, counted in one pass.

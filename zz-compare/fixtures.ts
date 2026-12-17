@@ -76,6 +76,7 @@ import {
   pathsDiffering,
   tabPaddedEmpty,
   UNNEEDED_DROP,
+  UNNEEDED_RESPELLING,
 } from "./named.ts";
 import {
   afterCodeMatrix,
@@ -99,7 +100,7 @@ import {
   seededPlaces,
   withPlaceholders,
 } from "./cases.ts";
-import { boxEmptySinkColumns, boxReadingText, dropJudgment, independentTypingAt, KEPT_TAB_BOX, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, splitColumnKept, wordlessNewLine } from "./noop.ts";
+import { boxEmptySinkColumns, boxReadingText, dropJudgment, independentTypingAt, KEPT_TAB_BOX, movedEmptyMarkersAt, movedLinesAt, movedQuoteLinesAt, newItemLineAt, newlineFormRefusalAt, newlineIntentAt, noOpOf, plainMoveAt, plainNewlineAt, READ_BACK_REASONS, readBackRefusalAt, respellingJudgment, splitColumnKept, wordlessNewLine } from "./noop.ts";
 import { editorBlocks, editorItems, editorPlaceOf, loadEditor, type MarksEditor, type PmNode } from "./editor.ts";
 import {
   holdsShapesAndPaths,
@@ -7540,6 +7541,7 @@ await taskBelowAndBreakControls(root);
 await markLostControls(root);
 await markFamilyModelControls(root);
 await markDropControls(root);
+await markRespellingControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -8485,7 +8487,7 @@ export async function markDropControls(root: string) {
     const places = itemPlaces(text, parse(text), isReference);
     const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
     const drops = dropJudgment(text, parse, places, spec, after);
-    return [drops ?? null, judgedClass(classOf({ beforeKey: text, box: after.text, editor: after.text }), conduct, undefined, drops)];
+    return [drops ?? null, judgedClass(classOf({ beforeKey: text, box: after.text, editor: after.text }), conduct, undefined, { drops })];
   };
   const glued = "- *a _b *c _d x y_*_*";
   const v4 = "- *a _b *c _d *e x y* d_ c* b_ a*";
@@ -8511,5 +8513,43 @@ export async function markDropControls(root: string) {
     [{ keyDrops: [[], ["emphasis"]], modelDrops: [[], []], verdict: "unneeded" }, UNNEEDED_DROP],
     [{ keyDrops: [[], ["emphasis", "emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "unneeded" }, BOX_THREW],
     [{ keyDrops: [[], ["emphasis", "emphasis"]], modelDrops: [[], ["emphasis"]], verdict: "unneeded" }, NATIVE_EDIT_BREACH],
+  ]);
+}
+
+// The newline key respells a mark or escapes a literal run only where GFM would read the words
+// otherwise without it, so the independent model undoes each respelling and escape of a box's
+// result alone and reads the result again (`respellingJudgment`); here a planted result stands for
+// the box's. Each row's editor reads as the box, so the class the result has otherwise is `same`.
+export async function markRespellingControls(root: string) {
+  const { classOf, isReference, parse } = await fixtureHelpers(root);
+  const judged = (text: string, caret: number, after: { readonly text: string; readonly caret: number }, conduct?: { readonly errors?: readonly string[] }) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
+    const respellings = respellingJudgment(text, parse, places, spec, after);
+    return [respellings ?? null, judgedClass(classOf({ beforeKey: text, box: after.text, editor: after.text }), conduct, undefined, { respellings })];
+  };
+  const words = "- p *x y* q";
+  const respelt = { caret: 10, text: "- p _x_\n-  *y* q" };
+  want("unneeded respelling: the model's split of the depth-5 shape at 18 respells two emphases on the right and needs each; a result that writes `- p *x y* q`'s cut emphasis with `_` reads alike with `*` and takes the class; the model's backslash before the tilde its split leaves in `> - ~~a ~x y~~~` at 13 is needed, one before the literal `*` of `- p * x y q` reads alike without and takes the class", [
+    judged("- *a _b *c _d *e x y* d_ c* b_ a*", 18, { caret: 26, text: "- *a _b *c _d *e x*_*_*\n-  *____y_ d_ c_ b_ a*" }),
+    judged(words, 6, respelt),
+    judged("> - ~~a ~x y~~~", 13, { caret: 19, text: "> - ~~a ~x y\\~\n> - ~~" }),
+    judged("- p * x y q", 7, { caret: 11, text: "- p \\* x\n-  y q" }),
+  ], [
+    [{ changes: [{ at: 29, kind: "respelling", needed: true }, { at: 31, kind: "respelling", needed: true }], verdict: "needed" }, "same"],
+    [{ changes: [{ at: 4, kind: "respelling", needed: false }], verdict: "unneeded" }, UNNEEDED_RESPELLING],
+    [{ changes: [{ at: 12, kind: "escape", needed: true }], verdict: "needed" }, "same"],
+    [{ changes: [{ at: 4, kind: "escape", needed: false }], verdict: "unneeded" }, UNNEEDED_RESPELLING],
+  ]);
+  want("unneeded respelling controls: the person's own spelling of the split writes no respelling and no escape; the model's split of `- **x * a* y** b` at 5 needs its respelling and its escape; the box's own throw comes first, and an unneeded drop before an unneeded respelling", [
+    judged(words, 6, { caret: 10, text: "- p *x*\n-  *y* q" }),
+    judged("- **x * a* y** b", 5, { caret: 10, text: "- *_x_*\n-  **\\* a* y** b" }),
+    judged(words, 6, respelt, { errors: ["thrown"] }),
+    judgedClass("same", undefined, undefined, { drops: { keyDrops: [[], ["emphasis"]], modelDrops: [[], []], verdict: "unneeded" }, respellings: { changes: [{ at: 4, kind: "respelling", needed: false }], verdict: "unneeded" } }),
+  ], [
+    [null, "same"],
+    [{ changes: [{ at: 3, kind: "respelling", needed: true }, { at: 13, kind: "escape", needed: true }], verdict: "needed" }, "same"],
+    [{ changes: [{ at: 4, kind: "respelling", needed: false }], verdict: "unneeded" }, BOX_THREW],
+    UNNEEDED_DROP,
   ]);
 }

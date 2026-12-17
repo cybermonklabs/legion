@@ -2626,12 +2626,10 @@ interface ChosenSpelling {
   readonly drops: readonly [readonly WordMark[], readonly WordMark[]];
 }
 
-/** The leaves of the paragraphs on each side of a newline key's result's cut: the split item's last
- *  paragraph, the last that ends before the caret's line, and the new item's first, the first that
- *  starts on it or after. */
-function splitSides(split: SplitText, parse: (text: string) => MdNode): readonly [SourceLeaf[] | undefined, SourceLeaf[] | undefined] {
-  const tree = parse(split.text);
-  const definitions = definitionsOf(tree);
+/** The paragraphs on each side of a newline key's result's cut, `split` read as `tree`: the split
+ *  item's last paragraph, the last that ends before the caret's line, and the new item's first,
+ *  the first that starts on it or after. */
+function sideParagraphs(split: SplitText, tree: MdNode): readonly [MdNode | undefined, MdNode | undefined] {
   const newLine = split.text.lastIndexOf("\n", split.caret - 1) + 1;
   const paragraphs: MdNode[] = [];
   const collect = (node: MdNode) => {
@@ -2639,11 +2637,18 @@ function splitSides(split: SplitText, parse: (text: string) => MdNode): readonly
     for (const child of node.children ?? []) collect(child);
   };
   collect(tree);
-  const leavesOf = (node: MdNode | undefined) => (node === undefined ? undefined : markdownLeaves(split.text, node.children ?? [], definitions));
   return [
-    leavesOf(paragraphs.findLast((each) => (each.position?.end?.offset ?? Infinity) <= newLine)),
-    leavesOf(paragraphs.find((each) => (each.position?.start.offset ?? -1) >= newLine)),
+    paragraphs.findLast((each) => (each.position?.end?.offset ?? Infinity) <= newLine),
+    paragraphs.find((each) => (each.position?.start.offset ?? -1) >= newLine),
   ];
+}
+
+/** The leaves of the paragraphs on each side of a newline key's result's cut (`sideParagraphs`). */
+function splitSides(split: SplitText, parse: (text: string) => MdNode): readonly [SourceLeaf[] | undefined, SourceLeaf[] | undefined] {
+  const tree = parse(split.text);
+  const definitions = definitionsOf(tree);
+  const [left, right] = sideParagraphs(split, tree).map((node) => (node === undefined ? undefined : markdownLeaves(split.text, node.children ?? [], definitions)));
+  return [left, right];
 }
 
 /** The spelling with which the split at `caret`, written by `build` (the split inside a line,
@@ -4780,4 +4785,135 @@ export function dropJudgment(
     modelDrops: [modelDrops[0], modelDrops[1]],
     verdict: key.some(({ kinds, lost }, side) => lost || kinds.length > modelDrops[side].length) ? "unneeded" : "confirmed",
   };
+}
+
+/** A respelling or an escape that a newline key's result writes inside the words
+ *  (`respellingJudgment`): where it stands in the result, and whether undoing it alone changes how
+ *  GFM reads the result. */
+export interface WrittenChange {
+  readonly kind: "respelling" | "escape";
+  readonly at: number;
+  readonly needed: boolean;
+}
+
+/** Whether every respelling and escape a newline key's result writes inside the words is needed,
+ *  and each of them (`respellingJudgment`). */
+export interface RespellingJudgment {
+  readonly verdict: "needed" | "unneeded";
+  readonly changes: readonly WrittenChange[];
+}
+
+/** The characters of `person` that `key` keeps, by their index in `key`: the alignment with the
+ *  fewest characters put in or left out, where a `*` written as `_`, or the reverse, costs less than
+ *  one put in and one left out, so a delimiter the key respelled pairs with the person's. */
+function keptCharacters(person: string, key: string): Map<number, number> {
+  const width = key.length + 1;
+  const step = (i: number, j: number) =>
+    person[i - 1] === key[j - 1] ? 0 : "*_".includes(person[i - 1]) && "*_".includes(key[j - 1]) ? 1.5 : Infinity;
+  const cost = new Float64Array((person.length + 1) * width);
+  for (let i = 0; i <= person.length; i++) {
+    for (let j = i === 0 ? 1 : 0; j <= key.length; j++) {
+      cost[i * width + j] = Math.min(
+        i > 0 && j > 0 ? cost[(i - 1) * width + j - 1] + step(i, j) : Infinity,
+        i > 0 ? cost[(i - 1) * width + j] + 1 : Infinity,
+        j > 0 ? cost[i * width + j - 1] + 1 : Infinity
+      );
+    }
+  }
+  const kept = new Map<number, number>();
+  for (let i = person.length, j = key.length; i > 0 || j > 0; ) {
+    const here = cost[i * width + j];
+    if (i > 0 && j > 0 && cost[(i - 1) * width + j - 1] + step(i, j) === here) kept.set(--j, --i);
+    else if (i > 0 && cost[(i - 1) * width + j] + 1 === here) i--;
+    else j--;
+  }
+  return kept;
+}
+
+/** Whether each respelling and each escape that the newline key's result `after`, its text and
+ *  caret, writes inside the words is needed. On each side of the cut, the result's paragraph is
+ *  aligned with the person's words on that side (`keptCharacters`): a person's `*` or `_` written
+ *  with the other character is a respelling, and a run of backslashes the person did not write,
+ *  each before a `*`, `_`, `~` or backtick the person wrote, is an escape. A respelling is undone
+ *  with the mark GFM reads it in: each delimiter of that mark that the key respelled or wrote
+ *  itself, as at the cut, is written with the person's character; an escape is undone by taking
+ *  its backslashes out. Each is undone alone, and is needed where GFM then reads the result's two
+ *  paragraphs otherwise, other marks over other words (`markedCharacters`). A person's delimiter
+ *  the result leaves out is a drop, judged apart (`dropJudgment`). Undefined where the result
+ *  writes no respelling and no escape. */
+export function respellingJudgment(
+  text: string,
+  parse: (text: string) => MdNode,
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
+  after: SplitText
+): RespellingJudgment | undefined {
+  if (spec.key !== "Enter") return undefined;
+  const model = keyModel(text, parse, places, spec);
+  const { paragraph, reading } = model;
+  const paragraphEnd = paragraph?.position?.end?.offset;
+  if (paragraph === undefined || paragraphEnd === undefined) return undefined;
+  const first = firstWordOf(reading, paragraph);
+  if (!/[*_~`]/.test(reading.text.slice(first, paragraphEnd))) return undefined;
+  const { held } = paragraphParts(model);
+  if (!held[0] || !held[1]) return undefined;
+  const quotes = reading.units.find((unit) => unit.node === paragraph)?.quotes ?? 0;
+  const { at } = splitMarks(reading.text, paragraph, Math.max(first, model.caret), quotes);
+  const sides = sideParagraphs(after, parse(after.text));
+  const undos: { readonly kind: WrittenChange["kind"]; readonly at: number; readonly undone: SplitText }[] = [];
+  const respelt = (chars: ReadonlyMap<number, string>): SplitText => {
+    let out = after.text;
+    for (const [offset, char] of chars) out = `${out.slice(0, offset)}${char}${out.slice(offset + 1)}`;
+    return { caret: after.caret, text: out };
+  };
+  const unescaped = (offsets: readonly number[]): SplitText => ({
+    caret: after.caret - offsets.filter((offset) => offset < after.caret).length,
+    text: [...offsets].reverse().reduce((out, offset) => `${out.slice(0, offset)}${out.slice(offset + 1)}`, after.text),
+  });
+  for (const side of [0, 1] as const) {
+    const node = sides[side];
+    const start = node?.children?.[0]?.position?.start.offset ?? node?.position?.start.offset;
+    const end = node?.position?.end?.offset;
+    if (node === undefined || start === undefined || end === undefined) return undefined;
+    const person = side === 0 ? reading.text.slice(first, at) : reading.text.slice(at, paragraphEnd);
+    const key = after.text.slice(start, end);
+    const kept = keptCharacters(person, key);
+    const marks = wordMarks(node);
+    const groups = new Map<WordMark | number, Map<number, string>>();
+    for (const [index, from] of kept) {
+      if (key[index] === person[from]) continue;
+      const offset = start + index;
+      const mark = marks.find(({ close, open }) => (open.from <= offset && offset < open.to) || (close.from <= offset && offset < close.to));
+      if (mark === undefined) {
+        groups.set(offset, new Map([[offset, person[from]]]));
+        continue;
+      }
+      const chars = groups.get(mark) ?? new Map<number, string>();
+      chars.set(offset, person[from]);
+      groups.set(mark, chars);
+    }
+    for (const [mark, chars] of groups) {
+      if (typeof mark !== "number") {
+        // The delimiters the key wrote itself take the character the person's respelled ones had.
+        const char = [...chars.values()][0];
+        for (const run of [mark.open, mark.close])
+          for (let offset = run.from; offset < run.to; offset++) if (!kept.has(offset - start)) chars.set(offset, char);
+      }
+      undos.push({ at: Math.min(...chars.keys()), kind: "respelling", undone: respelt(chars) });
+    }
+    const escapes: number[][] = [];
+    for (let index = 0; index < key.length; index++) {
+      const from = kept.get(index + 1);
+      if (key[index] !== "\\" || kept.has(index) || from === undefined || !"*_~`".includes(person[from]) || person[from] !== key[index + 1]) continue;
+      const last = escapes.at(-1);
+      if (last !== undefined && last.at(-1) === start + index - 2) last.push(start + index);
+      else escapes.push([start + index]);
+    }
+    for (const offsets of escapes) undos.push({ at: offsets[0], kind: "escape", undone: unescaped(offsets) });
+  }
+  if (undos.length === 0) return undefined;
+  const read = (split: SplitText) => JSON.stringify(splitSides(split, parse).map((leaves) => (leaves === undefined ? null : markedCharacters(leaves))));
+  const written = read(after);
+  const changes = undos.map(({ at, kind, undone }) => ({ at, kind, needed: read(undone) !== written })).sort((a, b) => a.at - b.at);
+  return { changes, verdict: changes.every(({ needed }) => needed) ? "needed" : "unneeded" };
 }
