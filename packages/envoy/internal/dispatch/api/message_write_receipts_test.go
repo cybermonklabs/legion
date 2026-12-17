@@ -1335,7 +1335,7 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 		r.SetPathValue("attempt", "1")
 		return withDecodedV2(r.WithContext(context.WithValue(t.Context(), resolvedCallerKey{}, resolvedCaller{
 			actor: model.Actor{Kind: "session", ID: "s1"},
-		})), &v2Request{body: actorInput{}, bodyRead: true})
+		})), &v2Request{body: writtenInput{}, bodyRead: true})
 	}
 	missing := httptest.NewRecorder()
 	world.server.writtenDelivery(missing, request("11111111-1111-4111-8111-111111111111"))

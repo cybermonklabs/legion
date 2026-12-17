@@ -73,3 +73,56 @@ func TestASendMarkedHandoffRecordGoesToClaudeCodeOnlyOnceItsHandoffIsRecorded(t 
 	r.takenOnceSynced(unasked, "unasked")
 	writtenInOrder(t, r, dispatchUUID, otherUUID, settledUUID)
 }
+
+// A Send marked handoff_record that its client wrote behind a frame Claude Code reports nothing of
+// is saved behind that undecided input with its mark: the held record the next bridge hands the
+// frame over from (restoreHeld) carries handoff_record beside take_receipts. A record without the
+// mark would let that bridge write the Send without asking for its handoff record.
+func TestASendMarkedHandoffRecordSavedBehindUndecidedInputKeepsItsMark(t *testing.T) {
+	clock := &advanceClock{}
+	r := lifecycleShownWith(t, clock, func(cfg *Config) { cfg.Held = &fakeHeld{} })
+	w := r.idleWatch()
+	chain := r.dialInbox()
+	chain.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	w.turnState("watch", true)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	clock.advance(unreadBound - time.Second)
+	chain.noAnswer()
+	clock.advance(time.Second)
+	chain.undecidedAnswer("frozen")
+	chain.writeLine(handoffRecorded("send", otherUUID, sendScript))
+	r.logged("Envoy delivery send waits behind an input Claude Code has not decided")
+	chain.answeredUndecidedWithin("send")
+	if record := r.journalHolds(JournalHeld, otherUUID); record == nil || !record.ReceiptRequired || !record.HandoffRecord {
+		t.Fatalf("the journal holds %+v of the Send, want its saved frame marked take_receipts and handoff_record", record)
+	}
+}
+
+// The restart hands a Send an earlier bridge saved behind undecided input over from its held
+// record, and where that record carries handoff_record it asks for the Send's handoff record first,
+// as the earlier bridge would have: the receipts connection gets the handoff line, nothing is
+// written until a client acknowledges it, and the saved frame is written once after the ack. A
+// restart that drops the mark writes the Send unasked, so a gone session's Send reads as never
+// handed over though Claude Code took it.
+func TestARestartAsksForTheHandoffRecordOfASavedSendBeforeItHandsItOver(t *testing.T) {
+	line, err := userLine(sendScript, nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{
+		{Kind: JournalHeld, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Line: line, ReceiptRequired: true, HandoffRecord: true},
+		{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID},
+	}
+	r := restartRig(t, &journalFiles{}, nil, readAhead, seed, nil, "-p", "--resume", sessionID)
+	r.logged("the restart hands Envoy delivery send over once")
+	receipts := r.handoffReceipts("receipts")
+	receipts.handoffLine("send", dispatchUUID)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) != 0 }) {
+		t.Fatalf("the restart wrote the saved Send before its handoff is recorded:\n%s", claudeRead(r.recorded()))
+	}
+	receipts.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": "handoff"})
+	r.waitFor("Claude Code to read the saved Send", func() bool { return r.writes(dispatchUUID) == 1 })
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) {
+		t.Fatalf("Claude Code read the saved Send %d times, want once:\n%s", r.writes(dispatchUUID), claudeRead(r.recorded()))
+	}
+}

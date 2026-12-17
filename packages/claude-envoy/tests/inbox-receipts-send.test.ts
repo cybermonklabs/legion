@@ -2655,6 +2655,37 @@ test("the bridge's handoff line of an accepted Send records its handoff in Dispa
   }
 })
 
+// After a plugin restart the bridge asks again for the handoff record of a Send it holds, before
+// it hands the Send over: the restarted server finds the Send's attempt from the hold its turn
+// state saved and records the handoff in Dispatch before it acknowledges the line, a record
+// Dispatch does not take included, so a gone session's Send reads as handed over. A server that
+// finds only attempts by what this process accepted acknowledges the line with no record.
+test("a held person's Send the bridge asks for its handoff record after a plugin restart gets the record before the ack", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  await heldThenClosed(directory, inbox.send)
+  const opened = inbox.receipts.length
+  const second = await pane(directory, new Set())
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    second.refuseHandoffs(1)
+    await inbox.handoff()
+    await until("the refused record", () =>
+      second.dispatchCalls.some(([call]) => call === "handoff"),
+    )
+    expect(inbox.lines.filter((line) => line.kind === "ack" && line.of === "handoff")).toEqual([])
+    await until("the handoff's acknowledgement", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "handoff"),
+    )
+    expect(second.dispatchCalls.filter(([call]) => call === "handoff")).toEqual([
+      ["handoff", MESSAGE, 1],
+      ["handoff", MESSAGE, 1],
+    ])
+  } finally {
+    await second.close()
+  }
+})
+
 // A transcript_unread line that carries the bridge's report of the take, which evidence other than
 // the Send's row proves, gets the taken receipt with that report once, in place of the cannot-tell
 // reply, and the bridge's later settled line posts the write receipt after it.

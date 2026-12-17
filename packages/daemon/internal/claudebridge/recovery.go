@@ -677,7 +677,7 @@ func (b *bridge) restoreHeld() []delivery {
 	slices.SortFunc(saved, func(x, y *JournalRecord) int { return cmp.Compare(x.Seq, y.Seq) })
 	restored := make([]delivery, 0, len(saved))
 	for _, h := range saved {
-		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.DispatchMessageID, line: h.Line, receipts: h.ReceiptRequired, owned: true}
+		d := delivery{id: h.ID, uuid: h.UUID, legacy: h.LegacyUUID, derived: !h.ReceiptRequired, message: h.DispatchMessageID, line: h.Line, receipts: h.ReceiptRequired, handoffRecord: h.HandoffRecord, owned: true}
 		b.log.Printf("the restart hands Envoy delivery %s over once: an earlier bridge saved its frame behind an input Claude Code had not decided", d.id)
 		restored = append(restored, d)
 	}
