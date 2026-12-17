@@ -632,12 +632,7 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
 Six tables hold the facts, beside `pull_request_heads`, which stays the record of a pull request's current head and branches.
-`pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, whether a writers-only read of GitHub listed the reviewer (`write_access`) and whether such a read answered it at all (`write_access_read`), the reviewer's account type (`reviewer_type`, User or Bot), and whether an authenticated review event wrote it (`head_from_event`, migration `20261217164952`).
-A review event's row holds the commit the event carried, which GitHub's listing does not keep: the listing moves a review's commit to the pull request's current head.
-So the reconcile never deletes such a row, of an open or a closed pull request, and changes only its write access and a dismissal; the same review listed again, or an earlier one, changes nothing else, and only a strictly later opinion of the same reviewer (by submission time, then review ID) replaces it, as GitHub counts a reviewer's latest opinion.
-An event that delivers a review a listing stored first gives that row the event's commit and provenance.
-A writers-only read confirms an event's row by its reviewer's login and account type: GraphQL spells an App `reviewer[bot]` as `reviewer`, as it spells a person `reviewer`, so a listed App confirms no person's approval; where the row or the read names no type, the login alone decides.
-An update of an event's row that moves its commit or its review loses its provenance (`head_from_event` false, so the row supplies no approval) unless its writer says it keeps it, as this release's writer of opinions does for its transaction (`dispatch.review_provenance`, the trigger `pull_request_reviews_event_head`): so the release before, serving beside this one in a roll, cannot make a listing's head read as an event's, though its delete of an event's row loses that head for good.
+`pull_request_reviews` holds each reviewer's latest opinion, by submission time then review ID, and whether a writers-only read of GitHub returned it (`write_access`).
 `pull_request_window_facts` holds draft, fork, stack, queue, closed-head and head/base conflict observations.
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
 Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
@@ -651,7 +646,6 @@ Other headless states, including unknown states, and headless incomplete entries
 A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
 Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
-`head_approvals` (migration `20261217164140`), beside them, holds each session's approval of a pull request's head (`POST /api/v2/head-approvals`, `dispatch approve-head`), and a statement that adds a row notifies `dispatch_merge_window` as theirs do; an approval recorded again adds none and notifies nobody.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
 An older pull request event does not replace head, draft, fork or stack observations.
 A queue move, and a push to a pull request queued or waiting for a queue read, requests a new queue read without asserting membership; a queue read writes only the rows whose queue place it changes.
@@ -673,7 +667,7 @@ The evaluator's read (`delivery.Attributor.LoadWindowSnapshot`) and the tail pla
 The review statement itself identifies unconfirmed approvals, which covers a reader outside such a transaction, where each statement reads its own snapshot.
 For that reader, a replacement between the statements counts as a confirmed approval or makes the reviews unread.
 A recorded writers-only read ends that state whether it returns or omits the approval.
-The omitted case includes an approval from an account that cannot write: a listed opinion of such an account was never stored, and an event's row stays with `write_access` false and `write_access_read` true, counting for nothing and leaving the reviews read.
+The omitted case includes an approval from an account that cannot write.
 
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
