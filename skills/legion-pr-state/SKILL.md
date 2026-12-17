@@ -44,7 +44,7 @@ When GitHub refuses a read of this part, what it reads is unknown: tell the arch
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
    No list names a running check, so before a push of a base merge read the head's runs on GitHub, and push none while a required check with no pass runs.
-4. **A required check with no run, or a failed `ci-ok` that tested nothing:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
+4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
 5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
    The base's review rules are the `pull_request` entries of the rulesets read in step 1: `required_approving_review_count`, `require_code_owner_review`, `require_last_push_approval`, `dismiss_stale_reviews_on_push`, `required_reviewers` and `required_review_thread_resolution`.
