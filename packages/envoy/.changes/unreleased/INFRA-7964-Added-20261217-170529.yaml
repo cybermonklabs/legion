@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `merge-bot-check github-stack --repo <scratch>` measures a GitHub stack's entry and merge in a
+  scratch repository's merge queue. It opens a stack of `--layers` one-file pull requests (3 by
+  default) and a plain pull request, reads each layer's stack object back before any entry,
+  enters the stack with one `merge-async` call at its top layer's head, and enters the plain pull
+  request only after a queue read shows every layer queued in stack order. It passes when all of
+  them merge after the last merge group passed, the layers as squash commits in stack order,
+  within 5 minutes of the last entry, and when a second stack whose layer 2 got a commit after its
+  tests merges no layer. `--last-group-differs` and `--no-wait` are its negative controls; a
+  recording with no `merge-async` call is UNKNOWN; it refuses `cybermonklabs/legion`.
+time: 2026-12-17T17:05:29Z
+custom:
+  Issue: INFRA-7964
