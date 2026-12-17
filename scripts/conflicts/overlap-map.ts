@@ -137,6 +137,12 @@ function owner(node: PrNode, known: Map<string, string>): string | null {
   return null;
 }
 
+/** Whether the higher-ranked pull request of a pair holds the other: only while it is ready or
+ * in the merge queue. Otherwise the pair is a notice, and either may merge first. */
+function holds(p: Pair): boolean {
+  return p.sides.first.state === "ready" || p.sides.first.state === "queued";
+}
+
 function listFiles(files: string[], max = 4): string {
   const shown = files.slice(0, max).map((f) => `\`${f}\``);
   return files.length > max
@@ -290,9 +296,12 @@ async function main() {
         items.push({
           pair: key,
           now,
-          line:
-            `- ${who(p.first, p.sides.first)} merges first, then ` +
-            `${who(p.held, p.sides.held)} merges main: ${files}`,
+          line: holds(p)
+            ? `- ${who(p.first, p.sides.first)} merges first, then ` +
+              `${who(p.held, p.sides.held)} merges main: ${files}`
+            : `- ${who(p.first, p.sides.first)} is ranked higher but is not ready, so ` +
+              `${who(p.held, p.sides.held)} need not wait for it; whichever merges second ` +
+              `merges main: ${files}`,
         });
         bySession.set(session, items);
       }
@@ -302,7 +311,9 @@ async function main() {
   const messageHeader =
     `New pull request overlaps, from the hourly overlap map of INFRA-9230. The merge window's ` +
     `conflict worker (run at ${window.generated_at.slice(0, 16)}Z) finds that each pair below ` +
-    `conflicts. The pull request of higher delivery rank merges first; the other merges main after it.`;
+    `conflicts. When the pull request of higher delivery rank is ready or in the merge queue, it ` +
+    `merges first and the other merges main after it. When it is not ready, the other need not ` +
+    `wait: whichever merges second merges main.`;
   const messageFooter =
     `Each overlap gets one message, and no second one for the same pair. No reply is necessary.` +
     (values["map-ref"] ? ` The whole map: ${values["map-ref"]}.` : "");
@@ -313,8 +324,9 @@ async function main() {
     `The conflicts and the order are the merge window's: its conflict worker ` +
       `(\`mergewindow/conflicts\` at legion ${window.worker.legion_commit.slice(0, 12)}, ` +
       `method ${window.worker.method_version}), run on every open pull request at ` +
-      `${window.generated_at}. A pull request's holder is an open pull request ranked above it ` +
-      `whose landing it conflicts with: the holder merges first, then the held one merges main. ` +
+      `${window.generated_at}. Of two conflicting pull requests, the one ranked higher holds the ` +
+      `other only while it is ready or in the merge queue: then it merges first, and the other ` +
+      `merges main after it. Otherwise the pair is a notice: whichever merges second merges main. ` +
       `The session of a pull request is the \`Omp-Session\` trailer of its newest commits.`,
     ""
   );
@@ -340,14 +352,15 @@ async function main() {
   md.push(`## Conflicts between the sessions' pull requests: ${pairs.length}`, "");
   if (pairs.length) {
     md.push(
-      "| Merges first | Then merges main | Sessions | Files of the conflict |",
-      "| --- | --- | --- | --- |"
+      "| Ranked higher | Ranked lower | Sessions | Holds | Files of the conflict |",
+      "| --- | --- | --- | --- | --- |"
     );
     for (const p of pairs) {
       md.push(
-        `| ${linkOf(p.repo, p.first)} | ${linkOf(p.repo, p.held)} | ` +
+        `| ${linkOf(p.repo, p.first)} (${p.sides.first.state}) | ` +
+          `${linkOf(p.repo, p.held)} (${p.sides.held.state}) | ` +
           `${nameOf(p.repo, p.first)}, ${nameOf(p.repo, p.held)} | ` +
-          `${p.files.length}: ${listFiles(p.files)} |`
+          `${holds(p) ? "yes" : "notice"} | ${p.files.length}: ${listFiles(p.files)} |`
       );
     }
     md.push("");
@@ -363,13 +376,17 @@ async function main() {
     }
     md.push("");
   }
-  md.push(`## Held behind a pull request of no session on this machine: ${outside.length}`, "");
+  md.push(`## Conflicts with a pull request of no session on this machine: ${outside.length}`, "");
   if (outside.length) {
-    md.push("| Merges first | Then merges main | Session | Files |", "| --- | --- | --- | --- |");
+    md.push(
+      "| Ranked higher | Ranked lower | Session | Holds | Files |",
+      "| --- | --- | --- | --- | --- |"
+    );
     for (const p of outside) {
       md.push(
-        `| ${linkOf(p.repo, p.first)} | ${linkOf(p.repo, p.held)} | ` +
-          `${nameOf(p.repo, p.held)} | ${p.files.length}: ${listFiles(p.files, 3)} |`
+        `| ${linkOf(p.repo, p.first)} (${p.sides.first.state}) | ` +
+          `${linkOf(p.repo, p.held)} (${p.sides.held.state}) | ${nameOf(p.repo, p.held)} | ` +
+          `${holds(p) ? "yes" : "notice"} | ${p.files.length}: ${listFiles(p.files, 3)} |`
       );
     }
     md.push("");
