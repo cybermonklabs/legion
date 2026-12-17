@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -595,6 +597,236 @@ func TestTheJournalRefusesARecoveryRecordWithoutItsRows(t *testing.T) {
 	} {
 		if err := j.Append(record); err != nil {
 			t.Fatalf("Append(%+v) = %v", record, err)
+		}
+	}
+}
+
+// errStoreDown is what a journal store that went down answers.
+var errStoreDown = errors.New("the store went down")
+
+// repairRecordStore is a journal store that goes down at the first batch holding a repair's own
+// record (repair_done or recovery_repaired) and answers that batch and every later one as answer
+// says: "stored" keeps each and answers an error, as a commit whose answer is lost; "unstored"
+// keeps none and answers an error; "none" never answers, as a store the bridge is killed while it
+// waits on, until release.
+type repairRecordStore struct {
+	journalStore
+	answer  string
+	mu      sync.Mutex
+	down    bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *repairRecordStore) Append(ctx context.Context, batch []byte) error {
+	s.mu.Lock()
+	first := !s.down && (bytes.Contains(batch, []byte(`"kind":"`+repairDoneKind+`"`)) || bytes.Contains(batch, []byte(`"kind":"`+recoveryRepairedKind+`"`)))
+	s.down = s.down || first
+	down := s.down
+	s.mu.Unlock()
+	switch {
+	case !down:
+		return s.journalStore.Append(ctx, batch)
+	case s.answer == "stored":
+		if err := s.journalStore.Append(ctx, batch); err != nil {
+			return err
+		}
+	case s.answer == "none":
+		if first {
+			close(s.entered)
+		}
+		<-s.release
+	}
+	return errStoreDown
+}
+
+// storeHolding is a journal store that holds data, the lines of a store's Load.
+func storeHolding(t *testing.T, data []byte) *journalStore {
+	t.Helper()
+	lines, _, err := journalStoreLines(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &journalStore{held: lines}
+}
+
+// unansweredRig runs a resumed bridge, prepare readying its configuration directory before Run
+// starts and answering the journal's store.
+func unansweredRig(t *testing.T, prepare func(cfg Config, config string) JournalSink) *rig {
+	t.Helper()
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile = files.open
+		cfg.JournalSink = prepare(*cfg, envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+func kindCount(records []JournalRecord, kind JournalKind) int {
+	n := 0
+	for _, r := range records {
+		if r.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// A start's repair writes its rows, and the store leaves the repair's own record unanswered: it
+// answers an error, having kept the record or not (ErrJournalUnconfirmed: the record is in the
+// file), or it never answers and the bridge is killed waiting. The store stays down for the rest of
+// that start, so the record is confirmed nowhere but the file. The record the repair writes from,
+// the lost rows Claude Code showed or the stopped turn's recovery record, stays in the store. The
+// next start repeats the repair from what survives: in a fresh workspace, the store's journal with
+// the transcript the repair left, which the launcher's save held, or with the transcript from before
+// the repair, which a save before it held; or in the same workspace. Claude Code starts on each row
+// of the repaired turn once, the start writes the rows again only where the transcript lacks them,
+// the store then holds the repair's record, and the restart takes the Send on its row and hands
+// nothing over again.
+func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWritingEachRowOnce(t *testing.T) {
+	_, line := repairSeed(t, true)
+	restored := claudeRow(repairParent, "")
+	repairs := []struct {
+		name           string
+		seed           func(*testing.T, Config)
+		kind, recovery JournalKind
+		recoveries     int
+		wrote          string
+		started        []string
+		repaired       func(t *testing.T, path, log string)
+	}{
+		{
+			name: "the lost rows of a failed write",
+			seed: func(t *testing.T, cfg Config) { seedJournalLines(t, cfg, observedSeed(t)) },
+			kind: repairDoneKind, recovery: observedRowKind, recoveries: 4, wrote: "lost rows into",
+			started: append([]string{repairParent + " - -"}, startedOnTurn...),
+			repaired: func(t *testing.T, path, log string) {
+				rows := lostRowsAt(t, path)
+				repairedTurn(t, rows, 1, log)
+				if len(rows) != 5 {
+					t.Fatalf("the transcript holds %d rows, want the restored one and each row of the turn once: %+v; the bridge logged:\n%s", len(rows), rows, log)
+				}
+			},
+		},
+		{
+			name: "a stopped turn",
+			seed: func(t *testing.T, cfg Config) {
+				seed, _ := repairSeed(t, true)
+				seedJournalFile(t, cfg, seed)
+			},
+			kind: recoveryRepairedKind, recovery: recoveryRowKind, recoveries: 1, wrote: "the start writes the stopped turn",
+			started: []string{startedOnParent, startedOnFrame, startedOnInterrupt},
+			repaired: func(t *testing.T, path, log string) {
+				stoppedTurnRows(t, rowsAt(t, path), 1, frameMessage(t, line), log)
+			},
+		},
+	}
+	answers := []struct{ name, answer string }{
+		{"an error after the store kept it", "stored"},
+		{"an error, the store keeping nothing", "unstored"},
+		{"no answer before a kill", "none"},
+	}
+	nexts := []struct {
+		name         string
+		file, before bool
+	}{
+		{name: "a fresh workspace with the transcript the repair left"},
+		{name: "a fresh workspace with the transcript from before the repair", before: true},
+		{name: "the same workspace", file: true},
+	}
+	for _, repair := range repairs {
+		for _, answer := range answers {
+			for _, next := range nexts {
+				t.Run(repair.name+"/"+answer.name+"/"+next.name, func(t *testing.T) {
+					sink := &repairRecordStore{answer: answer.answer, entered: make(chan struct{}), release: make(chan struct{})}
+					release := sync.OnceFunc(func() { close(sink.release) })
+					first := unansweredRig(t, func(cfg Config, config string) JournalSink {
+						writeRestored(t, restoredTranscript(config), restored)
+						repair.seed(t, cfg)
+						return sink
+					})
+					t.Cleanup(func() {
+						release()
+						first.end()
+					})
+					if answer.answer == "none" {
+						testwait.Receive(t, "the store to hold the repair's record unanswered", sink.entered)
+					} else {
+						first.logged("is not durable, so the next start records it")
+						startedOn(first)
+					}
+					journal, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(first.record), sessionID))
+					if err != nil {
+						t.Fatal(err)
+					}
+					transcript, err := os.ReadFile(rigTranscript(first))
+					if err != nil {
+						t.Fatal(err)
+					}
+					stored, err := sink.Load(context.Background())
+					if err != nil {
+						t.Fatal(err)
+					}
+					repair.repaired(t, rigTranscript(first), first.log.String())
+					if n := kindCount(first.journal(), repair.kind); n != 1 {
+						t.Fatalf("the journal's file holds %d records of the repair, want the one the store left unanswered", n)
+					}
+					held := sink.stored(t)
+					if got, want := kindCount(held, repair.kind), map[bool]int{true: 1}[answer.answer == "stored"]; got != want {
+						t.Fatalf("the store holds %d records of the repair, want %d", got, want)
+					}
+					if n := kindCount(held, repair.recovery); n != repair.recoveries {
+						t.Fatalf("the store holds %d records the repair writes from, want all %d while the repair is not durable", n, repair.recoveries)
+					}
+					if answer.answer != "none" {
+						first.end()
+					}
+
+					seedJournal, seedTranscript := stored, string(transcript)
+					if next.file {
+						seedJournal = journal
+					}
+					if next.before {
+						seedTranscript = restored
+					}
+					// Each rig has a configuration directory of its own, and a start in production
+					// resumes at the path its workspace had, which the repair's records name: the
+					// next start's records are moved to its directory as its workspace is.
+					var store *journalStore
+					second := unansweredRig(t, func(cfg Config, config string) JournalSink {
+						moved := func(data []byte) []byte {
+							return bytes.ReplaceAll(data, []byte(filepath.Dir(first.record)), []byte(config))
+						}
+						path := claudelaunch.JournalPath(config, sessionID)
+						if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(path, moved(seedJournal), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						writeRestored(t, restoredTranscript(config), seedTranscript)
+						store = storeHolding(t, moved(stored))
+						return store
+					})
+					if got := startedOn(second); !slices.Equal(got, repair.started) {
+						t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, repair.started, second.log)
+					}
+					repair.repaired(t, rigTranscript(second), second.log.String())
+					if wrote := strings.Contains(second.log.String(), repair.wrote); wrote != next.before {
+						t.Fatalf("the next start wrote rows %t, want %t: the transcript it started from held them %t; the bridge logged:\n%s", wrote, next.before, !next.before, second.log)
+					}
+					second.logged("the restart takes attempt " + dispatchUUID)
+					second.waitFor("the store to hold the repair's record", func() bool { return kindCount(store.stored(t), repair.kind) > 0 })
+					if owing, _ := openRepairs(journalEntriesOf(store.stored(t))); len(owing) != 0 {
+						t.Fatalf("the store holds a repair still owed for rows %v", owing)
+					}
+					second.quiet()
+					if n := second.writes(dispatchUUID); n != 0 {
+						t.Fatalf("the Send was handed over %d times; the bridge logged:\n%s", n, second.log)
+					}
+				})
+			}
 		}
 	}
 }
