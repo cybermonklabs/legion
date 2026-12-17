@@ -115,11 +115,10 @@ default, which changed meanwhile). Each ends where its events would have ended h
 answered: a labelled root is admitted, a child of a live tree is recorded under it, parents
 before children, and a person's issue is left as it is, with no one moving anything. A recovery
 whose listing fails is tried again, 30 seconds doubling to 10 minutes; a restart's boot listing is
-that recovery. An architect's `set_child_todo` of a child on an unread repository writes the child
-`todo` and answers that the daemon has not taken it yet: the recovery records the child once GitHub
-answers. `set_child_todo` refuses a child whose parent the daemon has not recorded in the tree
-(`PARENT_NOT_RECORDED`), so the architect sets the parent `todo` first, and no child waits on a
-parent.
+that recovery. An architect's `todo` on a child on an unread repository is applied silently for
+that repository: the recovery records the child once GitHub answers. The daemon records a child
+only under a parent it has recorded in the tree, so the architect sets the parent `todo` first, and
+no child waits on a parent.
 
 Beside the two role Apps, each preparation asks Dispatch whether its GitHub App, the Envoy App
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the

@@ -18,6 +18,6 @@ Before a later release starts on that database again, every cursor has to be nul
 the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets them so, and a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the header says why).
 
 Before a project moves to the release that deletes linger and child promotion, its Dispatch must serve with `DISPATCH_PARENT_STATUS_RULE=on`.
-Without that rule, a closed root can leave open children that `set_child_todo` and `rerun_child` refuse with `PARENT_CLOSED`.
+Without that rule, a closed root can leave open children under it that never run, and Dispatch does not judge an agent's status write on a child.
 Enable the rule in the project-wide deployment change.
 Its one-time boot repair reopens each necessary ancestor in place and keeps parent links, so it strands no child.

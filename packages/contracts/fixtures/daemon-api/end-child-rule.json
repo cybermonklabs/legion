@@ -1,3 +1,3 @@
 {
-  "rule": "A child closes from its merge and its checks. You write no status on a child, and the daemon sets such a write back. To cancel, defer or redistribute a child, ask the controller (escalate) or a person."
+  "rule": "A child closes from its merge and its checks. You set a child of yours todo in Dispatch only while it is in triage; Dispatch refuses every other status you write on a child. To cancel, defer or redistribute a child, ask the controller (escalate) or a person."
 }

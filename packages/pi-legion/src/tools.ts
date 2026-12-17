@@ -1126,7 +1126,8 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done, then sign off again; while you wait, a parent whose plan has one task stays in accepting and " +
         "gives its admission slot back so its children can start. In a plan of several tasks a child binds no task and holds no sign-off. " +
-        "A child closes from its merge and its checks. You write no status on a child, and the daemon sets such a write back. " +
+        "A child closes from its merge and its checks. You set a child of yours todo in Dispatch only while it is in triage; " +
+        "Dispatch refuses every other status you write on a child. " +
         "To cancel, defer or redistribute a child, ask the controller (escalate) or a person. " +
         "Hold the acceptance until each such child closes or the controller or a person moves it. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +

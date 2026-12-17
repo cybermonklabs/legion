@@ -141,11 +141,11 @@ admission to close. The architect:
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
 
-The architect sets each child `todo` with the `legion` tool's `set_child_todo`, one call per child.
-The answer says whether the child runs a phase now and, when it does not, why it cannot start, as
-`legion state` shows it in the child's `why`. The architect writes no other status on a child: a
-child closes from its merge and its checks, Legion sets back an architect's status on a child, and
-the controller or you cancel, defer or redistribute a child.
+The architect sets each child `todo` in Dispatch itself, while the child is in `triage`.
+Dispatch takes that write on a child only from its managing architect, and refuses every other status an architect writes on a child, naming the reason.
+A child that you or the controller moved to `backlog` or `icebox` stays there until one of you moves it.
+`legion state` shows why a child set `todo` cannot start yet, in the child's `why`.
+A child closes from its merge and its checks, and the controller or you cancel, defer or redistribute a child.
 
 Size pull requests to deliver the work most efficiently and reliably, with no preference on their number.
 Each round tests a large pull request whole again; one failure holds all the work, and the request merges late.
@@ -268,10 +268,10 @@ and review, and its attestation of their joined work gates the merge.
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
-starts: for a child, before `set_child_todo` sets it `todo`, since a child set `todo` can start its
-first step in the next admission pass, which runs within one rest and one pass of the call (the
+starts: for a child, before its architect sets it `todo`, since a child set `todo` can start its
+first step in the next admission pass, which runs within one rest and one pass of that write (the
 rest is twice the summed duration of the passes that began since the last rest ran out, and at
-least two seconds), so a plan given after the call comes too late.
+least two seconds), so a plan given after that write comes too late.
 Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
@@ -1184,8 +1184,7 @@ notice, `closed-check-failed`.
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
-A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`;
-or a person's approval of a parked root's spec.
+A request is a person's, an operator's or the controller's `todo`, or a person's approval of a parked root's spec.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1423,7 +1422,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
 issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+among them) clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
