@@ -907,6 +907,7 @@ var witnessesEntryZeroRuns = leanlink.NewTheorems("../../lean", "Cores.Workflow.
 	"Workflow.Witnesses.EntryZeroRuns.entry_zero_only_run_is_read",
 	"Workflow.Witnesses.EntryZeroRuns.entry_zero_later_run_is_current",
 	"Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded",
+	"Workflow.Witnesses.EntryZeroRuns.entry_zero_off_its_task_place",
 	"Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing")
 
 func TestLean_Witnesses_EntryZeroRuns_entry_zero_only_run_is_read(t *testing.T) {
@@ -919,6 +920,10 @@ func TestLean_Witnesses_EntryZeroRuns_entry_zero_later_run_is_current(t *testing
 
 func TestLean_Witnesses_EntryZeroRuns_two_entry_zero_runs_excluded(t *testing.T) {
 	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded")
+}
+
+func TestLean_Witnesses_EntryZeroRuns_entry_zero_off_its_task_place(t *testing.T) {
+	witnessesEntryZeroRuns.Check(t, "Workflow.Witnesses.EntryZeroRuns.entry_zero_off_its_task_place")
 }
 
 func TestLean_Witnesses_EntryZeroRuns_settle_start_entry_zero_withdraws_nothing(t *testing.T) {

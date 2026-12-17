@@ -1028,6 +1028,11 @@
       "test": "TestLean_Witnesses_EntryZeroRuns_two_entry_zero_runs_excluded"
     },
     {
+      "name": "Workflow.Witnesses.EntryZeroRuns.entry_zero_off_its_task_place",
+      "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
+      "test": "TestLean_Witnesses_EntryZeroRuns_entry_zero_off_its_task_place"
+    },
+    {
       "name": "Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing",
       "module": "Cores.Workflow.Witnesses.EntryZeroRuns",
       "test": "TestLean_Witnesses_EntryZeroRuns_settle_start_entry_zero_withdraws_nothing"

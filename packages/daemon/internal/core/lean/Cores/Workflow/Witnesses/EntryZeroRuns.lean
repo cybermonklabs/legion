@@ -1,21 +1,28 @@
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.UnreadReturn
+import Cores.Workflow.Proofs
 
 /-!
-# The table of the loader's entry-0 runs (LEGION 2026-12-17 11:08Z, R20)
+# The table of the loader's entry-0 runs (LEGION 2026-12-17 11:08Z and 12:11Z, R20)
 
 Each case is read on the copy's `step`, on #9982's fixture (`Witnesses/OwnHeadRead.lean`): a plan that attests; `a`
-implements and is done at `head-a`; `c` implements, needs `a`, and passed at `head-c`, its pass carrying `a@head-a` to
-`head-c`, its pull request open, with no read of `head-c`.
+implements and is done at `head-a`; `c` implements, needs `a`, and passed at `head-c`, its pull request open, with no
+read of `head-c`; or on `Proofs.lean`'s `Witness` line, for a report.
 
 - `entry_zero_only_run_is_read`: `c`'s only run in the generation has entry 0 (`cRun0`, a run whose start raised no
-  entry). Under the contract the loader reads it as `c`'s current run: the settle asks the read of `head-c`, naming
-  entry 0, and `c` stays passed, not returned. Today's loader drops the run (`load.go:489`), which is the state
-  `UnreadReturn.noRun`, on which the settle returns `c` (`UnreadReturn.no_run_returns`).
-- `entry_zero_later_run_is_current`: beside `cRun0` a later run of the same task, place and role at entry 2
-  (`cRun2`): the later run is current, in either order of `State.runs`, and the read names entry 2.
-- `two_entry_zero_runs_excluded`, the contract's control: two entry-0 runs of one task, place and role, of two claims.
-  The contract fails, and the copy's current run turns on the list's order.
+  entry), at the place `c` stands. Under the contract the loader reads it as `c`'s current run: the settle asks the
+  read of `head-c`, naming entry 0, and `c` stays passed, not returned. Today's loader drops the run (`load.go:489`),
+  which is the state `UnreadReturn.noRun`, on which the settle returns `c` (`UnreadReturn.no_run_returns`). It is also
+  the state the loader gives where `cRun0` is later than a run of `c` at a positive entry (12:11Z: the later alone).
+- `entry_zero_later_run_is_current`: where a run of the same task, place and role at entry 2 (`cRun2`) is the later,
+  the loader gives it alone: the contract holds, and the read names entry 2. `cRun0` beside it fails the contract, in
+  either order, though the copy would read `cRun2` either way.
+- `two_entry_zero_runs_excluded`: two entry-0 runs of one task, place and role, of two claims, fail the contract, and
+  the copy's current run would turn on the list's order.
+- `entry_zero_off_its_task_place`: on the `Witness` line, task `a` stands at testing and its implementer's only run, at
+  implementing, has entry 0. That fails the contract at a `Settle` (12:11Z: an entry-0 run is read only at its task's
+  place), and holds at a report of that run's own claim, which the loader reads (`RunOfClaim`): rule 9 then reads the
+  late report as of implementing and refuses it, where with no run of its claim it would read as of testing.
 - `settle_start_entry_zero_withdraws_nothing`: a settle before a start at `c`'s place, whose open run has entry 0 (a run
   no start counted), with a task owed there at entry 3. The run end withdraws an owed task only for a run of a positive
   entry, so it ends the run and withdraws nothing, whether the start runs the run's entry again (the engine's
@@ -31,7 +38,7 @@ open Workflow Workflow.EntryZeroRuns Workflow.Witnesses.OwnHeadRead Workflow.Wit
 def cRun0 : Run :=
   { (default : Run) with task := "c", place := 1, role := Implementer, claim := "impl-c", entry := 0 }
 
-/-- A later run of `c` at place 1 and the same role, at entry 2. -/
+/-- A run of `c` at place 1 and the same role, at entry 2. -/
 def cRun2 : Run :=
   { (default : Run) with task := "c", place := 1, role := Implementer, claim := "impl-c2", entry := 2, given := true }
 
@@ -41,41 +48,63 @@ def onlyZero : State := { noRun PullRequestOpen with runs := [cRun0] }
 def onlyZeroOut : State × List Effect := step onlyZero (NewSettle 100)
 
 theorem entry_zero_only_run_is_read :
-    EntryZeroCurrent onlyZero ∧ entryRun onlyZero.runs "c" 1 Implementer = (cRun0, true) ∧
+    EntryZeroCurrent onlyZero (NewSettle 100) ∧ entryRun onlyZero.runs "c" 1 Implementer = (cRun0, true) ∧
     latestRunAt onlyZero.runs "c" 1 = (cRun0, true) ∧
-    onlyZeroOut.1.tasks.getD 1 default = cTask carried PullRequestOpen ∧
+    onlyZeroOut.1.tasks.getD 1 default = cTask OwnHeadRead.carried PullRequestOpen ∧
     onlyZeroOut.2.map (·.kind) = [EffectReadInputs] ∧
     (onlyZeroOut.2.getD 0 default).inputs = { task := "c", attempt := 0, position := 1, entry := 0 } ∧
     (noRunOut.1.tasks.getD 1 default).state = TaskRunning ∧ (noRunOut.1.tasks.getD 1 default).pass = 1 := by
   decide +kernel
 
-/-- `cRun0` and a later run of the same task, place and role at entry 2. -/
+/-- The later run at entry 2, which the loader gives alone. -/
+def laterAlone : State := { noRun PullRequestOpen with runs := [cRun2] }
+
+def laterAloneOut : State × List Effect := step laterAlone (NewSettle 100)
+
+/-- `cRun0` beside the later run, which the loader never gives. -/
 def zeroAndLater : State := { noRun PullRequestOpen with runs := [cRun0, cRun2] }
 
-def zeroAndLaterOut : State × List Effect := step zeroAndLater (NewSettle 100)
-
 theorem entry_zero_later_run_is_current :
-    EntryZeroCurrent zeroAndLater ∧ entryRun zeroAndLater.runs "c" 1 Implementer = (cRun2, true) ∧
-    entryRun [cRun2, cRun0] "c" 1 Implementer = (cRun2, true) ∧
-    latestRunAt zeroAndLater.runs "c" 1 = (cRun2, true) ∧
-    zeroAndLaterOut.1.tasks.getD 1 default = cTask carried PullRequestOpen ∧
-    zeroAndLaterOut.2.map (·.kind) = [EffectReadInputs] ∧
-    (zeroAndLaterOut.2.getD 0 default).inputs = { task := "c", attempt := 0, position := 1, entry := 2 } := by
+    EntryZeroCurrent laterAlone (NewSettle 100) ∧ entryRun laterAlone.runs "c" 1 Implementer = (cRun2, true) ∧
+    laterAloneOut.1.tasks.getD 1 default = cTask OwnHeadRead.carried PullRequestOpen ∧
+    laterAloneOut.2.map (·.kind) = [EffectReadInputs] ∧
+    (laterAloneOut.2.getD 0 default).inputs = { task := "c", attempt := 0, position := 1, entry := 2 } ∧
+    ¬ EntryZeroCurrent zeroAndLater (NewSettle 100) ∧
+    ¬ EntryZeroCurrent { zeroAndLater with runs := [cRun2, cRun0] } (NewSettle 100) ∧
+    entryRun zeroAndLater.runs "c" 1 Implementer = (cRun2, true) ∧
+    entryRun [cRun2, cRun0] "c" 1 Implementer = (cRun2, true) := by
   decide +kernel
 
 /-- Two entry-0 runs of `c` at place 1 and the same role, of two claims. -/
 def twoZero : State := { noRun PullRequestOpen with runs := [cRun0, { cRun0 with claim := "impl-c-old" }] }
 
 theorem two_entry_zero_runs_excluded :
-    ¬ EntryZeroCurrent twoZero ∧ entryRun twoZero.runs "c" 1 Implementer = (cRun0, true) ∧
+    ¬ EntryZeroCurrent twoZero (NewSettle 100) ∧ entryRun twoZero.runs "c" 1 Implementer = (cRun0, true) ∧
     entryRun twoZero.runs.reverse "c" 1 Implementer = ({ cRun0 with claim := "impl-c-old" }, true) := by
+  decide +kernel
+
+/-- On the `Witness` line, `a`'s implementer run at implementing (place 2) whose start raised no entry. -/
+def implRun0 : Run := { Witness.run 2 Implementer "i" 0 with given := false }
+
+/-- `a` stands at testing (place 3); its implementer's only run is `implRun0`. -/
+def offPlace : State := { Witness.at_ 3 with runs := [Witness.run 1 Planner "p" 1, implRun0] }
+
+/-- A late report of `implRun0`, naming no entry. -/
+def lateImpl : Report := Witness.by_ Implementer "i" 0 "{}"
+
+theorem entry_zero_off_its_task_place :
+    ¬ EntryZeroCurrent offPlace (NewSettle 100) ∧ EntryZeroCurrent offPlace (NewReport 200 lateImpl) ∧
+    reportedPhase offPlace lateImpl Testing = Implementing ∧
+    (step offPlace (NewReport 200 lateImpl)).2.map (fun f => (f.kind, f.refuse.code)) =
+      [(EffectRefuse, "HANDOFF_NOT_CURRENT_PHASE")] ∧
+    reportedPhase { offPlace with runs := [Witness.run 1 Planner "p" 1] } lateImpl Testing = Testing := by
   decide +kernel
 
 /-- `c` running at place 1, its open run of the generation at entry 0 (a run no start counted), and a task owed at
 that place and role at entry 3. -/
 def zeroOpen : State :=
   { (default : State) with
-    generation := 1, tasks := [{ cTask carried PullRequestOpen with state := TaskRunning }],
+    generation := 1, tasks := [{ cTask OwnHeadRead.carried PullRequestOpen with state := TaskRunning }],
     openRuns := [{ generation := 1, task := "c", place := 1, role := Implementer, claim := "impl-c", entry := 0,
                    retroOpen := false }],
     owed := [{ effect := 5, claim := "impl-c", task := "c", place := 1, role := Implementer, entry := 3 }],
@@ -109,6 +138,12 @@ info: 'Workflow.Witnesses.EntryZeroRuns.two_entry_zero_runs_excluded' depends on
  Quot.sound]
 -/
 #guard_msgs in #print axioms two_entry_zero_runs_excluded
+/--
+info: 'Workflow.Witnesses.EntryZeroRuns.entry_zero_off_its_task_place' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms entry_zero_off_its_task_place
 /--
 info: 'Workflow.Witnesses.EntryZeroRuns.settle_start_entry_zero_withdraws_nothing' depends on axioms: [propext,
  Classical.choice,

@@ -1,29 +1,31 @@
 import Cores.Workflow.CaseRules
 
 /-!
-# The loader's entry-0 runs (LEGION 2026-12-17 11:08Z, R20)
+# The loader's entry-0 runs (LEGION 2026-12-17 11:08Z and 12:11Z, R20)
 
 A run whose start raised no entry stores entry 0: a reviewer's step that no start recorded (the migration
 `20261210084214_legacy_reviewer_runs`), the owner's acceptance, a promotion's start of a step whose worker it does not
 start, a retro after a close. R20: each run keeps its entry, so no migration gives such a run another. LEGION's loader
 contract of 2026-12-17 11:08Z instead: the loader reads an entry-0 run as its place's current run where it is the only
 run of that task, place and role in the generation, and where a later run of the same task, place and role stands, the
-later run is current. Today's loader keeps no entry-0 run of `EntryRuns` (`corerun/workflowcore/load.go:489`, and
-`record.Postgres.EntryRuns` reads `entry > 0`), so a passed task whose only run in the generation has entry 0 reads as
-having none, and the settle returns it (`unreadable`, LEGION's decision of 06:33Z).
+later run is current. LEGION ruled at 12:11Z on how: (1) the loader reads an entry-0 run only at the place its task
+stands; (2) of an entry-0 run and a run of a positive entry of one task, place and role, the loader gives the later
+alone, by the runs' start, so `State.runs` never holds both. Today's loader keeps no entry-0 run of `EntryRuns`
+(`corerun/workflowcore/load.go:489`, and `record.Postgres.EntryRuns` reads `entry > 0`), so a passed task whose only
+run in the generation has entry 0 reads as having none, and the settle returns it (`unreadable`, 06:33Z).
 
 The copy reads a place's current run as the run of the highest entry there, the first in `State.runs`' order among runs
 of one entry (`entryRun`, `latestRunAt`, `lastRunOfRole`). That names the loader's current run where the contract holds:
 
-- `EntryZeroCurrent`: at a task, place and role, `State.runs` holds at most one run of entry 0. The other half of the
-  contract is an order `State` does not carry: a run of a positive entry beside an entry-0 run of the same task, place
-  and role is the later one, which the loader reads as current. The report's own run (`record.Store.RunOfClaim`, read
-  beside them for a report of its claim) may be an earlier entry-0 run beside a later run, which the contract allows;
-  two entry-0 runs of one task, place and role it excludes, since the copy's reading would turn on the list's order
-  (`Witnesses/EntryZeroRuns.lean`, `two_entry_zero_runs_excluded`).
-- `entryRun_entry_zero`: under the contract, an entry-0 run with no run of a positive entry at its task, place and role
-  is the current run `entryRun` reads, and `entryRun_later`: a run of a positive entry there makes the current run one
-  of a positive entry, whatever the contract.
+- `EntryZeroCurrent s e`: each entry-0 run of `s.runs` is the only run of its task, place and role, and stands at the
+  place its task stands, or is the report's own run (the claim's run as the engine's completion reads it,
+  `record.Store.RunOfClaim`, which the loader reads for a report of that claim). The report's own run is how rule 9
+  reads which phase a report is of: without it, a late report of a run at a place its task left, holding no entry,
+  would read as of the phase the task stands at. The order of (2), by start, is the loader's: `State` carries no
+  start, and gives the later run alone.
+- `entryRun_entry_zero`: under the contract, an entry-0 run is the current run `entryRun` reads at its task, place and
+  role, and `entryRun_later`: a run of a positive entry there makes the current run one of a positive entry, whatever
+  the contract.
 - `latestRunAt_ran` and `unreadable_of_run`: any run at a task's place, of entry 0 or above, is a run the read of its
   head can name (`latestRunAt`), so the task is never `unreadable` and the settle's last pass does not return it for
   want of a run (LEGION's decision of 06:33Z reads "no run in the current generation"). The read names entry 0, which
@@ -44,19 +46,16 @@ Where else the copy reads an entry as above 0, and what an entry-0 current run d
 - The report reads the current run's claim as the step's worker (`HANDOFF_NOT_THE_STEPS_WORKER`), and the reviewer's
   claim (`reviewerClaim`), from an entry-0 current run as from any other; `reviewHistory` proves a review only of a run
   given its task (`given`), which a run no start raised is not.
-- Rule 8 (`EntryDiffers`, `HANDOFF_STALE_ENTRY`) compares entries above 0 alone, so an entry-0 current run fences no
-  report. With the contract's order (a run of a positive entry beside an entry-0 run is the later one) no report of an
-  earlier entry meets an entry-0 current run. Where an entry-0 run is later than a run of a positive entry at its task,
-  place and role (a retro after a close), the copy's reading and LEGION's part ways: given both runs, it reads the
-  earlier as current, and given the entry-0 run alone, it takes a report of the earlier entry. That case is LEGION's
-  to rule on; no rule here reads it.
 - Rule 9's run of a report (`reportedRun`, doc.go:458-460) is the claim's run at the report's entry where that entry
-  is above 0, else the claim's run of the highest entry, the first in `State.runs`' order among runs of one entry;
-  `scopeTask` and `lastRunOfRole` read a claim's or a role's run the same way. Under the contract every place keeps its
-  entry-0 current run, so a claim with entry-0 runs at two places of a task (its implementing run, ended, and its
-  retro run, open) reads the earlier place's: a retro report of entry 0 is then judged at implementing and refused
-  (`HANDOFF_NOT_CURRENT_PHASE`), where the loader that reads the claim's open run alone takes it. This case is
-  LEGION's to rule on too; no rule here reads it.
+  is above 0, else the claim's run of the highest entry, the first in `State.runs`' order among runs of one entry. Read
+  at every place, a claim's entry-0 runs at two places of a task (its implementing run, ended, and its retro run, open)
+  stood together, and a retro report of entry 0 was judged at implementing and refused. (1) reads no entry-0 run at a
+  place its task left but the report's own, so they no longer stand together.
+- Rule 8 (`EntryDiffers`, `HANDOFF_STALE_ENTRY`) compares the report's entry with the current run's only where both are
+  above 0, as Go's `record.EntriesDiffer` does for the completion route's entry fence (`intake.EntryFence`), the owed
+  answer and the workflow. So where an entry-0 run is the later, current run, a report of the earlier run's positive
+  entry is not fenced, and a report that names no entry (entry 0) is not fenced against a run of a positive entry.
+  Rule 8 stands as it is: whether to fence either case is LEGION's question of 12:11Z, still open.
 -/
 
 namespace Workflow
@@ -70,14 +69,16 @@ def SameStep (q r : Run) : Prop := q.task = r.task ∧ q.place = r.place ∧ q.r
 
 instance (q r : Run) : Decidable (SameStep q r) := by unfold SameStep; infer_instance
 
-/-- LEGION's loader contract of 2026-12-17 11:08Z on `State.runs` (R20: each run keeps its entry, so no migration):
-at a task, place and role, at most one run of entry 0 stands. The loader reads such a run as its place's current run
-where it is the only run of that task, place and role in the generation; where a later run of the same task, place and
-role stands, the later run is current, and a run of a positive entry beside it is that later run. -/
-def EntryZeroCurrent (s : State) : Prop :=
-  ∀ r ∈ s.runs, r.entry = 0 → ∀ q ∈ s.runs, SameStep q r → q.entry = 0 → q = r
+/-- LEGION's loader contract on `State.runs` for event `e`, of 2026-12-17 11:08Z as ruled at 12:11Z (R20: each run keeps
+its entry, so no migration): an entry-0 run is the only run of its task, place and role (of it and a run of a positive
+entry the loader gives the later alone, by their start), and stands at the place its task stands, or is the report's
+own run. -/
+def EntryZeroCurrent (s : State) (e : Event) : Prop :=
+  ∀ r ∈ s.runs, r.entry = 0 →
+    (∀ q ∈ s.runs, SameStep q r → q = r) ∧
+    ((∃ t ∈ s.tasks, t.id = r.task ∧ t.«at» = r.place) ∨ (e.kind = EventReport ∧ r.claim = e.report.claim))
 
-instance (s : State) : Decidable (EntryZeroCurrent s) := by unfold EntryZeroCurrent; infer_instance
+instance (s : State) (e : Event) : Decidable (EntryZeroCurrent s e) := by unfold EntryZeroCurrent; infer_instance
 
 /-! ## The copy's run readers as the first run no run above -/
 
@@ -165,30 +166,21 @@ theorem unreadable_of_run {s : State} {t : Task} {r : Run} (hr : r ∈ s.runs) (
   unfold unreadable
   simp [hran]
 
-/-- Under the loader's contract, an entry-0 run with no run of a positive entry at its task, place and role is the
-current run the copy reads there (`entryRun`): LEGION's 11:08Z, the only run of that task, place and role. -/
-theorem entryRun_entry_zero {s : State} (hc : EntryZeroCurrent s) {r : Run} (hr : r ∈ s.runs) (h0 : r.entry = 0)
-    (hpos : ∀ q ∈ s.runs, SameStep q r → q.entry ≤ 0) :
-    entryRun s.runs r.task r.place r.role = (r, true) := by
+/-- Under the loader's contract, an entry-0 run is the current run the copy reads at its task, place and role
+(`entryRun`): LEGION's 11:08Z and 12:11Z, the only run there. -/
+theorem entryRun_entry_zero {s : State} {e : Event} (hc : EntryZeroCurrent s e) {r : Run} (hr : r ∈ s.runs)
+    (h0 : r.entry = 0) : entryRun s.runs r.task r.place r.role = (r, true) := by
   rw [entryRun_top]
   have hq : atStep r.task r.place r.role r = true := by simp
   have hsome := topOf_isSome (q := atStep r.task r.place r.role) weak_entry s.runs
   have hany : s.runs.any (atStep r.task r.place r.role) = true := List.any_eq_true.2 ⟨r, hr, hq⟩
   rw [hany] at hsome
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 hsome
-  obtain ⟨hvm, hvq, hvtop⟩ := topOf_spec hv
+  obtain ⟨hvm, hvq, -⟩ := topOf_spec hv
   have hvs : SameStep v r := by
     simp only [atStep, Bool.and_eq_true, beq_iff_eq] at hvq
     exact ⟨hvq.1.1, hvq.1.2, hvq.2⟩
-  have hle1 : ¬ r.entry > v.entry := by
-    have := hvtop r hr hq
-    simpa using this
-  have hle2 := hpos v hvm hvs
-  have hv0 : v.entry = 0 := by
-    rw [h0] at hle1
-    rw [Int64.not_lt] at hle1
-    exact Int64.le_antisymm hle2 hle1
-  have hvr := hc r hr h0 v hvm hvs hv0
+  have hvr := (hc r hr h0).1 v hvm hvs
   rw [hv, hvr]
   rfl
 
