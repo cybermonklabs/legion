@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient } from "@tanstack/react-query";
 
 import { decisionReadinessQuery } from "../features/inbox/decision-readiness";
@@ -33,7 +34,13 @@ function staleReadiness(incoming: DispatchEvent): string[] {
     named: decisionReadinessQuery("artifact-3", "ship_it").queryKey,
     other: decisionReadinessQuery("artifact-9", "ship_it").queryKey,
   };
-  for (const key of Object.values(reads)) client.setQueryData(key, { loaded: true });
+  const answer: BlockReadiness = {
+    admission: { state: "writable" },
+    ask: null,
+    document: `sha256:${"a".repeat(64)}`,
+    node: { type: "ask" },
+  };
+  for (const key of Object.values(reads)) client.setQueryData(key, answer);
   refreshQueries(client, eventRefreshTargets(incoming, "alice"));
   return Object.entries(reads)
     .filter(([, key]) => client.getQueryState(key)?.isInvalidated === true)

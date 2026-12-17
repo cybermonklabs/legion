@@ -12,7 +12,13 @@
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
 import { type DocumentJSON, drawDisplayTree, findBlockHost } from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryKey,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   createContext,
   memo,
@@ -1019,6 +1025,46 @@ function earlyDecisionOf(
 }
 
 /**
+ * Whether the answer the query `queryKey` names holds was composed before a change an event
+ * reported: an event's refresh marks the reads it can change (`refreshQueries`), and an answer
+ * stays marked until a read lands, unless that read was already out when the mark came, whose
+ * answer the mark clears all the same. Either way the read after the change is still to come.
+ */
+function useSupersededAnswer(queryKey: QueryKey): boolean {
+  const client = useQueryClient();
+  const hash = hashKey(queryKey);
+  const store = useMemo(() => {
+    const cache = client.getQueryCache();
+    let markedWhileOut = false;
+    let landedAt: number | undefined;
+    return {
+      read: () => {
+        const query = cache.get(hash);
+        return (
+          query?.state.data !== undefined &&
+          (query.state.isInvalidated || query.state.dataUpdatedAt === landedAt)
+        );
+      },
+      subscribe: (changed: () => void) =>
+        cache.subscribe((event) => {
+          if (event.type !== "updated" || event.query.queryHash !== hash) return;
+          const { action, query } = event;
+          if (action.type === "fetch") {
+            markedWhileOut = false;
+          } else if (action.type === "invalidate") {
+            markedWhileOut = query.state.fetchStatus !== "idle";
+          } else if (action.type === "success" && markedWhileOut) {
+            markedWhileOut = false;
+            landedAt = query.state.dataUpdatedAt;
+          }
+          changed();
+        }),
+    };
+  }, [client, hash]);
+  return useSyncExternalStore(store.subscribe, store.read);
+}
+
+/**
  * The two hosts draw the same pane - a question written as a decision block
  * (`ReadingPane.tsx`) and a thread in its own document (`ThreadPane.tsx`) - and differ only in
  * what they put in it: the head, what the frame is of, what it falls back to, the name the
@@ -1166,13 +1212,20 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     ...decisionReadinessQuery(artifactId, blockId),
     enabled: decision !== undefined,
   });
+  // An answer composed before a change of the block's facts is read again: until the item's early
+  // form has drawn, the column takes it as still out, so no footer is chosen and no result is
+  // completed from facts already gone. A form already drawn stays until the newer answer lands.
+  const superseded = useSupersededAnswer(decisionReadinessQuery(artifactId, blockId).queryKey);
+  const readinessAnswer =
+    superseded && earlyItem !== item && keptFooter === undefined ? undefined : readiness.data;
   // A retired document whose disposition and block the readiness gives is drawn with no room,
   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
   const roomFree =
     decision !== undefined &&
-    readiness.data !== undefined &&
-    (retirementOf(readiness.data) === "writable" || retirementOf(readiness.data) === "read_only") &&
-    readinessNode(readiness.data) !== undefined;
+    readinessAnswer !== undefined &&
+    (retirementOf(readinessAnswer) === "writable" ||
+      retirementOf(readinessAnswer) === "read_only") &&
+    readinessNode(readinessAnswer) !== undefined;
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
@@ -1219,7 +1272,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     decisionAsk === undefined
       ? undefined
       : earlyDecisionOf(
-          readiness.data,
+          readinessAnswer,
           readiness.isError,
           retiredOnFailure,
           document.ownerRead,

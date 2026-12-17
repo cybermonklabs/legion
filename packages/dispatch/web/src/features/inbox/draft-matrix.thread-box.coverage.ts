@@ -197,7 +197,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (unreadable)", {
     reason: REASONS[10],
   }),
-  ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (failed && !retired)", {
+  ...answers("DocumentPaneBody | ThreadBodyContent | conditional | if (fallsBack)", {
     reason: REASONS[10],
   }),
   ...answers("DocumentPane | ThreadBodyContent | conditional | (hand === undefined) ? …", {
