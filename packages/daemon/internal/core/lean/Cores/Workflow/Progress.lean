@@ -286,13 +286,17 @@ def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧ s.pullRequest.mergedIntoIssueBase = true)
 
-/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, and the history of an
-idle task (`IdleCarried`) and of a task waiting for its agent (a held start, M2). -/
+/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, the history of an idle
+task (`IdleCarried`) and of a task waiting for its agent (a held start, M2), and where a report the core took leaves
+an idle task at its step: only at a reviewing step (the round, M7), an implementing step (its pull request at another
+head, M7) or a merge (M8, or the engine's take): a planning, retro, testing or plan step's report always moves its task
+(`report`, `Step.lean:656-671`, the verdict being pass or fail by `EventOK`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true) ∧
     (Idle t → IdleCarried s t) ∧
+    (Idle t → ReportTaken s t → phaseAt t = Reviewing ∨ phaseAt t = Implementing ∨ phaseAt t = Merging) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
@@ -455,14 +459,17 @@ def StartMatches (s : State) (start : Owe) : Prop :=
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`). The run of an owed task is open from the transaction that applied its owe
 (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`), before its delivery (`daemon/outbox.go:5026-5038`,
-a later transaction) and before any report of its worker; so a delivery, and a report of a claim, find the run of each
-task owed to it open. -/
+a later transaction) and before any report of its worker; so a delivery, and a report of a role, find the run of each
+task owed to it open. The completion route takes a tester's report, and a plan role's, only with the verdict pass or
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
     ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
   (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role →
-    ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation)
+    ∃ r ∈ s.openRuns, r.task = o.task ∧ r.place = o.place ∧ r.generation = s.generation) ∧
+  (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
+    e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail)
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
