@@ -1,6 +1,6 @@
 ---
 name: legion-pr-state
-description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion issue branch, qualify check evidence, or make a tester's, reviewer's or accepting architect's cleanup."
+description: "Use when you read a pull request's state on GitHub: its merge state, a conflict, its required checks or reviews, a missing check, its merge queue entry, or why GitHub refused a merge. Also when merging the base into a Legion task's branch, qualify check evidence, or make a tester's, reviewer's or accepting architect's cleanup."
 ---
 
 # A pull request's state
