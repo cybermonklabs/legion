@@ -112,19 +112,11 @@ function planOf(browser: Browser, testInfo: TestInfo, tab: IssueTab): FirstLoadP
   };
 }
 
-/** A press on `tab`'s own control: its tab, or at 390 px the menu of the tabs where the tab is not
- *  in view. */
+/** A press on `tab`'s own control. Its tab list scrolls at 390 px, and Playwright scrolls the tab
+ *  into view and waits for it to take a press, as every spec that opens a tab does: a check of
+ *  whether it shows right now (`isVisible`) reads a tab list the page has not drawn yet. */
 async function pressTab(page: Page, tab: IssueTab): Promise<void> {
-  const control = page.getByRole("tab", { exact: true, name: TAB_NAMES[tab] });
-  if (await control.isVisible()) {
-    await control.click();
-    return;
-  }
-  await page
-    .getByRole("button", { name: /more tabs|tabs/i })
-    .first()
-    .click();
-  await page.getByRole("menuitem", { exact: true, name: TAB_NAMES[tab] }).click();
+  await page.getByRole("tab", { exact: true, name: TAB_NAMES[tab] }).click();
 }
 
 /** Holds every answer whose path `held` matches `ms` before it lets it through. */
