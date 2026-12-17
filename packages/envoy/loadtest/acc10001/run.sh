@@ -184,6 +184,8 @@ for side in main head; do
   grep -E '^status:' "$OUT/s3$side-load-stats.txt"
 done
 
+# ONLY_S3=1 ends the run here, for a head whose publish path did not change since the last load.
+if [ "${ONLY_S3:-}" = 1 ]; then log "==== DONE (scenario 3 only)"; exit 0; fi
 log "==== SCENARIO 2: load, ENVOY_CI_LANE=on"
 start_hub s2 || exit 72
 taskset -c "$RCPU" "$BIN/hub" apiwatch -dir "$H/cfg" -out "$DATA/s2-apiwatch.tsv" > "$OUT/s2-apiwatch.log" 2>&1 &
