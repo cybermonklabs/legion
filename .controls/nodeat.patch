@@ -1,0 +1,85 @@
+--- a/packages/dispatch/e2e/inbox-thread-parity.e2e.ts
++++ b/packages/dispatch/e2e/inbox-thread-parity.e2e.ts
+@@ -1106,6 +1106,36 @@
+         marks.push(normalizedJson(request.postDataJSON(), seed.aliases));
+       }
+     });
++    page.on("response", async (response) => {
++      const url = new URL(response.url());
++      try {
++        if (
++          url.pathname === "/api/v1/me/replies" &&
++          (url.searchParams.has("issue") || url.searchParams.has("artifact"))
++        ) {
++          const body = (await response.json()) as {
++            total?: number;
++            rows?: { thread_id: string; unread?: boolean; read_through?: string; reply?: { created_at?: string } }[];
++          };
++          const rows = body.rows ?? [];
++          const own = rows.find((row) => row.thread_id === thread.id);
++          console.log("DIAG-SET", kind, url.search, body.total, rows.length, JSON.stringify(own ?? null), JSON.stringify(rows.map((row) => row.thread_id)));
++        }
++        if (url.pathname === `/api/v1/asks/${thread.id}`) {
++          const body = (await response.json()) as {
++            ask?: { state?: string; answer?: { at?: string } | null; issue_key?: string | null; artifact_id?: string | null };
++            replies?: { id: string; created_at: string }[];
++          };
++          const replies = body.replies ?? [];
++          console.log("DIAG-ASK", kind, url.search, JSON.stringify({ state: body.ask?.state, answerAt: body.ask?.answer?.at, issue: body.ask?.issue_key, artifact: body.ask?.artifact_id, replies: replies.length, last: replies.at(-1) }));
++        }
++      } catch (error) {
++        console.log("DIAG-ERR", kind, url.pathname, String(error));
++      }
++    });
++    page.on("request", (request) => {
++      if (request.method() === "PUT") console.log("DIAG-PUT", kind, new URL(request.url()).pathname, request.postData());
++    });
+     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
+     await expect(inboxPane(page).locator(parityResultSelector(thread)).first()).toBeAttached();
+     // A mount alone must send no read mark: one dwell and 150 ms more would have sent it.
+@@ -1138,6 +1168,29 @@
+     expect(hidden).toEqual([]);
+     await expose(true);
+     await newest.scrollIntoViewIfNeeded();
++    console.log("DIAG-SQL", kind, await sql(`select json_build_object(
++      'row', (select row_to_json(u) from user_threads u where login = 'alice' and thread_id = ${sqlLiteral(thread.id)}::uuid),
++      'ask', (select json_build_object('issue', a.issue_key, 'artifact', a.artifact_id, 'asked_of', a.asked_of, 'state', a.state, 'node_kind', a.node_kind, 'answer', a.answer, 'author', a.author) from asks a where a.id = ${sqlLiteral(thread.id)}::uuid),
++      'node', (select json_agg(json_build_object('kind', t.kind, 'to', t.to_id, 'seq', t.seq, 'asserted', t.asserted) order by t.seq) from graph_tuples t where t.from_kind = 'ask' and t.from_id = ${sqlLiteral(thread.id)} and t.kind in ('answered_at', 'answer_state', 'answered_by')),
++      'assignee', (select assignee from issues where key = ${sqlLiteral(seed.press.issue)})
++    )::text`));
++    const listed = await listMyReplies({ issue: seed.press.issue, limit: 200 });
++    console.log("DIAG-API", kind, listed.total, (listed.rows ?? []).length, JSON.stringify((listed.rows ?? []).find((row) => row.thread_id === thread.id) ?? null));
++    console.log("DIAG-RECT", kind, JSON.stringify(await page.evaluate((id) => {
++      const rect = (element: Element | null | undefined) => {
++        if (!element) return null;
++        const box = element.getBoundingClientRect();
++        return [box.top, box.bottom];
++      };
++      const scroller = document.querySelector("[data-inbox-pane-scroller]");
++      const block = document.querySelector(`[data-inbox-decision="${id}"]`);
++      return {
++        scroller: rect(scroller),
++        record: rect(block?.querySelector("[data-ask-record]")),
++        replies: [...(block?.querySelectorAll("[data-reply]") ?? [])].map((reply) => [reply.getAttribute("data-inbox-ask-reply"), ...(rect(reply) ?? [])]),
++        threadBodies: document.querySelectorAll("[data-inbox-thread]").length,
++      };
++    }, thread.id)));
+     if (kind !== "open-ask")
+       await expect.poll(() => marks.length, { timeout: 10_000 }).toBeGreaterThan(0);
+     else {
+--- a/packages/dispatch/e2e/inbox-thread-parity-seed.ts
++++ b/packages/dispatch/e2e/inbox-thread-parity-seed.ts
+@@ -165,6 +165,13 @@
+       await sql(
+         `update asks set created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz, answer = case when answer is null then null else jsonb_set(answer, '{at}', '"2026-01-01T00:00:10Z"') end where id = ${sqlLiteral(id)}::uuid`
+       );
++      await sql(
++        `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
++          select t.from_kind, t.from_id, t.kind, t.to_kind, '2026-01-01T00:00:10Z', now(), t.who, 0, null, true
++          from graph_tuples t
++          where t.from_kind = 'ask' and t.from_id = ${sqlLiteral(id)} and t.kind = 'answered_at' and t.to_kind = 'value' and t.asserted
++          order by t.seq desc limit 1`
++      );
+     } else {
+       await sql(
+         `update ${table} set body = ${sqlLiteral(parityText(kind, "root"))}, created_at = ${sqlLiteral(PARITY_TIME)}::timestamptz where id = ${sqlLiteral(id)}::uuid`

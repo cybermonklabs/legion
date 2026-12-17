@@ -1119,7 +1119,13 @@ for (const kind of [
         style.disabled = visible;
       }, visible);
     await expose(true);
-    const newest = inboxPane(page).locator("[data-inbox-thread-turn], [data-reply]").last();
+    // A decision's document draws other blocks' threads below its own, so its newest reply is
+    // looked for inside its own block.
+    const host =
+      thread.block === undefined
+        ? inboxPane(page)
+        : inboxPane(page).locator(parityResultSelector(thread));
+    const newest = host.locator("[data-inbox-thread-turn], [data-reply]").last();
     await newest.scrollIntoViewIfNeeded();
     // A third of the dwell is too short to mark: a mark sent by its end would be early.
     await pause(Math.floor(DWELL_MS / 3));
