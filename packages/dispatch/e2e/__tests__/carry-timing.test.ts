@@ -19,10 +19,11 @@ function over(gate: number, times: readonly number[]): readonly string[] {
   return caseTiming("case", {}, gate, times).over;
 }
 
-/** Each case kind's gate and its count of timed runs. */
+/** Each case kind's gate and its count of timed runs, with Verification v38's bounds for its median
+ *  and its slowest run, written out so that the rows hold the tool to them. */
 const KINDS = [
-  [ALIGNMENT_GATE_MS, ALIGNMENT_RUNS],
-  [FALLBACK_GATE_MS, FALLBACK_RUNS],
+  [ALIGNMENT_GATE_MS, ALIGNMENT_RUNS, 50, 75],
+  [FALLBACK_GATE_MS, FALLBACK_RUNS, 1_000, 1_500],
 ] as const;
 
 test("each alignment case times 15 runs after one it does not time, and the fallback times each of its 7 runs, Verification v38's counts", async () => {
@@ -38,11 +39,11 @@ test("each alignment case times 15 runs after one it does not time, and the fall
   expect(carryTiming.fallback(120_000, FALLBACK_RUNS).times).toHaveLength(7);
 });
 
-test("a case whose median is at its gate and whose slowest run is at 1.5 times it passes, and a hundredth of a millisecond over either fails that bound alone", () => {
-  for (const [gate, count] of KINDS) {
-    expect(over(gate, [...runs(count - 1, gate), gate * 1.5])).toEqual([]);
-    expect(over(gate, [...runs(count - 1, gate + 0.01), gate * 1.5])).toEqual(["median"]);
-    expect(over(gate, [...runs(count - 1, gate), gate * 1.5 + 0.01])).toEqual(["slowest"]);
+test("a case whose median is at its bound and whose slowest run is at its bound passes, 50 and 75 ms for an alignment and 1 and 1.5 s for the fallback, and a hundredth of a millisecond over either fails that bound alone", () => {
+  for (const [gate, count, median, slowest] of KINDS) {
+    expect(over(gate, [...runs(count - 1, median), slowest])).toEqual([]);
+    expect(over(gate, [...runs(count - 1, median + 0.01), slowest])).toEqual(["median"]);
+    expect(over(gate, [...runs(count - 1, median), slowest + 0.01])).toEqual(["slowest"]);
   }
 });
 
@@ -58,12 +59,12 @@ test("a wait of the gate's size on every run fails the median, and a wait of 1.5
 
 test("the median is the middle run of an odd count, whatever order the runs came in, so fewer than half of the runs slowed leave it alone", () => {
   for (const [gate, count] of KINDS) {
-    const times = runs(count, gate / 2);
-    for (let slowed = 0; slowed < (count - 1) / 2; slowed++) times[slowed] = gate * 1.4;
+    // Every odd index is slowed: fewer than half of the runs, the middle index among them.
+    const times = runs(count, gate / 2).map((time, index) => (index % 2 === 1 ? gate * 1.4 : time));
     const timing = caseTiming("case", {}, gate, times);
     expect(timing.median_ms).toBe(gate / 2);
     expect(timing.over).toEqual([]);
-    times[(count - 1) / 2] = gate * 1.4;
+    times[0] = gate * 1.4;
     expect(caseTiming("case", {}, gate, times).over).toEqual(["median"]);
   }
 });

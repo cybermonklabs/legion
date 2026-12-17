@@ -69,8 +69,7 @@ export interface PreparedRun {
  *  - `default`: page A on a, page B on b, the API on a (one process holds them all);
  *  - `replacer-b`: the page whose held step is the structural edit (the case's first held step: a
  *    delete, a move, a retype or a promotion) on b, every other page on a, the API on a;
- *  - `api-b`: the API on b and every page on a, for a case whose structural edit or delete is an
- *    API write;
+ *  - `api-b`: the API on b and every page on a, for a case whose held steps hold an API write;
  *  - `old-page-new-server`: the replacing page's assets from b with its socket and API on a;
  *    the typist's assets from a with its socket and API on b, so the rooms stay separate for
  *    `both-local`;
