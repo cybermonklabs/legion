@@ -2,6 +2,7 @@ package indexupkeep
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -216,37 +218,27 @@ func TestARebuildThatOutwaitsItsLockWaitIsAFailureAndRetried(t *testing.T) {
 	}
 }
 
-// parallelWorkers follows the vacuum backend pid until its vacuum ends, and answers the most
-// parallel workers pg_stat_activity showed with pid as their leader, and whether a reading caught
-// the vacuum in its index phase, where a parallel vacuum's workers run.
-func (h *harness) parallelWorkers(pid uint32) (most int, sawIndexPhase bool) {
-	h.t.Helper()
-	testwait.Until(h.t, "the vacuum to show in pg_stat_progress_vacuum", func() (struct{}, bool) {
-		var n int
-		err := h.db.Pool.QueryRow(h.ctx, `select count(*) from pg_stat_progress_vacuum where pid = $1`, pid).Scan(&n)
-		return struct{}{}, err == nil && n == 1
-	})
-	for {
-		var workers int
-		var phase *string
-		if err := h.db.Pool.QueryRow(h.ctx, `select (select count(*) from pg_stat_activity where leader_pid = $1),
-			(select phase from pg_stat_progress_vacuum where pid = $1)`, pid).Scan(&workers, &phase); err != nil {
-			h.t.Fatal(err)
-		}
-		if phase == nil {
-			return most, sawIndexPhase
-		}
-		most = max(most, workers)
-		sawIndexPhase = sawIndexPhase || *phase == "vacuuming indexes"
-		testwait.Pause(2 * time.Millisecond)
-	}
+// workerRefused reports whether err is a parallel worker's refusal of its leader's
+// default_text_search_config, as the leader passes it on: the worker checks each of the leader's
+// settings again as it restores them, and the leader rethrows the worker's error in the context
+// "parallel worker".
+func workerRefused(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22023" && strings.Contains(pgErr.Message, `"default_text_search_config"`) &&
+		strings.Contains(pgErr.Where, "parallel worker")
 }
 
 // TestTheCleanupVacuumRunsWithNoParallelWorker (cf-rebuild e): on a table with two btree indexes,
 // with parallel_workers 2 and a database whose min_parallel_index_scan_size is 0, the cycle's
-// cleanup vacuum shows no parallel worker with its backend as leader through its index phase. The
-// control, the test's own VACUUM (INDEX_CLEANUP ON) of the same table under the same settings,
-// shows at least one, so the reading can see a worker.
+// cleanup vacuum starts no parallel worker. A parallel worker checks each of its leader's settings
+// again as it starts, so in each round the database names as its default_text_search_config a
+// configuration that the test drops while the cleanup waits for its table behind a lock of the
+// test's: a worker of the cleanup would refuse that setting, and its error would end the cleanup,
+// which completes instead. The control, the test's own VACUUM (INDEX_CLEANUP ON) of the same table
+// queued behind the cleanup on a session opened before the drop, ends with that refusal. A VACUUM
+// whose workers find no free slot on the server runs without them and completes, which would hide a
+// worker of the cleanup too, so the rounds go on until a round's control starts a worker; a refusal
+// that ends a cleanup fails the test in any round.
 func TestTheCleanupVacuumRunsWithNoParallelWorker(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -256,56 +248,76 @@ func TestTheCleanupVacuumRunsWithNoParallelWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A database's settings reach each session opened after them, the cleanup's own connection
-	// among them: each index takes part in a parallel vacuum whatever its size, and each page the
-	// vacuum reads sleeps, so its index phase lasts long enough to read.
-	for _, setting := range []string{"min_parallel_index_scan_size = 0", "vacuum_cost_delay = 2", "vacuum_cost_limit = 1"} {
-		h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set ` + setting)
-	}
+	// among them: each index takes part in a parallel vacuum whatever its size.
+	h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set min_parallel_index_scan_size = 0`)
 	h.exec(`create table par (id int primary key, a int, b int, embedding vector(3)) with (autovacuum_enabled = false, vacuum_index_cleanup = off, parallel_workers = 2)`)
 	h.exec(`insert into par select g, g % 97, g % 89, array[random(), random(), random()]::vector from generate_series(1, 20000) g`)
 	h.exec(`create index par_a on par (a)`)
 	h.exec(`create index par_b on par (b)`)
 	h.exec(`create index par_g on par using hnsw (embedding vector_l2_ops)`)
+	h.exec(`delete from par where id % 4 = 0`)
+	round := 0
+	testwait.Until(t, "a round whose control VACUUM started a parallel worker", func() (int, bool) {
+		round++
+		return round, h.noWorkerRound(database, round)
+	})
+}
 
+// noWorkerRound runs round of TestTheCleanupVacuumRunsWithNoParallelWorker and reports whether its
+// control started a parallel worker. It fails the test where the cycle's cleanup ended otherwise
+// than completed, or the control otherwise than completed or refused by a worker.
+func (h *harness) noWorkerRound(database string, round int) bool {
+	h.t.Helper()
+	// Each session opened from here on, the cleanup's among them, holds the configuration's name,
+	// which it checked as it started.
+	configuration := fmt.Sprintf("public.no_worker_%d", round)
+	h.exec(`create text search configuration ` + configuration + ` (copy = pg_catalog.simple)`)
+	h.exec(`alter database ` + pgx.Identifier{database}.Sanitize() + ` set default_text_search_config = '` + configuration + `'`)
 	control := h.connect()
-	for attempt := 0; ; attempt++ {
-		h.exec(`delete from par where id % 4 = $1`, attempt)
-		var pid uint32
-		if err := control.QueryRow(h.ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() {
-			_, err := control.Exec(h.ctx, `vacuum (index_cleanup on) par`)
-			done <- err
-		}()
-		most, _ := h.parallelWorkers(pid)
-		if err := testwait.Receive(t, "the control's vacuum", done); err != nil {
-			t.Fatal(err)
-		}
-		if most > 0 {
-			break
-		}
-		if attempt == 2 {
-			t.Fatal("control: three vacuums without PARALLEL 0 showed no parallel worker, so the reading cannot see one")
-		}
+	if _, err := control.Exec(h.ctx, `set application_name = 'cleanup-control'`); err != nil {
+		h.t.Fatal(err)
+	}
+	var setting string
+	if err := control.QueryRow(h.ctx, `select current_setting('default_text_search_config')`).Scan(&setting); err != nil {
+		h.t.Fatal(err)
+	}
+	if setting != configuration {
+		h.t.Fatalf("a session opened after the database's settings holds default_text_search_config %q, want %s", setting, configuration)
 	}
 
-	h.exec(`delete from par where id % 4 = 3`)
+	release := h.slow("par")
+	defer release()
 	h.owe("par")
 	h.pass()
-	pid, ok := h.recordedStart("par", true)
-	if !ok {
-		t.Fatalf("the pass recorded no cleanup start; the log:\n%s", h.logs.String())
-	}
-	most, sawIndexPhase := h.parallelWorkers(pid)
+	h.waiting(store.MaintenanceCleanupApplication)
+	controlled := make(chan error, 1)
+	go func() {
+		_, err := control.Exec(h.ctx, `vacuum (index_cleanup on) par`)
+		controlled <- err
+	}()
+	h.waiting("cleanup-control")
+	h.exec(`drop text search configuration ` + configuration)
+	release()
 	h.idle(h.upkeep)
-	if !sawIndexPhase {
-		t.Fatal("no reading caught the cleanup in its index phase, so none could see its workers")
+	controlErr := testwait.Receive(h.t, "the control's vacuum", controlled)
+
+	ended := h.linesWhere(LineCleanup, "table", "public.par")
+	if len(ended) != round {
+		h.t.Fatalf("the cycle's cleanups logged %q, want %d lines, one a round", ended, round)
 	}
-	if most != 0 {
-		t.Errorf("the cycle's cleanup vacuum led %d parallel worker(s), want none", most)
+	if outcome := h.field(ended[round-1], "outcome"); outcome != string(OutcomeCompleted) {
+		if text, _ := horizontest.Field(ended[round-1], "error"); strings.Contains(text, `"default_text_search_config"`) {
+			h.t.Fatalf("the cycle's cleanup vacuum started a parallel worker, which refused its leader's default_text_search_config: %s", ended[round-1])
+		}
+		h.t.Fatalf("the cycle's cleanup vacuum ended %s, want completed: %s", outcome, ended[round-1])
 	}
+	if controlErr == nil {
+		return false
+	}
+	if !workerRefused(controlErr) {
+		h.t.Fatalf("control: the VACUUM (INDEX_CLEANUP ON) of par ended with %v, want a parallel worker's refusal of default_text_search_config", controlErr)
+	}
+	return true
 }
 
 // TestACleanupOutlivesItsWorkerAndIsFoundCompleted: a cycle cleanup whose sending upkeep's context
