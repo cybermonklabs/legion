@@ -71,14 +71,6 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 	return nil
 }
 
-// recordMergeGroupCancelRun records a workflow run of a workflow the merge-group cancel's entries
-// name for the payload's repository, on a merge queue branch, as its run's row (cancel.RecordRun),
-// under the entry's repository and workflow, received now. The worker reads those rows to choose
-// which runs it reads from GitHub by their IDs, and decides on those reads alone. It makes no
-// GitHub request. A payload it cannot read and a record that fails are logged at WARN and cost the
-// envelope nothing more: a run with no row costs the worker at most its cancel of that run, and
-// that run is then left to CI, so the envelope is not handed back to repeat the reads its other
-// handlers made.
 func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[string]string) {
 	repo, branch := payload["repo"], payload["head_branch"]
 	if !strings.HasPrefix("refs/heads/"+branch, cancel.QueueRefPrefix) {

@@ -21,8 +21,6 @@ import (
 // decision's to judge.
 var namedRun = regexp.MustCompile(`^CI replacement: run ([0-9]+),`)
 
-// Where a pass read the runs its decision judges (result.runsFrom): each by its ID as a run the
-// intake recorded names it, or from GitHub's listings.
 const (
 	runsFromStore   = "store"
 	runsFromListing = "listing"
@@ -103,12 +101,6 @@ func (p *pass) started(ctx context.Context) result {
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
 }
 
-// startedFromStore decides a checks_requested event whose asking run, as GitHub's read of it
-// answers, a recorded run named: it reads by its ID each run the intake recorded unfinished on a
-// queue branch of the asking group's pull request (groupSegment), the only runs the decision may
-// cancel, and hands them, the asking run and each run a replacement names that they leave out to
-// mergegroupcancel.DecideStarted. A run whose record is stale or wrong is judged as GitHub's read
-// answers it, so the record chooses only which runs are read.
 func (p *pass) startedFromStore(ctx context.Context, branch string, asking mergegroupcancel.Run) result {
 	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}, runsFrom: runsFromStore}
 	listed := []mergegroupcancel.Run{asking}
@@ -144,10 +136,6 @@ func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.
 	return runs, nil
 }
 
-// ofWorkflow is whether item, a run namedBy (a recorded row or a replacement's title) named, is a
-// run of the event's workflow file as GitHub's read of it answers, logged where it is not: what
-// names a run does not make it one of the event's workflow, and the decision judges that
-// workflow's runs alone.
 func (p *pass) ofWorkflow(item runItem, namedBy string) bool {
 	if path.Base(item.Path) == p.ev.Workflow {
 		return true

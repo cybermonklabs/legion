@@ -24,8 +24,6 @@ type RunRecord struct {
 	UpdatedAt time.Time
 }
 
-// recordRun writes a run's row unless the row holds a newer state: a later attempt, a later
-// updated_at within one attempt, or, at one updated_at, completed over a status that is not.
 const recordRun = `
 	insert into merge_group_cancel_runs (repo, workflow, run_id, run_attempt, event, head_branch, head_sha, status, updated_at, received_at)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -54,10 +52,6 @@ type storedRun struct {
 	status string
 }
 
-// The worker's reads of the rows of one entry ($1, $2). askingRows are the merge_group runs of a
-// branch and head ($3, $4); headRows the merge_group and workflow_dispatch runs of a branch and
-// head; groupRows the unfinished merge_group and workflow_dispatch runs whose branch holds the
-// segment $3, `/pr-<number>-`, of one pull request's queue groups.
 const (
 	askingRows = `select run_id, status from merge_group_cancel_runs
 		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and event = 'merge_group'

@@ -265,8 +265,6 @@ func (w *Worker) listed(e Event) bool {
 	return slices.Contains(w.Entries, Entry{Repo: e.Repo, Workflow: e.Workflow})
 }
 
-// purgeRetained deletes the events, calls and recorded runs past Retention (Purge), at most once
-// per purgeEvery in this process.
 func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	w.mu.Lock()
 	due := !now.Before(w.purgeAt)
@@ -365,9 +363,7 @@ type result struct {
 	first, second, last *RefSnapshot
 	asking              *runSeen
 	answers             []string
-	// runsFrom is where the pass read the runs its decision judged (runsFromStore,
-	// runsFromListing), "" where it read none.
-	runsFrom string
+	runsFrom            string
 }
 
 // runSeen is the asking run as the outcome line names it.
