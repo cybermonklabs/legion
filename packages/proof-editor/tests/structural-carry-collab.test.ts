@@ -3286,13 +3286,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // back where a letter of its look stands beside its place, or between its place and the
       // nearest letter he kept on either side, among the letters he kept, Alice's letters that
       // reached him before her structural edit, and the letters of her own authorship in her
-      // copy, in Alice's order.
+      // copy that no writer deleted, in Alice's order.
       const equalNeighbour = (source: string): boolean => {
         if (carolSees !== undefined || edits.some(({ kind }) => kind === "undo")) return false;
         const reached = (each: string) =>
           keptByBob.has(each) ||
           (via === "separate frames" && each.startsWith("a") && typedAfterOf(each) === undefined) ||
           (typedAfterOf(each) === undefined &&
+            !gone(each) &&
             (looks.get(each) ?? "").includes('"by":"human:alice"'));
         const at = aliceModel.indexOf(source);
         const look = looks.get(source);
