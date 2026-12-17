@@ -559,10 +559,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":  {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha": {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":       {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":    {meets: "check_results_verdict_check", literal: "'pass'"},
+	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -610,6 +613,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"github_connections": {
+		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
+			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",
+		rows: []map[string]string{
+			{"state": "'connected'", "access_token": "'gh1:seed-access'", "refresh_token": "'gh1:seed-refresh'"},
+			{"state": "'unlinked'"},
+		},
+	},
 	"github_read_attempts": {
 		meets: "github_read_attempts_read_check, each read once as the key; github_read_attempts_cause_when_failed, a success with no cause and a failure with one",
 		rows: []map[string]string{
@@ -617,6 +628,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -641,6 +653,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"merge_bot_outcomes.kind":      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -1287,10 +1302,11 @@ func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 // ordinal, from the column's type alone: an integer or a number the ordinal; text, bytea and
 // tsvector `<table>.<column> <ordinal>`, cut to the column's length; a boolean true in the first
 // row and false in the second; a uuid made from the table, the column and the ordinal; a time
-// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector zeros
-// of its width. bytea and tsvector read the text as their own input does (its bytes, its words):
-// the schema holds many columns of each, and an entry for each would meet no constraint, only the
-// type. A type it has no value for is an error naming the table, the column and the type.
+// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector or a
+// halfvec zeros of its width. bytea and tsvector read the text as their own input does (its
+// bytes, its words): the schema holds many columns of each, and an entry for each would meet no
+// constraint, only the type. A type it has no value for is an error naming the table, the column
+// and the type.
 func seedTypeValue(table string, column seedColumn, ordinal int) (string, error) {
 	text := fmt.Sprintf("%s.%s %d", table, column.name, ordinal)
 	if column.category == "A" {
@@ -1315,7 +1331,7 @@ func seedTypeValue(table string, column seedColumn, ordinal int) (string, error)
 		return seedEpoch.AddDate(0, 0, ordinal).Format(time.DateOnly), nil
 	case "jsonb", "json":
 		return fmt.Sprintf(`{"seed": %d}`, ordinal), nil
-	case "vector":
+	case "vector", "halfvec":
 		if column.typmod <= 0 {
 			return "", fmt.Errorf("%s.%s is a vector with no width, which the seed cannot fill with zeros: give it an entry in applyOrderSeedValues", table, column.name)
 		}

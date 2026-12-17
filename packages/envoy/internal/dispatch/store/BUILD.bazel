@@ -316,6 +316,9 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     tags = ["no-sandbox"],  # keep
+    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
+    # the test server's major version.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
@@ -367,8 +370,8 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/oplimit",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
