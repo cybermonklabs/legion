@@ -60,6 +60,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
+	case CorePoint:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")

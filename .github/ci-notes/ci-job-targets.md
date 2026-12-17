@@ -79,11 +79,11 @@ With `.github/ci/test-times.json`, longest-processing-time packing uses each tes
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without the table, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
-The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts. It is committed deliberately; there is no scheduled writer.
+The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record): its samples would be partial. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
-The manifest records the run, attempt, head, route, completeness and each leg's exact labels.
+The manifest records the run, attempt, head, route, the test jobs the route starts (`started`), completeness and each leg's exact labels. Every test job keeps a partition entry, an empty leg where the route selected none of its tests, so `started` is what says which legs run and owe their evidence: a named dispatch starts the job it names, the release route `test-x86_64` alone, every other route all three.
 The browser file records each selected browser target's lane and shard or project identity.
 Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and `daily-compare` set; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
@@ -137,12 +137,23 @@ Its cases: every executed or read file is read by a test target; each test that 
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
-The inventory's 360 seconds are three times its slowest run seen, rounded up to a minute.
-Most of its time is not its own work: its queries are the first in the job to load the packages of every test's dependencies, which the graph-input audit's `rdeps(tests(//...), ...)` queries would load if it did not.
-In the targets job of run 49568906214 its two queries that load them took 25 s and 37 s; the same inventory run again on that runner took 18 s in all.
-On 22 of the 23 targets jobs of this layout run from 2026-12-14 to 2026-12-15 it took 55 to 113 s, median 74 s, and on the 56 `test-arm64` leg jobs 22 to 99 s, median 40 s.
-The 23rd, job 152612172345, stopped it at its old 120 s on a runner slow throughout: its graph-input audit took 79 s there, against 43 s on other runners.
-At that runner's 1.8 times the median, the inventory takes about 136 s, and 118 s without the 9.6 s (times 1.8) that its exclusion loop no longer spends; three times 118 s, rounded up to a minute, is 360 s.
+The inventory, `graph_inputs.py` and `go_name_lists.py` read one answer of `bazel query //...`, every rule of the main repository with each rule's direct inputs and outputs and the attributes any of them reads (`RuleGraph`, `bazel/bazel_patterns.py`), and answer every graph question from it: the command hands each of them the same new file in its `--rules` option, the first check to read the graph asks Bazel and writes its answer there, and the others read that file; a check run by itself asks Bazel.
+No question asks Bazel for the dependencies or reverse dependencies of every test: Bazel answers one by loading the whole transitive closure of the tests first, which fetches every external repository they reach, every Go module and the Bun install, 385 repositories and 8.4 GB in a fresh output base.
+A path through another repository's target is no path to these checks, so a target that holds a lock input only that way fails, and none that misses one passes.
+The Go name lists blank the comments and strings of each test file in one regular-expression pass (`go_code_only`), not a Python loop over each character, which took five times as long; they look up each plain name of an anchored list in the package's tests, not run its regular expression over every test (`named`); and the tag-set cover of `.github/scripts/go_build_tags.py` lists every directory once per tag set it tries.
+Measured in a 6-core build pod, with no load and under twice its cores in busy loops (the merge train runs these checks on a shared dev box):
+
+| Run, in a fresh output base | Before (c88a0f6d) | After |
+|---|---|---|
+| The test inventory, alone | 239–336 s; stopped at 360 s in one of four runs | 12 s |
+| The test inventory, loaded | 866 s run alone; stopped at 360 s inside graph-checks.sh | 33 s |
+| graph-checks.sh, alone | 629 s | 233 s |
+| graph-checks.sh, loaded | failed: the inventory stopped at 360 s, the audit at 600 s | 622 s, passed |
+| The output base | 8.8 GB, 385 external repositories | 959 MB, 74 |
+
+A planted fault for each program (a test file in no target, `bun.lock` out of `//:bun_install_inputs`, a `ci-inner` test neither manual nor held, `.bazelversion` out of `//:bazel_pins`, a group name no test declares) fails both commits with the same error lines; a missing lock input took the inventory 599 s to report before, 8 s after.
+
+The 360 seconds stay a wall-clock bound: a check that hangs is stopped there (SIGTERM, then SIGKILL 10 s later) and fails as incomplete. The loaded runs measured above stay far below it; heavier contention than they had could still reach it.
 
 ## The comparison base
 
@@ -153,8 +164,10 @@ It needs no selection artifact or job output; the report does not delay selectio
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
+A leg chooses no base of its own: `edited-migrations-base.sh --hold` fetches `base.txt`'s commit and fails unless it is an ancestor of the leg's checkout.
+Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
 A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
-The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
+pr-title's payload reader uses that same range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -182,7 +195,7 @@ The independent private-names check keeps the [merge-group shape](private-names.
 ## Reading a scheduled run's coverage
 
 The daily full selection tests main's tip even when no recent change reached a target.
-Download that run's `bazel-bep-*` artifacts, then run `bazel/coverage-list.py --from-bep <directory>` and `bazel/coverage-list.py --from-graph` at its head.
+Download that run's `bazel-bep-*` artifacts and its `ci-targets` (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <directory>`), then run `bazel/coverage-list.py --from-bep <directory> --run <run>` and `bazel/coverage-list.py --from-graph` at its head. `--from-bep` refuses, as UNKNOWN, a directory short of a leg of a job the run's `selection.json` says started, or of that leg's invocation, or with no complete manifest of that run: its list would be partial.
 `bazel/coverage-list.py --compare <run-list> <head-list>` reports held, deleted and missing tests and fails on `MISSING`.
 Its legacy-run reader remains for comparing records made before graph selection.
 
@@ -192,14 +205,12 @@ The slow-tag check asks about the whole graph, so it runs in `targets`, which al
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
-The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request.
-It does not fail on a conflict already present between that pull request and main.
 The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
 Changelog-fragment warnings remain a nonblocking step of `targets`.
 The nonblocking [quality report](ci-job-lint.md#the-quality-report), its native Go-cache restore, Bun install, worktree, harness wait and artifact upload belong to `pr-title`, not selection.
 `targets` retains host Go for the graph checks' `go list` on routes where it runs them.
 
-`targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
+`targets` uses `actions: write` for queue cancellation and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict

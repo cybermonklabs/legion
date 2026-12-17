@@ -854,6 +854,44 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
   unfold returnInput returnedInput
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
 
+/-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
+the entry of the moved task, the failure written into its owe, then the search for its start. The settle's last pass
+(`returnLacking`) returns each task so. -/
+def returnMoved (st : Stepping) (id : String) (why : FailedInput) : Stepping :=
+  let moved := returnedInput st.s id
+  let p := enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 moved } moved true default ""
+    default
+  markAgentWait { p with effects := oweFailedFrom p.effects st.effects.length id why } st.effects.length id why
+
+theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
+    returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
+      returnMoved st id why := by
+  unfold returnInput returnMoved returnedInput
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+
+/-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
+abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
+
+/-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
+implementing place. -/
+def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
+  if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
+    returnMoved p t.id (lackingWhy t (lackingTask p t))
+  else p
+
+theorem returnLacking_eq (st : Stepping) :
+    returnLacking st = if (!st.s.attests || st.s.lingers) = true then st
+      else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (lackingStep st.s t p))) := by
+  unfold returnLacking
+  simp only [Id.run_bind, Id.run_pure]
+  split
+  · rfl
+  · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
+    unfold lackingStep
+    split
+    · rw [← returnInput_moved]
+    · rfl
+
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells. -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)

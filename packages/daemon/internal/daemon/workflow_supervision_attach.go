@@ -60,11 +60,17 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, the workflow core's
+// doors (owedTaskDelivered, deliverCorePoint), and the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the outbox
+// that lists and claims it reads the same clock, a test's moved clock included. Its timers stay on
+// the wall clock (outbox.timers), since a test's clock fires none of its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.owedDelivered = w.owedTaskDelivered
+	runner.owedDelivered, runner.corePoint = w.owedTaskDelivered, w.deliverCorePoint
+	runner.now = w.clockNow
 	return runner
 }
 

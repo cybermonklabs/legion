@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,14 +34,4 @@ func seedStoredReviewJoin(t *testing.T, pool *store.Pool, version record.PlanVer
 	}); err != nil {
 		t.Fatalf("seed the stored review join of %s at generation %d: %v", version.Issue, version.Generation, err)
 	}
-}
-
-// seedStoredDefaultReviewJoin keeps an existing run's joined defaults while the project stays serial.
-// Call it before the run's first step, so later owner versions keep these steps through the real route.
-func (r *stepRecordsRig) seedStoredDefaultReviewJoin() {
-	r.t.Helper()
-	version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
-	task := record.PlanTask{Issue: r.key, Generation: 1, Task: stepplan.DefaultTask, BlockText: "The project's default steps.",
-		StepsByDefault: true, State: record.TaskWaiting}
-	seedStoredReviewJoin(r.t, r.st.Pool(), version, task, false)
 }

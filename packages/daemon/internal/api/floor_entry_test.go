@@ -89,6 +89,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261209015059, // step-run-waits
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
+	20261211051455, // shown-claims-list (main's, merged at 0096ac27)
 	20261211120656, // retired-activity
 	20261211144214, // retired-owed-bridge
 	20261213110235, // review-assignment

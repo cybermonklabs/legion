@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -265,7 +264,7 @@ func groupCancelKind(method, path string) (string, int64) {
 // signer is the App whose key signed bearer, an App JWT naming that App's client ID, or nil.
 func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
 	for _, app := range g.apps {
-		if issuer, ok := githubapptest.JWTIssuer(bearer, app.key); ok && issuer == app.clientID {
+		if issuer, ok := githubtest.JWTIssuer(bearer, app.key); ok && issuer == app.clientID {
 			return app
 		}
 	}

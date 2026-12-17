@@ -175,7 +175,8 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 		t.Fatalf("kept effects = %v, want the first report's owed task alone", kept)
 	}
 	r.requireTableEntry(composed.ID{Kind: workflow.ObligationStep, Subject: "LEGION-208/default/2/implementer/1", Episode: 1}, true)
-	if n := r.count(`select count(*) from core_obligation_points where core = 'workflow' and issue = $1 and kind = 'step' and episode = 1`, issueKey); n != 3 {
+	if n := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and payload->>'core' = 'workflow'
+		and payload->'obligation'->>'kind' = 'step' and payload->'obligation'->>'episode' = '1'`, issueKey); n != 3 {
 		t.Fatalf("points of the first report's open = %d, want its work, controller and outage points", n)
 	}
 	if n := r.count(`select count(*) from core_live_obligations where core = 'workflow' and issue = $1`, issueKey); n != 1 {

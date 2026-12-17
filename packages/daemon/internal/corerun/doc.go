@@ -1,6 +1,6 @@
 // Package corerun is the runner of the pure cores (R8 point 5): the one place outside the steps that
 // applies each accepted event once, commits the next state and the effects in one transaction,
-// carries the effects out and delivers deadline events. It calls the composed step only. Until
+// carries the effects out and delivers obligation points. It calls the composed step only. Until
 // internal/core/daemon exists, the composed step is the workflow core's (internal/core/workflow),
 // reached through the same Step type and its adapter (package workflowcore).
 //
@@ -19,8 +19,8 @@
 // Step(State, Event) (State, []Effect) is the composed step: no clock, database, network, random
 // source or goroutine. Every effect carries an id (core.EffectID) the step minted from its state.
 // The runner reads the rest of an effect through Core.Effect: whether it is carried in the apply's
-// transaction, whether it is kept until an event naming its id is applied, for a deadline the time
-// it is due, and the kept effect it settles, if any.
+// transaction, whether it is kept until an event naming its id is applied, and the kept effect it
+// settles, if any.
 //
 // # What it stores
 //
@@ -32,7 +32,7 @@
 //     minted. Its row is the lock every apply of the subject takes.
 //   - core_events: per spent key, the runner time it applied at, the source time its event carried
 //     (Core.At) and the effects it emitted.
-//   - core_effects: per kept effect, its id, kind, due time (0 for none) and the effect itself.
+//   - core_effects: per kept effect, its id, kind and the effect itself.
 //
 // # Guarantees
 //
@@ -46,17 +46,14 @@
 //     and its result comes back as an event naming that id (Core.Names), whose apply deletes the kept
 //     row; so does the apply of an effect that settles it (Effect.Ends), such as the close of a wait
 //     the kept effect opened.
-//  3. Deadline events delivered after downtime. A deadline effect is kept with its due time. Sweep
-//     delivers every kept deadline due at runner time, earliest first, as the event Core.Deliver
-//     makes of it, carrying its due time, under the key deadline:<id>; that apply deletes the kept
-//     row. A composed core that is a PointSource has its due obligation points
-//     (core_obligation_points, which its adapter keeps) delivered after them, each under the key
-//     point:<project>:<id>. A runner Owning a set of subjects sweeps only what is due of them, since
-//     every project's daemon on a database shares these tables. The daemon's runner owns its own
-//     project's issues, and the daemon sweeps it at boot, after the restart, and every minute after
-//     (internal/daemon's
-//     workflowRuntime.sweepCore). So a deadline that fell due while the daemon was down is
-//     delivered once, at the boot's sweep, with the time it was due.
+//  3. Obligation points delivered after downtime. A composed core that is a PointSource has each
+//     point of an obligation it opens queued, in the apply that asks it, as an outbox row due at the
+//     point's runner time (record.CorePoint, which its adapter writes). The outbox's core-point lane
+//     hands the row to DeliverPoint at that time, which applies the point's event under the key
+//     point:<project>:<id>: the row's lease keeps two daemons from running it at once, and the key
+//     keeps a second run, after a lease that lapsed mid-apply, from applying it twice. The outbox's
+//     first sweep after a boot runs every row that came due while the daemon was down, so such a
+//     point is delivered once, at that run's runner time, carrying the time it was due.
 //  4. One transaction. Apply locks the subject, reads the key, loads the state, runs the step, writes
 //     the next state, carries each carried effect into its durable queue, keeps each kept one, stores
 //     the subject's time and last minted id and the spent key, and commits. A Core that is a Settler

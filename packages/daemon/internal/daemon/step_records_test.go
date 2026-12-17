@@ -220,7 +220,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1, (*stepRecordsRig).seedStoredDefaultReviewJoin)
+	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
 	tester := r.worker(claim.RoleTester)
@@ -233,18 +233,11 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
-	// The reviewer starts with the tester on the same head, takes its task while the tester works,
-	// and its pane too outlives the daemon and connects to the new one.
-	reviewer := r.worker(claim.RoleReviewer)
-	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Testing)
-	reviewer.ownTurn()
-	reviewer.endTurn()
-	r.approve(reviewer, r.number)
-	r.waitPhase(phase.Accepting)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()

@@ -384,6 +384,18 @@ theorem later_effects {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   · show B.s.owed = _
     rw [hB]
 
+/-- Where nothing is held at its retro, the later passes keep whether the plan attests as the first pass left it. -/
+theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
+    (hB : RunsEnded none A B) (hC : HeldReleased B C) (hD : JoinedAgain C D)
+    (hn : ∀ k, k < A.s.tasks.length → ¬ HeldAtRetro (A.s.tasks.getD k default)) :
+    D.s.attests = A.s.attests := by
+  have hBt : B.s.tasks = A.s.tasks := by rw [hB]
+  have hCB : C = B := later_same hC (fun k hk => by rw [hBt] at hk ⊢; exact hn k hk)
+  have hCl := lingers_released hK hl hB hC
+  rw [hD.2 hCl, hCB]
+  show B.s.attests = A.s.attests
+  rw [hB]
+
 /-! ### Fixtures -/
 
 /-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
@@ -412,15 +424,16 @@ doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: wha
 event's time, `OpenRuns` and the settings); then each open run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`). Each pass works on the stepping the pass before it left, and
-the `Settle`'s state and effects are the last one's.
+is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input returns to
+its last implementation step (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states). Each pass works
+on the stepping the pass before it left, and the `Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
+        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
@@ -433,20 +446,20 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the four passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = (D.s, D.effects)
+        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A B C D : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = (D.s, D.effects) :=
+        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -462,6 +475,41 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
   exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
+
+/-- The return pass changes nothing where the plan does not attest. -/
+theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by
+  rw [returnLacking_eq]
+  simp [h]
+
+/-- The return pass takes no task that neither passed nor runs. -/
+theorem returnsLacking_state {s : State} {t : Task} (hp : t.state ≠ TaskPassed) (hr : t.state ≠ TaskRunning) :
+    returnsLacking s t = false := by
+  have h1 : (t.state == TaskPassed) = false := by simpa using hp
+  have h2 : (t.state == TaskRunning) = false := by simpa using hr
+  unfold returnsLacking
+  simp [h1, h2]
+
+/-- The return pass takes no task no read of whose own current head stands. -/
+theorem returnsLacking_unread {s : State} {t : Task} (h : ownHeadCovered t = false) : returnsLacking s t = false := by
+  unfold returnsLacking readLacksInput
+  simp [h]
+
+/-- The return pass changes nothing where it returns no task. -/
+theorem returnLacking_none {st : Stepping} (h : ∀ t ∈ st.s.tasks, returnsLacking st.s t = false) :
+    returnLacking st = st := by
+  rw [returnLacking_eq]
+  split
+  · rfl
+  · refine forIn_invariant_mem st.s.tasks st _ (fun p => p = st) rfl ?_
+    intro t ht p hp
+    subst hp
+    simp only [lackingStep, h t ht, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    rfl
+
+/-- The return pass changes nothing where no read of a task's own current head stands. -/
+theorem returnLacking_unread {st : Stepping} (h : ∀ t ∈ st.s.tasks, ownHeadCovered t = false) :
+    returnLacking st = st :=
+  returnLacking_none fun t ht => returnsLacking_unread (h t ht)
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

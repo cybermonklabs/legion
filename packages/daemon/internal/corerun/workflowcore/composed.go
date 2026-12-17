@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -191,8 +193,12 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 				return fmt.Errorf("clear the ended obligation's start failure: %w", err)
 			}
 		}
-		if _, err := tx.Exec(ctx, `delete from core_obligation_points where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
-			Name, project, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
+		// The ended obligation's points that no lane has claimed go with it. A point a lane is
+		// running is left to that run, which finds the obligation ended (PointEvent) and finishes
+		// its row with nothing done.
+		if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and project = $2 and lease_until is null
+			and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`,
+			string(record.OutboxKindCorePoint), project, Name, old.ID.Kind, old.ID.Subject, old.ID.Episode); err != nil {
 			return fmt.Errorf("remove ended obligation points: %w", err)
 		}
 	}
@@ -227,10 +233,6 @@ func (c composedCore) Names(event composed.WorkflowEvent) core.EffectID {
 		return c.Core.Names(event.Workflow)
 	}
 	return 0
-}
-
-func (composedCore) Deliver(composed.WorkflowEffect) composed.WorkflowEvent {
-	return composed.WorkflowEvent{}
 }
 
 func (c composedCore) Effect(effect composed.WorkflowEffect) corerun.Effect {
@@ -280,38 +282,35 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if row.Project != project {
 			return fmt.Errorf("point issue %s belongs to %s, not %s", subject, row.Project, project)
 		}
-		_, err = tx.Exec(ctx, `insert into core_obligation_points (core, project, issue, generation, id, due, kind, subject, episode, point)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, Name, project, subject, row.Generation, effect.ID, effect.At,
-			effect.Ref.Kind, effect.Ref.Subject, effect.Ref.Episode, string(effect.Point))
-		return err
+		// The point is queued whole on the outbox, due at its runner time, on the issue it is a
+		// point of: its lane runs it then (record.CorePoint, corerun.Runner.DeliverPoint).
+		queued, err := record.NewOutboxRow(subject, record.CorePoint{Core: Name, Project: project, ID: int64(effect.ID), Due: int64(effect.At),
+			Obligation: *ref, Point: string(effect.Point)}, time.UnixMilli(int64(effect.At)).UTC())
+		if err != nil {
+			return fmt.Errorf("queue point %d of %s: %w", effect.ID, subject, err)
+		}
+		return c.Core.store.Enqueue(ctx, tx, queued)
 	case composed.OwnerNotice:
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.ControllerNotice:
-		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice,
-			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
-	case composed.OutageJoin:
-		var issue string
-		var generation int64
-		err := tx.QueryRow(ctx, `select issue, generation from core_obligation_points
-			where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5 and point = $6`,
-			Name, project, ref.Kind, ref.Subject, ref.Episode, string(composed.PointOutage)).Scan(&issue, &generation)
+		reason := fmt.Sprintf("Obligation %s %s episode %d remains open at its controller point.", ref.Kind, ref.Subject, ref.Episode)
+		_, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
 		if err != nil {
-			return fmt.Errorf("read the outage point's original issue and generation: %w", err)
+			return fmt.Errorf("read the controller point's start error: %w", err)
+		}
+		if found {
+			reason += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
+		}
+		return c.Core.flow.Enqueue(ctx, tx, subject, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: reason, Obligation: ref})
+	case composed.OutageJoin:
+		issue, startError, found, err := c.startErrorOf(ctx, tx, project, ref)
+		if err != nil {
+			return fmt.Errorf("read the outage's exact start failure: %w", err)
 		}
 		lastError := "no start error is recorded"
-		if ref.Kind == workflow.ObligationStep {
-			reader, ok := c.Core.store.(startFailureReader)
-			if !ok {
-				return fmt.Errorf("read the outage's exact start failure: store reader is unavailable")
-			}
-			text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
-			if err != nil {
-				return fmt.Errorf("read the outage's exact start failure: %w", err)
-			}
-			if found {
-				lastError = text
-			}
+		if found {
+			lastError = startError
 		}
 		if _, err := tx.Exec(ctx, `insert into core_outage_origins (core, project, item, issue)
 			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, issue); err != nil {
@@ -330,6 +329,33 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return fmt.Errorf("the composed table refused %s of %s/%s episode %d", effect.Kind, ref.Kind, ref.Subject, ref.Episode)
 	}
 	return fmt.Errorf("unknown table effect %q while applying %s", effect.Kind, subject)
+}
+
+// startErrorOf is the issue the live obligation ref opened on, its live projection's (written in
+// the apply that opened it, and standing while a point of it applies), and the start error
+// recorded against its owed start at that generation (core_start_errors, which the engine writes
+// when it refuses or fails the step's start), found false where none is recorded or ref is no step
+// obligation.
+func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project string, ref *record.ObligationRef) (string, string, bool, error) {
+	var issue string
+	var generation int64
+	if err := tx.QueryRow(ctx, `select issue, generation from core_live_obligations
+		where core = $1 and project = $2 and kind = $3 and subject = $4 and episode = $5`,
+		Name, project, ref.Kind, ref.Subject, ref.Episode).Scan(&issue, &generation); err != nil {
+		return "", "", false, fmt.Errorf("read the obligation's issue and generation: %w", err)
+	}
+	if ref.Kind != workflow.ObligationStep {
+		return issue, "", false, nil
+	}
+	reader, ok := c.Core.store.(startFailureReader)
+	if !ok {
+		return "", "", false, fmt.Errorf("store reader is unavailable")
+	}
+	text, found, err := reader.StartFailure(ctx, tx, project, issue, generation, ref.Episode)
+	if err != nil {
+		return "", "", false, err
+	}
+	return issue, text, found, nil
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
@@ -361,28 +387,37 @@ func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	return state, nil
 }
 
-// PointEvent rechecks a due point under its project and issue locks. The point's event carries the
-// point's due time as its source time: the time it fell due, which the runner stores beside the
-// runner time a sweep applies it at.
-func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
-	row, err := c.Core.issue(ctx, tx, issue)
+// PointEvent is the event of point p, read under its project's and its issue's locks: the table's
+// point event of p's obligation, carrying p's due time as its source time, the time it fell due,
+// which the runner stores beside the runner time it applies it at. A point whose obligation the
+// project's table holds no more (closed or mooted since the point was asked) answers false: its row
+// finishes with nothing done.
+func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
+	row, err := c.Core.issue(ctx, tx, p.Issue)
 	if err != nil {
 		return composed.WorkflowEvent{}, false, err
 	}
-	if row.Project != project {
-		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", project, issue)
+	if row.Project != p.Project {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", p.Project, p.Issue)
 	}
-	var kind, subject, point string
-	var episode, due int64
-	err = tx.QueryRow(ctx, `select kind, subject, episode, point, due from core_obligation_points
-		where core = $1 and project = $2 and issue = $3 and id = $4 and due <= $5`, Name, project, issue, id, now).
-		Scan(&kind, &subject, &episode, &point, &due)
-	if errors.Is(err, pgx.ErrNoRows) {
+	state, err := c.readProject(ctx, tx, p.Project)
+	if err != nil {
+		return composed.WorkflowEvent{}, false, err
+	}
+	ref := composed.ID{Kind: p.Kind, Subject: p.Subject, Episode: p.Episode}
+	if !slices.ContainsFunc(state.Table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
 	}
-	if err != nil {
-		return composed.WorkflowEvent{}, false, err
+	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
+}
+
+// PointOf is the point the outbox row of issue carries (record.CorePoint), as the runner delivers
+// it (corerun.Runner.DeliverPoint). A point of another core is refused: this runner applies no
+// event of it.
+func PointOf(issue string, p record.CorePoint) (corerun.Point, error) {
+	if p.Core != Name {
+		return corerun.Point{}, fmt.Errorf("point %d of %s is the %s core's, not the %s core's", p.ID, issue, p.Core, Name)
 	}
-	ref := composed.ID{Kind: kind, Subject: subject, Episode: episode}
-	return composed.WorkflowTableEvent(composed.PointEvent(core.Time(due), ref, composed.Point(point))), true, nil
+	return corerun.Point{Project: p.Project, Issue: issue, ID: core.EffectID(p.ID), Due: core.Time(p.Due),
+		Kind: p.Obligation.Kind, Subject: p.Obligation.Subject, Episode: p.Obligation.Episode, Point: p.Point}, nil
 }

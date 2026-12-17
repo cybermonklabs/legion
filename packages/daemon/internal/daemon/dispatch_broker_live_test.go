@@ -57,6 +57,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -2001,6 +2002,17 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			Key:  fmt.Sprintf("legion-handoff-rig-%s-%d", run, since.UnixNano())})
 		return err
 	})
+	// The project's outage issue, which only P's own proven daemon writes: one join of an item of
+	// this run, then its end, each under the effect's own key. The item is the run's own (its name
+	// folded into it), so the control's writes carry keys of their own: under P's keys Dispatch
+	// would answer the control from P's stored answers before it read the caller.
+	item, effect := (since.UnixNano()%1_000_000_000)*256+int64(crc32.ChecksumIEEE([]byte(run))%256)+1, int64(1)
+	call("OutageJoin", false, func() error {
+		_, err := client.OutageJoin(ctx, dispatch.OutageJoin{Project: rigP, Item: item, Effect: effect, Kind: "start",
+			Subject: issueKey + "/task", Episode: 1, LastError: "the " + run + " run's outage join through the daemon's client"})
+		return err
+	})
+	call("OutageEnd", false, func() error { return client.OutageEnd(ctx, rigP, item, effect+1) })
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	return writes
@@ -2023,9 +2035,12 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
 // only a Legion daemon's session writes: the daemon's script's step record, its rating, its
 // experiment, its commits and its plan are refused 403 STEP_WRITER, and its role holders 403
-// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; and its clear of
-// P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears
-// it. The table names each request that names no issue, which this control cannot tell apart: the
+// ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session; its clear of P's
+// controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a person clears it;
+// its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
+// takes a token of P alone; and its step handoff, which names a step's session, is refused 403
+// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one (#9774). The
+// table names each request that names no issue, which this control cannot tell apart: the
 // conversation file's upload to the caller's own session among them. Its upload to the role of P's
 // session, another session's conversation, is refused 403 SESSION_SCOPE, which the control shows
 // too.
@@ -2177,6 +2192,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
+		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
+			dispatch.DaemonSession(rigP), other.session)},
+		// The outage route is a /api/v2 project route, where a token of another project is refused
+		// by its scope before the route reads whether the caller is the project's proven daemon.
+		"OutageJoin": {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 	}
 	for _, write := range withQ {
 		if write.read {

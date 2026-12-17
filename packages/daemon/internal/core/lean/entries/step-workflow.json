@@ -670,6 +670,91 @@
       "test": "TestLean_DoneOnlyStep_done_only_through_attestation_coverage"
     },
     {
+      "name": "Workflow.OwnHeadRead.readFound_of_complete",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_readFound_of_complete"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.gate_opens_on_own_head_read",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_gate_opens_on_own_head_read"
+    },
+    {
+      "name": "Workflow.OwnHeadRead.finishAttested_reads_own_head_coverage",
+      "module": "Cores.Workflow.OwnHeadRead",
+      "test": "TestLean_OwnHeadRead_finishAttested_reads_own_head_coverage"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merged_head_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merged_head_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_lacking_input_keeps_passed"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_holding_input_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_open_head_unread_is_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merge_gate_waits_for_read"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_read_lacking_input_returns"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merged_outside_holds_no_dependent"
+    },
+    {
+      "name": "Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns",
+      "module": "Cores.Workflow.Witnesses.OwnHeadRead",
+      "test": "TestLean_Witnesses_OwnHeadRead_merge_gate_lacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_spec",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_spec"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_returns",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.gate_shut_on_lacking",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_gate_shut_on_lacking"
+    },
+    {
+      "name": "Workflow.LackingRules.inputsDone_holds_no_dependent",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_inputsDone_holds_no_dependent"
+    },
+    {
+      "name": "Workflow.LackingRules.merged_outside_stands",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_merged_outside_stands"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
@@ -5672,6 +5757,46 @@
       "test": "TestLean_Faults_DoneByPass_refutes",
       "valid": "Workflow.Faults.DoneByPass.marks_differs",
       "valid_test": "TestLean_Faults_DoneByPass_marks_differs"
+    },
+    {
+      "id": "merged-head-proves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedHeadProves",
+      "refutes": "Workflow.OwnHeadRead.finishAttested_reads_own_head",
+      "witness": "Workflow.Faults.MergedHeadProves.refutes",
+      "test": "TestLean_Faults_MergedHeadProves_refutes",
+      "valid": "Workflow.Faults.MergedHeadProves.control",
+      "valid_test": "TestLean_Faults_MergedHeadProves_control"
+    },
+    {
+      "id": "lacking-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LackingWaits",
+      "refutes": "Workflow.LackingRules.returnLacking_returns",
+      "witness": "Workflow.Faults.LackingWaits.refutes",
+      "test": "TestLean_Faults_LackingWaits_refutes",
+      "valid": "Workflow.Faults.LackingWaits.control",
+      "valid_test": "TestLean_Faults_LackingWaits_control"
+    },
+    {
+      "id": "gate-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateWaits",
+      "refutes": "Workflow.LackingRules.returnLacking_returns",
+      "witness": "Workflow.Faults.GateWaits.refutes",
+      "test": "TestLean_Faults_GateWaits_refutes",
+      "valid": "Workflow.Faults.GateWaits.control",
+      "valid_test": "TestLean_Faults_GateWaits_control"
+    },
+    {
+      "id": "on-main-holds",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OnMainHolds",
+      "refutes": "Workflow.LackingRules.inputsDone_holds_no_dependent",
+      "witness": "Workflow.Faults.OnMainHolds.refutes",
+      "test": "TestLean_Faults_OnMainHolds_refutes",
+      "valid": "Workflow.Faults.OnMainHolds.control",
+      "valid_test": "TestLean_Faults_OnMainHolds_control"
     },
     {
       "id": "mr-review-report-bad-input",

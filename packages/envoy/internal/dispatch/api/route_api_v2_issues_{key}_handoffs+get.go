@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/handoffs"),
 		Description: fmt.Sprintf("List an issue's handoffs, a "+
-			"closed issue's too, each with check_states_serial where the handoff stores one (a test handoff's) and "+
+			"closed issue's too, each with check_states_serial only where a handoff another release wrote stores one (this "+
+			"build stores none, so the member is absent from every handoff it writes) and "+
 			"step_session where it stores one (a handoff the issue's own Legion daemon wrote for a step, naming the "+
 			"step's session). "+
 			"phase=<phase> keeps one phase's (a lowercase slug, %s, 400 HANDOFF_INPUT otherwise). "+

@@ -94,11 +94,6 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 // record.OwedNews owes and no queued row will reconcile (queueOwedDesignNews): the backstop for
 // news no fact queued a row for, which queues nothing while the project is paused, as the gate of
 // the entry sweep's fact answers no then. A failed pass is logged, and the next tick tries again.
-//
-// The same tick sweeps the workflow core (sweepCore), so each deadline and obligation point that
-// falls due while the daemon runs fires within a period of it: entrySweepInterval's minute is
-// within the smallest work limit of the composed step (coredaemon.DefaultLimits, the deliver
-// limit's two minutes). A failed sweep is logged, and the next tick sweeps again.
 func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 	ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
 	defer ticker.Stop()
@@ -111,7 +106,6 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
 			}
-			w.sweepCore(ctx)
 		}
 	}
 }

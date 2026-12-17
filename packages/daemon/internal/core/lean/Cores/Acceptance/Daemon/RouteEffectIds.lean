@@ -3,9 +3,10 @@ import Cores.Daemon.WorkflowOnce
 /-! The acceptance review at 4426a10b6bae (F1, `RouteEffectIds.lean` on `infra-6532/accept-core`):
 no routed statement named an effect's identity. `zeroIds` is `stepWorkflow` with every table
 effect's identity cleared to 0, the value a Go route gives when it rebuilds a `TableEffect` and
-forgets its `ID`; in production the runner stores each `ask_point` under its identity in
-`core_obligation_points`, whose `id` is `check (id > 0)`, so the commit of every step that opens an
-obligation would be refused and retried forever. The eight per-step and run statements that read a
+forgets its `ID`; in production the runner queues each `ask_point` under its identity as a
+`core_point` outbox row, whose check refuses an `id` that is not above 0 (`CorePoint.validate`), so
+the commit of every step that opens an obligation would be refused and retried forever. The eight
+per-step and run statements that read a
 table effect's kind, ref, point, time, recipient and item hold of it (`zeroIds_satisfies_others`).
 `WorkflowEffectIds` refuses it (`zeroIds_rejected`): on the planner's pass the copy asks for its
 three points as effects 1, 2 and 3, and `zeroIds` asks for all three as effect 0

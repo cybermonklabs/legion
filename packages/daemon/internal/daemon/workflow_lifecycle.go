@@ -209,10 +209,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.tickEntrySweep(store.ForConcurrentWorker(running))
 		return nil
 	})
-	group.Go(func() error {
-		w.wakeAtCorePoints(store.ForConcurrentWorker(running))
-		return nil
-	})
 	if w.rates != nil {
 		group.Go(func() error {
 			w.rates.run(running)

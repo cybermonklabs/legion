@@ -74,7 +74,7 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	r := newTally(pool, c)
 	apply(t, r, "s", "add-1", tallyEvent{Kind: "add", N: 1})
 	c.Advance(time.Minute)
-	if _, err := r.Apply(t.Context(), "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true, Fail: true, Timer: ms(epoch) + 1}); !errors.Is(err, errCarry) {
+	if _, err := r.Apply(t.Context(), "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true, Fail: true}); !errors.Is(err, errCarry) {
 		t.Fatalf("the apply whose carrier fails answered %v, want the carrier's error", err)
 	}
 	if got := total(t, pool, "s"); got != 1 {
@@ -90,8 +90,8 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 			t.Errorf("%s after the failed apply = %d, want 0", what, n)
 		}
 	}
-	retried := apply(t, r, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true, Timer: ms(epoch) + 1})
-	want := []tallyEffect{{ID: 2, Kind: "answer", Total: 3}, {ID: 3, Kind: "ask"}, {ID: 4, Kind: "timer", Due: ms(epoch) + 1}}
+	retried := apply(t, r, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true})
+	want := []tallyEffect{{ID: 2, Kind: "answer", Total: 3}, {ID: 3, Kind: "ask"}}
 	if retried.Repeat || !reflect.DeepEqual(retried.Effects, want) {
 		t.Fatalf("the event applied again answered %+v, want %+v applied", retried, want)
 	}
@@ -115,50 +115,6 @@ func TestEffectIDsSurviveAReload(t *testing.T) {
 	}
 	if n := count(t, pool, `select count(*) from corerun_queue where subject = 's' and id in (2, 4)`); n != 2 {
 		t.Fatalf("queued asks under ids 2 and 4 = %d, want both", n)
-	}
-}
-
-// A deadline that fell due while no runner ran is delivered at the next runner's boot sweep, once,
-// carrying the time it was due at, at the runner time of the delivery; a second sweep delivers
-// nothing, and a deadline not yet due waits.
-func TestADeadlineThatFellDueDuringDowntimeIsDeliveredOnceAtBoot(t *testing.T) {
-	t.Parallel()
-	pool := tallyPool(t)
-	c := clocktest.New(epoch)
-	due := ms(epoch.Add(10 * time.Second))
-	later := ms(epoch.Add(time.Hour))
-	apply(t, newTally(pool, c), "s", "timer", tallyEvent{Kind: "add", N: 1, Timer: due})
-	apply(t, newTally(pool, c), "s", "later", tallyEvent{Kind: "add", N: 1, Timer: later})
-
-	c.Advance(time.Minute)
-	booted := newTally(pool, c)
-	delivered, err := booted.Sweep(t.Context())
-	if err != nil || delivered != 1 {
-		t.Fatalf("the boot sweep delivered %d, %v; want the one deadline due", delivered, err)
-	}
-	if delivered, err := booted.Sweep(t.Context()); err != nil || delivered != 0 {
-		t.Fatalf("a second sweep delivered %d, %v; want none", delivered, err)
-	}
-	rows, err := pool.Query(t.Context(), `select id, due, at from corerun_fired where subject = 's' order by id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []fired
-	for rows.Next() {
-		var f fired
-		if err := rows.Scan(&f.ID, &f.Due, &f.At); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, f)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if want := []fired{{ID: 2, Due: due, At: ms(epoch.Add(time.Minute))}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("deadlines delivered = %+v, want %+v", got, want)
-	}
-	if n := count(t, pool, `select count(*) from core_effects where subject = 's' and kind = 'timer'`); n != 1 {
-		t.Fatalf("timers kept after the sweep = %d, want the one not due", n)
 	}
 }
 

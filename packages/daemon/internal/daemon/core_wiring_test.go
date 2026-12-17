@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -177,13 +178,18 @@ func TestTheBootTellsTheWorkflowCoreOfEachIssueOfItsProject(t *testing.T) {
 	}
 }
 
-// A point of an obligation of the daemon's project that fell due while the daemon was down fires at
-// its boot, after the restart (workflowRuntime.booted, sweepCore): the planner's completion owed the
-// implementer a task that reached no one by its work point, so the boot queues the owner's notice.
-// A due point of an issue of another project on the same database is left to that project's daemon.
-// The runner's clock stands three minutes on, past the work point (two minutes, the deliver bound)
-// and short of the controller point, as a daemon down that long boots.
-func TestTheBootFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
+// A point of an obligation of the daemon's project that fell due while the daemon was down fires
+// at the outbox's first sweep after its boot (outbox.Run, which wakes every lane with a row; the
+// point's core_point row runs on its lane), within the runner's allowance of ten seconds of the
+// outbox's start (decision D7 of INFRA-3570's plan for the runner's due times): the planner's
+// completion owed the implementer a task that reached no one by its work point, so the owner's
+// notice is queued once. A due point of an
+// issue of another project on the same database is left to that project's daemon: its row stays
+// and its key is spent by nobody. The daemon's one clock, its runner's and its outbox's, stands
+// three minutes on, past the work point (two minutes, the deliver bound) and short of the
+// controller point, as a daemon down that long boots. The outbox holds every other row (hold), so
+// only the points run.
+func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)
@@ -193,10 +199,8 @@ func TestTheBootFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
 	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'OTHER', '{}')`, workflowcore.Name); err != nil {
 		t.Fatalf("keep the obligation table of project OTHER: %v", err)
 	}
-	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_points (core, project, issue, generation, id, due, kind, subject, episode, point)
-		values ($1, 'OTHER', $2, 1, 1, 1, 'step', $2 || '/default/1/implementer/1', 1, 'work')`, workflowcore.Name, other); err != nil {
-		t.Fatalf("keep a due point of %s: %v", other, err)
-	}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, other, record.CorePoint{Core: workflowcore.Name, Project: "OTHER", ID: 1, Due: 1,
+		Obligation: record.ObligationRef{Kind: "step", Subject: other + "/default/1/implementer/1", Episode: 1}, Point: "work"}, time.UnixMilli(1)))
 	ownerNotices := func() int {
 		var n int
 		if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
@@ -209,20 +213,35 @@ func TestTheBootFiresTheDuePointsOfItsProjectsObligations(t *testing.T) {
 		t.Fatalf("owner notices of %s before the boot = %d, want none: the case's own premise", rig.issue.Key, n)
 	}
 	w := coreRuntime(t, rig.pool, rig.engine)
-	w.runner.WithClock(clocktest.New(time.Now().Add(3 * time.Minute)))
-
+	clock := clocktest.New(time.Now().Add(3 * time.Minute))
+	w.now = clock.Now
+	w.runner.WithClock(clock)
 	if err := w.booted(ctx, 42); err != nil {
 		t.Fatalf("boot: %v", err)
 	}
+	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+	out.hold = func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindCorePoint }
+	running, stop := context.WithCancel(ctx)
+	ran := make(chan struct{})
+	started := time.Now()
+	go func() { out.Run(running); close(ran) }()
+	t.Cleanup(func() { stop(); <-ran })
+
+	told := testwait.Until(t, "the outbox's first sweep to run the work point", func() (time.Time, bool) { return time.Now(), ownerNotices() > 0 })
+	if after := told.Sub(started); after > 10*time.Second {
+		t.Fatalf("the outbox told the owner of %s %s after it started; want within the runner's allowance of 10s", rig.issue.Key, after)
+	}
+	stop()
+	<-ran
 	if n := ownerNotices(); n != 1 {
-		t.Fatalf("owner notices of %s after the boot = %d, want the one its work point owes", rig.issue.Key, n)
+		t.Fatalf("owner notices of %s after the outbox's first sweep = %d, want the one its work point owes", rig.issue.Key, n)
 	}
 	var left int
-	if err := rig.pool.QueryRow(ctx, `select count(*) from core_obligation_points where core = $1 and project = 'OTHER'`, workflowcore.Name).Scan(&left); err != nil {
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'core_point' and issue = $1`, other).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
 	if left != 1 || coreKeySpent(t, rig.pool, other, "point:OTHER:1") {
-		t.Fatalf("the boot left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
+		t.Fatalf("the outbox left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
 			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
 	}
 }

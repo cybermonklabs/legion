@@ -451,6 +451,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	// This runtime makes each claim's working directory itself, as a pod does
+	// (ProvisionsWorkspaces), so the daemon leaves a review role's recorded commits to it as it
+	// leaves them to the Sandbox runtime (specs' reviewerEnvironment runs for a host workspace
+	// alone). It tells them as a pod tells them (sandbox's agentEnv), so the legion tool's
+	// submit_review sends the head the pane reviews (LEGION_REVIEW_HEAD).
+	if spec.ReviewHead != "" {
+		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
+	}
 
 	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
 	if err != nil {
