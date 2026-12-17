@@ -20,6 +20,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"today", 3, "ci-ok"},
 		{"cutover-base", 0, ""},
 		{"cutover", 0, ""},
+		{"cutover-changed-settings", 1, "the cutover's write (version 101 at 2026-12-18T06:00:00Z) changed max_entries_to_build from 5 to 50"},
 		{"ruleset-other-id", 1, "holds ruleset 25817641, not 12331919"},
 		{"ruleset-disabled", 1, "enforcement is disabled"},
 		{"ruleset-evaluate", 1, "enforcement is evaluate"},
