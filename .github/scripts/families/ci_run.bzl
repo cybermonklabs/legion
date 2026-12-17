@@ -16,7 +16,9 @@ def ci_run_targets():
     # runtime.bazelrc, the ordinary run, the daily pair run from nothing and the leg verdict. Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
-    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
+    # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
+    # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
+    # the step's timeout-minutes.
     harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
@@ -28,6 +30,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
+            "//:.github/workflows/ci.yaml",
         ],
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
