@@ -296,7 +296,7 @@ func TestADaemonWhoseAnswersLeaveTheLoopOffSaysAtBootItDoesNotAnswer(t *testing.
 			// The Kubernetes boot's own reads of the file, which the tmux boot below does not make:
 			// with the loop off they ask for no gh and no leak check.
 			environ := []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir()}
-			if _, err := readBoot(loaded, environLookup(environ), func(string) string { return "" }, true, quietLogger()); err != nil {
+			if _, err := readBoot(loaded, environ, func(string) string { return "" }, true, thisHost(), quietLogger()); err != nil {
 				t.Errorf("readBoot with no gh and no leak check: %v", err)
 			}
 

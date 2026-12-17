@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -379,7 +380,7 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 }
 
 // Public answers remain for a role's pod life. Private and internal answers stay in the role's
-// own state volume for privateVisibilityBound, and a failed read leaves no answer behind for a
+// own state volume for PrivateVisibilityBound, and a failed read leaves no answer behind for a
 // later call to mistake for a completed check.
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 	t.Run("public", func(t *testing.T) {
@@ -952,7 +953,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			pass := filepath.Join(copies, "pass.sh")
-			if err := os.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), checkName)
@@ -966,7 +967,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			other := filepath.Join(copies, "other.sh")
-			if err := os.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return other

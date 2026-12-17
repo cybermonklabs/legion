@@ -153,8 +153,11 @@ const CodeIdentityUnchecked = "identity_unchecked"
 // session's unread messages was not recorded: the rule that holds a handover to one principal
 // could not be read, or the handover record did not store. The claimant holds the role; a caller
 // claims again (Retry-After: 1), and the claim it makes again judges and writes the handover.
-// Every other 503 of that route is a claim that wrote nothing.
+// A 503 with no code does not establish whether the claim landed.
 const CodeHandoverUnrecorded = "handover_unrecorded"
+
+// CodeRoleClaimNotWritten marks a role claim refused before its claim write landed.
+const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 // CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
 // (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
@@ -328,7 +331,7 @@ type DispatchPost struct {
 // request presents one; the key-taken answer, for a request that names ReadsKeyTaken
 // (ReadsHeader); and the envelope the listener built for this request, for any other, which no
 // stored message carries. A copy that names no session is whole only for its own request (the
-// same event_id). A verdict that names this request's own copy, which a resend after a closed
+// same event_id). A verdict that names this request's own copy, which a resend after a lost
 // connection can, answers that copy with no Duplicate. A copy that cannot be read is the 503 with
 // Retry-After: 1 that the listener writes under its storedCopyUnreadablePrefix, never an envelope
 // the stream does not hold.
@@ -339,7 +342,7 @@ type DispatchPost struct {
 // minted once for its message, which @legion/envoy-client mints for every send that names none,
 // so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
 // such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
-// after a closed connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
+// after a lost connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
 // daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
 // idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
@@ -636,6 +639,8 @@ type SessionSuccessors struct {
 	SessionID  string   `json:"session_id"`
 	Principal  string   `json:"principal"`
 	Successors []string `json:"successors"`
+	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
+	ReadPending bool `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
@@ -652,18 +657,20 @@ type Interest struct {
 	UpdatedAt int64    `json:"updated_at"`
 	// Stopped says the row's session was gone when the interest reaper found the row past its
 	// grace. The row keeps the session's subscriptions for its next registration, which clears
-	// the mark, and its UpdatedAt is still the session's last write, which its life is counted
-	// from. A partial unsubscribe does not move that time. Left out of a row that is not
-	// stopped, so a live row encodes as it always has.
+	// the mark. Its UpdatedAt is the time the stop wrote, which its life is counted from: the
+	// later of the row's last write and the session's last heartbeat, or the stop's own time
+	// where the listener knew no heartbeat. A partial unsubscribe does not move that time. Left
+	// out of a row that is not stopped, so a live row encodes as it always has.
 	Stopped bool `json:"stopped,omitempty"`
 }
 
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
 // answer it: the stored record plus LastSeen, the session's last heartbeat (Unix ms) as the
 // listener's session cache knows it, zero when it does not know it (it lost it in a restart, or
-// predates the field). UpdatedAt, the row's last write, can lag that heartbeat by up to the
-// listener's interest refresh age (store.InterestRefreshAge), since an unchanged row is rewritten
-// only that often.
+// predates the field). UpdatedAt, the last write of a row that is not stopped, can lag that
+// heartbeat by up to the listener's interest refresh age (store.InterestRefreshAge), since an
+// unchanged row is rewritten only that often; a stopped row's is the time its stop wrote
+// (Interest.Stopped).
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -921,8 +928,9 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles) or a role the deployment defines
-	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// Role is one of the six workflow roles (legionclaim.Roles), a role the deployment defines in
+	// its settings or a role the issue's plan defines: a name of the role grammar
+	// ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is the claim token of the session's agent on Issue,
 	// legion-<legion_project>-<issue lower-cased>-<agent>, byte for byte what claim.AgentToken
@@ -1050,37 +1058,65 @@ func LegionHandoffSubject(project, session string) string {
 const (
 	// HealthStarting: the pod does not serve yet.
 	HealthStarting = "starting"
+	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
+	// every call.
+	HealthNotReady = "not_ready"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
 	// HealthDegraded (200): the pod serves, and Error names what it reports.
 	HealthDegraded = "degraded"
 	// HealthUnhealthy (503): a fault the pod does not repair by serving, named in Error.
 	HealthUnhealthy = "unhealthy"
+	// HealthWaiting (503): the pod awaits one or more copied buckets, named in MissingBuckets.
+	HealthWaiting = "waiting"
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone, and an
-// answer about one failed dependency Status and Error beside them alone; every other answer
-// carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names; a new field keeps that order. A group of fields some answers carry at their
-// zero values is an embedded pointer, set on every answer that carries the group.
+// report and never decide its status. A starting answer carries Status beside them alone; an
+// answer about one failed dependency carries Status and Error beside them, and only the fields
+// that name that dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or
+// MissingBuckets); a waiting answer carries Status, Error and MissingBuckets; a not_ready answer
+// carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover;
+// every other answer carries the fields below that apply to it. The fields are declared in the
+// alphabetical order of their JSON names; a new field keeps that order. A group of fields some
+// answers carry at their zero values is an embedded pointer, set on every answer that carries the
+// group.
 type Health struct {
+	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
+	// read.
+	Bucket string `json:"bucket,omitempty"`
 	// CICache is not_applicable on a listener that mounts no GitHub webhook route, which keeps no
 	// CI cache.
 	CICache string `json:"ci_cache,omitempty"`
-	// Error names what made the answer degraded or unhealthy, each report a degraded answer
-	// carries after the one before it.
+	// ConsumerNames is the session consumer naming mode ("fixed", "fresh", or "UNKNOWN" when the
+	// durable consumer read failed and left the mode unconfirmed on the server).
+	ConsumerNames string `json:"consumer_names,omitempty"`
+	// ConsumerNamesUnknown explains why ConsumerNames is "UNKNOWN".
+	ConsumerNamesUnknown string `json:"consumer_names_unknown,omitempty"`
+	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
+	// is not done, including an empty string when the sentinel carries no cutover marker yet.
+	Cutover *string `json:"cutover,omitempty"`
+	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
+	// carries each report after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them
 	// 503, true after, and null on a listener that takes no Google identity token.
 	Google *bool `json:"google"`
+	// Key names the selection bucket's sentinel key on a not_ready start answer or a stalled
+	// cutover marker read.
+	Key string `json:"key,omitempty"`
+	// MissingBuckets lists the copied KV buckets the listener found missing. A required bucket
+	// holds a start; a running listener reports missing buckets while it continues to serve.
+	MissingBuckets []string `json:"missing_buckets,omitempty"`
 	// DurableLag is the durable consumer's lag, on the healthy answer and every degraded one that
 	// keeps its fields.
 	*DurableLag
 	// OIDC is the same for the issuer of the ENVOY_OIDC_ISSUER pair, which the listener's projected
 	// service-account tokens are checked against: null on a listener that takes none.
 	OIDC *bool `json:"oidc"`
+	// Reason names why a fresh start's selection state is not_ready.
+	Reason string `json:"reason,omitempty"`
 	// RoleClaimRepair is the role claim copy's last whole read, on the healthy answer and every
 	// degraded one that keeps its fields.
 	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
@@ -1108,7 +1144,7 @@ type SessionCache struct {
 	SessionGoneHorizon string `json:"session_gone_horizon"`
 	// SessionMaxAge is the maximum age the session bucket carries, which the registry reads back
 	// after it writes the deployment's own: with the setting unset it is the age the bucket
-	// already had, or session.BucketMaxAge for a bucket this listener created.
+	// already had.
 	SessionMaxAge string `json:"session_max_age"`
 	// SessionWatchError is the session watcher's error, empty while it watches.
 	SessionWatchError string `json:"session_watch_error"`

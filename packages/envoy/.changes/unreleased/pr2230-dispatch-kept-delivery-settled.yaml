@@ -43,9 +43,9 @@ body: |-
 
   Migration `20261127073000_kept_delivery_expiries` creates that table. It names no existing
   table and the release before it neither reads nor writes it, so a rolling update runs that
-  release over the new schema unchanged and its census answers `0`. Nothing needs draining
-  before a rollback past it. With a listener of an earlier release, which ignores the post, the
-  publish is answered `404` and the attempt fails with the listener's text, as before.
+  release over the new schema unchanged. Nothing needs draining before a rollback past it. With
+  a listener of an earlier release, which ignores the post, the publish is answered `404` and the
+  attempt fails with the listener's text, as before.
 time: 2026-11-27T05:43:46.000000000Z
 custom:
     Issue: pr2230

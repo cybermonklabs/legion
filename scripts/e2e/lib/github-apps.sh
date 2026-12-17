@@ -1,8 +1,9 @@
 # shellcheck shell=bash disable=SC2034,SC2154 # require_app_inputs sets <role>_app_* by name; the caller sets work
-# Legion's two role Apps as a live proof takes them: their ids from the defaults below or a
+# Legion's role Apps as a live proof takes them: their ids from the defaults below or a
 # deployment's own inputs, each App's credential from the operator — a key command for either
 # role, or, for the implement App alone, the name of a broker profile — and either App proved
-# against GitHub before the run writes anything there.
+# against GitHub before the run writes anything there. One id for both roles is one App working
+# both roles, which takes no review App key.
 #
 # Sourced, never run. The caller defines fail (which exits) and note, and sets work, the run's
 # scratch directory. require_app_inputs reads each role from its own inputs:
@@ -61,12 +62,12 @@
 # names and removes at teardown.
 # The other route, --proxy OWNER/REPO, writes the block for a run whose broker serves no review
 # App, as in a Legion issue pod. claude-backend-tmux.sh takes it when no review App key command is
-# given: both roles act as the implement App, the block sets one_app_for_both_roles, and each
-# role's token_command prints a release whose token is the placeholder of a nested
-# `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run narrowed to OWNER/REPO.
-# Only the broker's airlock proxy replaces the placeholder with the App's token, so no process of
-# the run holds a GitHub token or an App key. check_github_apps proves the App inside a proxy run
-# of its own, as the caller's daemon must run inside one. The proxy route's caller runs
+# given: both roles act as the implement App, the block names that App alone and sets
+# one_app_for_both_roles, and its token_command prints a release whose token is the placeholder of
+# a nested `agent-secrets GITHUB_WRITE` (GITHUB_READ for a read-only request) run narrowed to
+# OWNER/REPO. Only the broker's airlock proxy replaces the placeholder with the App's token, so no
+# process of the run holds a GitHub token or an App key. check_github_apps proves the App inside a
+# proxy run of its own, as the caller's daemon must run inside one. The proxy route's caller runs
 # `require_app_inputs implement` alone, since both roles act as that App.
 # Each caller that writes a legion.yaml includes $work/github-apps.yaml as it is
 # (`$(<"$work/github-apps.yaml")` in its heredoc), never a copy or an edit, so the block the check
@@ -187,8 +188,11 @@ app_key_squeezed() {
 # is empty, since no release of this run comes from the broker. The review role also refuses a run
 # that still exports the retired LEGION_E2E_REVIEW_APP_SECRET, whose broker secret that App no
 # longer has.
-# When this call reads both roles, one App id for both is refused, since the daemon refuses two
-# roles on one App at boot. It records the roles it read for write_github_apps, and sets
+# When this call reads both roles under one App id, one App works both roles, as the daemon's
+# github_apps.one_app_for_both_roles runs them: it sets github_apps_one_app, reads no review key
+# command, since the review role has no key of its own, and refuses a run that sets
+# LEGION_E2E_REVIEW_APP_KEY_COMMAND, even empty, naming it. It records the roles it read for
+# write_github_apps, and sets
 # app_key_unsets: `-u NAME` for the implement App's profile name and its read profile's, when that
 # role is read and takes one (a role on a key command has none), for the implement default's two,
 # for LEGION_REVIEW_APP, the name of the broker secret that released the review App's tokens
@@ -198,6 +202,7 @@ app_key_squeezed() {
 # whose name holds PRIVATE_KEY, so a process the run starts inherits no App credential, the proof
 # human's included.
 github_apps_read=()
+github_apps_one_app=
 app_key_unsets=()
 # The credential each role was read with: a key command for either role, the broker secret for an
 # implement App given no key command. The one that is empty is the one this run does not take.
@@ -206,13 +211,13 @@ review_app_key_command=
 implement_app_secret=
 require_app_inputs() {
   # The key command may be a key itself, so a run under `bash -x` traces none of this function
-  # (`local -`), as lib/process-tree.sh's env_of turns the trace off for every reader of a secret.
+  # (`local -`), as lib/process-tree.sh's names_dir does for its environment read.
   local -
   set +x
   # The checks below use bracket ranges, which bash's =~ reads in the caller's locale: under a
   # UTF-8 locale [0-9] and [A-Za-z] admit fullwidth digits and accented letters. C keeps them ASCII.
   local LC_ALL=C
-  local role upper id_var id_default id key_var key_command key_squeezed key_line key_b64_lines secret name roles_read=()
+  local role upper id_var id_default id key_var key_set key_command key_squeezed key_line key_b64_lines secret name roles_read=()
   # Each call reads every role it names, so the credentials of the last call go first: a role
   # this one does not name has none here, as it has no entry in github_apps_read.
   implement_app_key_command=
@@ -230,9 +235,26 @@ require_app_inputs() {
     # only its length tells it from a secret's name, and a refusal prints neither.
     [[ "$id" =~ ^[1-9][0-9]*$ && ${#id} -le 12 ]] || fail "$id_var must be the $role App's numeric id (1 to 12 digits, no leading zero); its value is not printed"
     printf -v "${role}_app_id" %s "$id"
-    key_var=LEGION_E2E_${upper}_APP_KEY_COMMAND
-    key_command=${!key_var-}
-    if [ "$role" = implement ] && [ -z "${!key_var+set}" ]; then
+    roles_read+=("$role")
+  done
+  # One id for both roles is one App working both roles, the daemon's
+  # github_apps.one_app_for_both_roles: the review role is the implement App and has no key of its
+  # own, so a review App key command is refused rather than read by nothing.
+  github_apps_one_app=
+  if [[ " ${roles_read[*]} " == *" implement "* && " ${roles_read[*]} " == *" review "* && "$implement_app_id" == "$review_app_id" ]]; then
+    [ -z "${LEGION_E2E_REVIEW_APP_KEY_COMMAND+set}" ] ||
+      fail "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set, but LEGION_E2E_IMPLEMENT_APP_ID and LEGION_E2E_REVIEW_APP_ID are both $implement_app_id: one App works both roles and takes no review App key, so unset it; its value is not printed"
+    github_apps_one_app=1
+  fi
+  for role in "${roles_read[@]}"; do
+    key_var=LEGION_E2E_${role^^}_APP_KEY_COMMAND
+    # Each role's input is read by its own name, not through key_var: lib/start-settings.test.ts
+    # follows every value a process the run starts may carry, and cannot follow an indirect read.
+    case "$role" in
+      implement) key_set=${LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND+set} key_command=${LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND-} ;;
+      review) key_set=${LEGION_E2E_REVIEW_APP_KEY_COMMAND+set} key_command=${LEGION_E2E_REVIEW_APP_KEY_COMMAND-} ;;
+    esac
+    if [ "$role" = implement ] && [ -z "$key_set" ]; then
       # The implement App with no key command of its own: its credential is the name of a broker
       # secret, which `agent-secrets` turns into releases of that App's installation tokens.
       secret=${LEGION_E2E_IMPLEMENT_APP_SECRET-$default_implement_app_secret}
@@ -246,6 +268,7 @@ require_app_inputs() {
       if [ "$role" = review ]; then
         [ -z "${LEGION_E2E_REVIEW_APP_SECRET+set}" ] ||
           fail "LEGION_E2E_REVIEW_APP_SECRET is retired: the review App's credential is its key, not a secrets broker release. Unset it and set LEGION_E2E_REVIEW_APP_KEY_COMMAND to a command that prints the App's PEM private key; neither value is printed"
+        [ -z "$github_apps_one_app" ] || continue
       else
         [ -z "${LEGION_E2E_IMPLEMENT_APP_SECRET+set}" ] ||
           fail "LEGION_E2E_IMPLEMENT_APP_SECRET and LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND name the implement App's credential two ways: its key command mints every token of that App, the daemon's and the rig's own, and asks the broker for nothing. Pass one; neither value is printed"
@@ -288,14 +311,12 @@ require_app_inputs() {
       done <<<"$key_command"
       [ "$key_b64_lines" -lt 3 ] ||
         fail "$key_var has three or more lines that are 40 or more base64 characters alone, which is a key pasted where its command goes (a PEM body line is 64 such characters, a wrapped base64 line 76), not a command that prints a key; its value is not printed"
-      printf -v "${role}_app_key_command" %s "$key_command"
+      case "$role" in
+        implement) implement_app_key_command=$key_command ;;
+        review) review_app_key_command=$key_command ;;
+      esac
     fi
-    roles_read+=("$role")
   done
-  if [[ " ${roles_read[*]} " == *" implement "* && " ${roles_read[*]} " == *" review "* ]]; then
-    [ "$implement_app_id" != "$review_app_id" ] ||
-      fail "LEGION_E2E_IMPLEMENT_APP_ID and LEGION_E2E_REVIEW_APP_ID are both $implement_app_id: the workflow needs two Apps"
-  fi
   github_apps_read=("${roles_read[@]}")
   app_key_unsets=()
   # The implement App's profile names are the only names in the list below that depend on what
@@ -563,13 +584,28 @@ app_token_mint_key() {
   # `bash -x` traces none of this function (`local -`).
   local -
   set +x
-  local role=$1 dir=$2 file=$2/$1/key.pem command=${1}_app_key_command id=${1}_app_id status=0
+  local role=$1 dir=$2 file=$2/$1/key.pem command id status=0
+  case "$role" in
+    implement) command=$implement_app_key_command id=$implement_app_id ;;
+    review) command=$review_app_key_command id=$review_app_id ;;
+  esac
   app_token_mint_failed=
   app_token_dir_made "$role" "$dir/$role" || return 1
-  app_token_mint_command "$file" "${!command}" || status=$?
+  app_token_mint_command "$file" "$command" || status=$?
   [ "$status" != 0 ] || return 0
-  app_token_mint_failed="the $role App (App ${!id}, LEGION_E2E_${role^^}_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status")"
+  app_token_mint_failed="the $role App (App $id, LEGION_E2E_${role^^}_APP_KEY_COMMAND) gave no private key for $file: $(app_token_mint_reason "$status")"
   return 1
+}
+
+# app_key_given ROLE returns 0 when the last require_app_inputs read ROLE's credential as a key
+# command. It names each role's variable and expands none, so neither a trace nor a reader of the
+# run's settings sees a command that may be a key itself.
+app_key_given() {
+  case "$1" in
+    implement) [ -n "${implement_app_key_command:+set}" ] ;;
+    review) [ -n "${review_app_key_command:+set}" ] ;;
+    *) return 1 ;;
+  esac
 }
 
 # write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE... writes $work/github-apps.yaml,
@@ -587,16 +623,19 @@ app_token_mint_key() {
 # evidence directory or a workspace a failing run keeps for debugging, as for
 # lib/install-key-file-model-route.sh's --key-dir.
 # With --proxy OWNER/REPO there is no key file, so --key-dir is refused. Every ROLE acts as the
-# implement App, whose inputs the last require_app_inputs must have read. Each role has that
-# App's id and app_proxy_token_command's token_command, which prints a nested agent-secrets run's
-# placeholder narrowed to OWNER/REPO. With both roles written the block sets
-# one_app_for_both_roles: true (stage3.go, readGitHubApps, which refuses two ids under it).
+# implement App, whose inputs the last require_app_inputs must have read. That App's token_command
+# is app_proxy_token_command's, which prints a nested agent-secrets run's placeholder narrowed to
+# OWNER/REPO.
 # OWNER must be a GitHub login and REPO a repository's name, since the command carries both in
 # its shell text. This route sets github_apps_proxy to OWNER/REPO.
+# A call that writes both roles as one App, on the proxy route or after a require_app_inputs that
+# read one id for both (github_apps_one_app), writes the implement App alone and sets
+# one_app_for_both_roles: true, the daemon's setting that gives the review role that App
+# (stage3.go, readGitHubApps), and resolves no review key.
 # The block names commands, never a token and never a key.
 write_github_apps() {
   local LC_ALL=C
-  local role id_var key_command_var key_dir='' proxy='' field command block="github_apps:"$'\n'
+  local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
   while [ "${1-}" = --key-dir ] || [ "${1-}" = --proxy ]; do
     if [ "$1" = --proxy ]; then
       [ "$#" -ge 2 ] || fail "write_github_apps: --proxy names no repository"
@@ -623,25 +662,28 @@ write_github_apps() {
     [[ " ${github_apps_read[*]} " == *" $role "* ]] ||
       fail "write_github_apps: the $role App's inputs are unread: require_app_inputs $role has not run"
   done
+  if { [ -n "$proxy" ] || [ -n "$github_apps_one_app" ]; } && [[ " $* " == *" implement "* && " $* " == *" review "* ]]; then
+    one_app=1
+  fi
   # The key is resolved before a line of the block is written, so a key command that fails leaves
-  # no block behind either. The proxy route uses no key files.
+  # no block behind either. The proxy route uses no key files, and one App working both roles
+  # resolves no review key, since require_app_inputs read none for that role.
   for role in "$@"; do
     [ -z "$proxy" ] || break
-    key_command_var=${role}_app_key_command
-    [ -n "${!key_command_var}" ] || continue
+    app_key_given "$role" || continue
     [ -n "$key_dir" ] ||
       fail "write_github_apps: the $role App's key must be resolved into a directory the caller's cleanup removes unconditionally, on every exit: pass --key-dir DIR, which runs LEGION_E2E_${role^^}_APP_KEY_COMMAND once, here, in the caller's own environment. The daemon never runs the operator's command: the private_key_command written here is a cat of that file"
     app_token_mint_key "$role" "$key_dir" || fail "$app_token_mint_failed"
   done
   for role in "$@"; do
+    [ -z "$one_app" ] || [ "$role" != review ] || continue
     id_var=${role}_app_id
-    key_command_var=${role}_app_key_command
     if [ -n "$proxy" ]; then
-      # Both roles are the implement App, by its id.
+      # Every role is the implement App, by its id.
       id_var=implement_app_id
       field=token_command
       command=$(app_proxy_token_command "$proxy")
-    elif [ -n "${!key_command_var}" ]; then
+    elif app_key_given "$role"; then
       field=private_key_command
       # The single quotes hold the path to one word: app_token_dir_ok admits no quote in DIR.
       command=$(printf "cat -- '%s/%s/key.pem'" "$key_dir" "$role")
@@ -655,9 +697,7 @@ write_github_apps() {
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'
   done
-  if [ -n "$proxy" ] && [[ " $* " == *" implement "* && " $* " == *" review "* ]]; then
-    block+="  one_app_for_both_roles: true"$'\n'
-  fi
+  [ -z "$one_app" ] || block+="  one_app_for_both_roles: true"$'\n'
   printf '%s' "$block" >"$work/github-apps.yaml"
   github_apps_proxy=$proxy
 }
@@ -681,10 +721,8 @@ app_key_left() {
 # of the run's own key file the daemon will run, so no environment of the operator's stands
 # between what this check proves and what the daemon loads; GraphQL's viewer under an
 # installation's token names the bot, and GET /apps/<slug> must answer the App's id and the write
-# permission the role's work needs (the implement App's contents, the review App's checks), which
-# refuses an App that lacks it. Legion's own two Apps each hold both at write (GitHub's GET
-# /apps/<slug> answered contents and checks at write for legion-implementer and legion-reviewer),
-# so the id is what tells those two apart. Under the proxy route (github_apps_proxy,
+# permission the role's work needs: contents for implement and pull_requests for review.
+# Under the proxy route (github_apps_proxy,
 # set by write_github_apps --proxy) lib/app-logins.ts runs inside an `agent-secrets` run of the
 # write profile narrowed to that repository, as the caller's daemon runs inside one: the
 # placeholder each token_command's nested run prints works only through such a run's proxy, which

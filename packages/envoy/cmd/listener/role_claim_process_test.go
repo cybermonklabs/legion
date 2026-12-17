@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -33,7 +33,7 @@ const (
 // refused claimant reads to see which process holds the role.
 type roleClaimProcessRig struct {
 	deps *listenerDeps
-	logs *bytes.Buffer
+	logs *logtest.Buffer
 	set  http.Handler
 }
 
@@ -47,7 +47,7 @@ func newRoleClaimProcessRig(t *testing.T, sessionID string) *roleClaimProcessRig
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions}))
 	holdDeliveryBounds(deps.delivery)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	return &roleClaimProcessRig{
 		deps: deps,
 		logs: logs,
@@ -140,6 +140,32 @@ func TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenew
 		if !strings.Contains(logged, want) {
 			t.Fatalf("refusal log = %q, want a line carrying %s", logged, want)
 		}
+	}
+}
+
+// The rig judges a claim on the clock that stamped it (setupSessionsTest): the route stamps a claim
+// with the registration time the session registry wrote, and the interest registry weighs that
+// claim's renewal, so the claim it has just written reads renewed however long the row ran before
+// it. The row lets wall time pass between the rig's opening and the claim, as a loaded row does, and
+// requires the claim to read renewed within that same span: a rig whose interest registry read the
+// wall clock while its session registry stood at its opening would read the claim at least that old,
+// and the 409 the test above holds would last only until the row had run one live window.
+func TestTheProcessRigJudgesAClaimOnTheClockThatStampedIt(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_one_clock"
+		role      = "one-clock-role"
+		ran       = 20 * time.Millisecond
+	)
+	rig := newRoleClaimProcessRig(t, sessionID)
+	testwait.Span(t, ran, "the row needs wall time to pass before its claim, and no state of the test or action of the routes moves the wall clock")
+	rig.seed(t, sessionID, role, holdingProcess)
+	claim, err := rig.deps.registry.RoleClaim(testwait.Context(t), role)
+	if err != nil {
+		t.Fatalf("read %s's claim: %v", role, err)
+	}
+	if !rig.deps.registry.ClaimRenewedWithin(claim, ran) {
+		t.Fatalf("the claim the route just wrote, renewed at %d, reads older than %s on the interest registry's clock: the rig's two registries run on different clocks", claim.RenewedAt, ran)
 	}
 }
 

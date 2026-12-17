@@ -6,7 +6,7 @@
 -- gives that agent everything else it does not answer through one outbox row, which is for waking
 -- the claim and delivering the message once the woken session holds its role: the outbox kind
 -- agent_message (record.AgentMessage), which 20261203093000_outbox_kind_agent_message inserts
--- into the outbox's table of kinds, outbox_kinds.
+-- into outbox_kinds where that table stands.
 --
 -- answer_questions.wake marks a question whose claim was released when the loop received or
 -- decided it: a person's decision that also asks, received for a released claim, is held for the
@@ -20,9 +20,8 @@
 -- There is no down file: migrations here are forward-only. The release before this one names
 -- answer_questions in no statement, so it boots with the column and the state check standing, and
 -- its migrator refuses no version it does not know (store.Migrate). A rollback leaves the column,
--- the state check and this version's schema_version row as they are, so no statement is owed on
--- the way back and this header carries none: the roll forward finds the version recorded and does
--- not run this file again.
+-- the state check and this version's schema_version row as they are. This migration carries no way
+-- back: the roll forward finds the version recorded and does not run this file again.
 alter table answer_questions add column wake boolean not null default false;
 alter table answer_questions drop constraint if exists answer_questions_state_check;
 alter table answer_questions add constraint answer_questions_state_check

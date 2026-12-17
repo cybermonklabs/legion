@@ -181,7 +181,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	// store reads back, and its outbox runs the rows due.
 	boot := func() (*supervisor, *outbox) {
 		t.Helper()
-		sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -190,7 +190,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		t.Cleanup(sup.stop)
-		claims, err := st.Claims(ctx)
+		claims, err := st.EveryClaimOfProject(ctx, "legion")
 		if err != nil {
 			t.Fatalf("read the stored claims: %v", err)
 		}

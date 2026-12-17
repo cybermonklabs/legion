@@ -124,7 +124,8 @@ export function promotedHeader(
   return table_header_row.create(body.attrs, cells, body.marks);
 }
 
-function capture(command: Command, state: EditorState): Transaction | undefined {
+/** The transaction `command` would dispatch in `state`, dispatching nothing. */
+export function capture(command: Command, state: EditorState): Transaction | undefined {
   let captured: Transaction | undefined;
   command(state, (tr) => {
     captured = tr;
@@ -197,7 +198,8 @@ export function tableItemTransaction(
   return tr && selectCell(tr, tableStart, row, column);
 }
 
-function run(view: EditorView, tr: Transaction | undefined): boolean {
+/** Dispatches `tr`, where there is one, as an undo step of its own. */
+export function run(view: EditorView, tr: Transaction | undefined): boolean {
   if (!tr) return false;
   dispatchAsOwnUndoStep(view, tr);
   return true;

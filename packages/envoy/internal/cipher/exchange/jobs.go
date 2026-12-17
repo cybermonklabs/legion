@@ -111,11 +111,13 @@ func (j JobProjects) Listed() bool { return j.scope != ProjectScopeUnset }
 
 // JobEntry is one entry of a job setting that names an account (BROKER_EXCHANGE_JOB_ACCOUNTS,
 // BROKER_VM_EXCHANGE_JOB_ACCOUNTS): the account it names, the job list its tokens carry, the
-// session name it fixes, if any, and its text as the setting gave it.
+// session name it fixes, if any, the issuer names its issuer field gives (ParseJobEntriesSplitBy;
+// nil where it gives none), and its text as the setting gave it.
 type JobEntry struct {
 	Account       string
 	Job           JobProjects
 	Session, Text string
+	IssuerNames   []string
 }
 
 // ParseJobEntries reads setting's whitespace-separated entries of form, an account, its projects
@@ -125,12 +127,27 @@ type JobEntry struct {
 // an account named twice, since one account writes as one identity. The identity provider whose
 // setting it is passes its own accountRefusal, so each holds the account to its own form.
 func ParseJobEntries(setting, value, form string, accountRefusal func(setting, text, account string) error) ([]JobEntry, error) {
+	return ParseJobEntriesSplitBy(setting, value, accountRefusal,
+		func(text string) ([]string, []string, bool) {
+			fields, ok := EntryFields(text, 3)
+			return fields, nil, ok
+		},
+		func(text string) error {
+			return fmt.Errorf("%s must be %s entries, the session everything after the second =, got %q", setting, form, text)
+		})
+}
+
+// ParseJobEntriesSplitBy is ParseJobEntries over split, which reads an entry's three fields and
+// its issuer names, and notOfForm, the refusal of an entry split cannot read or whose account is
+// blank. A setting whose entries may name their issuers after the session passes a split that
+// reads that issuer field (EntryIssuerFields) and the refusal of its own form.
+func ParseJobEntriesSplitBy(setting, value string, accountRefusal func(setting, text, account string) error, split func(text string) (fields, names []string, ok bool), notOfForm func(text string) error) ([]JobEntry, error) {
 	var entries []JobEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		fields, ok := EntryFields(text, 3)
+		fields, names, ok := split(text)
 		if !ok || fields[0] == "" {
-			return nil, fmt.Errorf("%s must be %s entries, the session everything after the second =, got %q", setting, form, text)
+			return nil, notOfForm(text)
 		}
 		account := fields[0]
 		if err := accountRefusal(setting, text, account); err != nil {
@@ -144,7 +161,7 @@ func ParseJobEntries(setting, value, form string, accountRefusal func(setting, t
 			return nil, fmt.Errorf("%s names the service account %s twice, got %q again; one account writes as one identity, so name it once", setting, account, text)
 		}
 		seen[account] = true
-		entries = append(entries, JobEntry{Account: account, Job: job, Session: fields[2], Text: text})
+		entries = append(entries, JobEntry{Account: account, Job: job, Session: fields[2], Text: text, IssuerNames: names})
 	}
 	return entries, nil
 }

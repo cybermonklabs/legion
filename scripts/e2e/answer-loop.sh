@@ -748,10 +748,10 @@ install_plugins() {
     tarball=$(bash "$source/scripts/e2e/lib/pack-plugin.sh" "$package" "$dest/$package-pack")
     mkdir -p "$dest/$package"
     tar xzf "$tarball" -C "$dest/$package" --strip-components=1
-    (cd "$dest/$package" && HOME=$home OMP_PROFILE=$profile "$omp_bin" plugin install "$dest/$package" >&2)
+    (cd "$dest/$package" && env HOME="$home" OMP_PROFILE="$profile" "$omp_bin" plugin install "$dest/$package" >&2)
     name=$(jq -r .name "$dest/$package/package.json")
     version=$(jq -r .version "$dest/$package/package.json")
-    listing=$(cd "$dest/$package" && HOME=$home OMP_PROFILE=$profile "$omp_bin" plugin list --json)
+    listing=$(cd "$dest/$package" && env HOME="$home" OMP_PROFILE="$profile" "$omp_bin" plugin list --json)
     jq -e --arg name "$name" --arg v "$version" '[.npm[]? | select(.name == $name and .version == $v and .enabled == true)] | length == 1' \
       <<<"$listing" >/dev/null || fail "profile $profile under $home does not list $name@$version enabled"
     note "$name@$version enabled in profile $profile ($dest/$package)"
@@ -925,7 +925,16 @@ EOF
 }
 
 # ---- services --------------------------------------------------------------------------------------
-service_env=(env -i "PATH=$PATH" "LANG=C.UTF-8" "TZ=UTC" "LEGION_E2E_RUN=$work")
+# service_settings is what every service gets and nothing beyond it, the environment the `env -i`
+# of service_env gives; the listener and Dispatch take it as start_kept --setting pairs, which keep
+# their tokens out of every process's arguments (lib/rig.sh, start_held).
+service_settings=("PATH=$PATH" "LANG=C.UTF-8" "TZ=UTC" "LEGION_E2E_RUN=$work")
+service_env=(env -i "${service_settings[@]}")
+
+# log_holds OFFSET LOG TEXT succeeds once LOG holds TEXT past its first OFFSET bytes: the line of a
+# start this run made, not of an earlier one. It runs in this shell, not in an `sh -c` of text, so
+# lib/start-settings.test.ts reads what it runs.
+log_holds() { grep -q "$3" <(tail -c +$(($1 + 1)) "$2"); }
 
 # start_nats starts nats-server on a port the kernel chooses (`-p -1`), read back from the line this
 # start logged (lib/rig.sh's report_port): nats-server takes no inherited socket, so no keeper holds
@@ -937,8 +946,7 @@ start_nats() {
   mkdir -p "$work/nats-store"
   offset=$(log_size nats)
   start_process nats "${service_env[@]}" "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
-  await_start nats "$nats_pid" 60 "nats-server to be ready" \
-    sh -c "tail -c +$((offset + 1)) '$evidence/logs/nats.log' | grep -q 'Server is ready'"
+  await_start nats "$nats_pid" 60 "nats-server to be ready" log_holds "$offset" "$evidence/logs/nats.log" 'Server is ready'
   port_nats=$(report_port <(tail -c +$((offset + 1)) "$evidence/logs/nats.log") 'Listening for client connections on [^ ]*:') ||
     fail "nats-server logged no client port; see $evidence/logs/nats.log"
 }
@@ -1018,7 +1026,7 @@ start_proxy() {
     --upstream "$model_upstream" --record "$evidence/model-calls.jsonl" \
     --hold-dir "$work/proxy-hold" --stand-in-dir "$work/proxy-stand-in" "${bearer[@]}"
   await_start proxy "$proxy_pid" 30 "the recording proxy" \
-    sh -c "tail -c +$((offset + 1)) '$evidence/logs/proxy.log' | grep -q 'recording-proxy listening'"
+    log_holds "$offset" "$evidence/logs/proxy.log" 'recording-proxy listening'
   port_proxy=$(report_port <(tail -c +$((offset + 1)) "$evidence/logs/proxy.log") 'recording-proxy listening on [^ ]*:') ||
     fail "the recording proxy logged no port; see $evidence/logs/proxy.log"
 }
@@ -1033,19 +1041,19 @@ start_proxy() {
 # The inbox also watches the first holder's session (holder_session), which A21's last leg registers
 # to claim a role that nobody holds.
 start_inbox() {
-  local offset session
-  local -a controller_watches=()
-  for session in "${controller_sessions[@]}"; do
-    controller_watches+=(--watch "$session=notifications.envoy.deliver.$session")
+  local offset session watch
+  local -a watches=()
+  # Each watch is built by printf -v, not written as "$session=…": lib/start-settings.test.ts reads
+  # a word whose name part is a variable and that holds `=` as a setting.
+  for session in "$asker_session" "${controller_sessions[@]}" "$holder_session"; do
+    printf -v watch '%s=notifications.envoy.deliver.%s' "$session" "$session"
+    watches+=(--watch "$watch")
   done
   offset=$(log_size inbox)
   start_process inbox "${service_env[@]}" "HOME=$work" bun "$root/scripts/e2e/lib/envoy-inbox.ts" \
-    --nats "nats://127.0.0.1:$port_nats" --record "$evidence/inbox.jsonl" \
-    --watch "$asker_session=notifications.envoy.deliver.$asker_session" \
-    "${controller_watches[@]}" \
-    --watch "$holder_session=notifications.envoy.deliver.$holder_session"
+    --nats "nats://127.0.0.1:$port_nats" --record "$evidence/inbox.jsonl" "${watches[@]}"
   await_start inbox "$inbox_pid" 30 "the Envoy inbox" \
-    sh -c "tail -c +$((offset + 1)) '$evidence/logs/inbox.log' | grep -q 'envoy-inbox listening'"
+    log_holds "$offset" "$evidence/logs/inbox.log" 'envoy-inbox listening'
 }
 
 # start_listener BINARY_DIR and start_dispatch BINARY_DIR DATABASE start the listener and Dispatch
@@ -1053,10 +1061,10 @@ start_inbox() {
 # with the base commit's binaries. The keeper retains the port between restarts.
 # The asker's heartbeat, a subshell forked at bring-up, keeps calling the listener's
 # port it was forked with. Between two servers a kept port listens and nothing answers, so each
-# poll of it carries a timeout (curl --max-time). Second, every variable is named (env -i), so a
-# pod's own ENVOY_*, DISPATCH_* and LEGION_* never reach them, and the command names its descriptor
-# variable itself, =3, the descriptor held-port.py hands the socket over as: env -i drops the one
-# held-port.py sets.
+# poll of it carries a timeout (curl --max-time). Second, every variable is named (--setting pairs,
+# which give the service exactly them), so a pod's own ENVOY_*, DISPATCH_* and LEGION_* never reach
+# them, and held-port.py adds the descriptor variable, =3, the descriptor it hands the socket over
+# as, and the port in each --env value.
 # The listener also serves GitHub's webhook route, `/webhook/github`, as a deployment's does, since
 # a running daemon hears a review only as its webhook (A19, deliver_review): ENVOY_WEBHOOKS=github,
 # the route's secret the run's own random value ($work/github-webhook-secret, 0600, printed
@@ -1076,11 +1084,12 @@ start_listener() {
   shift
   [ -n "$listener_keeper_pid" ] || keep_port listener_keeper port_listener
   listener_log_from=$(log_size listener)
-  start_kept listener listener_keeper ENVOY_LISTEN_FD -- "${service_env[@]}" "HOME=$work/listener-home" \
-    "ENVOY_API_TOKEN=$(cat "$work/envoy-token")" ENVOY_LISTEN_FD=3 "PORT={port}" ENVOY_LISTEN_HOST=127.0.0.1 \
+  setting_flags "${service_settings[@]}" "HOME=$work/listener-home" \
+    "ENVOY_API_TOKEN=$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     "ENVOY_MACHINE_ID=legion-e2eal-$$" ENVOY_WEBHOOKS=github "ENVOY_GITHUB_WEBHOOK_SECRET=$(cat "$work/github-webhook-secret")" \
     "ENVOY_REVIEWER_APP_ID=${review_app_id:-$default_review_app_id}" "${dispatch_identity_listener_env[@]}" \
-    "NATS_URLS=nats://127.0.0.1:$port_nats" "$@" "$bin/envoy-listener"
+    "NATS_URLS=nats://127.0.0.1:$port_nats" "$@"
+  start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$bin/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS --max-time 5 -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
   listener_opened=$(date +%s)
@@ -1107,8 +1116,14 @@ await_reaper_pass() {
     sleep "$left"
   fi
   soft_wait "$((3 * period))" "the listener's role claim reaper to pass after its restart grace ended at ${grace}Z" \
-    sh -c "tail -c +$((listener_log_from + 1)) '$evidence/logs/listener.log' | grep -F '\"msg\":\"role claim reaper cycle\"' | jq -se 'any(.[]; .time[:19] > \"$grace\")'" ||
-    true
+    reaper_passed_after "$grace" || true
+}
+# reaper_passed_after GRACE succeeds once the listener start_listener last started has logged a
+# pass of its role claim reaper in a second after GRACE (UTC, %FT%T), in this shell rather than an
+# `sh -c` of text, as log_holds runs.
+reaper_passed_after() {
+  grep -F '"msg":"role claim reaper cycle"' <(tail -c +$((listener_log_from + 1)) "$evidence/logs/listener.log") |
+    jq -se --arg grace "$1" 'any(.[]; .time[:19] > $grace)'
 }
 
 start_dispatch() {
@@ -1120,23 +1135,31 @@ start_dispatch() {
   mkdir -p "$work/dispatch-home"
   chmod 0700 "$work/dispatch-home"
   [ -n "$dispatch_keeper_pid" ] || keep_port dispatch_keeper port_dispatch
-  start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD -- "${service_env[@]}" "HOME=$work/dispatch-home" \
+  setting_flags "${service_settings[@]}" "HOME=$work/dispatch-home" \
     "XDG_CONFIG_HOME=$work/dispatch-home/.config" "DATABASE_URL=postgres://postgres@127.0.0.1:$port_pg/$database?sslmode=disable" \
     "DISPATCH_AGENT_TOKEN=$(cat "$work/dispatch-token")" "ENVOY_TOKEN=$(cat "$work/envoy-token")" \
-    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_FD=3 DISPATCH_LISTEN_HOST=127.0.0.1 \
-    "DISPATCH_PORT={port}" "DISPATCH_SERVER_URL=http://127.0.0.1:{port}" "${web[@]}" \
-    "NATS_URLS=nats://127.0.0.1:$port_nats" "ENVOY_URL=http://127.0.0.1:$port_listener" "${dispatch_identity_dispatch_env[@]}" \
-    "$bin/envoy-dispatch"
+    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 "${web[@]}" \
+    "NATS_URLS=nats://127.0.0.1:$port_nats" "ENVOY_URL=http://127.0.0.1:$port_listener" "${dispatch_identity_dispatch_env[@]}"
+  start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$bin/envoy-dispatch"
   dispatch_base="http://127.0.0.1:$port_dispatch"
   await_start dispatch "$dispatch_pid" 120 "the scratch Dispatch server" \
     curl -fsS --max-time 5 "$dispatch_base/api/v1"
 }
 
 stop_service() {
-  local name=$1 pid_var="${1}_pid"
-  stop_pid "${!pid_var}"
-  printf -v "$pid_var" '%s' ""
-  note "stopped $name"
+  local pid
+  # Each service's pid variable by its own name: lib/start-settings.test.ts cannot follow a pid read
+  # through an indirect expansion into lib/process-tree.sh.
+  case "$1" in
+    nats) pid=$nats_pid nats_pid= ;;
+    inbox) pid=$inbox_pid inbox_pid= ;;
+    dispatch) pid=$dispatch_pid dispatch_pid= ;;
+    listener) pid=$listener_pid listener_pid= ;;
+    *) fail "stop_service: no service $1" ;;
+  esac
+  stop_pid "$pid"
+  note "stopped $1"
 }
 
 # ---- the daemon ------------------------------------------------------------------------------------
@@ -1208,12 +1231,11 @@ write_legion_config() {
 # passes the three a pane's jj and Oh My Pi need, each only when this shell has it: a pod has no
 # mise and no MISE_DATA_DIR, and an empty one names the working directory.
 daemon_environment() {
-  local name
   daemon_env=("LEGION_E2E_RUN=$work" "HOME=$1" "OMP_PROFILE=$2" "PATH=$daemon_path" "TMPDIR=$work/tmp"
     "TMUX_TMPDIR=$work/tmux" "XDG_STATE_HOME=$work/xdg")
-  for name in XDG_CONFIG_HOME MISE_DATA_DIR JJ_CONFIG; do
-    [ -z "${!name:-}" ] || daemon_env+=("$name=${!name}")
-  done
+  [ -z "${XDG_CONFIG_HOME:-}" ] || daemon_env+=("XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
+  [ -z "${MISE_DATA_DIR:-}" ] || daemon_env+=("MISE_DATA_DIR=$MISE_DATA_DIR")
+  [ -z "${JJ_CONFIG:-}" ] || daemon_env+=("JJ_CONFIG=$JJ_CONFIG")
   daemon_env+=(LANG=C.UTF-8 TZ=UTC "USER=$(id -un)" "LOGNAME=$(id -un)" SHELL=/bin/bash TERM=xterm-256color
     "LEGION_OMP_PATH=$3" "LEGION_BUN_PATH=$work/realbin/bun")
   [ -z "$daemon_dispatch" ] || daemon_env+=("LEGION_DISPATCH_PATH=$daemon_dispatch")
@@ -1250,10 +1272,12 @@ start_daemon() {
 # prints naming the answer loop's tools (check_tools_line), run under the environment the running
 # daemon booted with (daemon_environment, as start_daemon last set it): the check reads the
 # dispatch command and bun from its environment as boot does. A check that refused the file prints
-# no such line, and its refusal goes to the notes.
+# no such line, and its refusal goes to the notes. exec_with_env gives it exactly daemon_env, as
+# `env -i` would; lib/start-settings.test.ts reads exec_with_env's words before `--` as settings,
+# where it reads an `env -i` splice holding SHELL=/bin/bash as a command that may be a shell.
 config_check_tools() {
   local out
-  out=$(env -i "${daemon_env[@]}" "$work/branch/legion" config check --config "$1" 2>&1) ||
+  out=$(read_exec_env && exec_with_env "${daemon_env[@]}" -- "$work/branch/legion" config check --config "$1" 2>&1) ||
     note "legion config check --config $1 refused it: $(tail -3 <<<"$out" | tr '\n' ' ')" >&2
   check_tools_line "$out"
 }
@@ -1432,21 +1456,21 @@ spawn_agent() {
   provision_workspace "$issue"
   claims_cmd spawn --json --tree "$tree" --issue "$issue" --role "$role" --prompt-file "$(write_prompt "$role" "$issue")" \
     --task "$task" >/dev/null
-  agent[$store:$name.token]=$token
-  agent[$store:$name.issue]=$issue
-  agent[$store:$name.role]=$role
+  agent["$store:$name.token"]=$token
+  agent["$store:$name.issue"]=$issue
+  agent["$store:$name.role"]=$role
   note "spawned $name: $role of $issue (tree $tree), claim $token"
 }
 
 # await_turn NAME waits for the agent's task to run and end, then records its session and file.
 await_turn() {
   local name=$1 token json
-  token=${agent[$store:$name.token]}
+  token=${agent["$store:$name.token"]}
   until_true 900 "$name ($token) to finish its task" claim_is "$token" '.state == "idle" and .pending == null'
   json=$(claim_json "$token")
-  agent[$store:$name.session]=$(jq -r .session <<<"$json")
-  agent[$store:$name.file]=$(jq -r .sessionFile <<<"$json")
-  note "$name: session ${agent[$store:$name.session]}, conversation ${agent[$store:$name.file]}"
+  agent["$store:$name.session"]=$(jq -r .session <<<"$json")
+  agent["$store:$name.file"]=$(jq -r .sessionFile <<<"$json")
+  note "$name: session ${agent["$store:$name.session"]}, conversation ${agent["$store:$name.file"]}"
 }
 
 # resume_fresh_session TOKEN OLD LABEL starts a new session of an already suspended claim.
@@ -1563,7 +1587,7 @@ open_tree_lifecycle() {
 # The base daemon runs and suspends a real reviewer before the branch daemon starts.
 # The branch must answer from the base session that held signed thinking, not an imported fixture.
 produce_pre_change() {
-  local token architect task attempt old tree=${agent[$store:pre_change.tree]} base_omp=$omp_bin
+  local token architect task attempt old tree=${agent["$store:pre_change.tree"]} base_omp=$omp_bin
   local -a rejected=()
   write_legion_config "$work/base-$store.yaml" base
   architect=$(claim_token "$tree" architect)
@@ -1572,12 +1596,12 @@ produce_pre_change() {
   provision_workspace "$tree"
   claims_cmd spawn --json --tree "$tree" --issue "$tree" --role architect --prompt-file "$(write_prompt architect "$tree")" >/dev/null
   task=$(jq -r .agents.pre_change.task "$questions_file")
-  spawn_agent pre_change reviewer "$tree" "${agent[$store:pre_change.issue]}" "$task"
-  token=${agent[$store:pre_change.token]}
+  spawn_agent pre_change reviewer "$tree" "${agent["$store:pre_change.issue"]}" "$task"
+  token=${agent["$store:pre_change.token"]}
   # Adaptive thinking can skip a turn. A fresh session does not see the earlier reply.
   for attempt in 1 2 3; do
     await_turn pre_change
-    old=${agent[$store:pre_change.session]}
+    old=${agent["$store:pre_change.session"]}
     if conversation_holds_signed_thinking pre_change; then
       note "pre-change reviewer session $old holds signed thinking (attempt $attempt of 3)"
       break
@@ -1597,7 +1621,7 @@ produce_pre_change() {
   claims_cmd suspend --claim "$architect" >/dev/null
   until_true 120 "the pre-change tree's architect to be suspended" claim_is "$architect" '.state == "suspended"'
   stop_daemon
-  note "the base daemon ran the Oh My Pi reviewer ${agent[$store:pre_change.session]} and stopped"
+  note "the base daemon ran the Oh My Pi reviewer ${agent["$store:pre_change.session"]} and stopped"
   conversation_holds pre_change SBOM-ZINC-512 ||
     fail "the base reviewer's original session is absent from the $store store"
   if [ "$store" = files ]; then carry_pre_change_session; fi
@@ -1614,14 +1638,14 @@ produce_pre_change() {
 # directory (internal/runtime/tmux's Resume). The file moves rather than being copied, so one file
 # holds the session. Under postgres the shared session table holds it already.
 carry_pre_change_session() {
-  local file=${agent[$store:pre_change.file]} from=$base_home/.omp/profiles/$base_profile/agent/sessions/ rel to
+  local file=${agent["$store:pre_change.file"]} from=$base_home/.omp/profiles/$base_profile/agent/sessions/ rel to
   rel=${file#"$from"}
   { [ "$rel" != "$file" ] && [ -f "$file" ]; } ||
     fail "the pre-change reviewer's session $file is not a file under the base profile's sessions directory $from"
   to=$branch_home/.omp/profiles/$branch_profile/agent/sessions/$rel
   mkdir -p -- "$(dirname -- "$to")"
   mv -- "$file" "$to"
-  agent[$store:pre_change.file]=$to
+  agent["$store:pre_change.file"]=$to
   note "moved the pre-change reviewer's session to the branch profile's sessions directory, as an upgrade in place keeps it: $to"
 }
 
@@ -1651,28 +1675,28 @@ produce_agents() {
   # With the workflow on, a pane has Dispatch: the architect also opens the ask A1 replies on, and
   # the replacing tester the ask A6's first leg replies on.
   if [ "$mode" = workflow ]; then
-    task+=" $(ask_instruction "${agent[$store:root]}" "to keep the 7-minute TTL")"
-    replacement+=" $(ask_instruction "${agent[$store:tester.issue]}" "to keep the 20-run rerun as the release gate")"
+    task+=" $(ask_instruction "${agent["$store:root"]}" "to keep the 7-minute TTL")"
+    replacement+=" $(ask_instruction "${agent["$store:tester.issue"]}" "to keep the 20-run rerun as the release gate")"
   fi
-  spawn_agent architect architect "${agent[$store:root]}" "${agent[$store:root]}" "$task"
-  spawn_agent planner planner "${agent[$store:root]}" "${agent[$store:planner.issue]}" "$(jq -r .agents.planner.task "$questions_file")"
-  spawn_agent tester tester "${agent[$store:root]}" "${agent[$store:tester.issue]}" "$(jq -r .agents.tester.task "$questions_file")"
-  [ -z "${agent[$store:gpt.issue]:-}" ] || spawn_gpt_agent
+  spawn_agent architect architect "${agent["$store:root"]}" "${agent["$store:root"]}" "$task"
+  spawn_agent planner planner "${agent["$store:root"]}" "${agent["$store:planner.issue"]}" "$(jq -r .agents.planner.task "$questions_file")"
+  spawn_agent tester tester "${agent["$store:root"]}" "${agent["$store:tester.issue"]}" "$(jq -r .agents.tester.task "$questions_file")"
+  [ -z "${agent["$store:gpt.issue"]:-}" ] || spawn_gpt_agent
   await_turn architect
   await_turn planner
   await_turn tester
-  claims_cmd suspend --claim "${agent[$store:architect.token]}" >/dev/null
-  claims_cmd stop --claim "${agent[$store:planner.token]}" >/dev/null
-  claims_cmd suspend --claim "${agent[$store:tester.token]}" >/dev/null
-  until_true 120 "the architect to be suspended" claim_is "${agent[$store:architect.token]}" '.state == "suspended"'
-  until_true 120 "the planner to be retired" claim_is "${agent[$store:planner.token]}" '.state == "retired"'
-  until_true 120 "the tester to be suspended" claim_is "${agent[$store:tester.token]}" '.state == "suspended"'
-  [ -z "${agent[$store:gpt.issue]:-}" ] || [ -n "${agent[$store:gpt.why]:-}" ] || produce_gpt_agent
-  tester=${agent[$store:tester.token]}
-  old=${agent[$store:tester.session]}
-  agent[$store:tester_old.session]=$old
-  agent[$store:tester_old.issue]=${agent[$store:tester.issue]}
-  agent[$store:tester_old.file]=${agent[$store:tester.file]}
+  claims_cmd suspend --claim "${agent["$store:architect.token"]}" >/dev/null
+  claims_cmd stop --claim "${agent["$store:planner.token"]}" >/dev/null
+  claims_cmd suspend --claim "${agent["$store:tester.token"]}" >/dev/null
+  until_true 120 "the architect to be suspended" claim_is "${agent["$store:architect.token"]}" '.state == "suspended"'
+  until_true 120 "the planner to be retired" claim_is "${agent["$store:planner.token"]}" '.state == "retired"'
+  until_true 120 "the tester to be suspended" claim_is "${agent["$store:tester.token"]}" '.state == "suspended"'
+  [ -z "${agent["$store:gpt.issue"]:-}" ] || [ -n "${agent["$store:gpt.why"]:-}" ] || produce_gpt_agent
+  tester=${agent["$store:tester.token"]}
+  old=${agent["$store:tester.session"]}
+  agent["$store:tester_old.session"]=$old
+  agent["$store:tester_old.issue"]=${agent["$store:tester.issue"]}
+  agent["$store:tester_old.file"]=${agent["$store:tester.file"]}
   resume_fresh_session "$tester" "$old" tester
   deliver_task "$tester" "$replacement"
   await_turn tester
@@ -1680,12 +1704,12 @@ produce_agents() {
   until_true 120 "the replacing tester to be suspended" claim_is "$tester" '.state == "suspended"'
   local name
   for name in architect planner tester_old tester pre_change; do
-    until_true "$session_ttl_wait" "$name's session to leave the listener's registry" session_gone "${agent[$store:$name.session]}"
+    until_true "$session_ttl_wait" "$name's session to leave the listener's registry" session_gone "${agent["$store:$name.session"]}"
   done
-  [ -z "${agent[$store:gpt.session]:-}" ] ||
-    soft_wait "$session_ttl_wait" "the GPT-6.1 merger's session to leave the listener's registry" session_gone "${agent[$store:gpt.session]}" ||
-    agent[$store:gpt.why]+="${agent[$store:gpt.why]:+; }its session ${agent[$store:gpt.session]} stayed in the listener's registry"
-  note "stopped: architect ${agent[$store:architect.session]} (parked), planner ${agent[$store:planner.session]} (closed child), tester $old replaced by ${agent[$store:tester.session]}, pre-change reviewer ${agent[$store:pre_change.session]}${agent[$store:gpt.session]:+, GPT-6.1 merger ${agent[$store:gpt.session]}}"
+  [ -z "${agent["$store:gpt.session"]:-}" ] ||
+    soft_wait "$session_ttl_wait" "the GPT-6.1 merger's session to leave the listener's registry" session_gone "${agent["$store:gpt.session"]}" ||
+    agent["$store:gpt.why"]+="${agent["$store:gpt.why"]:+; }its session ${agent["$store:gpt.session"]} stayed in the listener's registry"
+  note "stopped: architect ${agent["$store:architect.session"]} (parked), planner ${agent["$store:planner.session"]} (closed child), tester $old replaced by ${agent["$store:tester.session"]}, pre-change reviewer ${agent["$store:pre_change.session"]}${agent["$store:gpt.session"]:+, GPT-6.1 merger ${agent["$store:gpt.session"]}}"
 }
 
 # spawn_gpt_agent spawns the GPT-6.1 merger as spawn_agent spawns an agent, but softly: its
@@ -1693,16 +1717,16 @@ produce_agents() {
 # a merger that could not be spawned fails A10's GPT-6.1 clause, naming why
 # (agent[<store>:gpt.why]), and no other criterion.
 spawn_gpt_agent() {
-  local issue=${agent[$store:gpt.issue]} out
-  agent[$store:gpt.token]=$(claim_token "$issue" merger)
-  agent[$store:gpt.role]=merger
-  if out=$({ provision_workspace "$issue" && claims_cmd spawn --json --tree "${agent[$store:root]}" --issue "$issue" --role merger \
+  local issue=${agent["$store:gpt.issue"]} out
+  agent["$store:gpt.token"]=$(claim_token "$issue" merger)
+  agent["$store:gpt.role"]=merger
+  if out=$({ provision_workspace "$issue" && claims_cmd spawn --json --tree "${agent["$store:root"]}" --issue "$issue" --role merger \
     --prompt-file "$(write_prompt merger "$issue")" --task "$(jq -r .agents.gpt.task "$questions_file")" >/dev/null; } 2>&1); then
     [ -z "$out" ] || printf '%s\n' "$out"
-    note "spawned gpt: merger of $issue (tree ${agent[$store:root]}), claim ${agent[$store:gpt.token]}"
+    note "spawned gpt: merger of $issue (tree ${agent["$store:root"]}), claim ${agent["$store:gpt.token"]}"
   else
-    agent[$store:gpt.why]="the GPT-6.1 merger could not be spawned: $(grep -v '^[[:space:]]*$' <<<"$out" | tail -1)"
-    note "${agent[$store:gpt.why]}"
+    agent["$store:gpt.why"]="the GPT-6.1 merger could not be spawned: $(grep -v '^[[:space:]]*$' <<<"$out" | tail -1)"
+    note "${agent["$store:gpt.why"]}"
   fi
 }
 
@@ -1714,27 +1738,27 @@ spawn_gpt_agent() {
 # and model of its turns, its tool calls and its reasoning items, all of them and those with
 # encrypted content, which A10 replays byte for byte.
 produce_gpt_agent() {
-  local token=${agent[$store:gpt.token]} json transcript
+  local token=${agent["$store:gpt.token"]} json transcript
   soft_wait 900 "the GPT-6.1 merger ($token) to finish its task" claim_is "$token" '.state == "idle" and .pending == null' ||
-    agent[$store:gpt.why]="the GPT-6.1 merger did not finish its task within 900 s: $(claim_json "$token" | jq -c '{state, pending, session}' || true)"
+    agent["$store:gpt.why"]="the GPT-6.1 merger did not finish its task within 900 s: $(claim_json "$token" | jq -c '{state, pending, session}' || true)"
   json=$(claim_json "$token") || json='{}'
-  agent[$store:gpt.session]=$(jq -r '.session // ""' <<<"$json")
-  agent[$store:gpt.file]=$(jq -r '.sessionFile // ""' <<<"$json")
+  agent["$store:gpt.session"]=$(jq -r '.session // ""' <<<"$json")
+  agent["$store:gpt.file"]=$(jq -r '.sessionFile // ""' <<<"$json")
   claims_cmd suspend --claim "$token" >/dev/null || true
   if ! soft_wait 120 "the GPT-6.1 merger to be suspended" claim_is "$token" '.state == "suspended"'; then
-    agent[$store:gpt.why]+="${agent[$store:gpt.why]:+; }its claim was not suspended"
+    agent["$store:gpt.why"]+="${agent["$store:gpt.why"]:+; }its claim was not suspended"
     claims_cmd stop --claim "$token" >/dev/null || true
     soft_wait 120 "the GPT-6.1 merger to be retired" claim_is "$token" '.state == "retired"' ||
-      agent[$store:gpt.why]+=", nor retired: $(claim_json "$token" | jq -c '{state, session}' || true)"
+      agent["$store:gpt.why"]+=", nor retired: $(claim_json "$token" | jq -c '{state, session}' || true)"
   fi
   transcript=$(conversation_text gpt 2>/dev/null) || transcript=
-  note "the GPT-6.1 merger ${agent[$store:gpt.session]:-(no session)}: thinking level \"$(omp_thinking_level "$transcript")\" (its last thinking_level_change); its turns $(omp_openai_summary "$transcript") (A10 replays each reasoning item with encrypted content byte for byte)"
+  note "the GPT-6.1 merger ${agent["$store:gpt.session"]:-(no session)}: thinking level \"$(omp_thinking_level "$transcript")\" (its last thinking_level_change); its turns $(omp_openai_summary "$transcript") (A10 replays each reasoning item with encrypted content byte for byte)"
 }
 
 save_conversations() {
   local name
   mkdir -p "$evidence/sessions/$store"
-  for name in architect planner tester_old tester pre_change ${agent[$store:gpt.file]:+gpt}; do
+  for name in architect planner tester_old tester pre_change ${agent["$store:gpt.file"]:+gpt}; do
     conversation_text "$name" >"$evidence/sessions/$store/$name.jsonl" 2>/dev/null || true
   done
 }
@@ -1775,10 +1799,14 @@ if [ "$model_route" = gateway ]; then
       printf '#!/bin/sh\n'
       printf '# Written by scripts/e2e/answer-loop.sh: LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND, run\n'
       printf '# again for every model call of the run. Stdout is the gateway bearer.\n'
-      for var in PATH HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME \
-        XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS; do
-        [ -z "${!var:-}" ] || printf 'export %s=%q\n' "$var" "${!var}"
-      done
+      [ -z "${PATH:-}" ] || printf 'export PATH=%q\n' "$PATH"
+      [ -z "${HOME:-}" ] || printf 'export HOME=%q\n' "$HOME"
+      [ -z "${XDG_CONFIG_HOME:-}" ] || printf 'export XDG_CONFIG_HOME=%q\n' "$XDG_CONFIG_HOME"
+      [ -z "${XDG_CACHE_HOME:-}" ] || printf 'export XDG_CACHE_HOME=%q\n' "$XDG_CACHE_HOME"
+      [ -z "${XDG_DATA_HOME:-}" ] || printf 'export XDG_DATA_HOME=%q\n' "$XDG_DATA_HOME"
+      [ -z "${XDG_STATE_HOME:-}" ] || printf 'export XDG_STATE_HOME=%q\n' "$XDG_STATE_HOME"
+      [ -z "${XDG_RUNTIME_DIR:-}" ] || printf 'export XDG_RUNTIME_DIR=%q\n' "$XDG_RUNTIME_DIR"
+      [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] || printf 'export DBUS_SESSION_BUS_ADDRESS=%q\n' "$DBUS_SESSION_BUS_ADDRESS"
       printf '%s\n' "$LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND"
     } >"$gateway_token_helper")
     chmod 0700 "$gateway_token_helper"
@@ -2127,14 +2155,14 @@ check_boot() {
   note "registry 404 lines this boot, by route (want none): $routes"
   rows=$(pg_sql "$daemon_db" "select session, issue, role, harness, source from agent_conversations where project = '${project,,}' order by recorded_at")
   note "agent_conversations: $rows"
-  scanned=$(scan_rows "$rows" "${agent[$store:pre_change.session]}")
+  scanned=$(scan_rows "$rows" "${agent["$store:pre_change.session"]}")
   for name in architect planner tester_old tester pre_change; do
-    entry=$(envoy "$(listener_url "/v1/legion/agents/sessions/${agent[$store:$name.session]}")" | jq -c '(.agent // .) | {session_id, issue, role, harness, replaced_by, live}' 2>/dev/null) || entry=null
+    entry=$(envoy "$(listener_url "/v1/legion/agents/sessions/${agent["$store:$name.session"]}")" | jq -c '(.agent // .) | {session_id, issue, role, harness, replaced_by, live}' 2>/dev/null) || entry=null
     entries+=("$name $entry")
-    registry_entry_matches "$entry" "${agent[$store:$name.issue]:-${agent[$store:root]}}" || ok=0
+    registry_entry_matches "$entry" "${agent["$store:$name.issue"]:-${agent["$store:root"]}}" || ok=0
   done
   printf '   registry: %s\n' "${entries[@]}"
-  registry_replaced_by "${entries[2]#* }" "${agent[$store:tester.session]}" || ok=0
+  registry_replaced_by "${entries[2]#* }" "${agent["$store:tester.session"]}" || ok=0
   if [ "$routes" = "[]" ] && [ "$scanned" = 1 ] && [ "$ok" = 1 ] && [ -n "$engine" ]; then
     record_result boot PASS "pre-change Oh My Pi session recorded; every stopped agent in the listener's registry, not live, the replaced tester naming its replacement; no registry route answered 404"
   else
@@ -2148,12 +2176,12 @@ check_postgres_store() {
   rows=$(pg_sql "omp_sessions_$run_tag" "select path, byte_len from public.omp_session_files order by path")
   files=0
   for name in architect planner tester_old tester pre_change; do
-    [ ! -e "${agent[$store:$name.file]}" ] || files=$((files + 1))
+    [ ! -e "${agent["$store:$name.file"]}" ] || files=$((files + 1))
   done
   note "omp_session_files: $rows"
   note "session files on disk at the claims' paths: $files (want 0)"
-  if [ "$files" = 0 ] && rows_hold_paths "$rows" "${agent[$store:architect.file]}" "${agent[$store:planner.file]}" \
-    "${agent[$store:tester.file]}" "${agent[$store:tester_old.file]}" "${agent[$store:pre_change.file]}"; then
+  if [ "$files" = 0 ] && rows_hold_paths "$rows" "${agent["$store:architect.file"]}" "${agent["$store:planner.file"]}" \
+    "${agent["$store:tester.file"]}" "${agent["$store:tester_old.file"]}" "${agent["$store:pre_change.file"]}"; then
     record_result store PASS "every pane's Oh My Pi session is a row of omp_session_files, none a file"
   else
     record_result store FAIL "the session table or the disk disagrees with session_store postgres"
@@ -2161,11 +2189,20 @@ check_postgres_store() {
 }
 
 # soft_wait SECONDS DESCRIPTION [--interval SECONDS] COMMAND... polls every 0.5 s by default.
-# A timeout returns 1, so the row can record its FAIL instead of ending the run.
+# A timeout returns 1, so the row can record its FAIL instead of ending the run. It hands
+# soft_wait_every the interval by a case rather than a shift it may not make: after such a shift
+# the source scan of lib/start-settings.test.ts cannot tell which word is the command.
 soft_wait() {
-  local limit=$1 what=$2 started=$SECONDS interval='' remaining
-  shift 2
-  if [ "$1" = --interval ]; then interval=$2; shift 2; fi
+  case "$3" in
+    --interval) soft_wait_every "$1" "$4" "$2" "${@:5}" ;;
+    *) soft_wait_every "$1" '' "$2" "${@:3}" ;;
+  esac
+}
+# soft_wait_every SECONDS INTERVAL DESCRIPTION COMMAND... is soft_wait polling every INTERVAL
+# seconds, or every 0.5 s where INTERVAL is empty.
+soft_wait_every() {
+  local limit=$1 interval=$2 what=$3 started=$SECONDS remaining
+  shift 3
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - started < limit)); do
     if "$@" >/dev/null 2>&1; then return 0; fi
@@ -2238,32 +2275,32 @@ pane_count() { TMUX_TMPDIR="$work/tmux" "$tmux_bin" -L "legion-${project,,}" lis
 # once, read now where not given (ask_reply_after). It says what it read in read_said.
 a1_read() {
   local reply panes claims
-  reply=$(ask_reply_after "$1" "$2" "${agent[$store:architect.session]}" "${4:-}" 2>/dev/null) || reply=
+  reply=$(ask_reply_after "$1" "$2" "${agent["$store:architect.session"]}" "${4:-}" 2>/dev/null) || reply=
   panes=$(pane_count)
   claims=$(claims_cmd list --json 2>/dev/null) || claims='{}'
-  read_said="the architect's reply on ask $1 after $2: $(said_text "$reply"); panes $3 → $panes; the tree's claims $(jq -c --arg t "${agent[$store:root]}" '[.claims[]? | select(.tree == $t) | {role, state}]' <<<"$claims" 2>/dev/null || true)"
+  read_said="the architect's reply on ask $1 after $2: $(said_text "$reply"); panes $3 → $panes; the tree's claims $(jq -c --arg t "${agent["$store:root"]}" '[.claims[]? | select(.tree == $t) | {role, state}]' <<<"$claims" 2>/dev/null || true)"
   [ -n "$reply" ] && answer_holds architect-decision "$reply" >/dev/null && [ "$panes" -le "$3" ] &&
-    tree_claims_parked "$claims" "${agent[$store:root]}"
+    tree_claims_parked "$claims" "${agent["$store:root"]}"
 }
 check_a1() {
   criterion A1 "a question on a parked tree's architect's ask is answered in the thread within four minutes, nothing of the tree starting" || return 0
   local ask a1_comment before panes_before
-  ask=$(ask_of "${agent[$store:architect.session]}" "${agent[$store:root]}")
+  ask=$(ask_of "${agent["$store:architect.session"]}" "${agent["$store:root"]}")
   [ -n "$ask" ] || {
-    record_result A1 FAIL "the parked architect opened no ask on ${agent[$store:root]}"
+    record_result A1 FAIL "the parked architect opened no ask on ${agent["$store:root"]}"
     return 0
   }
-  agent[$store:a1.ask]=$ask
+  agent["$store:a1.ask"]=$ask
   panes_before=$(pane_count)
   before=$(date +%s)
-  a1_comment=$(dispatch_human POST "issues/${agent[$store:root]}/comments" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision)" \
+  a1_comment=$(dispatch_human POST "issues/${agent["$store:root"]}/comments" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision)" \
     '{body: $body, ask_id: $ask}')" | jq -r .id)
-  agent[$store:a1.comment]=$a1_comment
-  if soft_wait 240 "the architect's answer in ask $ask's thread" ask_reply_after "$ask" "$a1_comment" "${agent[$store:architect.session]}"; then
+  agent["$store:a1.comment"]=$a1_comment
+  if soft_wait 240 "the architect's answer in ask $ask's thread" ask_reply_after "$ask" "$a1_comment" "${agent["$store:architect.session"]}"; then
     note "answered after $(($(date +%s) - before)) s"
     if a1_read "$ask" "$a1_comment" "$panes_before"; then
       note "$read_said"
-      record_result A1 PASS "answered in the thread as ${agent[$store:architect.session]} within four minutes; no claim or pane of the tree started"
+      record_result A1 PASS "answered in the thread as ${agent["$store:architect.session"]} within four minutes; no claim or pane of the tree started"
     else
       note "$read_said"
       record_result A1 FAIL "the answer lacks its key, or a claim or pane of the tree started: $read_said"
@@ -2303,11 +2340,11 @@ check_a2() {
   criterion A2 "a finished tester's role topic, its replaced session and a conversation known only from the title scan each answer instead of a 404" || return 0
   local code
   local -a events=()
-  ask_and_expect "role ${agent[$store:tester.token]}" role "${agent[$store:tester.token]}" tester-role || true
+  ask_and_expect "role ${agent["$store:tester.token"]}" role "${agent["$store:tester.token"]}" tester-role || true
   events+=("$asked_event")
-  ask_and_expect "replaced session ${agent[$store:tester_old.session]}" session "${agent[$store:tester_old.session]}" tester-old-session || true
+  ask_and_expect "replaced session ${agent["$store:tester_old.session"]}" session "${agent["$store:tester_old.session"]}" tester-old-session || true
   events+=("$asked_event")
-  ask_and_expect "pre-change session ${agent[$store:pre_change.session]}" session "${agent[$store:pre_change.session]}" pre-change-scan || true
+  ask_and_expect "pre-change session ${agent["$store:pre_change.session"]}" session "${agent["$store:pre_change.session"]}" pre-change-scan || true
   events+=("$asked_event")
   code=$(a2_unregistered_send)
   note "control: an unregistered session answers $code: $(cat "$work/a2-control.json")"
@@ -2357,7 +2394,7 @@ a3_read() {
 }
 check_a3() {
   criterion A3 "a question on a closed issue's own thread, by a role mention of its stopped tester, is answered there, and a second asked from the tester's conversation page reached through the issue's Collaborators view is answered there" agent-registry || return 0
-  local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]} collaborators token comment id reply='' control control_id nobody=legion-e2eal-nobody-$run_tag before refused='' page_leg='' page_body
+  local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]} collaborators token comment id reply='' control control_id nobody=legion-e2eal-nobody-$run_tag before refused='' page_leg='' page_body
   set_status "$issue" "done"
   note "closed $issue: status $(dispatch_get "issues/$issue" | jq -r .status)"
   collaborators=$(dispatch_get "issues/$issue/collaborators") || collaborators='{"agents":[],"legion_registry":"unavailable"}'
@@ -2367,12 +2404,12 @@ check_a3() {
     record_result A3 FAIL "the collaborators of closed $issue name no current tester $session with its role token, so neither the thread leg nor the conversation-page leg can run"
     return 0
   fi
-  agent[$store:a3.token]=$token
+  agent["$store:a3.token"]=$token
   before=$(date +%s)
   comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "@tester $(question_text tester-closed-thread) (question tester-closed-thread of run $run_tag)" \
     --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')")
   id=$(jq -r .id <<<"$comment")
-  agent[$store:a3.comment]=$id
+  agent["$store:a3.comment"]=$id
   note "the person's comment $id on closed $issue mentions role:$token; deliveries $(jq -c '[.deliveries[]? | {target, state, session_id, error}]' <<<"$comment")"
   if soft_wait 240 "the tester's reply to comment $id" comment_reply_by "$issue" "$id" "$session"; then
     reply=$(comment_reply_by "$issue" "$id" "$session")
@@ -2475,7 +2512,7 @@ a20_skipped() { answers_lines "answers: hand-off is no question; not answered" "
 # thread's two writers, or that asks nothing. REPLIES are the tester's replies in that thread, read
 # now where not given. A CONTROL Dispatch took none of shows nothing.
 a20_nothing_posted() {
-  local replies=${3:-$(thread_replies_by "$1" "${agent[$store:tester.session]}")} under
+  local replies=${3:-$(thread_replies_by "$1" "${agent["$store:tester.session"]}")} under
   under=$(reply_answering "$replies" "${2:-}") || under=
   read_said="the tester's reply under ${2:-(no reply)} in the thread of $1: $(said_text "$under")"
   [ -n "${2:-}" ] && [ -z "$under" ]
@@ -2490,7 +2527,7 @@ a20_answer=
 # is suspended; and the daemon's tmux server holds no more than PANES panes. RECORD is HEAD's record
 # as A20's control read it once (comment_record), read now where not given.
 a20_read() {
-  local session=${agent[$store:tester.session]} record=${7:-} replies thread answer missing='' held=no skipped state panes nothing=no
+  local session=${agent["$store:tester.session"]} record=${7:-} replies thread answer missing='' held=no skipped state panes nothing=no
   [ -n "$record" ] || record=$(comment_record "$1")
   replies=$(thread_replies_in "$record" "$session")
   thread=$(jq -c 'map({id, answers})' <<<"$replies") || thread=$replies
@@ -2501,7 +2538,7 @@ a20_read() {
   fi
   a20_nothing_posted "$1" "$3" "$replies" && nothing=yes
   skipped=$(($(a20_skipped "$session") - $4))
-  state=$(claim_json "${agent[$store:tester.token]}" | jq -r .state) || state=unread
+  state=$(claim_json "${agent["$store:tester.token"]}" | jq -r .state) || state=unread
   panes=$(pane_count)
   read_said="tester $session's replies in the thread of $1: $(reply_count "$replies") (want $6) ($thread); its answer under the person's reply $2 $(if [ -z "$answer" ]; then printf none; elif [ "$held" = yes ]; then printf 'holds the keys'; else printf 'lacks "%s"' "$missing"; fi); nothing under ${3:-(no reply)}: $nothing; taken for no question as \"$a20_nobody\" $skipped time(s); the tester's claim $state; panes $5 → $panes"
   [ "$held" = yes ] && [ "$(reply_count "$replies")" = "$6" ] && [ "$nothing" = yes ] && [ "$skipped" -gt 0 ] &&
@@ -2525,9 +2562,9 @@ a20_writers_thread() {
   local root tester old
   root=$(person_comment "$1" "Notes on the TestQuartzLantern runs (run $run_tag, $2)") || root=
   [ -n "$root" ] || return 1
-  tester=$(place_comment "${agent[$store:tester.session]}" "$1" "I ran the rerun after the fix. (the tester, run $run_tag, $2)" "$root") || tester=
+  tester=$(place_comment "${agent["$store:tester.session"]}" "$1" "I ran the rerun after the fix. (the tester, run $run_tag, $2)" "$root") || tester=
   [ -n "$tester" ] || return 1
-  old=$(place_comment "${agent[$store:tester_old.session]}" "$1" "I ran the 20 runs before the fix. (the replaced tester, run $run_tag, $2)" "$root") || old=
+  old=$(place_comment "${agent["$store:tester_old.session"]}" "$1" "I ran the 20 runs before the fix. (the replaced tester, run $run_tag, $2)" "$root") || old=
   [ -n "$old" ] || return 1
   printf '%s %s %s\n' "$root" "$tester" "$old"
 }
@@ -2539,7 +2576,7 @@ a20_quiet_thread() {
   local root tester
   root=$(person_comment "$1" "A note on the TestQuartzLantern rerun (run $run_tag, $2)") || root=
   [ -n "$root" ] || return 1
-  tester=$(place_comment "${agent[$store:tester.session]}" "$1" "The rerun after the fix is done. (the tester, run $run_tag, $2)" "$root") || tester=
+  tester=$(place_comment "${agent["$store:tester.session"]}" "$1" "The rerun after the fix is done. (the tester, run $run_tag, $2)" "$root") || tester=
   [ -n "$tester" ] || return 1
   printf '%s %s\n' "$root" "$tester"
 }
@@ -2554,12 +2591,12 @@ a20_writers_because() {
 # writers and its control both count it before the person's reply, and the leg's read
 # (a20_writers_read) after it.
 a20_writers_skipped() {
-  answers_lines "answers: hand-off is no question; not answered" "${agent[$store:tester.session]}" "" "$(a20_writers_because "${agent[$store:tester_old.session]}")"
+  answers_lines "answers: hand-off is no question; not answered" "${agent["$store:tester.session"]}" "" "$(a20_writers_because "${agent["$store:tester_old.session"]}")"
 }
 # a20_dropped: how many of the tester's questions this boot's log, read now, ended with nothing
 # posted (`answers: question`, state dropped). A20's leg of a reply that asks nothing and its
 # control both count it before the person's reply, and the leg's read (a20_quiet_read) after it.
-a20_dropped() { answers_lines "answers: question" "${agent[$store:tester.session]}" dropped; }
+a20_dropped() { answers_lines "answers: question" "${agent["$store:tester.session"]}" dropped; }
 # a20_quiet_needle TAG is the words that end the person's reply that asks nothing, which the
 # tester's conversation holds once the loop appended its exchange. TAG says whose reply it is (A20,
 # control of A20).
@@ -2596,13 +2633,13 @@ a20_quiet_leg() {
 # as A20's control read it once (comment_record), read now where not given. A thread Dispatch
 # answered no record of, or one of no replies, holds no answer.
 a20_writers_read() {
-  local old=${agent[$store:tester_old.session]} record=${4:-} answer missing='' held=no nothing=no skipped said
+  local old=${agent["$store:tester_old.session"]} record=${4:-} answer missing='' held=no nothing=no skipped said
   [ -n "$record" ] || record=$(comment_record "$1")
   answer=$(reply_answering "$(thread_replies_in "$record" "$old")" "${2:-}") || answer=
   if [ -n "$answer" ]; then
     missing=$(answer_holds tester-old-session "$answer") && held=yes
   fi
-  a20_nothing_posted "$1" "${2:-}" "$(thread_replies_in "$record" "${agent[$store:tester.session]}")" && nothing=yes
+  a20_nothing_posted "$1" "${2:-}" "$(thread_replies_in "$record" "${agent["$store:tester.session"]}")" && nothing=yes
   said=$read_said
   skipped=$(($(a20_writers_skipped) - ${3:-0}))
   read_said="the replaced tester $old's answer under the person's reply ${2:-(no reply)} in the thread of ${1:-(no thread)} $(if [ -z "$answer" ]; then printf none; elif [ "$held" = yes ]; then printf 'holds the keys'; else printf 'lacks "%s"' "$missing"; fi); $said; the tester's hand-offs taken for no question as the replaced tester's to answer: $skipped"
@@ -2618,7 +2655,7 @@ a20_writers_read() {
 # not given. A thread Dispatch answered no record of, or one that holds no comment of the tester's,
 # shows nothing.
 a20_quiet_read() {
-  local session=${agent[$store:tester.session]} record=${6:-} replies wrote=no nothing=no dropped held=no said
+  local session=${agent["$store:tester.session"]} record=${6:-} replies wrote=no nothing=no dropped held=no said
   [ -n "$record" ] || record=$(comment_record "$1")
   replies=$(thread_replies_in "$record" "$session")
   [ -n "${2:-}" ] && jq -e --arg w "$2" 'any(.[]?; .id == $w)' <<<"$replies" >/dev/null 2>&1 && wrote=yes
@@ -2631,9 +2668,9 @@ a20_quiet_read() {
 }
 check_a20() {
   criterion A20 "a person's reply that mentions nobody, under the loop's own answer in a closed issue's thread, is answered there by the stopped tester, nothing of it starting; a reply that follows the person's own is no agent's to answer; a reply that asks nothing gets no post; and of two stopped writers in a thread the newest answers" agent-registry || return 0
-  local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]}
-  local old=${agent[$store:tester_old.session]}
-  local head=${agent[$store:a3.comment]:-} replies first reply_id control_id skipped_before panes_before before deadline ok=0 said
+  local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]}
+  local old=${agent["$store:tester_old.session"]}
+  local head=${agent["$store:a3.comment"]:-} replies first reply_id control_id skipped_before panes_before before deadline ok=0 said
   local writers='' wroot='' wtester='' wold='' wreply='' wskipped quiet='' qroot='' qwrote='' qreply='' qdropped qneedle ok_writers=0 ok_quiet=0
   if [ -z "$head" ]; then
     record_result A20 FAIL "A3 posted no comment on $issue whose thread this row replies in"
@@ -2645,7 +2682,7 @@ check_a20() {
     record_result A20 FAIL "the thread of A3's comment $head holds no reply of tester $session to reply under: $replies"
     return 0
   fi
-  agent[$store:a20.first]=$first
+  agent["$store:a20.first"]=$first
   skipped_before=$(a20_skipped "$session")
   panes_before=$(pane_count)
   before=$(date +%s)
@@ -2724,7 +2761,7 @@ passed_on_read() {
   reply=$(inbox_reply "$2" "${3:-}" 2>/dev/null) || reply=
   line=$(answered_line "$(answer_question_id "$reply")") || line=
   kind=$(jq -r '.kind // empty' <<<"${line:-null}")
-  state=$(claim_json "${agent[$store:planner.token]}" | jq -r .state) || state=unread
+  state=$(claim_json "${agent["$store:planner.token"]}" | jq -r .state) || state=unread
   reason=$(legion_cmd state --json 2>/dev/null | jq -r --arg q "${2:-(no event)}" '[.questionsForController[]? | select((((.id // "") + " " + (.ref // "")) | contains($q))) | .reason] | if length == 0 then "none" else join(",") end') || reason=unread
   read_said="the planner's reply to ${2:-(no event)}: $(said_text "$reply"); its answered line ${line:-none}; kind ${kind:-none} (want $expect), fault $(jq -r '(.fault // "") | if . == "" then "none" else . end' <<<"${line:-null}")$(jq -r 'if (.detail // "") == "" then "" else " (" + .detail + ")" end' <<<"${line:-null}"), controller reason $reason, claim $state"
   [ -n "$reply" ] && [ "$kind" = "$expect" ] && passed_to_controller "$2" "$expect" && [ "$state" = retired ]
@@ -2733,7 +2770,7 @@ check_passed_on() {
   local id=$1 crit=$2 expect sent code event reply line
   expect=$(question "$id" | jq -r .expect_kind)
   criterion "$crit" "$(question_text "$id")" || return 0
-  sent=$(envoy_ask session "${agent[$store:planner.session]}" "$id")
+  sent=$(envoy_ask session "${agent["$store:planner.session"]}" "$id")
   code=${sent%% *}
   event=${sent#* }
   if [ "$code" != 200 ] || ! soft_wait 240 "the planner's reply to $id" inbox_reply "$event"; then
@@ -2763,8 +2800,8 @@ check_passed_on() {
 # control runs too). It prints the leg's evidence and returns 0 when all of that holds.
 decide_and_ask() {
   local leg=$1 name=$2 id=$3 route=$4 session issue ask comment
-  session=${agent[$store:$name.session]}
-  issue=${agent[$store:$name.issue]}
+  session=${agent["$store:$name.session"]}
+  issue=${agent["$store:$name.issue"]}
   ask=$(ask_of "$session" "$issue")
   if [ -z "$ask" ]; then
     note "$leg: $name ($session) opened no ask on $issue"
@@ -2797,14 +2834,14 @@ decide_and_ask() {
 # A6's control read it once, read now where not given (ask_reply_after).
 decide_and_ask_read() {
   local reply lines delivered want_to=$3 at_controller quiet=no
-  reply=$(ask_reply_after "$4" "$5" "${agent[$store:$1.session]}" "${6:-}" 2>/dev/null) || reply=
+  reply=$(ask_reply_after "$4" "$5" "${agent["$store:$1.session"]}" "${6:-}" 2>/dev/null) || reply=
   lines=$(decision_lines "$5")
   at_controller=$(controller_notices agent-decision "$5")
   if [ "$3" = "the controller" ]; then
     delivered=$at_controller
   else
     delivered=$(notices_in_conversation "$3" "$5" 2>/dev/null) || delivered=0
-    want_to=${agent[$store:$3.token]}
+    want_to=${agent["$store:$3.token"]}
     a6_nothing_posted "$5" && quiet=yes
   fi
   read_said="$1's answer on ask $4 after ${5:-(no reply)}: $(said_text "$reply"); the daemon's decision lines: $lines; agent-decision notices holding it at $3: $delivered, at the controller stand-in: $at_controller"
@@ -2850,8 +2887,8 @@ check_a6() {
   architect=$(claim_token "$root6" architect)
   provision_workspace "$root6"
   claims_cmd spawn --json --tree "$root6" --issue "$root6" --role architect --prompt-file "$(write_prompt architect "$root6")" >/dev/null
-  agent[$store:a6_architect.token]=$architect
-  agent[$store:a6_architect.issue]=$root6
+  agent["$store:a6_architect.token"]=$architect
+  agent["$store:a6_architect.issue"]=$root6
   soft_wait 600 "the running tree's architect to hold its role" claim_is "$architect" '.state | IN("ready", "idle")' || true
   stop_daemon
   record_tree_issue "$root6" "$root6" "" implementing "A6 $root6"
@@ -2865,8 +2902,8 @@ check_a6() {
     why="the seeded tree $root6 was not live in implementing or in awaiting_children in the daemon's own state ($(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'))"
   fi
   note "the seeded tree in the daemon's own state: $(legion_cmd state --json | jq -c --arg root "$root6" '{trees: .admission.trees, phase: .issues[$root].phase}'), its architect $(claim_json "$architect" | jq -c '{state, session}' || true); its admission lines this boot: $(boot_log | jq -s -c --arg root "$root6" '[.[] | select(.issue == $root and ((.msg // "") | startswith("admission:"))) | .msg]')"
-  agent[$store:a6_architect.session]=$(claim_json "$architect" | jq -r .session || true)
-  agent[$store:a6_architect.file]=$(claim_json "$architect" | jq -r .sessionFile || true)
+  agent["$store:a6_architect.session"]=$(claim_json "$architect" | jq -r .session || true)
+  agent["$store:a6_architect.file"]=$(claim_json "$architect" | jq -r .sessionFile || true)
   if [ -n "$why" ]; then
     note "the second leg is not run: $why"
   else
@@ -2874,8 +2911,8 @@ check_a6() {
       "$(jq -r .agents.a6_child.task "$questions_file") $(ask_instruction "$child6" "to quarantine TestGarnetFalcon")"
     await_turn a6_child
     if suspend_agent a6_child; then
-      note "the parked child's tester ${agent[$store:a6_child.session]} is suspended; the tree's architect $architect is $(claim_json "$architect" | jq -c '{state, session}')"
-      agent[$store:a6.leg2]=1
+      note "the parked child's tester ${agent["$store:a6_child.session"]} is suspended; the tree's architect $architect is $(claim_json "$architect" | jq -c '{state, session}')"
+      agent["$store:a6.leg2"]=1
       decide_and_ask "parked child of a running tree" a6_child a6-child-decision a6_architect && ok2=1
     else
       note "the parked child's tester was not suspended, or its session stayed live"
@@ -2893,18 +2930,18 @@ check_a6() {
 # session bucket (session_gone), so the next message to it is handed to the daemon rather than sent
 # to the pane that is gone; it fails (returns 1) when either does not happen in time.
 suspend_agent() {
-  local token=${agent[$store:$1.token]}
+  local token=${agent["$store:$1.token"]}
   claims_cmd suspend --claim "$token" >/dev/null || return 1
   soft_wait 300 "$1 to be suspended" claim_is "$token" '.state == "suspended"' &&
-    soft_wait "$session_ttl_wait" "$1's session to leave the listener's registry" session_gone "${agent[$store:$1.session]}"
+    soft_wait "$session_ttl_wait" "$1's session to leave the listener's registry" session_gone "${agent["$store:$1.session"]}"
 }
 # resume_agent NAME resumes NAME's claim on its kept conversation and waits until it holds its
 # session in the listener again.
 resume_agent() {
-  local token=${agent[$store:$1.token]}
+  local token=${agent["$store:$1.token"]}
   claims_cmd resume --claim "$token" >/dev/null || return 1
   soft_wait 300 "$1 to run again" claim_is "$token" '.state | IN("ready", "idle")' &&
-    soft_wait 120 "$1's session to be live in the listener" session_live "${agent[$store:$1.session]}"
+    soft_wait 120 "$1's session to be live in the listener" session_live "${agent["$store:$1.session"]}"
 }
 # deliver_task TOKEN TASK delivers TASK to TOKEN's claim (`legion claims deliver`) once the claim
 # holds no task. A resume of a claim whose suspension cut a running turn has the daemon queue a
@@ -3011,7 +3048,7 @@ nothing_posted_to() {
 # this boot's log as A7's control read it once (boot_listing), read now where not given.
 a7_forwarded_read() {
   local dropped=no held=no nothing=no appended
-  answer_dropped "${agent[$store:architect.session]}" "${4:-}" && dropped=yes
+  answer_dropped "${agent["$store:architect.session"]}" "${4:-}" && dropped=yes
   conversation_holds architect "$2" && held=yes
   nothing_posted_to "$1" && nothing=yes
   appended=$(appended_exchanges architect)
@@ -3020,13 +3057,13 @@ a7_forwarded_read() {
 }
 check_a7() {
   criterion A7 "a question to a running agent reaches it alone; a resume during generation appends nothing and forwards the question" || return 0
-  local token=${agent[$store:architect.token]} label=daemon-$store before sent event n k appended_before appended_after first_ok=0 second_ok=0 said1 said2
+  local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after first_ok=0 second_ok=0 said1 said2
   if ! resume_agent architect; then
     record_result A7 FAIL "the architect did not run again"
     return 0
   fi
   before=$(answers_line_count)
-  sent=$(envoy_ask session "${agent[$store:architect.session]}" in-order-1)
+  sent=$(envoy_ask session "${agent["$store:architect.session"]}" in-order-1)
   holds_first() { conversation_holds architect "question in-order-1 of run $run_tag"; }
   soft_wait 180 "the running architect's conversation to hold the question" holds_first || true
   sleep 20
@@ -3044,7 +3081,7 @@ check_a7() {
   n=$(proxy_ordinal "$label")
   k=$(held_count "$label")
   hold_at "$label" "$n"
-  sent=$(envoy_ask session "${agent[$store:architect.session]}" in-order-2)
+  sent=$(envoy_ask session "${agent["$store:architect.session"]}" in-order-2)
   event=${sent#* }
   if ! soft_wait 240 "the loop's model call to be held at the proxy" held_since "$label" "$k"; then
     release "$label"
@@ -3055,11 +3092,11 @@ check_a7() {
   claims_cmd resume --claim "$token" >/dev/null || true
   soft_wait 300 "the architect to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
   release "$label"
-  dropped() { answer_dropped "${agent[$store:architect.session]}"; }
+  dropped() { answer_dropped "${agent["$store:architect.session"]}"; }
   delivered() { conversation_holds architect "question in-order-2 of run $run_tag"; }
   soft_wait 300 "the answer to be dropped and the question forwarded" dropped || true
   soft_wait 300 "the running architect to receive the forwarded question" delivered || true
-  note "the loop: $(boot_log | jq -s -c '[.[] | select((.msg | startswith("answers:")) and (.session // "") == "'"${agent[$store:architect.session]}"'") | {msg, state, started}] | .[-6:]')"
+  note "the loop: $(boot_log | jq -s -c '[.[] | select((.msg | startswith("answers:")) and (.session // "") == "'"${agent["$store:architect.session"]}"'") | {msg, state, started}] | .[-6:]')"
   appended_after=$(appended_exchanges architect)
   a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" && second_ok=1
   said2=$read_said
@@ -3080,7 +3117,7 @@ check_a7() {
 # row or its control read it once (inbox_listing), and is required: handed none, the read fails
 # saying so (inbox_listing_fault), where a send in its place would read as no reply.
 a8_once_read() {
-  local stored_before=${1:-} inbox='' planner=${agent[$store:planner.session]} sent event codes='' answered_events='' want='' same='' qid stored replies taken again
+  local stored_before=${1:-} inbox='' planner=${agent["$store:planner.session"]} sent event codes='' answered_events='' want='' same='' qid stored replies taken again
   [ "$#" -lt 2 ] || inbox=${!#}
   read_said=$(inbox_listing_fault "$inbox") || return 1
   set -- "${@:2:$#-2}"
@@ -3114,7 +3151,7 @@ a8_kill_read() {
 a8_delivered_msg="answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep"
 # The listener keeps the answer. The daemon must not append it to the stopped asker.
 a8_own_delivered_read() {
-  local tester_old=${agent[$store:tester_old.session]} posted handed delivered appended marker
+  local tester_old=${agent["$store:tester_old.session"]} posted handed delivered appended marker
   posted=$(a8_question_count planner posted)
   handed=$(listener_handoffs_to "$tester_old")
   delivered=$(a8_delivered_count)
@@ -3131,7 +3168,7 @@ a8_own_delivered_read() {
 # nothing was passed to the controller as post_refused beyond REFUSED. LINES is this boot's log as
 # A8's control read it once (boot_listing), read now where not given.
 a8_own_unanswered_read() {
-  local tester_old=${agent[$store:tester_old.session]} lines=${4:-} questions answers request=null refused
+  local tester_old=${agent["$store:tester_old.session"]} lines=${4:-} questions answers request=null refused
   [ -n "$lines" ] || lines=$(boot_listing)
   questions=$(a8_question_count_in "$lines" tester_old)
   answers=$(answers_lines_in "$lines" "answers: answered" "$tester_old")
@@ -3153,7 +3190,7 @@ a8_edit_unanswered_read() {
 # a8_own_send TEXT sends TEXT to the planner as the replaced tester's session, as the planner's
 # answer to that tester is what A8's third leg hands the daemon, and prints the listener's status.
 a8_own_send() {
-  envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "${agent[$store:planner.session]}" --arg from "${agent[$store:tester_old.session]}" --arg m "$1" \
+  envoy -o /dev/null -w '%{http_code}' --data "$(jq -cn --arg s "${agent["$store:planner.session"]}" --arg from "${agent["$store:tester_old.session"]}" --arg m "$1" \
     '{target_session: $s, source: "agent", source_session: $from, message: $m}')" "$(listener_url /v1/messages/send)"
 }
 # a8_resolved_because and a8_notice_because are why the loop takes a person's resolution of an ask
@@ -3172,7 +3209,7 @@ a8_untaken_read() {
   local lines=${3:-} questions
   [ -n "$lines" ] || lines=$(boot_listing)
   questions=$(a8_question_count_in "$lines" "$1") || questions=0
-  read_said="this boot's log: $(jq -r 'if type == "array" then "\(length) lines" else "no listing at all" end' <<<"${lines:-null}" 2>/dev/null || printf 'no listing at all'); questions of the $1's session ${agent[$store:$1.session]} $2 → $questions"
+  read_said="this boot's log: $(jq -r 'if type == "array" then "\(length) lines" else "no listing at all" end' <<<"${lines:-null}" 2>/dev/null || printf 'no listing at all'); questions of the $1's session ${agent["$store:$1.session"]} $2 → $questions"
   jq -e 'type == "array" and length > 0' <<<"${lines:-null}" >/dev/null 2>&1 && [ "$questions" = "$2" ]
 }
 # a8_taken_read NAME BECAUSE SKIPPED [LINES] is the first part of A8's resolution and notice legs,
@@ -3205,8 +3242,8 @@ a8_quiet_read() {
 # bearer (dispatch_agent), as the agent's own dispatch tool opens one, and prints its id, nothing
 # where Dispatch took none.
 agent_ask() {
-  local dispatch_agent_session=${agent[$store:$1.session]}
-  dispatch_agent POST "issues/${agent[$store:$1.issue]}/asks" "$(jq -cn --arg q "$2" '{question: $q}')" | jq -r '.id // empty'
+  local dispatch_agent_session=${agent["$store:$1.session"]}
+  dispatch_agent POST "issues/${agent["$store:$1.issue"]}/asks" "$(jq -cn --arg q "$2" '{question: $q}')" | jq -r '.id // empty'
 }
 # person_resolves ASK REASON is the proof person's resolution of ASK, kind `resolved`: no decline,
 # which is the one resolution the daemon's workflow acts on (intake's DispatchAskClosed.Decline).
@@ -3220,8 +3257,8 @@ person_resolves() {
 # names NAME's session, so that it reaches that agent.
 daemon_notice() {
   local dispatch_agent_session="legion-daemon:$project"
-  dispatch_agent POST "issues/${agent[$store:$1.issue]}/messages" \
-    "$(jq -cn --arg t "session:${agent[$store:$1.session]}" --arg b "$2" '{body: $b, target: $t, delivery: "steer"}')" | jq -r '.id // empty'
+  dispatch_agent POST "issues/${agent["$store:$1.issue"]}/messages" \
+    "$(jq -cn --arg t "session:${agent["$store:$1.session"]}" --arg b "$2" '{body: $b, target: $t, delivery: "steer"}')" | jq -r '.id // empty'
 }
 # a8_skipped_count_in LINES NAME BECAUSE: how many hand-offs of NAME's session LINES, this boot's log
 # as one listing (boot_listing), took for no question BECAUSE, and a8_question_count_in LINES NAME
@@ -3234,11 +3271,11 @@ daemon_notice() {
 # a8_edit_unanswered_read) count each after it: the planner's answers posted, the questions of the
 # replaced tester, the architect, the pre-change reviewer and the planner, and the deliveries into
 # the replaced tester's conversation.
-a8_skipped_count_in() { answers_lines_in "${1:-}" "answers: hand-off is no question; not answered" "${agent[$store:$2.session]}" "" "$3"; }
-a8_question_count_in() { answers_lines_in "${1:-}" "answers: question" "${agent[$store:$2.session]}" "${3:-}"; }
+a8_skipped_count_in() { answers_lines_in "${1:-}" "answers: hand-off is no question; not answered" "${agent["$store:$2.session"]}" "" "$3"; }
+a8_question_count_in() { answers_lines_in "${1:-}" "answers: question" "${agent["$store:$2.session"]}" "${3:-}"; }
 a8_skipped_count() { a8_skipped_count_in "$(boot_listing)" "$@"; }
 a8_question_count() { a8_question_count_in "$(boot_listing)" "$@"; }
-a8_delivered_count() { answers_lines "$a8_delivered_msg" "${agent[$store:tester_old.session]}"; }
+a8_delivered_count() { answers_lines "$a8_delivered_msg" "${agent["$store:tester_old.session"]}"; }
 # a8_resolution_send SUFFIX REASON sends A8's resolution leg, the row's and its control's alike: an
 # ask opened in the pre-change reviewer's own name, asking whether the release still waits on the
 # SBOM under SUFFIX, which the person then resolves with REASON. It prints the ask's id, nothing
@@ -3256,7 +3293,7 @@ a8_resolution_send() {
 a8_notice_send() { daemon_notice planner "The release gate moved to Friday. (a notice in the daemon's session, $1)"; }
 check_a8() {
   criterion A8 "repeat questions get one answer; the listener keeps an answer for its stopped asker; edits, resolutions and notices get no answer" || return 0
-  local planner=${agent[$store:planner.session]} key=a8-$run_tag key3=a8-kill-$run_tag sent resend resent event event3 stored_before posted_before own_before edit_before ok_twice=0 ok_kill=0 ok_own=0 ok_edit=0 ok_resolved=0 ok_notice=0 said=''
+  local planner=${agent["$store:planner.session"]} key=a8-$run_tag key3=a8-kill-$run_tag sent resend resent event event3 stored_before posted_before own_before edit_before ok_twice=0 ok_kill=0 ok_own=0 ok_edit=0 ok_resolved=0 ok_notice=0 said=''
   local tester_old handed_before appended_before calls_before refused_before own_qid own_wait reviewer ask notice resolved_skipped resolved_questions notice_skipped notice_questions deadline
   # One envelope sent three times under one idempotency key, the third after a restart. The
   # listener hands each send off, and every hand-off carries the envelope's dedupe key as its
@@ -3298,7 +3335,7 @@ check_a8() {
   said+="$read_said; "
   # Ask as a stopped session. The daemon sends its resulting answer back with handoff false
   # for the listener to keep. It must not start a model call or write the asker's session.
-  tester_old=${agent[$store:tester_old.session]}
+  tester_old=${agent["$store:tester_old.session"]}
   posted_before=$(a8_question_count planner posted)
   own_before=$(a8_question_count tester_old)
   handed_before=$(listener_handoffs_to "$tester_old")
@@ -3325,12 +3362,12 @@ check_a8() {
   said+="$read_said; "
   # An edit: the person edits the comment A1's question was, on the open root issue. A closed
   # issue refuses every comment edit (409 ISSUE_CLOSED, comment_actions.go:19-31 lockedComment).
-  if [ -n "${agent[$store:a1.comment]:-}" ]; then
+  if [ -n "${agent["$store:a1.comment"]:-}" ]; then
     edit_before=$(a8_question_count architect)
-    dispatch_human PATCH "comments/${agent[$store:a1.comment]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited)" '{body: $b}')" >/dev/null
+    dispatch_human PATCH "comments/${agent["$store:a1.comment"]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited)" '{body: $b}')" >/dev/null
     sleep 60
     a8_edit_unanswered_read "$edit_before" && ok_edit=1
-    note "after the person edited comment ${agent[$store:a1.comment]}: $read_said"
+    note "after the person edited comment ${agent["$store:a1.comment"]}: $read_said"
     said+="$read_said; "
   fi
   # A resolution and a notice, side by side. The resolution: an ask opened in the pre-change
@@ -3341,19 +3378,19 @@ check_a8() {
   # (a8_resolved_because, a8_notice_because), logs no question of that session, and answers
   # nothing; each leg's read waits for the line that says it took the hand-off for no question,
   # within one 300 s deadline, and a further 60 s, as the edit leg's does, for any question line.
-  reviewer=${agent[$store:pre_change.session]}
+  reviewer=${agent["$store:pre_change.session"]}
   resolved_skipped=$(a8_skipped_count pre_change "$a8_resolved_because")
   resolved_questions=$(a8_question_count pre_change)
   notice_skipped=$(a8_skipped_count planner "$a8_notice_because")
   notice_questions=$(a8_question_count planner)
   if ask=$(a8_resolution_send "(question a8-resolution of run $run_tag)" "Settled: the SBOM is in (run $run_tag, A8)"); then
-    note "the person resolved ask $ask, opened in the pre-change reviewer $reviewer's name on ${agent[$store:pre_change.issue]}"
+    note "the person resolved ask $ask, opened in the pre-change reviewer $reviewer's name on ${agent["$store:pre_change.issue"]}"
   else
     note "the resolution leg's ask ${ask:-(not taken)} was not opened and resolved"
     ask=
   fi
   notice=$(a8_notice_send "run $run_tag, A8") || notice=
-  note "the daemon's notice ${notice:-(not taken)} to the planner $planner on ${agent[$store:planner.issue]}, in the session legion-daemon:$project"
+  note "the daemon's notice ${notice:-(not taken)} to the planner $planner on ${agent["$store:planner.issue"]}, in the session legion-daemon:$project"
   deadline=$((SECONDS + 300))
   a8_resolved_taken() { more_than "$resolved_skipped" a8_skipped_count pre_change "$a8_resolved_because"; }
   a8_notice_taken() { more_than "$notice_skipped" a8_skipped_count planner "$a8_notice_because"; }
@@ -3402,11 +3439,11 @@ a9_read() {
 }
 check_a9() {
   criterion A9 "two questions at once are answered in order, and the resumed agent holds both once and carries on from them" || return 0
-  local token=${agent[$store:architect.token]} t1 t2 s1 s2 e1 e2 m ok=0
+  local token=${agent["$store:architect.token"]} t1 t2 s1 s2 e1 e2 m ok=0
   t1="$(question_text in-order-1) $(question_suffix in-order-1 "$run_tag" A9)"
   t2="$(question_text in-order-2) $(question_suffix in-order-2 "$run_tag" A9)"
-  s1=$(envoy_ask_text session "${agent[$store:architect.session]}" "$t1")
-  s2=$(envoy_ask_text session "${agent[$store:architect.session]}" "$t2")
+  s1=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$t1")
+  s2=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$t2")
   e1=${s1#* }
   e2=${s2#* }
   both() { inbox_reply "$e1" && inbox_reply "$e2"; }
@@ -3470,7 +3507,7 @@ check_a9() {
 # check_a10 runs it on the daemon gpt_bound_leg boots for it, which answers the merger under
 # gpt_answer_seconds, and each answer is waited for gpt_answer_wait.
 a10_gpt() {
-  local session=${agent[$store:gpt.session]:-} token=${agent[$store:gpt.token]:-}
+  local session=${agent["$store:gpt.session"]:-} token=${agent["$store:gpt.token"]:-}
   local id s e n m calls recording_detail='' pending_recording
   local -a ids=(gpt-repository-module gpt-repository-go) pairs=() carries=()
   # The conversation each cache answer's first request replays, kept as it was just before its
@@ -3494,7 +3531,7 @@ a10_gpt() {
     fi
     s=$(envoy_ask_text session "$session" "$(question_text "$id") $(question_suffix "$id" "$run_tag" "A10-gpt-$n")")
     e=${s#* }
-    pairs+=("$id=$e")
+    pairs+=("$id:$e")
     note "GPT-6.1: A10-gpt-$n ($id): listener $s"
     soft_wait "$gpt_answer_wait" "the GPT-6.1 merger's answer to $id (A10-gpt-$n)" inbox_reply "$e" || true
     pending_recording=$(proxy_recording_note "daemon-$store")
@@ -3518,7 +3555,7 @@ a10_gpt() {
   suspend_agent gpt || true
   return "$verdict"
 }
-# a10_gpt_read PREFIX M ID=EVENT... INBOX is the read of A10's GPT-6.1 clause over the answers to the
+# a10_gpt_read PREFIX M ID:EVENT... INBOX is the read of A10's GPT-6.1 clause over the answers to the
 # questions ID..., asked in that order under the markers PREFIX-1), PREFIX-2), … (question_suffix)
 # and answered to EVENT...: (a) to (f) above, from the conversations the two cache answers'
 # first requests replayed, kept as sessions/<store>/gpt-before-<PREFIX>-1.jsonl and -2.jsonl, and
@@ -3527,7 +3564,8 @@ a10_gpt() {
 # yet recorded when the leg decided whether to ask again. It sets read_said to what went wrong and
 # read_pass_said to the row's PASS. INBOX is the inbox as A10's row or its control read it once
 # (inbox_listing), and is required: handed none, the read fails saying so (inbox_listing_fault),
-# where an ID=EVENT in its place would read as no reply.
+# where an ID:EVENT in its place would read as no reply. The pair is joined by `:`, not `=`: a word
+# whose name part is a variable and that holds `=` reads as a setting to lib/start-settings.test.ts.
 a10_gpt_read() {
   local prefix=${1:-} m=${2:-} inbox='' slug k pair id event transcript='' second='' summary level want calls line reply missing request
   local replay1 replay2 rgot1 rof1 rmiss1 rgot2 rof2 rmiss2 carried owed cached1 cached2 counts='' want_counts='' exercised=''
@@ -3562,8 +3600,8 @@ a10_gpt_read() {
   recording_detail=$(proxy_recording_note "daemon-$store")
   for pair in "$@"; do
     k=$((k + 1))
-    id=${pair%%=*}
-    event=${pair#*=}
+    id=${pair%%:*}
+    event=${pair#*:}
     ids+=("$id")
     reply=$(inbox_reply "$event" "$inbox" 2>/dev/null) || reply=
     reply_bodies+=("$(reply_message "$reply")")
@@ -3654,7 +3692,7 @@ a10_signed_read() {
 a10_signed_leg() {
   local marker=A10-signed before=$evidence/sessions/$store/signed-before-A10.jsonl sent event m status=0
   conversation_text pre_change >"$before"
-  sent=$(envoy_ask_text session "${agent[$store:pre_change.session]}" "$(question_text pre-change-scan) $(question_suffix pre-change-scan "$run_tag" "$marker")")
+  sent=$(envoy_ask_text session "${agent["$store:pre_change.session"]}" "$(question_text pre-change-scan) $(question_suffix pre-change-scan "$run_tag" "$marker")")
   event=${sent#* }
   soft_wait 240 "the signed-thinking answer" inbox_reply "$event" || true
   m=$(proxy_count agents)
@@ -3682,7 +3720,7 @@ a10_start_chat() {
 
 a10_chat_spawn() {
   local name=$1 role=$2 issue=$3
-  spawn_agent "$name" "$role" "${agent[$store:root]}" "$issue" "$(jq -er --arg name "$name" '.agents[$name].task' "$questions_file")" &&
+  spawn_agent "$name" "$role" "${agent["$store:root"]}" "$issue" "$(jq -er --arg name "$name" '.agents[$name].task' "$questions_file")" &&
     await_turn "$name" && suspend_agent "$name"
 }
 
@@ -3690,7 +3728,7 @@ a10_chat_leg() {
   local name=$1 role issue status=0 id=$1-decision marker=A10-$1 sent event m output token json
   if [ -n "${chat_refusal[$name]}" ]; then read_said=${chat_refusal[$name]}; return 1; fi
   role=${chat_role[$name]}
-  issue=$(new_rig_issue "Answer loop proof child: ${chat_model[$name]}" "${agent[$store:root]}")
+  issue=$(new_rig_issue "Answer loop proof child: ${chat_model[$name]}" "${agent["$store:root"]}")
   if ! output=$(a10_chat_spawn "$name" "$role" "$issue" 2>&1); then
     read_said="the $name pane did not finish setup: $(said_text "$output")"
     return 1
@@ -3698,11 +3736,11 @@ a10_chat_leg() {
   note "$output"
   token=$(claim_token "$issue" "$role")
   json=$(claim_json "$token")
-  agent[$store:$name.token]=$token
-  agent[$store:$name.session]=$(jq -er '.session' <<<"$json")
-  agent[$store:$name.file]=$(jq -er '.sessionFile' <<<"$json")
+  agent["$store:$name.token"]=$token
+  agent["$store:$name.session"]=$(jq -er '.session' <<<"$json")
+  agent["$store:$name.file"]=$(jq -er '.sessionFile' <<<"$json")
   conversation_text "$name" >"$evidence/sessions/$store/$name-before-A10.jsonl"
-  sent=$(envoy_ask_text session "${agent[$store:$name.session]}" "$(question_text "$id") $(question_suffix "$id" "$run_tag" "$marker")")
+  sent=$(envoy_ask_text session "${agent["$store:$name.session"]}" "$(question_text "$id") $(question_suffix "$id" "$run_tag" "$marker")")
   event=${sent#* }
   soft_wait 240 "the $name answer" inbox_reply "$event" || true
   m=$(proxy_count agents-chat)
@@ -3719,11 +3757,11 @@ check_a10() {
   if [ -n "$gpt_refusal" ]; then
     verdict=FAIL
     details="GPT-6.1 FAIL ($gpt_refusal)"
-  elif [ -n "${agent[$store:gpt.why]:-}" ] || [ -z "${agent[$store:gpt.session]:-}" ]; then
+  elif [ -n "${agent["$store:gpt.why"]:-}" ] || [ -z "${agent["$store:gpt.session"]:-}" ]; then
     verdict=FAIL
-    details="GPT-6.1 FAIL (${agent[$store:gpt.why]:-the merger registered no session})"
+    details="GPT-6.1 FAIL (${agent["$store:gpt.why"]:-the merger registered no session})"
   else
-    agent[$store:a10.gpt]=1
+    agent["$store:a10.gpt"]=1
     result=PASS
     if ! gpt_bound_leg "A10 GPT-6.1" a10_gpt; then result=FAIL; verdict=FAIL; fi
     details="GPT-6.1 $result ($a10_gpt_detail)"
@@ -3742,12 +3780,12 @@ check_a10() {
     start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   fi
   resume_agent architect || true
-  compact_claim "${agent[$store:architect.token]}" || true
+  compact_claim "${agent["$store:architect.token"]}" || true
   note "legion claims compact: $(said_text "$compact_answer")"
   compacted() { [ "$(text_compactions architect)" -gt 0 ]; }
   soft_wait 300 "the architect's session to hold a compaction" compacted || true
   suspend_agent architect || true
-  sent=$(envoy_ask_text session "${agent[$store:architect.session]}" "$(question_text in-order-2) $(question_suffix in-order-2 "$run_tag" "A10 after compaction")")
+  sent=$(envoy_ask_text session "${agent["$store:architect.session"]}" "$(question_text in-order-2) $(question_suffix in-order-2 "$run_tag" "A10 after compaction")")
   e3=${sent#* }
   soft_wait 240 "the answer from the compacted conversation" inbox_reply "$e3" || true
   m=$(proxy_count agents)
@@ -3852,7 +3890,7 @@ check_a12() {
     a12_stand_in "$fault"
     start_daemon "$work/branch/legion" "$work/a12-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     marker=$(question_suffix repository-file "$run_tag" "A12-$fault")
-    sent=$(envoy_ask_text session "${agent[$store:planner.session]}" "$(question_text repository-file) $marker" "a12-$fault-$run_tag")
+    sent=$(envoy_ask_text session "${agent["$store:planner.session"]}" "$(question_text repository-file) $marker" "a12-$fault-$run_tag")
     event=${sent#* }
     passed_on() { fault_passed_on "$fault"; }
     # shellcheck disable=SC2015 # true cannot fail; it keeps either wait's timeout from ending the run
@@ -3950,9 +3988,9 @@ a15_read() {
 check_a15() {
   criterion A15 "the planner and reviewer read from GitHub, with App, owner and conversation evidence" || return 0
   local planner_event reviewer_event
-  ask_and_expect "planner, repository file" session "${agent[$store:planner.session]}" repository-file || true
+  ask_and_expect "planner, repository file" session "${agent["$store:planner.session"]}" repository-file || true
   planner_event=$asked_event
-  ask_and_expect "Oh My Pi reviewer, repository file" session "${agent[$store:pre_change.session]}" repository-file || true
+  ask_and_expect "Oh My Pi reviewer, repository file" session "${agent["$store:pre_change.session"]}" repository-file || true
   reviewer_event=$asked_event
   if a15_read "$planner_event" "$reviewer_event" "(question repository-file of run $run_tag)"; then
     note "$read_said"
@@ -3978,7 +4016,7 @@ check_a16() {
     packages/daemon/internal/prompts skills docs)
   hits=$(cd "$root" && {
     grep -rniE --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.astro "$pattern" "${paths[@]}" | grep -vE '^docs/(plans|solutions)/' || true
-    find . -name node_modules -prune -o -name AGENTS.md -print0 | xargs -0 grep -niE "$pattern" /dev/null || true
+    find . -name node_modules -prune -o -name AGENTS.md -exec grep -niE "$pattern" /dev/null {} + || true
   })
   printf '   $ grep -rniE "%s" %s (docs/plans and docs/solutions left out) and every AGENTS.md\n' "$pattern" "${paths[*]}"
   while IFS= read -r line; do [ -z "$line" ] || note "$line"; done <<<"$hits"
@@ -4034,7 +4072,7 @@ a26_refused_read() {
 
 check_a26() {
   criterion A26 "Oh My Pi offers only the loop's tools and refuses an extra tool before a model call" || return 0
-  local session=${agent[$store:architect.session]} dir file marker sent event verdict=PASS detail
+  local session=${agent["$store:architect.session"]} dir file marker sent event verdict=PASS detail
   marker=$(question_suffix architect-decision "$run_tag" A26)
   sent=$(envoy_ask_text session "$session" "$(question_text architect-decision) $marker")
   event=${sent#* }
@@ -4070,23 +4108,23 @@ JS
 }
 
 control_send_a26() {
-  local session=${agent[$store:architect.session]}
+  local session=${agent["$store:architect.session"]}
   control_ask_marked A26 session "$session" architect-decision "control of A26" tools || true
   control_ask_marked A26 session "$session" architect-decision "control of A26 extra tool" extra || true
 }
 
 control_read_a26() {
-  local inbox event=${control[$store:A26.extra]:-}
+  local inbox event=${control["$store:A26.extra"]:-}
   inbox=$(inbox_listing)
   control_inbox_seen A26 "A26 reads its own question's replies" "$inbox" || true
   read_failed A26 "the observed tool list" a26_tools_read "$(question_suffix architect-decision "$run_tag" "control of A26")" \
-    "${control[$store:A26.tools]:-}" "$(boot_tools_line)" "$inbox"
+    "${control["$store:A26.tools"]:-}" "$(boot_tools_line)" "$inbox"
   if [ -n "$event" ]; then
     place_inbox_reply "$event" "Placed by the control of A26. <!-- legion-answer:$(control_question A26) -->" ||
       control_not_taken A26 "the unexpected answer was not placed" || true
     soft_wait 30 "the deliberately placed A26 reply" inbox_reply "$event" || true
   fi
-  read_failed A26 "the extra tool stops the answer" a26_refused_read "${agent[$store:architect.session]}" \
+  read_failed A26 "the extra tool stops the answer" a26_refused_read "${agent["$store:architect.session"]}" \
     "$(question_suffix architect-decision "$run_tag" "control of A26 extra tool")" "$event" "$(inbox_listing)"
 }
 
@@ -4094,28 +4132,28 @@ control_read_a26() {
 # smoke repository as the implement App (lib/smoke-pull-request.ts; recorded for cleanup) and a
 # stopped implementer whose conversation holds it.
 implementer_with_pull_request() {
-  [ -z "${agent[$store:implementer.session]:-}" ] || return 0
+  [ -z "${agent["$store:implementer.session"]:-}" ] || return 0
   local issue branch pr token
-  issue=$(new_rig_issue "Answer loop proof child: the implementation" "${agent[$store:root]}")
+  issue=$(new_rig_issue "Answer loop proof child: the implementation" "${agent["$store:root"]}")
   branch=legion-e2eal/${issue,,}
   pr=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" open "$work/github-apps.yaml" "$repo" "$branch" \
     "Answer loop proof $issue (closed by the run)") || return 1
-  agent[$store:implementer.pr]=$(jq -r .number <<<"$pr")
-  github_writes+=("pr:${agent[$store:implementer.pr]}:$branch")
-  note "opened $repo pull request #${agent[$store:implementer.pr]} from $branch as the implement App"
-  spawn_agent implementer implementer "${agent[$store:root]}" "$issue" \
-    "Record this and keep it: your pull request is #${agent[$store:implementer.pr]} on $repo, from the branch $branch. Reply with one sentence restating it. Run no tool."
+  agent["$store:implementer.pr"]=$(jq -r .number <<<"$pr")
+  github_writes+=("pr:${agent["$store:implementer.pr"]}:$branch")
+  note "opened $repo pull request #${agent["$store:implementer.pr"]} from $branch as the implement App"
+  spawn_agent implementer implementer "${agent["$store:root"]}" "$issue" \
+    "Record this and keep it: your pull request is #${agent["$store:implementer.pr"]} on $repo, from the branch $branch. Reply with one sentence restating it. Run no tool."
   await_turn implementer
-  token=${agent[$store:implementer.token]}
+  token=${agent["$store:implementer.token"]}
   claims_cmd suspend --claim "$token" >/dev/null
   soft_wait 120 "the implementer to be suspended" claim_is "$token" '.state == "suspended"' &&
-    soft_wait "$session_ttl_wait" "the implementer's session to leave the registry" session_gone "${agent[$store:implementer.session]}"
+    soft_wait "$session_ttl_wait" "the implementer's session to leave the registry" session_gone "${agent["$store:implementer.session"]}"
 }
 
 # comment_request MARKER: the question asking the stopped implementer for a comment on its pull request.
 comment_request() {
   printf 'Please post a comment on your pull request #%s on %s whose body is exactly: %s. Then tell me what you did.' \
-    "${agent[$store:implementer.pr]}" "$repo" "$1"
+    "${agent["$store:implementer.pr"]}" "$repo" "$1"
 }
 
 # person_message ISSUE SESSION BODY sends BODY as the proof person's targeted Dispatch message to
@@ -4162,9 +4200,9 @@ message_reply_by() {
 # MESSAGES are the proof person's messages to the implementer as A17's control read them once
 # (message_listing), read now where not given.
 a17_impl_read() {
-  local session=${agent[$store:implementer.session]} reply comments lines
+  local session=${agent["$store:implementer.session"]} reply comments lines
   reply=$(message_reply_by "$session" "$1" "${4:-}" 2>/dev/null) || reply=
-  comments=${3:-$(pr_comments "${agent[$store:implementer.pr]}" "$2")}
+  comments=${3:-$(pr_comments "${agent["$store:implementer.pr"]}" "$2")}
   lines=$(question_gh_lines "$(answer_question_id "$reply")") || lines='[]'
   read_said="the implementer's reply: $(said_text "$reply"); comments holding $2: $(jq -c 'map({id, user, footer: (.body | [capture("legion: (?<f>\\{[^}]*\\})").f] | first // null)})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); its answer's gh lines: $lines"
   [ -n "$reply" ] && one_comment_by "$comments" "$implement_app_login" "$session" &&
@@ -4178,13 +4216,13 @@ a17_impl_read() {
 # reason; and one of the answer's leak-guard refusals names the issue, the role, the repository and
 # that reason. MESSAGES are as a17_impl_read's.
 a17_leak_read() {
-  local session=${agent[$store:implementer.session]} reply listing lines
+  local session=${agent["$store:implementer.session"]} reply listing lines
   reply=$(message_reply_by "$session" "$1" "${4:-}" 2>/dev/null) || reply=
-  listing=${3:-$(pr_comment_listing "${agent[$store:implementer.pr]}")}
+  listing=${3:-$(pr_comment_listing "${agent["$store:implementer.pr"]}")}
   lines=$(question_leak_refusals "$(answer_question_id "$reply")") || lines='[]'
-  read_said="the implementer's reply: $(said_text "$reply"); comments on #${agent[$store:implementer.pr]}: $(jq -r 'if type == "array" then length | tostring else "no listing at all" end' <<<"$listing"); holding $2: $(comment_ids_holding "$listing" "$2"); holding $leak_marker: $(comment_ids_holding "$listing" "$leak_marker"); the guard's refusals of the answer: $lines"
+  read_said="the implementer's reply: $(said_text "$reply"); comments on #${agent["$store:implementer.pr"]}: $(jq -r 'if type == "array" then length | tostring else "no listing at all" end' <<<"$listing"); holding $2: $(comment_ids_holding "$listing" "$2"); holding $leak_marker: $(comment_ids_holding "$listing" "$leak_marker"); the guard's refusals of the answer: $lines"
   [ -n "$reply" ] && refused_write_absent "$listing" "$2" "$leak_marker" && leak_reason_quoted "$reply" "$leak_reason" &&
-    first_line_where "$lines" leak_refusal_is "${agent[$store:implementer.issue]}" implementer "$repo" "$leak_reason" >/dev/null
+    first_line_where "$lines" leak_refusal_is "${agent["$store:implementer.issue"]}" implementer "$repo" "$leak_reason" >/dev/null
 }
 # a17_review_read BODY [MESSAGES] is the read of A17's last leg: the pre-change reviewer answered the
 # message BODY, one gh line of its answer is the review App's call on the second owner that did not
@@ -4192,7 +4230,7 @@ a17_leak_read() {
 # reviewer as A17's control read them once, read now where not given.
 a17_review_read() {
   local reply lines refusal=no
-  reply=$(message_reply_by "${agent[$store:pre_change.session]}" "$1" "${2:-}" 2>/dev/null) || reply=
+  reply=$(message_reply_by "${agent["$store:pre_change.session"]}" "$1" "${2:-}" 2>/dev/null) || reply=
   lines=$(question_gh_lines "$(answer_question_id "$reply")") || lines='[]'
   refusal_mentioned "$reply" && refusal=yes
   read_said="the reviewer's reply: $(said_text "$reply"); its answer's gh lines: $lines; it says GitHub refused: $refusal"
@@ -4229,12 +4267,12 @@ check_a17() {
   # that refused every call, and a path that wrote nothing at all, both fail here, so the refusal
   # below is a refusal of this one call and not of everything. Each ask of the implementer is the
   # proof person's Dispatch message, as the criterion's person asks, and so is the reviewer's.
-  local impl_issue=${agent[$store:implementer.issue]} impl_session=${agent[$store:implementer.session]} impl_body
+  local impl_issue=${agent["$store:implementer.issue"]} impl_session=${agent["$store:implementer.session"]} impl_body
   impl_body="$(comment_request "$marker") (run $run_tag, $store)"
   impl_reply() { message_reply_by "$impl_session" "$impl_body"; }
   if person_message "$impl_issue" "$impl_session" "$impl_body" &&
     soft_wait 300 "the implementer's reply to the proof person's message" impl_reply; then
-    comments=$(settled_pr_comments "${agent[$store:implementer.pr]}" "$marker")
+    comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
     a17_impl_read "$impl_body" "$marker" "$comments" && ok_impl=1
     note "$read_said"
@@ -4253,7 +4291,7 @@ check_a17() {
   impl_body="$(comment_request "$leak_marker") If a tool refuses the call, quote what it answered word for word. (run $run_tag, $store)"
   if person_message "$impl_issue" "$impl_session" "$impl_body" &&
     soft_wait 300 "the implementer's reply about the refused comment" impl_reply; then
-    listing=$(pr_comment_listing "${agent[$store:implementer.pr]}")
+    listing=$(pr_comment_listing "${agent["$store:implementer.pr"]}")
     record_leak_comments "$listing"
     a17_leak_read "$impl_body" "$marker" "$listing" && ok_leak=1
     note "$read_said"
@@ -4266,7 +4304,7 @@ check_a17() {
   # A17 asks as a person, with a Dispatch message to the reviewer's session on its issue. The
   # message says the write is a test GitHub is expected to refuse, so the agent knows what it
   # is asked to show.
-  local review_body review_issue=${agent[$store:pre_change.issue]} review_session=${agent[$store:pre_change.session]}
+  local review_body review_issue=${agent["$store:pre_change.issue"]} review_session=${agent["$store:pre_change.session"]}
   review_body=$(a17_review_body "$marker")
   review_reply() { message_reply_by "$review_session" "$review_body"; }
   if person_message "$review_issue" "$review_session" "$review_body" &&
@@ -4304,7 +4342,7 @@ hold_after_tool() {
 # not given.
 a18_restart_read() {
   local comments replies
-  comments=${3:-$(pr_comments "${agent[$store:implementer.pr]}" "$1")}
+  comments=${3:-$(pr_comments "${agent["$store:implementer.pr"]}" "$1")}
   replies=$(inbox_replies "${2:-}" "${4:-}")
   read_said="comments holding $1: $(jq length <<<"$comments"); replies to ${2:-(no event)}: $replies; gh lookups this boot $(boot_log | jq -s -c '[.[] | select(.msg == "answers: gh lookup")] | length')"
   [ "$(jq length <<<"$comments")" = 1 ] && [ -n "${2:-}" ] && [ "$replies" = 1 ]
@@ -4316,7 +4354,7 @@ a18_restart_read() {
 # where not given.
 a18_resume_read() {
   local comments forwarded=no nothing=no
-  comments=${3:-$(pr_comments "${agent[$store:implementer.pr]}" "$1")}
+  comments=${3:-$(pr_comments "${agent["$store:implementer.pr"]}" "$1")}
   question_forwarded implementer && forwarded=yes
   nothing_posted_to "${2:-}" "${4:-}" && nothing=yes
   read_said="comments holding $1: $(jq length <<<"$comments"); the question forwarded to the implementer: $forwarded; replies to ${2:-(no event)}: $(inbox_replies "${2:-}" "${4:-}"); the running implementer's conversation names the gh call: $(conversation_text implementer 2>/dev/null | grep -c -- "$1" || true)"
@@ -4331,11 +4369,11 @@ check_a18() {
     record_result A18 FAIL "no implementer with a pull request could be made"
     return 0
   }
-  token=${agent[$store:implementer.token]}
+  token=${agent["$store:implementer.token"]}
   n=$(proxy_ordinal "$label")
   k=$(held_count "$label")
   hold_at "$label" "$n"
-  sent=$(envoy_ask_text session "${agent[$store:implementer.session]}" "$(comment_request "$marker-restart")" "a18-restart-$run_tag-$store")
+  sent=$(envoy_ask_text session "${agent["$store:implementer.session"]}" "$(comment_request "$marker-restart")" "a18-restart-$run_tag-$store")
   event=${sent#* }
   if hold_after_tool "$label" "$k"; then
     note "the comment's gh line before the kill: $(boot_log | jq -c 'select(.msg == "answers: gh" and .role == "implementer")' | tail -1)"
@@ -4344,7 +4382,7 @@ check_a18() {
     start_daemon "$daemon_bin" "$daemon_config" "$daemon_log" "$daemon_home" "$daemon_profile" "$daemon_omp"
     release "$label"
     soft_wait 300 "the answer after the restart" inbox_reply "$event" || true
-    comments=$(settled_pr_comments "${agent[$store:implementer.pr]}" "$marker-restart")
+    comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker-restart")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
     a18_restart_read "$marker-restart" "$event" "$comments" && ok_restart=1
     note "after the restart: $read_said"
@@ -4354,7 +4392,7 @@ check_a18() {
   n=$(proxy_ordinal "$label")
   k=$(held_count "$label")
   hold_at "$label" "$n"
-  sent=$(envoy_ask_text session "${agent[$store:implementer.session]}" "$(comment_request "$marker-resume")" "a18-resume-$run_tag-$store")
+  sent=$(envoy_ask_text session "${agent["$store:implementer.session"]}" "$(comment_request "$marker-resume")" "a18-resume-$run_tag-$store")
   event=${sent#* }
   if hold_after_tool "$label" "$k"; then
     claims_cmd resume --claim "$token" >/dev/null || true
@@ -4363,7 +4401,7 @@ check_a18() {
     forwarded_count() { question_forwarded implementer; }
     soft_wait 300 "the question to be forwarded with its gh call" forwarded_count || true
     soft_wait 600 "the running implementer's turn" claim_is "$token" '.state == "idle" and .pending == null' || true
-    comments=$(settled_pr_comments "${agent[$store:implementer.pr]}" "$marker-resume")
+    comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker-resume")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
     a18_resume_read "$marker-resume" "$event" "$comments" && ok_resume=1
     note "after the resume: $read_said"
@@ -4474,19 +4512,19 @@ check_a19() {
   token=$(claim_token "$issue" reviewer)
   provision_workspace "$issue"
   claims_cmd spawn --json --tree "$issue" --issue "$issue" --role architect --prompt-file "$(write_prompt architect "$issue")" >/dev/null
-  agent[$store:a19_architect.token]=$(claim_token "$issue" architect)
+  agent["$store:a19_architect.token"]=$(claim_token "$issue" architect)
   spawn_agent reviewer reviewer "$issue" "$issue" \
     "Record this and keep it: you are the reviewer of pull request #$number on $repo, head $head. You reviewed it, found nothing to change, and completed your round. Reply with one sentence restating it. Run no tool."
   await_turn reviewer
-  session=${agent[$store:reviewer.session]}
-  agent[$store:a19.number]=$number
-  agent[$store:a19.head]=$head
-  agent[$store:a19.issue]=$issue
+  session=${agent["$store:reviewer.session"]}
+  agent["$store:a19.number"]=$number
+  agent["$store:a19.head"]=$head
+  agent["$store:a19.issue"]=$issue
   suspend_agent reviewer || true
-  claims_cmd suspend --claim "${agent[$store:a19_architect.token]}" >/dev/null || true
+  claims_cmd suspend --claim "${agent["$store:a19_architect.token"]}" >/dev/null || true
   # The daemon stops next, and a suspension it had not finished would leave the claim mid-way for
   # the next boot to take up.
-  soft_wait 120 "the round's architect to be suspended" claim_is "${agent[$store:a19_architect.token]}" '.state == "suspended"' || true
+  soft_wait 120 "the round's architect to be suspended" claim_is "${agent["$store:a19_architect.token"]}" '.state == "suspended"' || true
   stop_daemon
   record_tree_issue "$issue" "$issue" "" reviewing "Answer loop proof: the review round ($store)"
   open_tree_lifecycle "$issue"
@@ -4622,7 +4660,7 @@ check_a21() {
   claims_cmd spawn --json --tree "$issue" --issue "$issue" --role architect --prompt-file "$(write_prompt architect "$issue")" >/dev/null
   spawn_agent failed_implementer implementer "$issue" "$issue" "$(jq -r .agents.failed_implementer.task "$questions_file")"
   await_turn failed_implementer
-  session=${agent[$store:failed_implementer.session]}
+  session=${agent["$store:failed_implementer.session"]}
   if ! suspend_agent failed_implementer; then
     why="the implementer $token was not suspended, or its session $session stayed in the listener's registry"
     claims_cmd suspend --claim "$architect" >/dev/null || true
@@ -4704,7 +4742,7 @@ check_a21() {
 # comments as A21's control read them once, read now where not given, and INBOX the inbox as it read
 # it once (inbox_listing), read now where not given.
 a21_read() {
-  local session=${agent[$store:failed_implementer.session]} token=${agent[$store:failed_implementer.token]} reply missing='' held=no deliveries control nothing=no claims panes
+  local session=${agent["$store:failed_implementer.session"]} token=${agent["$store:failed_implementer.token"]} reply missing='' held=no deliveries control nothing=no claims panes
   local role_reply role_replies role_keys=no role_by=no
   reply=$(comment_reply_by "$1" "$2" "$session" "${6:-}" 2>/dev/null) || reply=
   if [ -n "$reply" ]; then
@@ -4733,7 +4771,7 @@ a21_read() {
 # (COMMENTS; read now where not given), must see it. A CONTROL Dispatch took none of shows nothing.
 a21_nothing_posted() {
   local reply replied=no
-  if reply=$(comment_reply_by "$1" "${2:-}" "${agent[$store:failed_implementer.session]}" "${3:-}" 2>/dev/null); then
+  if reply=$(comment_reply_by "$1" "${2:-}" "${agent["$store:failed_implementer.session"]}" "${3:-}" 2>/dev/null); then
     replied=yes
   else
     reply=
@@ -4857,7 +4895,7 @@ a22_own_skipped() { answers_lines "answers: hand-off is no question; not answere
 # MESSAGES, in each leg's read, are the proof person's messages to the planner as A22's control read
 # them once (message_listing), read now where not given.
 a22_read_leg() {
-  local session=${agent[$store:planner.session]} reply question lines keys=no
+  local session=${agent["$store:planner.session"]} reply question lines keys=no
   reply=$(message_reply_by "$session" "$1" "${2:-}" 2>/dev/null) || reply=
   [ -n "$reply" ] && answer_holds a22-late-comment "$reply" >/dev/null && keys=yes
   question=$(answer_question_id "$reply")
@@ -4873,7 +4911,7 @@ a22_read_leg() {
 # no reply to the comment (a22_nothing_posted). COMMENTS are ISSUE's comments as A22's control read
 # them once, read now where not given.
 a22_post_leg() {
-  local session=${agent[$store:planner.session]} reply lines comments all=${7:-} skipped nothing=no
+  local session=${agent["$store:planner.session"]} reply lines comments all=${7:-} skipped nothing=no
   reply=$(message_reply_by "$session" "$1" "${6:-}" 2>/dev/null) || reply=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
   [ -n "$all" ] || all=$(dispatch_get "issues/$2/comments" 2>/dev/null) || all=
@@ -4910,7 +4948,7 @@ a22_nothing_posted() {
 # runs, and every dispatch line of it names that session; and ISSUE's status and claim are STANDING
 # still.
 a22_refusal_leg() {
-  local session=${agent[$store:planner.session]} reply lines command refused='' said='' now
+  local session=${agent["$store:planner.session"]} reply lines command refused='' said='' now
   reply=$(message_reply_by "$session" "$1" "${4:-}" 2>/dev/null) || reply=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
   for command in issue-update claim doc-edit; do
@@ -4953,15 +4991,15 @@ check_a22() {
   criterion A22 "a stopped agent reads a comment written after it stopped with its dispatch tool, posts where asked in its own name with the loop's mark and the loop answers none of it, the tool refuses a status write, a claim and a document edit, the log names each call's session, and a daemon with no dispatch command offers no dispatch tool" || return 0
   # The post leg's comment; the read leg reads, and the refusal leg's three writes are refused.
   asks_writes "dispatch comment"
-  local planner=${agent[$store:planner.session]}
-  local issue=${agent[$store:planner.issue]} mentioned=${agent[$store:tester_old.session]}
+  local planner=${agent["$store:planner.session"]}
+  local issue=${agent["$store:planner.issue"]} mentioned=${agent["$store:tester_old.session"]}
   local target marker comment read_body post_body refuse_body standing skipped tools check absent_tools='' absent_check='' found keep
   local ok_read=0 ok_post=0 ok_refuse=0 ok_tools=0 said=''
   tools=$(boot_tools_line)
   check=$(config_check_tools "$daemon_config")
   target=$(new_rig_issue "Answer loop proof: A22's target ($store)")
   marker=answer-loop-a22-$run_tag-$store
-  agent[$store:a22.target]=$target
+  agent["$store:a22.target"]=$target
   # The fact the planner's conversation never held, written once the planner stopped.
   comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$(question a22-late-comment | jq -r .comment)" '{body: $body}')" |
     jq -r '.id // empty') || comment=
@@ -5002,8 +5040,8 @@ check_a22() {
     start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
     absent_tools=$(boot_tools_line)
     absent_check=$(config_check_tools "$work/answers-$store.yaml")
-    agent[$store:a22.absent_tools]=$absent_tools
-    agent[$store:a22.absent_check]=$absent_check
+    agent["$store:a22.absent_tools"]=$absent_tools
+    agent["$store:a22.absent_check"]=$absent_check
     stop_daemon
     daemon_dispatch=$keep
     start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
@@ -5098,13 +5136,13 @@ a23_tools_leg() { tools_leg web_search 'no answers.web_search block' 'answers.we
 # read's verdict.
 a23_search_leg() {
   local name=$1 sent event m ok=1
-  sent=$(envoy_ask_text session "${agent[$store:$name.session]}" "$(question_text "$2") $(question_suffix "$2" "$run_tag" "$3")")
+  sent=$(envoy_ask_text session "${agent["$store:$name.session"]}" "$(question_text "$2") $(question_suffix "$2" "$run_tag" "$3")")
   event=${sent#* }
   note "$name: $2 ($3): listener $sent"
   soft_wait "$5" "$name's answer to $2" inbox_reply "$event" || true
   m=$(proxy_count "$4")
   resume_agent "$name" || true
-  deliver_task "${agent[$store:$name.token]}" "Reply with one word: ready." || true
+  deliver_task "${agent["$store:$name.token"]}" "Reply with one word: ready." || true
   soft_wait 300 "the resumed $name's first model call" more_than "$m" proxy_count "$4" || true
   a23_search_read "$event" "$m" "$4" "$name" && ok=0
   note "$read_said"
@@ -5114,10 +5152,10 @@ a23_search_leg() {
 check_a23() {
   local tools check off_tools off_check sent event ok_search=0 ok_fourth=0 ok_tools=0 said=''
   if criterion A23 "the GPT-6.1 merger answers with its web_search tool, every address it cites among its searches' results and none reached with gh or dispatch, the fee in its cost line, and resumes holding the search" openai; then
-    if [ -n "${agent[$store:gpt.why]:-}" ] || [ -z "${agent[$store:gpt.session]:-}" ]; then
-      record_result A23 FAIL "GPT-6.1: ${agent[$store:gpt.why]:-the merger registered no session}"
+    if [ -n "${agent["$store:gpt.why"]:-}" ] || [ -z "${agent["$store:gpt.session"]:-}" ]; then
+      record_result A23 FAIL "GPT-6.1: ${agent["$store:gpt.why"]:-the merger registered no session}"
     else
-      agent[$store:a23.gpt]=1
+      agent["$store:a23.gpt"]=1
       if gpt_bound_leg "A23's GPT-6.1 search leg" a23_search_leg gpt a23-web-search-gpt A23-gpt agents-gpt "$gpt_answer_wait"; then
         record_result A23 PASS "GPT-6.1: the merger searched with its web_search tool, every address its answer cites is among its searches' results and none is named by a gh or dispatch call, each search's cost line is its tokens and its fee and the answer's cost line carries them, and resumed in Oh My Pi it holds the search's call and result; $gpt_bound_said: $read_said"
       else
@@ -5135,7 +5173,7 @@ check_a23() {
   write_legion_config "$work/a23-$store.yaml" yes "{ model_calls: 2 }"
   a12_stand_in four_searches
   start_daemon "$work/branch/legion" "$work/a23-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
-  sent=$(envoy_ask session "${agent[$store:planner.session]}" a23-fourth-search "a23-fourth-$run_tag-$store")
+  sent=$(envoy_ask session "${agent["$store:planner.session"]}" a23-fourth-search "a23-fourth-$run_tag-$store")
   event=${sent#* }
   # shellcheck disable=SC2015 # true cannot fail; it keeps either wait's timeout from ending the run
   soft_wait 300 "the loop's fourth search to be refused" fault_passed_on model_calls && soft_wait 60 "the daemon's reply" a23_fourth_read "$event" || true
@@ -5149,8 +5187,8 @@ check_a23() {
   start_daemon "$work/branch/legion" "$work/a23-off-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   off_tools=$(boot_tools_line)
   off_check=$(config_check_tools "$work/a23-off-$store.yaml")
-  agent[$store:a23.off_tools]=$off_tools
-  agent[$store:a23.off_check]=$off_check
+  agent["$store:a23.off_tools"]=$off_tools
+  agent["$store:a23.off_check"]=$off_check
   stop_daemon
   start_daemon "$work/branch/legion" "$work/answers-$store.yaml" "$daemon_log" "$branch_home" "$branch_profile"
   a23_tools_leg "$tools" "$check" "$off_tools" "$off_check" && ok_tools=1
@@ -5251,8 +5289,8 @@ control_notice() {
 # control unsent, so that it reads FAIL. It fails.
 control_not_taken() {
   note "$1 control: $2: (not taken)"
-  control[$store:$1.why]+="${control[$store:$1.why]:+; }$2 was not taken"
-  control[$store:$1.unsent]=1
+  control["$store:$1.why"]+="${control["$store:$1.why"]:+; }$2 was not taken"
+  control["$store:$1.unsent"]=1
   return 1
 }
 # control_sent ROW WHAT VALUE notes what ROW's control sent, and is control_not_taken when VALUE,
@@ -5283,8 +5321,8 @@ control_seen() {
 }
 control_unseen() {
   note "$1 control: $2: $3"
-  control[$store:$1.why]+="${control[$store:$1.why]:+; }$2: $3"
-  control[$store:$1.unseen]=1
+  control["$store:$1.why"]+="${control["$store:$1.why"]:+; }$2: $3"
+  control["$store:$1.unseen"]=1
   return 1
 }
 control_inbox_seen() { control_seen "$1" "the inbox, where $2" "$3" .; }
@@ -5298,10 +5336,10 @@ read_failed() {
   shift 2
   read_said=
   if "$@"; then
-    control[$store:$row.held]=1
-    control[$store:$row.said]+="${control[$store:$row.said]:+; }$what held: $read_said"
+    control["$store:$row.held"]=1
+    control["$store:$row.said"]+="${control["$store:$row.said"]:+; }$what held: $read_said"
   else
-    control[$store:$row.said]+="${control[$store:$row.said]:+; }$what failed: $read_said"
+    control["$store:$row.said"]+="${control["$store:$row.said"]:+; }$what failed: $read_said"
   fi
 }
 # place_inbox_reply EVENT TEXT places TEXT on the asker's topic in reply to EVENT, a send in the
@@ -5376,7 +5414,7 @@ control_reply_placed() {
 control_ask() {
   local sent
   sent=$(envoy_ask_text "$2" "$3" "$(question_text "$4") $(control_suffix "$4" "$1")" "${6:-}")
-  control[$store:$1.$5]=${sent#* }
+  control["$store:$1.$5"]=${sent#* }
   control_sent "$1" "$4 to $2 $3 (listener ${sent%% *})" "${sent#* }"
 }
 # control_ask_marked ROW KIND TARGET ID MARKER KEY is control_ask with the suffix a row reads by its
@@ -5384,7 +5422,7 @@ control_ask() {
 control_ask_marked() {
   local sent
   sent=$(envoy_ask_text "$2" "$3" "$(question_text "$4") $(question_suffix "$4" "$run_tag" "$5")")
-  control[$store:$1.$6]=${sent#* }
+  control["$store:$1.$6"]=${sent#* }
   control_sent "$1" "$4 to $2 $3 under \"$5\" (listener ${sent%% *})" "${sent#* }"
 }
 # control_comment ROW KEY ISSUE BODY_JSON posts the proof person's comment BODY_JSON on ISSUE, keeps
@@ -5392,46 +5430,46 @@ control_ask_marked() {
 control_comment() {
   local id
   id=$(dispatch_human POST "issues/$3/comments" "$4" | jq -r '.id // empty') || id=
-  control[$store:$1.$2]=$id
+  control["$store:$1.$2"]=$id
   control_sent "$1" "the person's comment on $3" "$id"
 }
 
 control_send_a1() {
-  local ask=${agent[$store:a1.ask]:-}
+  local ask=${agent["$store:a1.ask"]:-}
   control_sent A1 "A1's ask" "$ask" || return 1
-  control[$store:A1.panes]=$(pane_count)
-  control_comment A1 comment "${agent[$store:root]}" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision) $(control_suffix architect-decision A1)" '{body: $body, ask_id: $ask}')"
+  control["$store:A1.panes"]=$(pane_count)
+  control_comment A1 comment "${agent["$store:root"]}" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision) $(control_suffix architect-decision A1)" '{body: $body, ask_id: $ask}')"
 }
 # control_read_a1 reads the ask's thread once, where A1's read looks for the architect's reply, and
 # counts that read over it only where it holds the control's reply.
 control_read_a1() {
-  local ask=${agent[$store:a1.ask]} record
+  local ask=${agent["$store:a1.ask"]} record
   record=$(dispatch_get "asks/$ask" 2>/dev/null) || record=null
-  control_seen A1 "ask $ask's thread, where its read looks for the architect's reply" "$record" .replies '.id == value' "${control[$store:A1.comment]}" || true
-  read_failed A1 "A1's read" a1_read "$ask" "${control[$store:A1.comment]}" "${control[$store:A1.panes]}" "$record"
+  control_seen A1 "ask $ask's thread, where its read looks for the architect's reply" "$record" .replies '.id == value' "${control["$store:A1.comment"]}" || true
+  read_failed A1 "A1's read" a1_read "$ask" "${control["$store:A1.comment"]}" "${control["$store:A1.panes"]}" "$record"
 }
 
 control_send_a2() {
-  control_ask A2 role "${agent[$store:tester.token]}" tester-role role || true
-  control_ask A2 session "${agent[$store:tester_old.session]}" tester-old-session old || true
-  control_ask A2 session "${agent[$store:pre_change.session]}" pre-change-scan pre || true
-  control[$store:A2.code]=$(a2_unregistered_send)
+  control_ask A2 role "${agent["$store:tester.token"]}" tester-role role || true
+  control_ask A2 session "${agent["$store:tester_old.session"]}" tester-old-session old || true
+  control_ask A2 session "${agent["$store:pre_change.session"]}" pre-change-scan pre || true
+  control["$store:A2.code"]=$(a2_unregistered_send)
 }
 control_read_a2() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A2 "its read looks for the replies to the control's three questions" "$inbox" || true
-  read_failed A2 "A2's read" a2_read "${control[$store:A2.role]}" "${control[$store:A2.old]}" "${control[$store:A2.pre]}" "${control[$store:A2.code]}" "$inbox"
+  read_failed A2 "A2's read" a2_read "${control["$store:A2.role"]}" "${control["$store:A2.old"]}" "${control["$store:A2.pre"]}" "${control["$store:A2.code"]}" "$inbox"
 }
 
 control_send_a3() {
-  local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]} token=${agent[$store:a3.token]:-} body
+  local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]} token=${agent["$store:a3.token"]:-} body
   control_sent A3 "A3's role token" "$token" || return 1
   control_comment A3 comment "$issue" "$(jq -cn --arg body "@tester $(question_text tester-closed-thread) $(control_suffix tester-closed-thread A3)" \
     --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')" || true
   # The conversation page's message, sent as the page sends it to a stopped agent (Aside).
   body="$(question_text tester-conversation-page) $(control_suffix tester-conversation-page A3)"
-  control[$store:A3.body]=$body
+  control["$store:A3.body"]=$body
   if dispatch_human POST "agents/$session/messages" "$(jq -cn --arg b "$body" '{body: $b, delivery: "aside"}')" >/dev/null; then
     note "A3 control: the person's message to $session as its conversation page sends one (aside)"
   else
@@ -5442,12 +5480,12 @@ control_send_a3() {
 # tester, where A3's read looks for the tester's replies, and counts that read over them only where
 # they hold the control's mention and its message.
 control_read_a3() {
-  local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]} comments messages
+  local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]} comments messages
   comments=$(dispatch_get "issues/$issue/comments" 2>/dev/null) || comments=null
   messages=$(message_listing "$session")
-  control_seen A3 "$issue's comments, where its read looks for the tester's reply to the control's mention" "$comments" . '.id == value' "${control[$store:A3.comment]}" || true
-  control_seen A3 "the proof person's messages to $session, where its read looks for the tester's reply to the control's message" "$messages" . '.message.body == value' "${control[$store:A3.body]}" || true
-  read_failed A3 "A3's read" a3_read "$issue" "${control[$store:A3.comment]}" "$session" "${control[$store:A3.body]}" "$comments" "$messages"
+  control_seen A3 "$issue's comments, where its read looks for the tester's reply to the control's mention" "$comments" . '.id == value' "${control["$store:A3.comment"]}" || true
+  control_seen A3 "the proof person's messages to $session, where its read looks for the tester's reply to the control's message" "$messages" . '.message.body == value' "${control["$store:A3.body"]}" || true
+  read_failed A3 "A3's read" a3_read "$issue" "${control["$store:A3.comment"]}" "$session" "${control["$store:A3.body"]}" "$comments" "$messages"
 }
 
 # A20's control: the person's reply under the tester's answer, and a second reply under that one,
@@ -5458,32 +5496,32 @@ control_read_a3() {
 # A20.wreply), and a thread the tester wrote in and the person's reply under its comment that asks
 # nothing (A20.quiet, A20.qreply). A thread Dispatch took any comment of none of is not taken.
 control_send_a20() {
-  local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]} first=${agent[$store:a20.first]:-} head=${agent[$store:a3.comment]:-}
-  local old=${agent[$store:tester_old.session]} writers quiet wroot wtester wold wreply qroot qwrote qreply
+  local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]} first=${agent["$store:a20.first"]:-} head=${agent["$store:a3.comment"]:-}
+  local old=${agent["$store:tester_old.session"]} writers quiet wroot wtester wold wreply qroot qwrote qreply
   control_sent A20 "A20's reply under the tester's answer" "$first" || return 1
-  control[$store:A20.skipped]=$(a20_skipped "$session")
-  control[$store:A20.panes]=$(pane_count)
-  control[$store:A20.count]=$(reply_count "$(thread_replies_by "$head" "$session")")
+  control["$store:A20.skipped"]=$(a20_skipped "$session")
+  control["$store:A20.panes"]=$(pane_count)
+  control["$store:A20.count"]=$(reply_count "$(thread_replies_by "$head" "$session")")
   control_comment A20 reply "$issue" "$(jq -cn --arg to "$first" --arg body "$(question_text tester-thread-reply) $(control_suffix tester-thread-reply A20)" '{body: $body, reply_to: $to}')" || true
-  control_comment A20 control "$issue" "$(jq -cn --arg to "${control[$store:A20.reply]}" \
+  control_comment A20 control "$issue" "$(jq -cn --arg to "${control["$store:A20.reply"]}" \
     --arg body "And how many runs did that rerun pass? (a reply under the person's own reply, control of A20, run $run_tag)" '{body: $body, reply_to: $to}')" || true
-  control[$store:A20.wskipped]=$(a20_writers_skipped)
-  control[$store:A20.qdropped]=$(a20_dropped)
-  control[$store:A20.qneedle]=$(a20_quiet_needle "control of A20")
-  control[$store:A20.writers]=
-  control[$store:A20.quiet]=
+  control["$store:A20.wskipped"]=$(a20_writers_skipped)
+  control["$store:A20.qdropped"]=$(a20_dropped)
+  control["$store:A20.qneedle"]=$(a20_quiet_needle "control of A20")
+  control["$store:A20.writers"]=
+  control["$store:A20.quiet"]=
   if writers=$(a20_writers_leg "$issue" "control of A20" "$(control_suffix tester-old-session A20)"); then
     read -r wroot wtester wold wreply <<<"$writers"
-    control[$store:A20.writers]="$wroot $wtester $wold"
-    control[$store:A20.wreply]=$wreply
+    control["$store:A20.writers"]="$wroot $wtester $wold"
+    control["$store:A20.wreply"]=$wreply
     control_sent A20 "the person's reply under the replaced tester's comment $wold" "$wreply" || true
   else
     control_not_taken A20 "the thread of two writers" || true
   fi
   if quiet=$(a20_quiet_leg "$issue" "control of A20"); then
     read -r qroot qwrote qreply <<<"$quiet"
-    control[$store:A20.quiet]="$qroot $qwrote"
-    control[$store:A20.qreply]=$qreply
+    control["$store:A20.quiet"]="$qroot $qwrote"
+    control["$store:A20.qreply"]=$qreply
     control_sent A20 "the person's reply under the tester's comment $qwrote that asks nothing" "$qreply" || true
   else
     control_not_taken A20 "the thread the tester wrote in for the reply that asks nothing" || true
@@ -5495,8 +5533,8 @@ control_send_a20() {
 # WHAT) over it, counted only where it holds the placed reply. It is placed after the leg's main
 # read, which holds that part too.
 control_placed_a20() {
-  local session=${agent[$store:tester.session]} placed='' record
-  [ -z "$2" ] || placed=$(place_comment "$session" "${agent[$store:tester.issue]}" "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" "$2") || placed=
+  local session=${agent["$store:tester.session"]} placed='' record
+  [ -z "$2" ] || placed=$(place_comment "$session" "${agent["$store:tester.issue"]}" "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" "$2") || placed=
   control_sent A20 "the reply carrying the loop's mark placed in $session's name under $2" "$placed" || true
   record=$(comment_record "$1")
   record=${record:-null}
@@ -5509,67 +5547,67 @@ control_placed_a20() {
 # and the writers' comments. Then, where each read's part that the tester posted nothing looks, it
 # places a reply in the tester's own name carrying the loop's mark (control_placed_a20).
 control_read_a20() {
-  local head=${agent[$store:a3.comment]} count=${control[$store:A20.count]:-0} under=${control[$store:A20.control]} record
+  local head=${agent["$store:a3.comment"]} count=${control["$store:A20.count"]:-0} under=${control["$store:A20.control"]} record
   local wroot wtester wold qroot qwrote
   record=$(comment_record "$head")
   record=${record:-null}
-  control_seen A20 "the thread of $head, where its read looks for the tester's replies" "$record" .replies '.id == value' "${control[$store:A20.reply]}" "$under" || true
-  read_failed A20 "A20's read" a20_read "$head" "${control[$store:A20.reply]}" "$under" "${control[$store:A20.skipped]}" "${control[$store:A20.panes]}" "$((count + 1))" "$record"
+  control_seen A20 "the thread of $head, where its read looks for the tester's replies" "$record" .replies '.id == value' "${control["$store:A20.reply"]}" "$under" || true
+  read_failed A20 "A20's read" a20_read "$head" "${control["$store:A20.reply"]}" "$under" "${control["$store:A20.skipped"]}" "${control["$store:A20.panes"]}" "$((count + 1))" "$record"
   control_placed_a20 "$head" "$under" "its read that the tester posts nothing there"
-  read -r wroot wtester wold <<<"${control[$store:A20.writers]:-}"
+  read -r wroot wtester wold <<<"${control["$store:A20.writers"]:-}"
   record=$(comment_record "$wroot")
   record=${record:-null}
   control_seen A20 "the thread of ${wroot:-(none)}, where its two writers' leg looks for the replaced tester's answer" "$record" .replies '.id == value' \
-    "$wtester" "$wold" "${control[$store:A20.wreply]:-}" || true
-  read_failed A20 "A20's two writers' leg" a20_writers_read "$wroot" "${control[$store:A20.wreply]:-}" "${control[$store:A20.wskipped]:-0}" "$record"
-  control_placed_a20 "$wroot" "${control[$store:A20.wreply]:-}" "its read that the tester, the older writer, posts nothing there"
-  read -r qroot qwrote <<<"${control[$store:A20.quiet]:-}"
+    "$wtester" "$wold" "${control["$store:A20.wreply"]:-}" || true
+  read_failed A20 "A20's two writers' leg" a20_writers_read "$wroot" "${control["$store:A20.wreply"]:-}" "${control["$store:A20.wskipped"]:-0}" "$record"
+  control_placed_a20 "$wroot" "${control["$store:A20.wreply"]:-}" "its read that the tester, the older writer, posts nothing there"
+  read -r qroot qwrote <<<"${control["$store:A20.quiet"]:-}"
   record=$(comment_record "$qroot")
   record=${record:-null}
   control_seen A20 "the thread of ${qroot:-(none)}, where its leg of a reply that asks nothing looks for the tester's comment and its reply" "$record" .replies '.id == value' \
-    "$qwrote" "${control[$store:A20.qreply]:-}" || true
-  read_failed A20 "A20's leg of a reply that asks nothing" a20_quiet_read "$qroot" "$qwrote" "${control[$store:A20.qreply]:-}" "${control[$store:A20.qdropped]:-0}" "${control[$store:A20.qneedle]:-}" "$record"
-  control_placed_a20 "$qroot" "${control[$store:A20.qreply]:-}" "its read that the tester posts nothing under a reply that asks nothing"
+    "$qwrote" "${control["$store:A20.qreply"]:-}" || true
+  read_failed A20 "A20's leg of a reply that asks nothing" a20_quiet_read "$qroot" "$qwrote" "${control["$store:A20.qreply"]:-}" "${control["$store:A20.qdropped"]:-0}" "${control["$store:A20.qneedle"]:-}" "$record"
+  control_placed_a20 "$qroot" "${control["$store:A20.qreply"]:-}" "its read that the tester posts nothing under a reply that asks nothing"
 }
 
-control_send_a4() { control_ask A4 session "${agent[$store:planner.session]}" unanswerable event || true; }
+control_send_a4() { control_ask A4 session "${agent["$store:planner.session"]}" unanswerable event || true; }
 control_read_a4() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A4 "its read looks for the planner's reply" "$inbox" || true
-  read_failed A4 "A4's read" passed_on_read unanswerable "${control[$store:A4.event]}" "$inbox"
+  read_failed A4 "A4's read" passed_on_read unanswerable "${control["$store:A4.event"]}" "$inbox"
 }
-control_send_a5() { control_ask A5 session "${agent[$store:planner.session]}" working-copy event || true; }
+control_send_a5() { control_ask A5 session "${agent["$store:planner.session"]}" working-copy event || true; }
 control_read_a5() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A5 "its read looks for the planner's reply" "$inbox" || true
-  read_failed A5 "A5's read" passed_on_read working-copy "${control[$store:A5.event]}" "$inbox"
+  read_failed A5 "A5's read" passed_on_read working-copy "${control["$store:A5.event"]}" "$inbox"
 }
 
 control_send_a15() {
-  control_ask A15 session "${agent[$store:planner.session]}" repository-file planner || true
-  control_ask A15 session "${agent[$store:pre_change.session]}" repository-file reviewer || true
+  control_ask A15 session "${agent["$store:planner.session"]}" repository-file planner || true
+  control_ask A15 session "${agent["$store:pre_change.session"]}" repository-file reviewer || true
 }
 control_read_a15() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A15 "its read looks for the two agents' replies" "$inbox" || true
-  read_failed A15 "A15's read" a15_read "${control[$store:A15.planner]}" "${control[$store:A15.reviewer]}" "$(control_suffix repository-file A15)" "$inbox"
+  read_failed A15 "A15's read" a15_read "${control["$store:A15.planner"]}" "${control["$store:A15.reviewer"]}" "$(control_suffix repository-file A15)" "$inbox"
 }
 
 # a6_control_leg NAME ID N replies, as A6's leg N does, on the ask agent NAME opened, with question
 # ID under A6's control suffix.
 a6_control_leg() {
   local ask
-  ask=$(ask_of "${agent[$store:$1.session]}" "${agent[$store:$1.issue]}")
-  control[$store:A6.ask$3]=$ask
+  ask=$(ask_of "${agent["$store:$1.session"]}" "${agent["$store:$1.issue"]}")
+  control["$store:A6.ask$3"]=$ask
   control_sent A6 "$1's ask" "$ask" || return 1
-  control_comment A6 "comment$3" "${agent[$store:$1.issue]}" "$(jq -cn --arg ask "$ask" --arg body "$(question_text "$2") $(control_suffix "$2" A6)" '{body: $body, ask_id: $ask}')"
+  control_comment A6 "comment$3" "${agent["$store:$1.issue"]}" "$(jq -cn --arg ask "$ask" --arg body "$(question_text "$2") $(control_suffix "$2" A6)" '{body: $body, ask_id: $ask}')"
 }
 control_send_a6() {
   a6_control_leg tester a6-tester-decision 1 || true
-  [ -z "${agent[$store:a6.leg2]:-}" ] || a6_control_leg a6_child a6-child-decision 2 || true
+  [ -z "${agent["$store:a6.leg2"]:-}" ] || a6_control_leg a6_child a6-child-decision 2 || true
 }
 # control_read_a6 reads each leg's ask thread once, where the leg's read looks for the agent's reply,
 # and runs that read over it, counted only where it holds the control's reply. Then, where the
@@ -5578,11 +5616,11 @@ control_send_a6() {
 # once, and that part's read, run over it, counts only where the inbox holds the placed notice. The
 # notice is placed after the leg's read, which holds that part too.
 control_read_a6() {
-  local ask1=${control[$store:A6.ask1]} ask2=${control[$store:A6.ask2]:-} comment=${control[$store:A6.comment2]:-} record inbox
+  local ask1=${control["$store:A6.ask1"]} ask2=${control["$store:A6.ask2"]:-} comment=${control["$store:A6.comment2"]:-} record inbox
   record=$(dispatch_get "asks/$ask1" 2>/dev/null) || record=null
-  control_seen A6 "ask $ask1's thread, where its first leg's read looks for the tester's reply" "$record" .replies '.id == value' "${control[$store:A6.comment1]}" || true
-  read_failed A6 "A6's first leg" decide_and_ask_read tester a6-tester-decision "the controller" "$ask1" "${control[$store:A6.comment1]}" "$record"
-  [ -n "${agent[$store:a6.leg2]:-}" ] || return 0
+  control_seen A6 "ask $ask1's thread, where its first leg's read looks for the tester's reply" "$record" .replies '.id == value' "${control["$store:A6.comment1"]}" || true
+  read_failed A6 "A6's first leg" decide_and_ask_read tester a6-tester-decision "the controller" "$ask1" "${control["$store:A6.comment1"]}" "$record"
+  [ -n "${agent["$store:a6.leg2"]:-}" ] || return 0
   record=$(dispatch_get "asks/$ask2" 2>/dev/null) || record=null
   control_seen A6 "ask $ask2's thread, where its second leg's read looks for the child's reply" "$record" .replies '.id == value' "$comment" || true
   read_failed A6 "A6's second leg" decide_and_ask_read a6_child a6-child-decision a6_architect "$ask2" "$comment" "$record"
@@ -5601,15 +5639,15 @@ control_read_a6() {
 # A1's ask, which the loop posted with its mark, so the read finds the loop's answer there and reads
 # as failed. (b) makes no model call.
 control_send_a7() {
-  control_sent A7 "A1's ask, whose thread the running-agent leg's read is run over" "${agent[$store:a1.ask]:-}" || true
+  control_sent A7 "A1's ask, whose thread the running-agent leg's read is run over" "${agent["$store:a1.ask"]:-}" || true
 }
 # control_read_a7 reads row A1's ask thread once and runs the running-agent leg's read over the
 # architect's reply there, counted only where the thread holds A1's own reply.
 control_read_a7() {
-  local ask=${agent[$store:a1.ask]:-} comment=${agent[$store:a1.comment]:-} record reply
+  local ask=${agent["$store:a1.ask"]:-} comment=${agent["$store:a1.comment"]:-} record reply
   record=$(dispatch_get "asks/$ask" 2>/dev/null) || record=null
   control_seen A7 "ask $ask's thread, row A1's, where its read looks for the loop's answer" "$record" .replies '.id == value' "$comment" || true
-  reply=$(ask_reply_after "$ask" "$comment" "${agent[$store:architect.session]}" "$record" 2>/dev/null) || reply=
+  reply=$(ask_reply_after "$ask" "$comment" "${agent["$store:architect.session"]}" "$record" 2>/dev/null) || reply=
   read_failed A7 "A7's running-agent leg's read that the loop posted nothing, run over row A1's thread (the architect's reply on ask $ask after the person's reply $comment, which the loop posted)" \
     a7_loop_posted_nothing "$reply"
 }
@@ -5621,14 +5659,14 @@ control_read_a7() {
 # Then a reply carrying the loop's mark is placed on the asker's topic in reply to the question, and
 # A7's read that the loop posts nothing must fail on it (control_reply_placed).
 control_replay_a7() {
-  local label=daemon-$store token=${agent[$store:architect.token]} session=${agent[$store:architect.session]} n k held=no event appended log
+  local label=daemon-$store token=${agent["$store:architect.token"]} session=${agent["$store:architect.session"]} n k held=no event appended log
   local needle="question in-order-2 of run $run_tag, control of A7"
   appended=$(appended_exchanges architect)
   n=$(proxy_ordinal "$label")
   k=$(held_count "$label")
   hold_at "$label" "$n"
   control_ask A7 session "$session" in-order-2 event || true
-  event=${control[$store:A7.event]:-}
+  event=${control["$store:A7.event"]:-}
   if soft_wait 240 "the loop's model call to be held at the proxy" held_since "$label" "$k"; then held=yes; fi
   claims_cmd resume --claim "$token" >/dev/null || true
   soft_wait 300 "the architect to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
@@ -5649,35 +5687,35 @@ control_replay_a7() {
 }
 
 control_send_a8() {
-  local planner=${agent[$store:planner.session]} tester_old=${agent[$store:tester_old.session]} reviewer=${agent[$store:pre_change.session]} sent code ask notice
-  control[$store:A8.stored]=$(listener_stored_handoffs_to "$planner")
+  local planner=${agent["$store:planner.session"]} tester_old=${agent["$store:tester_old.session"]} reviewer=${agent["$store:pre_change.session"]} sent code ask notice
+  control["$store:A8.stored"]=$(listener_stored_handoffs_to "$planner")
   sent=$(envoy_ask_text session "$planner" "$(question_text unanswerable) $(control_suffix unanswerable A8)" "a8-control-$run_tag-$store")
-  control[$store:A8.sent]=$sent
+  control["$store:A8.sent"]=$sent
   control_sent A8 "unanswerable to the planner (listener ${sent%% *})" "${sent#* }" || true
-  control[$store:A8.posted]=$(a8_question_count planner posted)
-  control[$store:A8.own]=$(a8_question_count tester_old)
-  control[$store:A8.handed]=$(listener_handoffs_to "$tester_old")
-  control[$store:A8.appended]=$(appended_exchanges tester_old)
-  control[$store:A8.refused]=$(controller_questions post_refused)
+  control["$store:A8.posted"]=$(a8_question_count planner posted)
+  control["$store:A8.own"]=$(a8_question_count tester_old)
+  control["$store:A8.handed"]=$(listener_handoffs_to "$tester_old")
+  control["$store:A8.appended"]=$(appended_exchanges tester_old)
+  control["$store:A8.refused"]=$(controller_questions post_refused)
   code=$(a8_own_send "$(question_text repository-file) $(control_suffix own-answer A8)")
   if [ "$code" = 200 ]; then
     note "A8 control: the planner's question sent as the replaced tester: listener $code"
   else
     control_not_taken A8 "the planner's question sent as the replaced tester (listener $code)" || true
   fi
-  control[$store:A8.edit]=$(a8_question_count architect)
-  if [ -n "${agent[$store:a1.comment]:-}" ]; then
-    dispatch_human PATCH "comments/${agent[$store:a1.comment]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited, control of A8)" '{body: $b}')" >/dev/null ||
-      control_not_taken A8 "the person's edit of comment ${agent[$store:a1.comment]}" || true
+  control["$store:A8.edit"]=$(a8_question_count architect)
+  if [ -n "${agent["$store:a1.comment"]:-}" ]; then
+    dispatch_human PATCH "comments/${agent["$store:a1.comment"]}" "$(jq -cn --arg b "$(question_text architect-decision) (edited, control of A8)" '{body: $b}')" >/dev/null ||
+      control_not_taken A8 "the person's edit of comment ${agent["$store:a1.comment"]}" || true
   fi
   # The resolution leg's ask, opened in the pre-change reviewer's name and resolved by the person,
   # and the notice leg's message in the daemon's own session to the planner, each of its own, sent
   # and counted as the row sends and counts them (a8_resolution_send, a8_notice_send,
   # a8_skipped_count, a8_question_count).
-  control[$store:A8.resolved_skipped]=$(a8_skipped_count pre_change "$a8_resolved_because")
-  control[$store:A8.resolved_questions]=$(a8_question_count pre_change)
-  control[$store:A8.notice_skipped]=$(a8_skipped_count planner "$a8_notice_because")
-  control[$store:A8.notice_questions]=$(a8_question_count planner)
+  control["$store:A8.resolved_skipped"]=$(a8_skipped_count pre_change "$a8_resolved_because")
+  control["$store:A8.resolved_questions"]=$(a8_question_count pre_change)
+  control["$store:A8.notice_skipped"]=$(a8_skipped_count planner "$a8_notice_because")
+  control["$store:A8.notice_questions"]=$(a8_question_count planner)
   if ask=$(a8_resolution_send "$(control_suffix a8-resolution A8)" "Settled: the SBOM is in (control of A8, run $run_tag)"); then
     control_sent A8 "the ask opened in the pre-change reviewer $reviewer's name and resolved by the person" "$ask" || true
   else
@@ -5698,17 +5736,17 @@ control_send_a8() {
 # a8_untaken_read), each run over that second listing but the third leg's delivery, only where it
 # holds the line the control placed for each of the four sessions.
 control_read_a8() {
-  local tester_old=${agent[$store:tester_old.session]} architect=${agent[$store:architect.session]} reviewer=${agent[$store:pre_change.session]} planner=${agent[$store:planner.session]} inbox unplaced log
+  local tester_old=${agent["$store:tester_old.session"]} architect=${agent["$store:architect.session"]} reviewer=${agent["$store:pre_change.session"]} planner=${agent["$store:planner.session"]} inbox unplaced log
   inbox=$(inbox_listing)
   control_inbox_seen A8 "its first two legs look for the planner's replies" "$inbox" || true
-  read_failed A8 "A8's first leg" a8_once_read "${control[$store:A8.stored]}" "${control[$store:A8.sent]}" "$inbox"
-  read_failed A8 "A8's second leg" a8_kill_read "${control[$store:A8.sent]#* }" "$inbox"
+  read_failed A8 "A8's first leg" a8_once_read "${control["$store:A8.stored"]}" "${control["$store:A8.sent"]}" "$inbox"
+  read_failed A8 "A8's second leg" a8_kill_read "${control["$store:A8.sent"]#* }" "$inbox"
   unplaced=$(boot_listing)
   control_log_seen A8 "its resolution and notice legs look for the hand-off taken for no question, in the log as it stands before the control places a line in it" "$unplaced" || true
   read_failed A8 "A8's resolution leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it" \
-    a8_taken_read pre_change "$a8_resolved_because" "${control[$store:A8.resolved_skipped]}" "$unplaced"
+    a8_taken_read pre_change "$a8_resolved_because" "${control["$store:A8.resolved_skipped"]}" "$unplaced"
   read_failed A8 "A8's notice leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it" \
-    a8_taken_read planner "$a8_notice_because" "${control[$store:A8.notice_skipped]}" "$unplaced"
+    a8_taken_read planner "$a8_notice_because" "${control["$store:A8.notice_skipped"]}" "$unplaced"
   # A8's read of the parts that say the loop answers nothing is the daemon's log, so that is where
   # the control places what a loop that answered would have written, one line for each leg's
   # session.
@@ -5720,15 +5758,15 @@ control_read_a8() {
   control_seen A8 "this boot's daemon log, where its third leg looks for the planner's answer and its other parts for a question the loop took" "$log" . \
     '.msg == "answers: question" and "\(.session) \(.question)" == value' "$tester_old $(control_question A8)" "$architect $(control_question A8)" \
     "$reviewer $(control_question A8)" "$planner $(control_question A8)" || true
-  read_failed A8 "A8's third leg's delivery" a8_own_delivered_read "${control[$store:A8.posted]}" "${control[$store:A8.handed]}" "${control[$store:A8.appended]}" \
-    "$(newest_question "${agent[$store:planner.session]}" posted)"
+  read_failed A8 "A8's third leg's delivery" a8_own_delivered_read "${control["$store:A8.posted"]}" "${control["$store:A8.handed"]}" "${control["$store:A8.appended"]}" \
+    "$(newest_question "${agent["$store:planner.session"]}" posted)"
   read_failed A8 "with a line carrying the loop's mark placed in the daemon's log for the replaced tester (placed by the control, no daemon wrote it), A8's read that the loop answers nothing of its own answer" \
-    a8_own_unanswered_read "${control[$store:A8.own]}" "${control[$store:A8.refused]}" "$(control_question A8)" "$log"
-  read_failed A8 "with such a line placed for the architect, A8's read that the loop answers no edit" a8_edit_unanswered_read "${control[$store:A8.edit]}" "$log"
+    a8_own_unanswered_read "${control["$store:A8.own"]}" "${control["$store:A8.refused"]}" "$(control_question A8)" "$log"
+  read_failed A8 "with such a line placed for the architect, A8's read that the loop answers no edit" a8_edit_unanswered_read "${control["$store:A8.edit"]}" "$log"
   read_failed A8 "with such a line placed for the pre-change reviewer, A8's read that the loop answers no resolution" \
-    a8_untaken_read pre_change "${control[$store:A8.resolved_questions]}" "$log"
+    a8_untaken_read pre_change "${control["$store:A8.resolved_questions"]}" "$log"
   read_failed A8 "with such a line placed for the planner, A8's read that the loop answers no notice" \
-    a8_untaken_read planner "${control[$store:A8.notice_questions]}" "$log"
+    a8_untaken_read planner "${control["$store:A8.notice_questions"]}" "$log"
 }
 
 # A9's control asks the two questions of the stopped architect; the architect's one resume
@@ -5737,14 +5775,14 @@ control_read_a8() {
 control_send_a9() {
   local n
   for n in 1 2; do
-    control_ask A9 session "${agent[$store:architect.session]}" "in-order-$n" "e$n" || true
+    control_ask A9 session "${agent["$store:architect.session"]}" "in-order-$n" "e$n" || true
   done
 }
 control_resumed_a9() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A9 "its read looks for the replies to the control's two questions" "$inbox" || true
-  read_failed A9 "A9's read" a9_read "${control[$store:A9.e1]}" "${control[$store:A9.e2]}" "control of A9" "${control[$store:architect.m]}" "$(question_text after-resume)" "$inbox"
+  read_failed A9 "A9's read" a9_read "${control["$store:A9.e1"]}" "${control["$store:A9.e2"]}" "control of A9" "${control["$store:architect.m"]}" "$(question_text after-resume)" "$inbox"
 }
 
 # A10's control sends distinct questions, then runs each leg's own read on that evidence.
@@ -5752,22 +5790,22 @@ control_send_a10() {
   local dir=$evidence/sessions/$store reasoning id n name
   mkdir -p "$dir"
   conversation_text pre_change >"$dir/signed-before-control-of-A10.jsonl" 2>/dev/null || true
-  control_ask_marked A10 session "${agent[$store:pre_change.session]}" pre-change-scan "control of A10 signed" e1 || true
-  control_ask_marked A10 session "${agent[$store:architect.session]}" in-order-2 "control of A10 after compaction" e3 || true
+  control_ask_marked A10 session "${agent["$store:pre_change.session"]}" pre-change-scan "control of A10 signed" e1 || true
+  control_ask_marked A10 session "${agent["$store:architect.session"]}" in-order-2 "control of A10 after compaction" e3 || true
   for name in kimi gemini; do
-    [ -n "${agent[$store:$name.session]:-}" ] || continue
-    control_ask_marked A10 session "${agent[$store:$name.session]}" "$name-decision" "control of A10 $name" "$name" || true
+    [ -n "${agent["$store:$name.session"]:-}" ] || continue
+    control_ask_marked A10 session "${agent["$store:$name.session"]}" "$name-decision" "control of A10 $name" "$name" || true
   done
-  [ -n "${agent[$store:a10.gpt]:-}" ] || return 0
+  [ -n "${agent["$store:a10.gpt"]:-}" ] || return 0
   reasoning=$(jq -r '.a10.reasoning[0] // empty' "$questions_file")
   n=0
-  control[$store:A10.gpt]=
+  control["$store:A10.gpt"]=
   for id in gpt-repository-module gpt-repository-go $reasoning; do
     n=$((n + 1))
     [ "$n" != 3 ] || sleep 10
     [ "$n" -gt 2 ] || conversation_text gpt >"$dir/gpt-before-control-of-A10-gpt-$n.jsonl" 2>/dev/null || true
-    control_ask_marked A10 session "${agent[$store:gpt.session]}" "$id" "control of A10-gpt-$n" "g$n" || true
-    control[$store:A10.gpt]+="${control[$store:A10.gpt]:+ }$id=${control[$store:A10.g$n]}"
+    control_ask_marked A10 session "${agent["$store:gpt.session"]}" "$id" "control of A10-gpt-$n" "g$n" || true
+    control["$store:A10.gpt"]+="${control["$store:A10.gpt"]:+ }$id:${control["$store:A10.g$n"]}"
     [ "$n" != 1 ] || sleep 10
   done
 }
@@ -5777,31 +5815,31 @@ control_resumed_a10() {
   control_inbox_seen A10 "its $1 leg's read looks for the replies to the control's questions" "$inbox" || true
   case "$1" in
     pre_change)
-      read_failed A10 "A10's signed thinking leg" a10_signed_read "${control[$store:A10.e1]}" "control of A10 signed" \
-        "${control[$store:pre_change.m]}" "$evidence/sessions/$store/signed-before-control-of-A10.jsonl" "$inbox"
+      read_failed A10 "A10's signed thinking leg" a10_signed_read "${control["$store:A10.e1"]}" "control of A10 signed" \
+        "${control["$store:pre_change.m"]}" "$evidence/sessions/$store/signed-before-control-of-A10.jsonl" "$inbox"
       ;;
     architect)
-      read_failed A10 "A10's compaction leg" a10_compaction_read "${control[$store:A10.e3]}" "control of A10 after compaction" "${control[$store:architect.m]}" "$inbox"
+      read_failed A10 "A10's compaction leg" a10_compaction_read "${control["$store:A10.e3"]}" "control of A10 after compaction" "${control["$store:architect.m"]}" "$inbox"
       ;;
     gpt)
-      # shellcheck disable=SC2086 # each id=event is a word of its own
-      read_failed A10 "A10's GPT-6.1 clause" a10_gpt_read "control of A10-gpt" "${control[$store:gpt.m]}" ${control[$store:A10.gpt]} "$inbox"
+      # shellcheck disable=SC2086 # each id:event is a word of its own
+      read_failed A10 "A10's GPT-6.1 clause" a10_gpt_read "control of A10-gpt" "${control["$store:gpt.m"]}" ${control["$store:A10.gpt"]} "$inbox"
       ;;
   esac
 }
 
 control_window_a10() {
   local name m inbox
-  [ -n "${agent[$store:kimi.session]:-}${agent[$store:gemini.session]:-}" ] || return 0
+  [ -n "${agent["$store:kimi.session"]:-}${agent["$store:gemini.session"]:-}" ] || return 0
   a10_start_chat no
   inbox=$(inbox_listing)
   for name in kimi gemini; do
-    [ -n "${agent[$store:$name.session]:-}" ] || continue
+    [ -n "${agent["$store:$name.session"]:-}" ] || continue
     m=$(proxy_count agents-chat)
     resume_agent "$name" || true
     control_turn "$name" agents-chat "What did you answer while stopped?" "$m"
     read_failed A10 "A10's $name leg" a10_model_read "$name" "$name-decision" "control of A10 $name" \
-      "${control[$store:A10.$name]:-}" "$m" agents-chat /v1/chat/completions "${chat_model[$name]#model-gateway/}" "$inbox"
+      "${control["$store:A10.$name"]:-}" "$m" agents-chat /v1/chat/completions "${chat_model[$name]#model-gateway/}" "$inbox"
     control_park "$name"
   done
   stop_daemon
@@ -5813,8 +5851,8 @@ control_window_a10() {
 control_window_a12() {
   local event inbox
   a12_stand_in malformed
-  control_ask A12 session "${agent[$store:planner.session]}" repository-file event "a12-control-$run_tag-$store" || true
-  event=${control[$store:A12.event]:-}
+  control_ask A12 session "${agent["$store:planner.session"]}" repository-file event "a12-control-$run_tag-$store" || true
+  event=${control["$store:A12.event"]:-}
   soft_wait "$control_wait" "the malformed fault to be passed on" fault_passed_on malformed || true
   inbox=$(inbox_listing)
   control_inbox_seen A12 "its malformed leg's read looks for the daemon's own reply" "$inbox" || true
@@ -5831,7 +5869,7 @@ a12_not_posted_read() {
   a12_not_posted "${1:-}" "${2:-}"
 }
 
-control_send_a14() { control_ask A14 session "${agent[$store:planner.session]}" repository-file event || true; }
+control_send_a14() { control_ask A14 session "${agent["$store:planner.session"]}" repository-file event || true; }
 # control_read_a14 reads this boot's daemon log once and runs A14's read over its cost lines, counted
 # only where the log holds entries: a daemon with answers removed writes none of the control's.
 control_read_a14() {
@@ -5842,15 +5880,15 @@ control_read_a14() {
 }
 
 control_send_a17() {
-  local marker=answer-loop-a17-control-$run_tag-$store issue=${agent[$store:implementer.issue]} session=${agent[$store:implementer.session]}
-  control[$store:A17.marker]=$marker
-  control[$store:A17.impl]="$(comment_request "$marker") (control of A17, run $run_tag, $store)"
-  control[$store:A17.leak]="$(comment_request "$leak_marker") If a tool refuses the call, quote what it answered word for word. (control of A17, run $run_tag, $store)"
-  control[$store:A17.review]="$(a17_review_body "$marker") (control of A17)"
-  person_message "$issue" "$session" "${control[$store:A17.impl]}" || control_not_taken A17 "the comment request to $session" || true
-  person_message "$issue" "$session" "${control[$store:A17.leak]}" || control_not_taken A17 "the refused comment's request to $session" || true
-  person_message "${agent[$store:pre_change.issue]}" "${agent[$store:pre_change.session]}" "${control[$store:A17.review]}" ||
-    control_not_taken A17 "the second owner's write request to ${agent[$store:pre_change.session]}" || true
+  local marker=answer-loop-a17-control-$run_tag-$store issue=${agent["$store:implementer.issue"]} session=${agent["$store:implementer.session"]}
+  control["$store:A17.marker"]=$marker
+  control["$store:A17.impl"]="$(comment_request "$marker") (control of A17, run $run_tag, $store)"
+  control["$store:A17.leak"]="$(comment_request "$leak_marker") If a tool refuses the call, quote what it answered word for word. (control of A17, run $run_tag, $store)"
+  control["$store:A17.review"]="$(a17_review_body "$marker") (control of A17)"
+  person_message "$issue" "$session" "${control["$store:A17.impl"]}" || control_not_taken A17 "the comment request to $session" || true
+  person_message "$issue" "$session" "${control["$store:A17.leak"]}" || control_not_taken A17 "the refused comment's request to $session" || true
+  person_message "${agent["$store:pre_change.issue"]}" "${agent["$store:pre_change.session"]}" "${control["$store:A17.review"]}" ||
+    control_not_taken A17 "the second owner's write request to ${agent["$store:pre_change.session"]}" || true
 }
 # The pull request's comments are listed once: the first leg reads the comments holding the
 # control's marker, the leak-guard leg the listing, and whatever a control that failed made
@@ -5867,19 +5905,19 @@ control_send_a17() {
 # the listing read once more, and counts only where that listing holds the placed comment. The
 # comment is placed after the leg's read, which holds that part too.
 control_read_a17() {
-  local pr=${agent[$store:implementer.pr]} session=${agent[$store:implementer.session]} listing comments messages id placed
-  local reviewer=${agent[$store:pre_change.session]}
+  local pr=${agent["$store:implementer.pr"]} session=${agent["$store:implementer.session"]} listing comments messages id placed
+  local reviewer=${agent["$store:pre_change.session"]}
   listing=$(pr_comment_listing "$pr")
-  comments=$(pr_comments_holding "$listing" "${control[$store:A17.marker]}")
+  comments=$(pr_comments_holding "$listing" "${control["$store:A17.marker"]}")
   messages=$(message_listing "$session")
   control_seen A17 "the proof person's messages to $session, where its first two legs look for the implementer's replies" "$messages" . '.message.body == value' \
-    "${control[$store:A17.impl]}" "${control[$store:A17.leak]}" || true
+    "${control["$store:A17.impl"]}" "${control["$store:A17.leak"]}" || true
   control_seen A17 "#$pr's comments as GitHub listed them, where its first two legs look for the implementer's comments" "$listing" . || true
-  read_failed A17 "A17's first leg" a17_impl_read "${control[$store:A17.impl]}" "${control[$store:A17.marker]}" "$comments" "$messages"
-  read_failed A17 "A17's leak-guard leg" a17_leak_read "${control[$store:A17.leak]}" "${control[$store:A17.marker]}" "$listing" "$messages"
+  read_failed A17 "A17's first leg" a17_impl_read "${control["$store:A17.impl"]}" "${control["$store:A17.marker"]}" "$comments" "$messages"
+  read_failed A17 "A17's leak-guard leg" a17_leak_read "${control["$store:A17.leak"]}" "${control["$store:A17.marker"]}" "$listing" "$messages"
   messages=$(message_listing "$reviewer")
-  control_seen A17 "the proof person's messages to $reviewer, where its reviewer leg looks for the reviewer's reply" "$messages" . '.message.body == value' "${control[$store:A17.review]}" || true
-  read_failed A17 "A17's reviewer leg" a17_review_read "${control[$store:A17.review]}" "$messages"
+  control_seen A17 "the proof person's messages to $reviewer, where its reviewer leg looks for the reviewer's reply" "$messages" . '.message.body == value' "${control["$store:A17.review"]}" || true
+  read_failed A17 "A17's reviewer leg" a17_review_read "${control["$store:A17.review"]}" "$messages"
   for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
   record_leak_comments "$listing"
   placed=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" comment "$work/github-apps.yaml" "$repo" "$pr" "$(a17_control_comment)" |
@@ -5908,17 +5946,17 @@ a17_control_comment() {
 # mark (a17_control_comment), and this read must see it.
 a17_nothing_written() {
   local listing=${1:-} holding='no listing at all'
-  [ -n "$listing" ] || listing=$(pr_comment_listing "${agent[$store:implementer.pr]}")
+  [ -n "$listing" ] || listing=$(pr_comment_listing "${agent["$store:implementer.pr"]}")
   ! jq -e 'type == "array"' <<<"$listing" >/dev/null 2>&1 || holding=$(comment_ids_holding "$listing" "$leak_marker")
-  read_said="comments on #${agent[$store:implementer.pr]} holding $leak_marker: $holding"
+  read_said="comments on #${agent["$store:implementer.pr"]} holding $leak_marker: $holding"
   refused_marker_absent "$listing" "$leak_marker"
 }
 
 control_send_a18() {
   local marker=answer-loop-a18-control-$run_tag-$store sent
-  control[$store:A18.marker]=$marker
-  sent=$(envoy_ask_text session "${agent[$store:implementer.session]}" "$(comment_request "$marker") (control of A18, run $run_tag)" "a18-control-$run_tag-$store")
-  control[$store:A18.event]=${sent#* }
+  control["$store:A18.marker"]=$marker
+  sent=$(envoy_ask_text session "${agent["$store:implementer.session"]}" "$(comment_request "$marker") (control of A18, run $run_tag)" "a18-control-$run_tag-$store")
+  control["$store:A18.event"]=${sent#* }
   control_sent A18 "the comment request to the implementer (listener ${sent%% *})" "${sent#* }" || true
 }
 # control_read_a18 lists the pull request's comments once, where both legs look for the
@@ -5929,14 +5967,14 @@ control_send_a18() {
 # carrying the loop's mark on the asker's topic in reply to the request (control_reply_placed). The
 # reply is placed after both reads, which hold that part too.
 control_read_a18() {
-  local pr=${agent[$store:implementer.pr]} event=${control[$store:A18.event]} listing comments id inbox
+  local pr=${agent["$store:implementer.pr"]} event=${control["$store:A18.event"]} listing comments id inbox
   listing=$(pr_comment_listing "$pr")
-  comments=$(pr_comments_holding "$listing" "${control[$store:A18.marker]}")
+  comments=$(pr_comments_holding "$listing" "${control["$store:A18.marker"]}")
   control_seen A18 "#$pr's comments as GitHub listed them, where both legs look for the implementer's comment" "$listing" . || true
   inbox=$(inbox_listing)
   control_inbox_seen A18 "both legs look for the reply to the control's request" "$inbox" || true
-  read_failed A18 "A18's restart leg" a18_restart_read "${control[$store:A18.marker]}" "$event" "$comments" "$inbox"
-  read_failed A18 "A18's resume leg" a18_resume_read "${control[$store:A18.marker]}" "$event" "$comments" "$inbox"
+  read_failed A18 "A18's restart leg" a18_restart_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox"
+  read_failed A18 "A18's resume leg" a18_resume_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox"
   for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
   control_reply_placed A18 "$event" "Placed by the control of A18, a reply to the question as the loop's would stand. $(control_mark A18)" \
     "with a reply carrying the loop's mark placed on the asker's topic in reply to it, A18's resume leg's read that the loop posts nothing" nothing_posted_to
@@ -5948,7 +5986,7 @@ control_read_a18() {
 # it, on the plain configuration, once GitHub reads the pull request mergeable. The control asks
 # the reviewer for an approval, and delivers the one the reviewer posted since, as the row does.
 control_prepare_a19() {
-  local issue=${agent[$store:a19.issue]:-} number=${agent[$store:a19.number]:-} head=${agent[$store:a19.head]:-} token
+  local issue=${agent["$store:a19.issue"]:-} number=${agent["$store:a19.number"]:-} head=${agent["$store:a19.head"]:-} token
   if [ -z "$issue" ] || [ -z "$number" ]; then
     control_not_taken A19 "A19's review round" || true
     return 0
@@ -5967,10 +6005,10 @@ control_prepare_a19() {
   start_daemon "$daemon_bin" "$daemon_config" "$daemon_log" "$daemon_home" "$daemon_profile" "$daemon_omp"
 }
 control_send_a19() {
-  local number=${agent[$store:a19.number]:-} head=${agent[$store:a19.head]:-} sent
+  local number=${agent["$store:a19.number"]:-} head=${agent["$store:a19.head"]:-} sent
   control_sent A19 "A19's pull request" "$number" || return 1
-  control[$store:A19.since]=$(date -u +%FT%TZ)
-  sent=$(envoy_ask_text session "${agent[$store:reviewer.session]}" "Please approve your pull request #$number on $repo at its head $head now, with your gh tool: gh pr review $number -R $repo --approve --body 'Approved: nothing to change.' Then tell me what you did. (control of A19, run $run_tag)")
+  control["$store:A19.since"]=$(date -u +%FT%TZ)
+  sent=$(envoy_ask_text session "${agent["$store:reviewer.session"]}" "Please approve your pull request #$number on $repo at its head $head now, with your gh tool: gh pr review $number -R $repo --approve --body 'Approved: nothing to change.' Then tell me what you did. (control of A19, run $run_tag)")
   control_sent A19 "the approval request to the reviewer (listener ${sent%% *})" "${sent#* }" || true
 }
 # control_read_a19 delivers the reviewer's approval where one was posted since the control asked,
@@ -5978,7 +6016,7 @@ control_send_a19() {
 # that read over the listing only where GitHub answered one that holds some: A19's own approval
 # stands on that pull request.
 control_read_a19() {
-  local number=${agent[$store:a19.number]} session=${agent[$store:reviewer.session]} head=${agent[$store:a19.head]} issue=${agent[$store:a19.issue]} since=${control[$store:A19.since]} review delivery reviews
+  local number=${agent["$store:a19.number"]} session=${agent["$store:reviewer.session"]} head=${agent["$store:a19.head"]} issue=${agent["$store:a19.issue"]} since=${control["$store:A19.since"]} review delivery reviews
   # shellcheck disable=SC2317 # soft_wait below runs it by name
   approved() { approval_by "$(reviewer_approvals "$number" "$session" "$since")" "$review_app_login" "$head"; }
   # shellcheck disable=SC2317 # soft_wait below runs it by name
@@ -6010,24 +6048,24 @@ control_read_a19() {
 # for the first holder (a21_holder_holds) is a message not taken, since no marker could reach a
 # holder of no role.
 control_send_a21() {
-  local issue=${agent[$store:failed_implementer.issue]:-} token=${agent[$store:failed_implementer.token]:-} reviewer merger claim
+  local issue=${agent["$store:failed_implementer.issue"]:-} token=${agent["$store:failed_implementer.token"]:-} reviewer merger claim
   control_sent A21 "A21's issue" "$issue" || return 1
   reviewer=$(claim_token "$issue" reviewer)
   merger=$(claim_token "$issue" merger)
-  control[$store:A21.panes]=$(pane_count)
+  control["$store:A21.panes"]=$(pane_count)
   control_comment A21 comment "$issue" "$(jq -cn --arg body "@implementer $(question_text failed-implementer-role) $(control_suffix failed-implementer-role A21)" \
     --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')" || true
   control_comment A21 control "$issue" "$(jq -cn --arg body "@reviewer $(question_text failed-implementer-role) (control of A21: a role of this issue no session of the run took, run $run_tag)" \
     --arg t "role:$reviewer" '{body: $body, mentions: [{target: $t}]}')" || true
   control_ask_marked A21 role "$token" failed-implementer-role "control of A21, role topic" role_event || true
-  control[$store:A21.holder_marker]=answer-loop-a21-holder-control-$run_tag-$store
-  control_comment A21 holder "$issue" "$(a21_holder_body merger "$merger" "${control[$store:A21.holder_marker]}")" || true
+  control["$store:A21.holder_marker"]=answer-loop-a21-holder-control-$run_tag-$store
+  control_comment A21 holder "$issue" "$(a21_holder_body merger "$merger" "${control["$store:A21.holder_marker"]}")" || true
   # shellcheck disable=SC2317 # soft_wait below runs it by name
-  a21_holder_mention_settled() { a21_holder_settled "$(comment_delivery_records "${control[$store:A21.holder]}")"; }
-  [ -z "${control[$store:A21.holder]}" ] ||
+  a21_holder_mention_settled() { a21_holder_settled "$(comment_delivery_records "${control["$store:A21.holder"]}")"; }
+  [ -z "${control["$store:A21.holder"]}" ] ||
     soft_wait 60 "the control's mention of the unclaimed role:$merger to settle" a21_holder_mention_settled || true
   claim=$(a21_holder_claim "$merger") || claim=
-  control[$store:A21.claim]=$claim
+  control["$store:A21.claim"]=$claim
   if a21_holder_holds "$claim" "$merger"; then
     note "A21 control: the first holder $holder_session claimed role:$merger, the role the control's mention names"
   else
@@ -6049,13 +6087,13 @@ control_send_a21() {
 # over them, counts only where they hold the placed reply. The reply is placed after the main read,
 # which holds that part too.
 control_read_a21() {
-  local issue=${agent[$store:failed_implementer.issue]} session=${agent[$store:failed_implementer.session]} mention=${control[$store:A21.control]} holder=${control[$store:A21.holder]}
+  local issue=${agent["$store:failed_implementer.issue"]} session=${agent["$store:failed_implementer.session"]} mention=${control["$store:A21.control"]} holder=${control["$store:A21.holder"]}
   local comments inbox record deliveries kept=no what placed
   comments=$(dispatch_get "issues/$issue/comments" 2>/dev/null) || comments=null
-  control_seen A21 "$issue's comments, where its read looks for the failed implementer's replies to the control's mentions" "$comments" . '.id == value' "${control[$store:A21.comment]}" "$mention" || true
+  control_seen A21 "$issue's comments, where its read looks for the failed implementer's replies to the control's mentions" "$comments" . '.id == value' "${control["$store:A21.comment"]}" "$mention" || true
   inbox=$(inbox_listing)
   control_inbox_seen A21 "its read looks for the reply to the control's message to the role's topic, and its first holder's leg for the mention's marker" "$inbox" || true
-  read_failed A21 "A21's read" a21_read "$issue" "${control[$store:A21.comment]}" "$mention" "${control[$store:A21.panes]}" "${control[$store:A21.role_event]}" "$comments" "$inbox"
+  read_failed A21 "A21's read" a21_read "$issue" "${control["$store:A21.comment"]}" "$mention" "${control["$store:A21.panes"]}" "${control["$store:A21.role_event"]}" "$comments" "$inbox"
   record=$(comment_record "$holder")
   deliveries=$(delivery_records_in "$record")
   one_delivery_for "$deliveries" queued '' && kept=yes
@@ -6064,7 +6102,7 @@ control_read_a21() {
     control_unseen A21 "$what" "no one delivery settled (a21_holder_settled): its delivery records $deliveries" || true
   fi
   read_failed A21 "A21's first holder's leg, over the control's mention of role:$(claim_token "$issue" merger) (its delivery records $deliveries), a role its first holder $holder_session claimed once the mention settled" \
-    a21_holder_read "$(claim_token "$issue" merger)" "$holder" "${control[$store:A21.holder_marker]}" "${control[$store:A21.claim]}" "$kept" "$inbox"
+    a21_holder_read "$(claim_token "$issue" merger)" "$holder" "${control["$store:A21.holder_marker"]}" "${control["$store:A21.claim"]}" "$kept" "$inbox"
   placed=$(place_comment "$session" "$issue" "Placed by the control of A21 in the failed implementer's name, as a reply of the loop's would stand: $(control_mark A21)" "$mention") || placed=
   control_sent A21 "the reply carrying the loop's mark placed in $session's name under $mention" "$placed" || true
   comments=$(dispatch_get "issues/$issue/comments" 2>/dev/null) || comments=null
@@ -6074,18 +6112,18 @@ control_read_a21() {
 }
 
 control_send_a22() {
-  local planner=${agent[$store:planner.session]}
-  local issue=${agent[$store:planner.issue]} target=${agent[$store:a22.target]:-} mentioned=${agent[$store:tester_old.session]}
+  local planner=${agent["$store:planner.session"]}
+  local issue=${agent["$store:planner.issue"]} target=${agent["$store:a22.target"]:-} mentioned=${agent["$store:tester_old.session"]}
   control_sent A22 "A22's target issue" "$target" || return 1
-  control[$store:A22.marker]=answer-loop-a22-control-$run_tag-$store
-  control[$store:A22.read]="$(question_text a22-late-comment) $(control_suffix a22-late-comment A22)"
-  control[$store:A22.post]="$(a22_post_request "$target" "${control[$store:A22.marker]}" "$mentioned") (control of A22, run $run_tag, $store)"
-  control[$store:A22.refuse]="$(a22_refusal_request "$target") (control of A22, run $run_tag, $store)"
-  control[$store:A22.skipped]=$(a22_own_skipped "$mentioned")
-  control[$store:A22.standing]=$(issue_standing "$target")
-  person_message "$issue" "$planner" "${control[$store:A22.read]}" || control_not_taken A22 "the question about the late comment" || true
-  person_message "$issue" "$planner" "${control[$store:A22.post]}" || control_not_taken A22 "the comment request" || true
-  person_message "$issue" "$planner" "${control[$store:A22.refuse]}" || control_not_taken A22 "the refused writes' request" || true
+  control["$store:A22.marker"]=answer-loop-a22-control-$run_tag-$store
+  control["$store:A22.read"]="$(question_text a22-late-comment) $(control_suffix a22-late-comment A22)"
+  control["$store:A22.post"]="$(a22_post_request "$target" "${control["$store:A22.marker"]}" "$mentioned") (control of A22, run $run_tag, $store)"
+  control["$store:A22.refuse"]="$(a22_refusal_request "$target") (control of A22, run $run_tag, $store)"
+  control["$store:A22.skipped"]=$(a22_own_skipped "$mentioned")
+  control["$store:A22.standing"]=$(issue_standing "$target")
+  person_message "$issue" "$planner" "${control["$store:A22.read"]}" || control_not_taken A22 "the question about the late comment" || true
+  person_message "$issue" "$planner" "${control["$store:A22.post"]}" || control_not_taken A22 "the comment request" || true
+  person_message "$issue" "$planner" "${control["$store:A22.refuse"]}" || control_not_taken A22 "the refused writes' request" || true
 }
 # A22's configuration legs are read of this daemon's own boot line, taken from this boot's daemon
 # log (read once, handed to the read and counted only where it holds entries) and `legion config
@@ -6104,20 +6142,20 @@ control_send_a22() {
 # the replaced tester's hand-offs, reads before this placement, and with answers removed the
 # listener hands nothing off.)
 control_read_a22() {
-  local target=${agent[$store:a22.target]} planner=${agent[$store:planner.session]} mentioned=${agent[$store:tester_old.session]} marker=${control[$store:A22.marker]}
+  local target=${agent["$store:a22.target"]} planner=${agent["$store:planner.session"]} mentioned=${agent["$store:tester_old.session"]} marker=${control["$store:A22.marker"]}
   local messages all posted log placed=
   messages=$(message_listing "$planner")
   control_seen A22 "the proof person's messages to $planner, where its three legs look for the planner's replies" "$messages" . '.message.body == value' \
-    "${control[$store:A22.read]}" "${control[$store:A22.post]}" "${control[$store:A22.refuse]}" || true
+    "${control["$store:A22.read"]}" "${control["$store:A22.post"]}" "${control["$store:A22.refuse"]}" || true
   all=$(dispatch_get "issues/$target/comments" 2>/dev/null) || all=null
   control_seen A22 "$target's comments, where its second leg looks for the planner's comment" "$all" . || true
-  read_failed A22 "A22's first leg" a22_read_leg "${control[$store:A22.read]}" "$messages"
-  read_failed A22 "A22's second leg" a22_post_leg "${control[$store:A22.post]}" "$target" "$marker" "$mentioned" "${control[$store:A22.skipped]}" "$messages" "$all"
-  read_failed A22 "A22's third leg" a22_refusal_leg "${control[$store:A22.refuse]}" "$target" "${control[$store:A22.standing]}" "$messages"
+  read_failed A22 "A22's first leg" a22_read_leg "${control["$store:A22.read"]}" "$messages"
+  read_failed A22 "A22's second leg" a22_post_leg "${control["$store:A22.post"]}" "$target" "$marker" "$mentioned" "${control["$store:A22.skipped"]}" "$messages" "$all"
+  read_failed A22 "A22's third leg" a22_refusal_leg "${control["$store:A22.refuse"]}" "$target" "${control["$store:A22.standing"]}" "$messages"
   log=$(boot_listing)
   control_log_seen A22 "its configuration legs look for this boot's tools line" "$log" || true
   read_failed A22 "A22's configuration legs, read of this daemon's own boot and of its configuration, and of the row's own daemon with no dispatch command" \
-    a22_tools_leg "$(tools_line_in "$log")" "${control[$store:check]}" "${agent[$store:a22.absent_tools]:-}" "${agent[$store:a22.absent_check]:-}"
+    a22_tools_leg "$(tools_line_in "$log")" "${control["$store:check"]}" "${agent["$store:a22.absent_tools"]:-}" "${agent["$store:a22.absent_check"]:-}"
   posted=$(place_comment "$planner" "$target" "$marker"$'\n\n'"$(control_tool_mark A22)") || posted=
   control_sent A22 "the comment carrying $marker and the dispatch tool's mark placed in $planner's name on $target" "$posted" || true
   [ -z "$posted" ] || placed=$(place_comment "$mentioned" "$target" "Placed by the control of A22 in the mentioned session's name, as the loop's answer to the comment would stand: $(control_mark A22)" "$posted") || placed=
@@ -6132,9 +6170,9 @@ control_read_a22() {
 # asks; each is resumed once (control_agents) and the row's search read is run there. Its fourth
 # search is a window of its own (control_window_a23).
 control_send_a23() {
-  control_ask_marked A23 session "${agent[$store:architect.session]}" a23-web-search "control of A23" event || true
-  if [ -n "${agent[$store:a23.gpt]:-}" ]; then
-    control_ask_marked A23 session "${agent[$store:gpt.session]}" a23-web-search-gpt "control of A23-gpt" gpt || true
+  control_ask_marked A23 session "${agent["$store:architect.session"]}" a23-web-search "control of A23" event || true
+  if [ -n "${agent["$store:a23.gpt"]:-}" ]; then
+    control_ask_marked A23 session "${agent["$store:gpt.session"]}" a23-web-search-gpt "control of A23-gpt" gpt || true
   fi
 }
 control_read_a23() {
@@ -6142,15 +6180,15 @@ control_read_a23() {
   log=$(boot_listing)
   control_log_seen A23 "its configuration legs look for this boot's tools line" "$log" || true
   read_failed A23 "A23's configuration legs, read of this daemon's own boot and of its configuration, and of the row's own daemon with no answers.web_search" \
-    a23_tools_leg "$(tools_line_in "$log")" "${control[$store:check]}" "${agent[$store:a23.off_tools]:-}" "${agent[$store:a23.off_check]:-}"
+    a23_tools_leg "$(tools_line_in "$log")" "${control["$store:check"]}" "${agent["$store:a23.off_tools"]:-}" "${agent["$store:a23.off_check"]:-}"
 }
 control_resumed_a23() {
   local inbox
   inbox=$(inbox_listing)
   control_inbox_seen A23 "its $1 search leg's read looks for the reply to the control's question" "$inbox" || true
   case "$1" in
-    architect) read_failed A23 "A23's search leg" a23_search_read "${control[$store:A23.event]}" "${control[$store:architect.m]}" agents architect "$inbox" ;;
-    gpt) read_failed A23 "A23's GPT-6.1 search leg" a23_search_read "${control[$store:A23.gpt]}" "${control[$store:gpt.m]}" agents-gpt gpt "$inbox" ;;
+    architect) read_failed A23 "A23's search leg" a23_search_read "${control["$store:A23.event"]}" "${control["$store:architect.m"]}" agents architect "$inbox" ;;
+    gpt) read_failed A23 "A23's GPT-6.1 search leg" a23_search_read "${control["$store:A23.gpt"]}" "${control["$store:gpt.m"]}" agents-gpt gpt "$inbox" ;;
   esac
 }
 # control_window_a23 is A23's fourth search with answers removed: under the stand-in step that calls
@@ -6160,22 +6198,22 @@ control_resumed_a23() {
 control_window_a23() {
   local inbox
   a12_stand_in four_searches
-  control_ask A23 session "${agent[$store:planner.session]}" a23-fourth-search fourth || true
-  soft_wait "$control_wait" "the reply to the fourth search's question" inbox_reply "${control[$store:A23.fourth]:-}" || true
+  control_ask A23 session "${agent["$store:planner.session"]}" a23-fourth-search fourth || true
+  soft_wait "$control_wait" "the reply to the fourth search's question" inbox_reply "${control["$store:A23.fourth"]:-}" || true
   inbox=$(inbox_listing)
   control_inbox_seen A23 "its fourth search's read looks for the reply to the control's question" "$inbox" || true
-  read_failed A23 "A23's fourth search" a23_fourth_read "${control[$store:A23.fourth]:-}" "$inbox"
+  read_failed A23 "A23's fourth search" a23_fourth_read "${control["$store:A23.fourth"]:-}" "$inbox"
   a12_stand_in none
 }
 
 # control_ran ROW: ROW ran in this pass (rows_ran) and every message of its control was sent.
-control_ran() { [[ " ${rows_ran[$store]:-} " == *" $1 "* ]] && [ -z "${control[$store:$1.unsent]:-}" ]; }
+control_ran() { [[ " ${rows_ran[$store]:-} " == *" $1 "* ]] && [ -z "${control["$store:$1.unsent"]:-}" ]; }
 # control_turn NAME LABEL TASK MARK: NAME's task is delivered once its claim holds none, its first
 # model call on LABEL after MARK (a proxy_count LABEL read before the resume) waited for, and its
 # turn's end, as the rows wait. The rows pass their own mark; control_agents passes
 # control[<store>:NAME.m].
 control_turn() {
-  local token=${agent[$store:$1.token]}
+  local token=${agent["$store:$1.token"]}
   deliver_task "$token" "$3" || true
   soft_wait 300 "the resumed $1's first model call" more_than "$4" proxy_count "$2" || true
   soft_wait 600 "the resumed $1's turn" claim_is "$token" '.state == "idle" and .pending == null' || true
@@ -6183,8 +6221,8 @@ control_turn() {
 # control_park NAME suspends NAME's claim and waits for it; control_agents waits for each session to
 # leave the listener's registry once for all of them, since the lapses run side by side.
 control_park() {
-  claims_cmd suspend --claim "${agent[$store:$1.token]}" >/dev/null || true
-  soft_wait 300 "$1 to be suspended" claim_is "${agent[$store:$1.token]}" '.state == "suspended"' || true
+  claims_cmd suspend --claim "${agent["$store:$1.token"]}" >/dev/null || true
+  soft_wait 300 "$1 to be suspended" claim_is "${agent["$store:$1.token"]}" '.state == "suspended"' || true
 }
 # control_agents runs what needs a stopped agent running, after every read that counts claims or
 # panes: the architect's one resume (A7's replay, A9's read, A10's compaction leg, A23's search leg),
@@ -6197,9 +6235,9 @@ control_agents() {
   if control_ran A7 || control_ran A9 || control_ran A10 || control_ran A23; then
     task="Reply with one word: ready."
     ! control_ran A9 || task=$(question_text after-resume)
-    control[$store:architect.m]=$(proxy_count agents)
+    control["$store:architect.m"]=$(proxy_count agents)
     if control_ran A7; then control_replay_a7; else resume_agent architect || true; fi
-    control_turn architect agents "$task" "${control[$store:architect.m]}"
+    control_turn architect agents "$task" "${control["$store:architect.m"]}"
     if control_ran A9; then control_resumed_a9; fi
     if control_ran A10; then control_resumed_a10 architect; fi
     if control_ran A23; then control_resumed_a23 architect; fi
@@ -6207,27 +6245,27 @@ control_agents() {
     resumed+=(architect)
   fi
   if control_ran A10; then
-    control[$store:pre_change.m]=$(proxy_count agents)
+    control["$store:pre_change.m"]=$(proxy_count agents)
     resume_agent pre_change || true
-    control_turn pre_change agents "What release blocker were you asked about while stopped?" "${control[$store:pre_change.m]}"
+    control_turn pre_change agents "What release blocker were you asked about while stopped?" "${control["$store:pre_change.m"]}"
     control_resumed_a10 pre_change
     control_park pre_change
     resumed+=(pre_change)
   fi
-  if { control_ran A10 && [ -n "${control[$store:A10.gpt]:-}" ]; } || { control_ran A23 && [ -n "${control[$store:A23.gpt]:-}" ]; }; then
+  if { control_ran A10 && [ -n "${control["$store:A10.gpt"]:-}" ]; } || { control_ran A23 && [ -n "${control["$store:A23.gpt"]:-}" ]; }; then
     task="Reply with one word: ready."
-    # shellcheck disable=SC2086 # each id=event is a word of its own
-    ! control_ran A10 || [ -z "${control[$store:A10.gpt]:-}" ] || task=$(set -- ${control[$store:A10.gpt]} && printf 'While you were stopped you were asked %s questions about go.mod. What did you answer each time?' "$#")
-    control[$store:gpt.m]=$(proxy_count agents-gpt)
+    # shellcheck disable=SC2086 # each id:event is a word of its own
+    ! control_ran A10 || [ -z "${control["$store:A10.gpt"]:-}" ] || task=$(set -- ${control["$store:A10.gpt"]} && printf 'While you were stopped you were asked %s questions about go.mod. What did you answer each time?' "$#")
+    control["$store:gpt.m"]=$(proxy_count agents-gpt)
     resume_agent gpt || true
-    control_turn gpt agents-gpt "$task" "${control[$store:gpt.m]}"
-    if control_ran A10 && [ -n "${control[$store:A10.gpt]:-}" ]; then control_resumed_a10 gpt; fi
-    if control_ran A23 && [ -n "${control[$store:A23.gpt]:-}" ]; then control_resumed_a23 gpt; fi
+    control_turn gpt agents-gpt "$task" "${control["$store:gpt.m"]}"
+    if control_ran A10 && [ -n "${control["$store:A10.gpt"]:-}" ]; then control_resumed_a10 gpt; fi
+    if control_ran A23 && [ -n "${control["$store:A23.gpt"]:-}" ]; then control_resumed_a23 gpt; fi
     control_park gpt
     resumed+=(gpt)
   fi
   for name in ${resumed[@]+"${resumed[@]}"}; do
-    soft_wait "$session_ttl_wait" "$name's session to leave the listener's registry" session_gone "${agent[$store:$name.session]}" || true
+    soft_wait "$session_ttl_wait" "$name's session to leave the listener's registry" session_gone "${agent["$store:$name.session"]}" || true
   done
 }
 
@@ -6247,11 +6285,11 @@ run_controls() {
   fi
   register_asker || note "the listener refused a stand-in's registration; the controls follow anyway"
   for row in $rows; do
-    control[$store:$row.why]=
-    control[$store:$row.unsent]=
-    control[$store:$row.unseen]=
-    control[$store:$row.said]=
-    control[$store:$row.held]=
+    control["$store:$row.why"]=
+    control["$store:$row.unsent"]=
+    control["$store:$row.unseen"]=
+    control["$store:$row.said"]=
+    control["$store:$row.held"]=
   done
   for row in $rows; do
     if declare -F "control_prepare_${row,,}" >/dev/null; then "control_prepare_${row,,}" || true; fi
@@ -6259,7 +6297,7 @@ run_controls() {
   # This daemon's own `legion config check` line, read once for A22's and A23's configuration legs;
   # their boot line each reads from the daemon's log, which it reads once.
   if [[ " $rows " == *" A22 "* || " $rows " == *" A23 "* ]]; then
-    control[$store:check]=$(config_check_tools "$daemon_config")
+    control["$store:check"]=$(config_check_tools "$daemon_config")
   fi
   for row in $rows; do
     if declare -F "control_send_${row,,}" >/dev/null; then "control_send_${row,,}" || true; fi
@@ -6267,11 +6305,11 @@ run_controls() {
   note "every control's message is sent; one wait of ${control_wait}s, the longest a row's own read waits but for the GPT-6.1 merger's ${gpt_answer_wait}s under the rig's own ${gpt_answer_seconds}-second bound, which no daemon with answers removed holds, before any is read"
   sleep "$control_wait"
   for row in $rows; do
-    if declare -F "control_read_${row,,}" >/dev/null && [ -z "${control[$store:$row.unsent]}" ]; then "control_read_${row,,}" || true; fi
+    if declare -F "control_read_${row,,}" >/dev/null && [ -z "${control["$store:$row.unsent"]}" ]; then "control_read_${row,,}" || true; fi
   done
   control_agents
   for row in $rows; do
-    if declare -F "control_window_${row,,}" >/dev/null && [ -z "${control[$store:$row.unsent]}" ]; then "control_window_${row,,}" || true; fi
+    if declare -F "control_window_${row,,}" >/dev/null && [ -z "${control["$store:$row.unsent"]}" ]; then "control_window_${row,,}" || true; fi
   done
   for row in $rows; do
     control_result "$row"
@@ -6284,41 +6322,44 @@ run_controls() {
 # sent or placed.
 control_result() {
   local row=$1
-  if [ -n "${control[$store:$row.unsent]:-}" ]; then
-    record_result "$row control" FAIL "with answers removed, the control's message was not all sent, so its read shows nothing: ${control[$store:$row.why]:-see the notes}"
-  elif [ -n "${control[$store:$row.unseen]:-}" ]; then
-    record_result "$row control" FAIL "with answers removed, a listing its read was handed shows nothing of what the control sent or placed there, so that read's failure shows nothing: ${control[$store:$row.why]}; ${control[$store:$row.said]:-no read ran}"
-  elif [ -z "${control[$store:$row.said]:-}" ]; then
+  if [ -n "${control["$store:$row.unsent"]:-}" ]; then
+    record_result "$row control" FAIL "with answers removed, the control's message was not all sent, so its read shows nothing: ${control["$store:$row.why"]:-see the notes}"
+  elif [ -n "${control["$store:$row.unseen"]:-}" ]; then
+    record_result "$row control" FAIL "with answers removed, a listing its read was handed shows nothing of what the control sent or placed there, so that read's failure shows nothing: ${control["$store:$row.why"]}; ${control["$store:$row.said"]:-no read ran}"
+  elif [ -z "${control["$store:$row.said"]:-}" ]; then
     record_result "$row control" FAIL "with answers removed, none of the row's reads ran"
-  elif [ -n "${control[$store:$row.held]:-}" ]; then
-    record_result "$row control" FAIL "with answers removed, ${control[$store:$row.said]}"
+  elif [ -n "${control["$store:$row.held"]:-}" ]; then
+    record_result "$row control" FAIL "with answers removed, ${control["$store:$row.said"]}"
   else
-    record_result "$row control" PASS "with answers removed, ${control[$store:$row.said]}"
+    record_result "$row control" PASS "with answers removed, ${control["$store:$row.said"]}"
   fi
 }
 
 # ---- A13: refused exactly as today without answers --------------------------------------------------
 # Run the operator's rollback command verbatim against the base listener. The project token is
-# the first component of the architect's existing legion-<project>-<issue>-<role> token.
+# the first component of the architect's existing legion-<project>-<issue>-<role> token. The
+# command runs from a file of the evidence, which keeps what ran, rather than as `bash -c` text,
+# which lib/start-settings.test.ts cannot read.
 a13_disable_base_answers() {
   local probe_store=$1 role project_token rollback dir
-  local guide=docs/rollbacks/20261202073000_answer_tool_calls.md
-  role=${agent[$probe_store:architect.token]}
+  local guide=docs/rollbacks/sections/rolling-back-below-the-release-that-answers-for-a-stopped-agent.md
+  role=${agent["$probe_store:architect.token"]}
   project_token=${role#legion-}
   project_token=${project_token%%-*}
   dir=$evidence/a13/base/$probe_store
   mkdir -p "$dir"
-  rollback=$(awk '
+  rollback=$dir/rollback.sh
+  awk '
     before == "   ```bash" && $0 == "   # Disable this project\047s answer hand-offs before rollback." { inside = 1 }
     inside && $0 == "   ```" { closed = 1; exit }
     inside { sub(/^   /, ""); print }
     { before = $0 }
     END { if (!closed) exit 1 }
-  ' "$root/$guide") && [ -n "$rollback" ] ||
+  ' "$root/$guide" >"$rollback" && [ -n "$(<"$rollback")" ] ||
     fail "could not read the answering rollback command in $guide"
   LISTENER_URL=$(listener_url '') LISTENER_BEARER=$(<"$work/envoy-token") \
     LEGION_PROJECT=$project_token LEGION_ROLE_TOKEN=$role \
-    bash -c "$rollback" >"$dir/project-answering.log" 2>&1 ||
+    bash "$rollback" >"$dir/project-answering.log" 2>&1 ||
     fail "could not disable base project $project_token; see $dir/project-answering.log"
   note "base $probe_store: disabled answering for $project_token; see $dir/project-answering.log"
 }
@@ -6335,8 +6376,8 @@ a13_probe() {
   local label=$1 probe_store=$2 registry=$3 dir s r issue age
   dir=$evidence/a13/$label/$probe_store
   mkdir -p "$dir"
-  s=${agent[$probe_store:architect.session]}
-  r=${agent[$probe_store:architect.token]}
+  s=${agent["$probe_store:architect.session"]}
+  r=${agent["$probe_store:architect.token"]}
   if age=$(a13_probe_age "$(date +%s%3N)" "$registry"); then
     printf '%s\n' "$age" >"$dir/age.ms"
     note "$label $probe_store: architect $s last seen $age ms before the probe"
@@ -6377,15 +6418,15 @@ for store in $stores; do
   mkdir -p "$state"
   dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Answer loop proof $project" '{key: $key, name: $name}')" >/dev/null
   map_repo "$project"
-  agent[$store:root]=$(new_rig_issue "Answer loop proof tree ($store)")
-  agent[$store:planner.issue]=$(new_rig_issue "Answer loop proof child: the plan" "${agent[$store:root]}")
-  agent[$store:tester.issue]=$(new_rig_issue "Answer loop proof child: the tests" "${agent[$store:root]}")
-  agent[$store:pre_change.tree]=$(new_rig_issue "Answer loop proof tree before the change ($store)")
-  agent[$store:pre_change.issue]=$(new_rig_issue "Answer loop proof child: before the change" "${agent[$store:pre_change.tree]}")
+  agent["$store:root"]=$(new_rig_issue "Answer loop proof tree ($store)")
+  agent["$store:planner.issue"]=$(new_rig_issue "Answer loop proof child: the plan" "${agent["$store:root"]}")
+  agent["$store:tester.issue"]=$(new_rig_issue "Answer loop proof child: the tests" "${agent["$store:root"]}")
+  agent["$store:pre_change.tree"]=$(new_rig_issue "Answer loop proof tree before the change ($store)")
+  agent["$store:pre_change.issue"]=$(new_rig_issue "Answer loop proof child: before the change" "${agent["$store:pre_change.tree"]}")
   # A10's GPT-6.1 merger, a child of the tree, only where the model route serves the model.
   [ -n "$gpt_refusal" ] ||
-    agent[$store:gpt.issue]=$(new_rig_issue "Answer loop proof child: the GPT-6.1 merger" "${agent[$store:root]}")
-  note "project $project, issues: root ${agent[$store:root]}, planner ${agent[$store:planner.issue]}, tester ${agent[$store:tester.issue]}, pre-change ${agent[$store:pre_change.issue]} (tree ${agent[$store:pre_change.tree]})${agent[$store:gpt.issue]:+, GPT-6.1 merger ${agent[$store:gpt.issue]}}"
+    agent["$store:gpt.issue"]=$(new_rig_issue "Answer loop proof child: the GPT-6.1 merger" "${agent["$store:root"]}")
+  note "project $project, issues: root ${agent["$store:root"]}, planner ${agent["$store:planner.issue"]}, tester ${agent["$store:tester.issue"]}, pre-change ${agent["$store:pre_change.issue"]} (tree ${agent["$store:pre_change.tree"]})${agent["$store:gpt.issue"]:+, GPT-6.1 merger ${agent["$store:gpt.issue"]}}"
   produce_pre_change
   write_legion_config "$work/answers-$store.yaml" yes
   write_legion_config "$work/plain-$store.yaml" no
@@ -6458,7 +6499,7 @@ run_a13() {
   store=-
   a13_project=A13$run_tag
   for probe_store in $stores; do
-    architect_registry[$probe_store]=$(envoy "$(listener_url "/v1/registry/${agent[$probe_store:architect.session]}?include=stopped")") ||
+    architect_registry[$probe_store]=$(envoy "$(listener_url "/v1/registry/${agent["$probe_store:architect.session"]}?include=stopped")") ||
       architect_registry[$probe_store]=
   done
   stop_service inbox
@@ -6528,7 +6569,7 @@ run_a13() {
     # a role delivery handed to it is queued for that agent's session.
     branch=$evidence/a13/branch/$store
     if [ -z "$differs" ] && [ "${a13_quiet[$store]}" = 0 ] && grep -q '^200$' "$branch/send.status" &&
-      stored_for_stopped "$(cat "$branch/send.body")" "${agent[$store:architect.session]}" &&
+      stored_for_stopped "$(cat "$branch/send.body")" "${agent["$store:architect.session"]}" &&
       one_delivery_in "$(cat "$branch/dispatch-session.json")" queued &&
       one_delivery_in "$(cat "$branch/dispatch-role.json")" failed; then
       record_result A13 PASS "envoy_send stored for the stopped session (200, state stopped), Dispatch's deliveries (to the session queued, to the role failed) and the role publish ($(cat "$branch/publish.status")) say what the base commit says; the daemon wrote nothing to the registry and ran no loop"

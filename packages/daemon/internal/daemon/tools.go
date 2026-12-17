@@ -16,22 +16,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // daemonTools are the binaries Legion itself runs on the host, or hands a pane: the git and jj of
 // workspace provisioning and removal (internal/workspace), and the real gh every pane's `legion gh`
-// runs, which a pane is told as LEGION_GH_PATH. Boot resolves each once, so no Legion-owned child is
-// a PATH lookup that whatever wrapper heads the operator's PATH could answer. A pane's gh is the
-// launcher directory's `legion gh`, and its git and its jj are the launcher directory's
-// `legion git --after` and `legion jj --after` wrappers where workerbin.Install writes each. A
-// daemon started from a pane's shell can resolve either wrapper here. Workspace jj then runs the
-// git wrapper as its git.executable-path, which does no harm: the wrapper reaches a real git one
-// exec later, and provisioning makes no commit. The jj wrapper does no harm either: `legion jj`
-// runs every command but a push on the next jj with its own words, provisioning's commands and
-// checkJJVersion's `jj --version` with no read before them, since each is a built-in jj command or
-// a version flag, and provisioning runs no push.
+// runs, which a pane is told as LEGION_GH_PATH. Boot resolves each once, past the daemon's own
+// launcher directory (resolveTool), so no Legion-owned child is the wrapper that directory holds,
+// which heads the PATH of the daemon and of every pane (tmux.CheckLauncherFirst). A pane's gh is
+// that directory's `legion gh`, and its git and its jj are its `legion git --after` and
+// `legion jj --after` wrappers where workerbin.Install writes each; the daemon's own are the real
+// programs past them. Workspace jj then runs the real git as its git.executable-path, and
+// provisioning and checkJJVersion run the real jj.
 var daemonTools = []string{"git", "jj", "gh"}
 
 // toolEnv is the daemon's own override for a tool at boot, LEGION_<TOOL>_PATH. A pane is told
@@ -39,13 +37,14 @@ var daemonTools = []string{"git", "jj", "gh"}
 // pane's real gh rather than the `legion gh` first on the pane's PATH.
 func toolEnv(tool string) string { return "LEGION_" + strings.ToUpper(tool) + "_PATH" }
 
-// resolveTools resolves each daemon tool (resolveTool). It names every missing tool with its
-// override in one error, and refuses a jj older than the oldest the daemon runs (checkJJVersion).
-func resolveTools(lookupEnv func(string) (string, bool)) (map[string]string, error) {
+// resolveTools resolves each daemon tool (resolveTool) under the daemon's state directory. It
+// names every missing tool with its override in one error, and refuses a jj older than the oldest
+// the daemon runs (checkJJVersion).
+func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[string]string, error) {
 	tools := map[string]string{}
 	var missing []string
 	for _, tool := range daemonTools {
-		found, err := resolveTool(lookupEnv, tool)
+		found, err := resolveTool(lookupEnv, stateDir, tool)
 		if err != nil {
 			return nil, err
 		}
@@ -64,10 +63,11 @@ func resolveTools(lookupEnv func(string) (string, bool)) (map[string]string, err
 	return tools, nil
 }
 
-// resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or the
-// first executable tool on PATH, or "" when there is neither. A gh found on PATH that is a script
-// is refused (RefuseScriptGH); an override is the operator's own word and is taken as it is.
-func resolveTool(lookupEnv func(string) (string, bool), tool string) (string, error) {
+// resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or
+// the first executable tool on the daemon's PATH past the launcher directory under stateDir
+// (ToolPastLauncher), or "" when there is neither. An override is the operator's own word and is
+// taken as it is.
+func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (string, error) {
 	if configured, ok := lookupEnv(toolEnv(tool)); ok && configured != "" {
 		if !filepath.IsAbs(configured) || !isExecutable(configured) {
 			return "", fmt.Errorf("%s is not an absolute executable path: %q", toolEnv(tool), configured)
@@ -75,9 +75,29 @@ func resolveTool(lookupEnv func(string) (string, bool), tool string) (string, er
 		return configured, nil
 	}
 	path, _ := lookupEnv("PATH")
+	return ToolPastLauncher(path, stateDir, tool)
+}
+
+// ToolPastLauncher is the first executable tool on path — the daemon's own PATH, or the PATH of
+// the operator who starts a controller — past the launcher directory under stateDir
+// (workerbin.LauncherDir), and "" where that PATH holds none. The launcher directory is passed
+// over because what it holds is Legion's own wrapper, which would run `legion gh`, `legion git`
+// or `legion jj` again: the tool Legion runs itself is the real one behind it. Boot holds the
+// daemon's PATH to that directory first (tmux.CheckLauncherFirst), so this is what makes
+// Legion's own lookup reach past it.
+//
+// A relative entry of path is passed over, as exec.LookPath passes one over (exec.ErrDot), and a
+// gh found on PATH that is a script is refused (RefuseScriptGH). It is the daemon's boot rule
+// (resolveTool) and `legion controller start`'s one rule (cmd/legion's controllerRealGH), which
+// resolves the real gh the controller's `legion gh` runs.
+func ToolPastLauncher(path, stateDir, tool string) (string, error) {
+	launcher := workerbin.LauncherDir(stateDir)
 	for _, dir := range filepath.SplitList(path) {
+		if dir == "" || !filepath.IsAbs(dir) || filepath.Clean(dir) == launcher {
+			continue
+		}
 		candidate := filepath.Join(dir, tool)
-		if dir != "" && filepath.IsAbs(candidate) && isExecutable(candidate) {
+		if isExecutable(candidate) {
 			if tool == "gh" {
 				if err := RefuseScriptGH(candidate); err != nil {
 					return "", err
@@ -87,6 +107,61 @@ func resolveTool(lookupEnv func(string) (string, bool), tool string) (string, er
 		}
 	}
 	return "", nil
+}
+
+// resolveSudo is the sudo a daemon whose panes run as a user of their own starts every helper
+// through: LEGION_SUDO_PATH, else the first sudo on the daemon's PATH past its launcher
+// directory (resolveTool, as every other tool of the daemon's is resolved), and a refusal
+// naming the variable where the host has neither. It is resolved only where
+// `runtime.tmux.pane_user` is set, so a deployment whose panes run as the daemon's own user is
+// never held to having a sudo at all. It is no entry of daemonTools for the same reason: those
+// are the tools every daemon of this runtime needs.
+func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error) {
+	sudo, err := resolveTool(lookupEnv, stateDir, "sudo")
+	if err != nil {
+		return "", err
+	}
+	if sudo == "" {
+		return "", fmt.Errorf("runtime.tmux.pane_user is %s, and this host has no sudo on the daemon's PATH past its launcher directory: every pane and every act on a pane's state runs through `sudo -n -u %s` (set %s to an absolute executable path, or install sudo)", paneUser, paneUser, toolEnv("sudo"))
+	}
+	return sudo, nil
+}
+
+// resolveTmux is the tmux the tmux runtime runs: every command of the daemon's own private
+// server, and the marker command of every pane (tmux's shimShellCommand). It is
+// LEGION_TMUX_PATH, else the first tmux on the daemon's PATH past its launcher directory
+// (resolveTool, as every other tool of the daemon's is resolved), and a refusal naming the
+// variable where the host has neither. Boot resolves it here, where it resolves git, jj and gh,
+// so that the boot and `legion config check` read it under one rule and the check refuses the
+// LEGION_TMUX_PATH a start would refuse, before a pane is opened on a tmux the operator did not
+// mean: a check mode runs the start's own checks. The runtime is handed the path boot resolved
+// (tmux.Options.TmuxPath) and resolves nothing itself.
+//
+// It is no entry of daemonTools because those are resolved only for a configuration with a
+// repository — the git and jj of workspace provisioning, and the real gh a pane's `legion gh`
+// runs — while every daemon of this runtime runs tmux whatever its projects are.
+func resolveTmux(lookupEnv func(string) (string, bool), stateDir string) (string, error) {
+	found, err := resolveTool(lookupEnv, stateDir, "tmux")
+	if err != nil {
+		return "", err
+	}
+	if found == "" {
+		path, _ := lookupEnv("PATH")
+		return "", fmt.Errorf("tmux is on no entry of the daemon's PATH past its launcher directory %s (%s); install tmux, or set %s to an absolute executable path",
+			workerbin.LauncherDir(stateDir), path, toolEnv("tmux"))
+	}
+	return found, nil
+}
+
+// resolveReviewGit keeps a compiled Git selected by boot. A shell wrapper can still serve
+// workspace commands, but the verified reader needs the compiled executable behind it.
+func resolveReviewGit(preferred, searchPath string) string {
+	if filepath.IsAbs(preferred) && isExecutable(preferred) {
+		if _, compiled, err := lookpath.Kind(preferred); err == nil && compiled {
+			return preferred
+		}
+	}
+	return lookpath.CompiledOn(searchPath, "git")
 }
 
 // RefuseScriptGH refuses gh, the first gh on PATH, when it is a script, a file whose first two
@@ -179,11 +254,14 @@ func envValue(environ []string, name string) (string, bool) {
 	return "", false
 }
 
-func answersGH(lookupEnv func(string) (string, bool), resolved map[string]string) (string, error) {
+// answersGH is the real gh the answer loop's gh tool runs: the one boot resolved for the daemon's
+// own tools where it resolved them, else LEGION_GH_PATH or the first gh on PATH past the launcher
+// directory under stateDir (resolveTool), whose gh is Legion's own wrapper.
+func answersGH(lookupEnv func(string) (string, bool), stateDir string, resolved map[string]string) (string, error) {
 	if gh := resolved["gh"]; gh != "" {
 		return gh, nil
 	}
-	gh, err := resolveTool(lookupEnv, "gh")
+	gh, err := resolveTool(lookupEnv, stateDir, "gh")
 	if err != nil {
 		return "", err
 	}
@@ -200,16 +278,17 @@ type dispatchFound struct {
 	absent                      string
 }
 
-// answersDispatch finds the pane's Dispatch command and the Bun its shim runs.
+// answersDispatch finds the pane's Dispatch command and the Bun its shim runs, past the launcher
+// directory under stateDir (resolveTool).
 // Under broker login the daemon cannot post in a stopped agent's name.
-func answersDispatch(lookupEnv func(string) (string, bool), dispatchURL, tokenFile, install string) dispatchFound {
+func answersDispatch(lookupEnv func(string) (string, bool), stateDir, dispatchURL, tokenFile, install string) dispatchFound {
 	if dispatchURL == "" {
 		return dispatchFound{absent: "no dispatch_url, so no Dispatch to run it against"}
 	}
 	if tokenFile == "" {
 		return dispatchFound{absent: "no dispatch_token_file, so no Dispatch token for an agent's session"}
 	}
-	dispatch, err := resolveTool(lookupEnv, "dispatch")
+	dispatch, err := resolveTool(lookupEnv, stateDir, "dispatch")
 	if err != nil {
 		return dispatchFound{absent: err.Error()}
 	}
@@ -219,7 +298,7 @@ func answersDispatch(lookupEnv func(string) (string, bool), dispatchURL, tokenFi
 	if dispatch == "" {
 		return dispatchFound{absent: fmt.Sprintf("no dispatch command on PATH or at %s (set %s)", install, toolEnv("dispatch"))}
 	}
-	bun, err := resolveTool(lookupEnv, "bun")
+	bun, err := resolveTool(lookupEnv, stateDir, "bun")
 	if err != nil {
 		return dispatchFound{absent: err.Error()}
 	}

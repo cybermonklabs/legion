@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
@@ -52,10 +53,12 @@ go_test(
         "nats_callout_test.go",
         "nats_services_test.go",
         "pod_operators_test.go",
+        "project_repositories_settings_test.go",
         "proxy_chain_test.go",
         "result_entry_test.go",
         "role_settings_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
     ],
@@ -63,6 +66,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
+        "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
@@ -76,6 +80,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nkeys//:nkeys",

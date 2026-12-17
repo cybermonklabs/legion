@@ -13,21 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The mention sender writes each of its WARN and ERROR lines through its log: to the logger it was
-// built with, and, built with none as the server's sender is (startMentionSender), to the default
-// logger as it is at that line. sendCommentMention, the sender's send, writes its two lines through
-// the same log. The first row builds a sender through newMentionSender with a logger of its own and
-// drives each of the ten lines in turn: the stand-ins for its three statements fail, its one send
-// waits and parks, and the park's timer never runs, so no try is in flight while the test drives
-// the rest; keepClaims first ticks an hour after the sender starts, so it refreshes nothing of its
-// own before the row stops the sender; the send's two lines run on a server whose pool is closed,
-// so each of its statements fails before it reaches a database. The second row builds the server's
-// sender through startMentionSender and writes one WARN of the sender; it then sets the default
-// logger again and writes a second WARN of the sender and an ERROR of its send. So a line of the
-// sender that writes to slog.Default() past the logger the sender was built with, or a
+// built with, and, built with none, as the sender of a server with no Deps.Logger is
+// (startMentionSender hands it that logger), to the default logger as it is at that line.
+// sendCommentMention, the sender's send, writes its two lines through the same log. The first row
+// builds a sender through newMentionSender with a logger of its own and drives each of the ten
+// lines in turn: the stand-ins for its three statements fail, its one send waits and parks, and the
+// park's timer never runs, so no try is in flight while the test drives the rest; keepClaims first
+// ticks an hour after the sender starts, so it refreshes nothing of its own before the row stops
+// the sender; the send's two lines run on a server whose pool is closed, so each of its statements
+// fails before it reaches a database. The second row builds the sender of a server with no logger
+// through startMentionSender and writes one WARN of the sender; it then sets the default logger
+// again and writes a second WARN of the sender and an ERROR of its send. So a line of the sender
+// that writes to slog.Default() past the logger the sender was built with, or a
 // newMentionSender that drops the logger it is handed, fails the first row, which finds the line in
 // the default and not in the sender's logger; a nil logger resolved once, when the sender is built
 // (in startMentionSender or newMentionSender) or when its log writes its first line, fails the
@@ -70,7 +72,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		sender.capacity = 1
 		sender.after = func(time.Duration, func()) { parked <- struct{}{} }
 		sender.mu.Unlock()
-		t.Cleanup(func() { stopMentionSender(t, stop, sender) })
+		testcleanup.Add(t, func() { stopMentionSender(t, stop, sender) })
 		c1 := mentionSend{
 			comment: model.Comment{ID: "c1", IssueKey: new("T-1")}, mention: ResolvedMention{Target: "session:s1"},
 			attempt: 1, claimed: time.Now(),
@@ -133,7 +135,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 		lifetime, stop := context.WithCancel(ctx)
 		served := &server{lifetime: lifetime, deps: unreachable}
 		served.mentions = served.startMentionSender()
-		t.Cleanup(func() { stopMentionSender(t, stop, served.mentions) })
+		testcleanup.Add(t, func() { stopMentionSender(t, stop, served.mentions) })
 		late := mentionSend{
 			comment: model.Comment{ID: "late", IssueKey: new("T-2")}, mention: ResolvedMention{Target: "session:s2"},
 			attempt: 1, claimed: time.Now(), heldFor: mentionCopyRecipient{session: "s2"}, heldSince: time.Now().Add(-time.Minute),

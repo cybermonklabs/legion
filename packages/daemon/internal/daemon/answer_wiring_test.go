@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,10 +140,11 @@ func answerMachine(t *testing.T, rt runtime.Runtime, state supervise.ClaimState,
 		t.Fatal(err)
 	}
 	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{
 			Key: key, Tree: key, Project: cfg.Project, Phase: phase.Testing, Status: "in_progress", Generation: 1,
 			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Test answer ordering",
-		})
+		}, phase.Testing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +159,7 @@ func answerMachine(t *testing.T, rt runtime.Runtime, state supervise.ClaimState,
 		t.Fatal(err)
 	}
 	p := plan{project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket), clock: o.clock, newRuntime: o.runtime, prompts: bundle}
-	s, err := openSupervision(t.Context(), cfg, quietLogger(), p, st, nil, nil, 0, nil, nil)
+	s, err := openSupervision(t.Context(), cfg, quietLogger(), p, st, nil, appauth.RoleApps{}, nil, nil, 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

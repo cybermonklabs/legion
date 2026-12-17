@@ -66,7 +66,7 @@ func TestTheDispatchToolsCommandIsFoundAsTheLoopsGhIs(t *testing.T) {
 			absent: "no bun for " + pinned + ", which runs on it (set LEGION_BUN_PATH, or put bun on PATH)"},
 		{name: "no dispatch_url", env: []string{"PATH=" + onPath}, absent: "no dispatch_url, so no Dispatch to run it against"},
 	} {
-		got := answersDispatch(environLookup(c.env), c.url, token, missing)
+		got := answersDispatch(environLookup(c.env), t.TempDir(), c.url, token, missing)
 		want := dispatchFound{dispatch: c.dispatch, bunDir: c.bun, absent: c.absent}
 		if c.absent == "" {
 			want.tokenFile = token
@@ -87,7 +87,7 @@ func TestTheDispatchToolIsAbsentWithNoDispatchTokenFile(t *testing.T) {
 	dir := t.TempDir()
 	executable(t, dir, "dispatch")
 	binary(t, dir, "bun")
-	got := answersDispatch(environLookup([]string{"PATH=" + dir}), "https://dispatch.internal.example", "", filepath.Join(t.TempDir(), "dispatch"))
+	got := answersDispatch(environLookup([]string{"PATH=" + dir}), t.TempDir(), "https://dispatch.internal.example", "", filepath.Join(t.TempDir(), "dispatch"))
 	if want := (dispatchFound{absent: "no dispatch_token_file, so no Dispatch token for an agent's session"}); got != want {
 		t.Fatalf("with no dispatch_token_file, found %+v; want %+v", got, want)
 	}
@@ -110,7 +110,7 @@ func TestAKubernetesDaemonFindsDispatchWhereTheWorkerImageKeepsIt(t *testing.T) 
 	installed := executable(t, image, "dispatch")
 	binary(t, bunDir, "bun")
 	token := dispatchTokenFileOf(t)
-	got := answersDispatch(environLookup([]string{"PATH=" + bunDir}), "https://dispatch.internal.example", token, installed)
+	got := answersDispatch(environLookup([]string{"PATH=" + bunDir}), t.TempDir(), "https://dispatch.internal.example", token, installed)
 	if want := (dispatchFound{dispatch: installed, bunDir: bunDir, tokenFile: token}); got != want {
 		t.Fatalf("with dispatch only where the image keeps it, found %+v; want %+v", got, want)
 	}
@@ -120,8 +120,8 @@ func TestAKubernetesDaemonFindsDispatchWhereTheWorkerImageKeepsIt(t *testing.T) 
 	cfg.DispatchURL, cfg.DispatchTokenFile = "https://dispatch.internal.example", token
 	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), dsnFileOf(t, conversationsDSN+"\n"))
 	gh := binary(t, t.TempDir(), "gh")
-	reads, err := readBoot(cfg, environLookup([]string{"PATH=" + bunDir, "LEGION_GH_PATH=" + gh, "LEGION_DISPATCH_PATH=" + installed,
-		leakguard.TagVariable + "=" + leakCheckTag}), os.Getenv, true, quietLogger())
+	reads, err := readBoot(cfg, []string{"PATH=" + bunDir, "LEGION_GH_PATH=" + gh, "LEGION_DISPATCH_PATH=" + installed,
+		leakguard.TagVariable + "=" + leakCheckTag}, os.Getenv, true, thisHost(), quietLogger())
 	if err != nil {
 		t.Fatalf("readBoot with answers and dispatch: %v", err)
 	}

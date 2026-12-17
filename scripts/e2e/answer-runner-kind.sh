@@ -46,7 +46,9 @@ transcript_to "$evidence/transcript.log"
 
 started=$SECONDS
 check=setup
-failure=
+# The failure the verdict names. Its name is this script's own: lib/start-settings.test.ts reads every
+# script's variables as one namespace, and fail's message holds whatever its callers pass.
+runner_failure=
 resources_released=0
 cluster=legion-answer-${work##*.}
 cluster=${cluster,,}
@@ -90,7 +92,7 @@ verdict_failure_prefix='answer runner kind e2e: FAIL at'
 begin() { check=$1; check_started=$SECONDS; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
 pass() { printf 'ok %s (%ss)\n' "$check" "$((SECONDS - check_started))"; }
-fail() { failure=$*; printf 'FAIL %s: %s\n' "$check" "$failure" >&2; exit 1; }
+fail() { runner_failure=$*; printf 'FAIL %s: %s\n' "$check" "$runner_failure" >&2; exit 1; }
 k() { kind_k -n legion "$@"; }
 exec_in() { local container=$1; shift; k exec "$pod" -c "$container" -- "$@"; }
 legion() { local cmd=$1; shift; exec_in daemon legion "$cmd" --config "$config" "$@"; }
@@ -143,7 +145,7 @@ cleanup() {
   if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")" || :; fi
   note "evidence: $evidence"
   run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" \
-    "$verdict_failure_prefix $check${failure:+: $failure}"
+    "$verdict_failure_prefix $check${runner_failure:+: $runner_failure}"
 }
 trap cleanup EXIT
 trap 'fail "line $LINENO exited with status $?"' ERR
@@ -318,10 +320,12 @@ pg_base=postgres://postgres@$(container_ip "$pg"):5432
 # uses the loopback ports Docker publishes. No GitHub webhook is needed for a stopped-agent send.
 rig_entry=$root/scripts/e2e/lib/answer-runner-kind-rig.sh
 # Dispatch creates its signing key under HOME; the mounted directory is owned by the rig UID.
+# DATABASE_URL goes to docker by name from its environment, as the two tokens do, since every
+# process of the host can read an argument (docs/lib/source-scan.md).
 mkdir -m 700 "$work/home"
-docker run -d --rm --name "$rig" --network kind --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
+DATABASE_URL="$pg_base/dispatch?sslmode=disable" docker run -d --rm --name "$rig" --network kind --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
   -v "$work:/rig" -v "$rig_entry:/start-rig:ro" -e HOME=/rig/home \
-  -e "DATABASE_URL=$pg_base/dispatch?sslmode=disable" -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
+  -e DATABASE_URL -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
   -p 127.0.0.1::8080 -p 127.0.0.1::8081 -p 127.0.0.1::9080 \
   "$kind_busybox" sh /start-rig >/dev/null
 rig_ip=$(container_ip "$rig")
@@ -833,12 +837,12 @@ pass
 fi
 
 watch_sample() {
-  local current=$1 count reason
+  local current=$1 count exit_reason
   sample_daemon "$current"
   count=$(restart_count runner <<<"$current")
   if [ "$count" != "$target_before" ]; then
-    reason=$(oom_reason <<<"$current")
-    fail "$watch_restart_failure $target_before to $count ($reason)"
+    exit_reason=$(oom_reason <<<"$current")
+    fail "$watch_restart_failure $target_before to $count ($exit_reason)"
   fi
 }
 growth_started() {
@@ -968,9 +972,9 @@ rc=0
 wait "$hog_pid" || rc=$?
 hog_pid=
 [ "$rc" -ne 0 ] || fail 'pressure process exited normally rather than being killed'
-reason=$(oom_reason <<<"$snapshot")
-[ "$reason" = OOMKilled ] || fail "$target restarted for $reason, not OOMKilled"
-note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $target_before); last exit $reason; pressure exec status $rc"
+exit_reason=$(oom_reason <<<"$snapshot")
+[ "$exit_reason" = OOMKilled ] || fail "$target restarted for $exit_reason, not OOMKilled"
+note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $target_before); last exit $exit_reason; pressure exec status $rc"
 pass
 
 begin "$service_check"

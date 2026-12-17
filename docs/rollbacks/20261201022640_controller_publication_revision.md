@@ -1,12 +1,11 @@
 20261201022640_controller_publication_revision adds the revision of a controller publication.
-The phase-entry block itself leaves both migrations in place, but a rollback that restores or reruns an older kind check first deletes `20261201022639`'s version row as [Roll back controller publication](20261201022639_project_controller_publish.md#roll-back-controller-publication) requires.
+The phase-entry rollback leaves both migrations in place.
 For their own steps, see [**Rolling back**](20261201022639_project_controller_publish.md#roll-back-controller-publication) or [**recovering controller publication**](#recover-a-controller-publication-revision).
 
 ## Recover a controller publication revision
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.
 Capability mints, registrations, and broker-enabled boots advance the revision on the daemon's controller row.
-It touches none of the phase-entry block's six columns.
 Leave the revision column in place on rollback.
 An earlier daemon can change the registered session without advancing the revision.
 When the publisher returns on the same database, its boot advances the revision before it sends the new session.

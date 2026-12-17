@@ -2,435 +2,194 @@ package daemon
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// conversationsDSN is the conversation store's URL a test's answers.conversation_store.dsn_file
-// holds, with no password: the push's leak check refuses a URL that carries one.
-const conversationsDSN = "postgres://legion-daemon@conversations.internal.example:5432/omp_sessions"
-
-// answersConfig is an `answers` block whose one provider's key command, were it ever run, would
-// leave marker behind, and whose conversation store's URL is in dsnFile ("" for none).
-func answersConfig(marker, dsnFile string) *config.Answers {
-	return &config.Answers{
-		Providers: map[config.AnswerProvider]config.AnswerEndpoint{
-			"openai": {BaseURL: "https://gateway.internal.example/openai", Credential: config.AnswerCredential{Command: "touch " + marker}},
-		},
-		Prices:            map[string]config.AnswerPrice{"openai/gpt-6.1": {Input: 1.25, Output: 10}},
-		ConversationStore: config.ConversationStore{DSNFile: dsnFile},
-		Bounds:            config.AnswerBounds{Answer: 3 * time.Minute, ModelCalls: 8, OutputTokens: 4000, Concurrent: 4, DailyUSD: 50},
-	}
-}
-
-// dsnFileOf writes contents to a conversation store URL file of its own and answers its path.
-func dsnFileOf(t *testing.T, contents string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "conversations-dsn")
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// A Kubernetes daemon runs no host gh of its own, so without `answers` it boots on a host with
-// none; with `answers` it resolves the real gh the answer loop's gh tool runs at boot, as a tmux
-// daemon resolves its own, and refuses to start, naming gh and its override, when there is none.
-// The gh it resolves, LEGION_GH_PATH's here, the shared public leak check's pin and the
-// conversation store's URL are boot's reads, and neither boot nor `legion config check` runs the
-// provider's key command.
-func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutGH(t *testing.T) {
+// Boot under `runtime: tmux` refuses a PATH that is not led by the daemon's launcher directory,
+// the daemon's own PATH and the one `runtime.tmux.pane_env` names alike: every pane's gh, git and
+// jj are the wrappers the daemon writes there, and a gh, git or jj found before them answers in
+// their place. The refusal names which PATH it read, the directory, and — where one before it
+// holds a gh, a git or a jj — that directory too, so an operator reads what to move.
+//
+// A PATH led by a launcher directory that does not exist yet passes: the first boot of a
+// deployment runs this check before workerbin.Install has written one wrapper there, and refusing
+// it would leave the daemon unable to make what it is refused for.
+func TestTheDaemonRefusesAPathWithoutItsLauncherDirectoryFirst(t *testing.T) {
 	t.Parallel()
-	noGH := []string{"PATH=" + t.TempDir()}
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.LeakCheck = leakCheckSetting
-	if _, err := prepare(cfg, quietLogger(), overrides{environ: noGH}); err != nil {
-		t.Fatalf("prepare with no answers and no gh = %v, want the boot to go on", err)
-	}
-
-	marker := filepath.Join(t.TempDir(), "ran")
-	cfg.Answers = answersConfig(marker, dsnFileOf(t, conversationsDSN+"\n"))
-	_, err := prepare(cfg, quietLogger(), overrides{environ: noGH})
-	const want = "answers needs gh on the daemon's host, which the answer loop's gh tool runs, and none was found: set LEGION_GH_PATH to an absolute executable path, or put gh on PATH"
-	if err == nil || err.Error() != want {
-		t.Fatalf("prepare with answers and no gh = %v, want %q", err, want)
-	}
-
-	gh := binary(t, t.TempDir(), "gh")
-	withGH := environLookup(append(noGH, "LEGION_GH_PATH="+gh, leakguard.TagVariable+"="+leakCheckTag))
-	reads, err := readBoot(cfg, withGH, os.Getenv, true, quietLogger())
-	if err != nil {
-		t.Fatalf("readBoot with answers and LEGION_GH_PATH: %v", err)
-	}
-	if reads.answers.gh != gh || reads.answers.backfillDSN != conversationsDSN {
-		t.Errorf("boot's answer reads = gh %q, dsn %q; want %q and the file's URL", reads.answers.gh, reads.answers.backfillDSN, gh)
-	}
-	if _, _, err := CheckStart(cfg, withGH); err != nil {
-		t.Fatalf("CheckStart with answers and LEGION_GH_PATH: %v", err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("boot or the check ran api_key_command (stat %s: %v)", marker, err)
-	}
-}
-
-// A tmux daemon with `answers` and no repository, whose own tools boot does not resolve, still
-// resolves gh for the loop, the first gh on PATH, and refuses to start without one; with a
-// repository the loop's gh is the one boot resolved for the daemon's own tools. The machine's
-// shared public leak check is on the same PATH.
-func TestATmuxDaemonWithAnswersResolvesGHWithOrWithoutARepository(t *testing.T) {
-	t.Parallel()
-	marker := filepath.Join(t.TempDir(), "ran")
-	cfg := testConfig(t)
-	cfg.Answers = answersConfig(marker, "")
-	empty := t.TempDir()
-	if _, err := readBoot(cfg, environLookup([]string{"PATH=" + empty}), os.Getenv, false, quietLogger()); err == nil || !strings.HasPrefix(err.Error(), "answers needs gh on the daemon's host") {
-		t.Fatalf("readBoot with answers and no gh = %v, want the refusal naming gh", err)
-	}
-	onPath := t.TempDir()
-	gh := binary(t, onPath, "gh")
-	leakguardtest.Write(t, onPath, leakguardtest.Passes)
-	reads, err := readBoot(cfg, environLookup([]string{"PATH=" + onPath}), os.Getenv, false, quietLogger())
-	if err != nil {
-		t.Fatalf("readBoot with answers and gh on PATH: %v", err)
-	}
-	if reads.answers.gh != gh || reads.tmux.tools != nil {
-		t.Errorf("boot's answer gh = %q and tools %v, want %q and no daemon tools without a repository", reads.answers.gh, reads.tmux.tools, gh)
-	}
-
-	cfg.Projects = map[string]config.Project{cfg.Project: {}}
-	executable(t, onPath, "git")
-	fakeJJ(t, onPath, currentJJ)
-	if reads, err = readBoot(cfg, environLookup([]string{"PATH=" + onPath}), os.Getenv, false, quietLogger()); err != nil {
-		t.Fatalf("readBoot with answers and a repository: %v", err)
-	}
-	if reads.answers.gh != reads.tmux.tools["gh"] || reads.answers.gh != gh {
-		t.Errorf("boot's answer gh = %q, want the daemon tools' gh %q", reads.answers.gh, reads.tmux.tools["gh"])
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("boot ran api_key_command (stat %s: %v)", marker, err)
-	}
-}
-
-// atInPasswordDSN is a postgres:// URL whose password holds an unencoded "@", with fixture-head
-// before it and fixture-tail after it: pgx reads fixture-tail as part of the host, which every
-// connect error prints. It is joined from its parts so that no line of this file holds a URL with
-// a password.
-const atInPasswordDSN = "postgres://legion-daemon:fixture-head" + "@" + "fixture-tail" + "@" +
-	"conversations.internal.example:5432/omp_sessions"
-
-// carriesWhatTheFileHolds says whether a refusal carries what a DSN file of these tests holds: a
-// keyword DSN's password, or either part of a password holding an unencoded "@".
-func carriesWhatTheFileHolds(err error) bool {
-	return slices.ContainsFunc([]string{"fixture-keyword-password", "fixture-head", "fixture-tail"},
-		func(held string) bool { return strings.Contains(err.Error(), held) })
-}
-
-// The conversation store's URL file is read at boot as every other *_file is: a missing file
-// refuses the boot naming the key and why, a blank file or one holding no postgres:// URL naming
-// the key and the file, and one whose URL pgdsn.Refusal refuses, a password holding an unencoded
-// "@" here, naming the key and the file in pgdsn.Refusal's words; no refusal carries what the file
-// holds.
-func TestBootRefusesAConversationStoreFileWithNoURL(t *testing.T) {
-	t.Parallel()
-	gh := binary(t, t.TempDir(), "gh")
-	withGH := environLookup([]string{"PATH=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.TagVariable + "=" + leakCheckTag})
-	missing := filepath.Join(t.TempDir(), "absent")
-	notAURL := dsnFileOf(t, "host=conversations.internal.example password=fixture-keyword-password\n")
-	blank := dsnFileOf(t, "\n")
-	atInPassword := dsnFileOf(t, atInPasswordDSN+"\n")
-	for _, tc := range []struct{ name, file, want string }{
-		{"missing", missing, "answers.conversation_store.dsn_file names a file that could not be read"},
-		{"blank", blank, "answers.conversation_store.dsn_file names " + blank + ", which is empty"},
-		{"no URL", notAURL, "answers.conversation_store.dsn_file names " + notAURL + ", which holds no postgres:// URL"},
-		{"an unencoded @ in its password", atInPassword,
-			"answers.conversation_store.dsn_file names " + atInPassword + `, whose URL cannot be read: it holds an "@" after its user name and password`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-			cfg.LeakCheck = leakCheckSetting
-			cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), tc.file)
-			_, err := readBoot(cfg, withGH, os.Getenv, true, quietLogger())
-			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || carriesWhatTheFileHolds(err) {
-				t.Fatalf("readBoot = %v, want a refusal starting %q that carries nothing the file holds", err, tc.want)
-			}
-		})
-	}
-}
-
-// Boot reads the tmux session database URL for the boot gate and the backfill. The answer
-// loop reads the panes' DSN file at lookup time, and the engine keeps that same file.
-func TestATmuxSessionDatabaseIsTheAnswerLoopsConversationStore(t *testing.T) {
-	t.Parallel()
-	onPath := t.TempDir()
-	binary(t, onPath, "gh")
-	leakguardtest.Write(t, onPath, leakguardtest.Passes)
-	lookup := environLookup([]string{"PATH=" + onPath})
-	file := dsnFileOf(t, conversationsDSN+"\n")
-	cfg := testConfig(t)
-	cfg.Runtime.Tmux = &config.Tmux{SessionDSNFile: file}
-
-	reads, err := readBoot(cfg, lookup, os.Getenv, false, quietLogger())
-	if err != nil {
-		t.Fatalf("readBoot under a tmux session database: %v", err)
-	}
-	if reads.tmux.sessionDSN != conversationsDSN || reads.answers.backfillDSN != "" {
-		t.Errorf("boot read session database %q and backfill store %q; want the file's URL and none without answers",
-			reads.tmux.sessionDSN, reads.answers.backfillDSN)
-	}
-
-	// The loader settles the engine's DSN file to the same file the panes use.
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), file)
-	if reads, err = readBoot(cfg, lookup, os.Getenv, false, quietLogger()); err != nil {
-		t.Fatalf("readBoot under a tmux session database with answers: %v", err)
-	}
-	if reads.answers.backfillDSN != conversationsDSN || tmuxOptions(cfg, "test", nil, "", "", quietLogger()).SessionDSNFile != file {
-		t.Fatalf("tmux Postgres did not reach the backfill and the panes")
-	}
-	assertAnswerLoopConversationStore(t, cfg, reads, conversationsDSN, file)
-}
-
-func TestPostgresAndFilesAnswerLoopsGetNoLookupURLAndKeepTheEngineDSNFile(t *testing.T) {
-	t.Parallel()
-	onPath := t.TempDir()
-	gh := binary(t, onPath, "gh")
-	leakguardtest.Write(t, onPath, leakguardtest.Passes)
-	lookup := environLookup([]string{"PATH=" + onPath, "LEGION_GH_PATH=" + gh, leakguard.TagVariable + "=" + leakCheckTag})
-
-	t.Run("postgres", func(t *testing.T) {
-		t.Parallel()
-		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-		cfg.Runtime.Kubernetes.SessionStore = ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}
-		cfg.LeakCheck = leakCheckSetting
-		file := dsnFileOf(t, conversationsDSN+"\n")
-		cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), file)
-		reads, err := readBoot(cfg, lookup, os.Getenv, true, quietLogger())
-		if err != nil {
+	stateDir := t.TempDir()
+	launcher := workerbin.LauncherDir(stateDir)
+	// Two directories an operator's PATH could lead with: one holding a gh and a git, one holding
+	// nothing of the three. Both are refused, and only the first is named in the reason. The
+	// first also holds a tmux, which the row that passes needs: boot resolves the daemon's tmux
+	// from this same PATH (resolveTmux), and the refusal names gh, git and jj alone.
+	withGH, empty := t.TempDir(), t.TempDir()
+	for _, tool := range []string{"gh", "git", "tmux"} {
+		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		assertAnswerLoopConversationStore(t, cfg, reads, conversationsDSN, file)
-	})
-	t.Run("files", func(t *testing.T) {
-		t.Parallel()
-		cfg := testConfig(t)
-		cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
-		reads, err := readBoot(cfg, lookup, os.Getenv, false, quietLogger())
-		if err != nil {
-			t.Fatal(err)
-		}
-		assertAnswerLoopConversationStore(t, cfg, reads, "", "")
-	})
+	}
+	lead := func(dirs ...string) string { return strings.Join(dirs, string(filepath.ListSeparator)) }
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		says   []string
+		absent []string
+	}{
+		{name: "the launcher directory is on no entry", path: lead(withGH, empty),
+			says: []string{"does not hold the daemon's launcher directory " + launcher}},
+		{name: "a directory holding a gh leads", path: lead(withGH, launcher, empty),
+			says: []string{"leads with " + withGH, "not the daemon's launcher directory " + launcher, withGH + " holds a gh and a git"}},
+		{name: "a directory holding none of the three leads", path: lead(empty, launcher, withGH),
+			says:   []string{"leads with " + empty, "not the daemon's launcher directory " + launcher},
+			absent: []string{" holds a "}},
+		{name: "the launcher directory leads, and nothing is in it yet", path: lead(launcher, withGH)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, where := range []string{"the daemon's own PATH", "runtime.tmux.pane_env's PATH"} {
+				cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{}}}
+				environ := tmuxBootEnviron(stateDir)
+				if where == "the daemon's own PATH" {
+					environ = []string{"PATH=" + tc.path}
+				} else {
+					cfg.Runtime.Tmux.PaneEnv = map[string]string{"PATH": tc.path}
+				}
+
+				_, err := readTmux(cfg, environ, func(string) string { return "" }, false, thisHost(), quietLogger())
+
+				if len(tc.says) == 0 {
+					if err != nil {
+						t.Fatalf("%s %s: readTmux = %v, want no refusal", where, tc.path, err)
+					}
+					continue
+				}
+				if err == nil {
+					t.Fatalf("%s %s: readTmux refused nothing", where, tc.path)
+				}
+				for _, want := range append([]string{where}, tc.says...) {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s %s: readTmux = %q, want it to name %q", where, tc.path, err, want)
+					}
+				}
+				for _, absent := range tc.absent {
+					if strings.Contains(err.Error(), absent) {
+						t.Errorf("%s %s: readTmux = %q, want nothing of %q", where, tc.path, err, absent)
+					}
+				}
+			}
+		})
+	}
 }
 
-func assertAnswerLoopConversationStore(t *testing.T, cfg config.Config, reads bootReads, wantBackfill, wantFile string) {
+// anotherUnixUser is an account of this host that a deployment could name as its pane user: not
+// root, not the daemon's own, and whose own group this process is not a member of, which is
+// what the last row below is about. It is the first system account (uid 1 to 999) that
+// qualifies, `daemon` or `bin` on a Linux host: os/user looks a name or an id up and lists
+// nothing, so the rows read the ids themselves.
+func anotherUnixUser(t *testing.T) paneuser.Account {
 	t.Helper()
-	p := plan{project: reads.project, answers: reads.answers}
-	settled, backfill, lookupURL, stop, err := answerConversationStore(t.Context(), cfg, p.answers.backfillDSN, nil)
+	groups, err := os.Getgroups()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read this process's groups: %v", err)
 	}
-	t.Cleanup(stop)
-	p.answers.backfillDSN, p.answers.sessionTableURL = backfill, lookupURL
-	w := workflowRuntime{log: quietLogger()}
-	loopCfg := w.answersLoop(settled, p, &supervision{}, nil, nil, ghTools{}, nil)
-	if _, err := answerloop.New(loopCfg); err != nil {
-		t.Fatal(err)
-	}
-	if backfill != wantBackfill || loopCfg.SessionTableURL != "" {
-		t.Fatalf("backfill URL = %q, loop session lookup URL = %q; want %q and no lookup URL", backfill, loopCfg.SessionTableURL, wantBackfill)
-	}
-	if got := loopCfg.Answers.ConversationStore.DSNFile; got != wantFile {
-		t.Fatalf("engine DSN file = %q; want %q", got, wantFile)
-	}
-	if wantFile != "" {
-		if body, err := os.ReadFile(wantFile); err != nil || string(body) != wantBackfill+"\n" {
-			t.Fatalf("engine DSN file contents = %q, %v; want the original URL and newline", body, err)
+	for uid := 1; uid < 1000; uid++ {
+		found, err := user.LookupId(strconv.Itoa(uid))
+		if err != nil {
+			continue
 		}
+		gid, err := strconv.Atoi(found.Gid)
+		switch {
+		case err != nil, uid == os.Getuid(), gid == os.Getegid(), slices.Contains(groups, gid), !filepath.IsAbs(found.HomeDir):
+			continue
+		}
+		return paneuser.Account{Name: found.Username, UID: uid, GID: gid, Home: found.HomeDir}
 	}
+	t.Fatal("this host has no system account outside this process's own groups to stand for a pane user")
+	return paneuser.Account{}
 }
 
-// TestTheTmuxBootGateChecksTheSessionDatabase distinguishes an absent schema from an unreadable one.
-func TestTheTmuxBootGateChecksTheSessionDatabase(t *testing.T) {
+// Boot under a `runtime.tmux` that names a pane user refuses a daemon that is not a member of
+// that user's own group: everything the panes read is given that group, and a process may give a
+// file away only to a group it is itself in, so such a daemon would write every launch secret
+// where no pane could read it. The refusal names the group and says to start the daemon again
+// after the usermod, since a process keeps the groups it was started with.
+//
+// The rows before it are the rest of what boot reads of that one key: a user this host has no
+// account for, a user that may run no pane at all, and a host with no sudo to run a helper
+// through. `legion config check` makes every one of them, since it runs this same read.
+func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	gate := pluginGate{timeout: time.Minute}
-	const setting = "boot gate: the session database runtime.tmux.session_dsn_file names"
-	gate.sessionDSN = "postgres://legion@" + testport.Refused(t) + "/sessions?sslmode=disable"
-	if err := gate.verifySessionTable(ctx); err == nil || !strings.HasPrefix(err.Error(), setting+" does not answer: ") {
-		t.Fatalf("boot with an unreachable session database = %v; want a connection refusal naming the setting", err)
+	stateDir := t.TempDir()
+	// A PATH led by the launcher directory, as every boot of this runtime is held to, and with
+	// nothing else on it: the sudo of the last row is the one LEGION_SUDO_PATH names, so the row
+	// reads the same refusal on a host that has a sudo of its own and on one that has none.
+	path := "PATH=" + workerbin.LauncherDir(stateDir) + string(filepath.ListSeparator) + t.TempDir()
+	sudo := filepath.Join(t.TempDir(), "sudo")
+	if err := execfile.Write(sudo, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	gate.sessionDSN = testdb.PlainDatabase(t, "legion_boot_sessions")
-	if err := gate.verifySessionTable(ctx); err != nil {
-		t.Fatalf("boot before Oh My Pi creates its tables: %v", err)
-	}
-	conn, err := pgx.Connect(ctx, gate.sessionDSN)
+	other := anotherUnixUser(t)
+	me, err := user.Current()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read this process's own user: %v", err)
 	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `CREATE TABLE public.omp_session_files (path text, title text, title_source text, content text);
-		CREATE TABLE public.omp_session_files_parts (path text, content text)`); err != nil {
-		t.Fatal(err)
-	}
-	if err := gate.verifySessionTable(ctx); err == nil || !strings.HasPrefix(err.Error(), setting+": ") || !strings.Contains(err.Error(), "start_offset") {
-		t.Fatalf("boot with a malformed parts table = %v; want a refusal naming start_offset and the setting", err)
-	}
-}
-
-// runtime.tmux.session_dsn_file is read at boot as every other *_file is: a missing file refuses
-// the boot naming the key and why, a blank file or one holding no postgres:// URL naming the key
-// and the file, and one whose URL pgdsn.Refusal refuses, a password holding an unencoded "@" here,
-// naming the key and the file in pgdsn.Refusal's words; no refusal carries what the file holds.
-func TestBootRefusesATmuxSessionDSNFileWithNoURL(t *testing.T) {
-	t.Parallel()
-	lookup := environLookup([]string{"PATH=" + t.TempDir()})
-	missing := filepath.Join(t.TempDir(), "absent")
-	notAURL := dsnFileOf(t, "host=sessions.internal.example password=fixture-keyword-password\n")
-	blank := dsnFileOf(t, "\n")
-	atInPassword := dsnFileOf(t, atInPasswordDSN+"\n")
-	for _, tc := range []struct{ name, file, want string }{
-		{"missing", missing, "runtime.tmux.session_dsn_file names a file that could not be read"},
-		{"blank", blank, "runtime.tmux.session_dsn_file names " + blank + ", which is empty"},
-		{"no URL", notAURL, "runtime.tmux.session_dsn_file names " + notAURL + ", which holds no postgres:// URL"},
-		{"an unencoded @ in its password", atInPassword,
-			"runtime.tmux.session_dsn_file names " + atInPassword + `, whose URL cannot be read: it holds an "@" after its user name and password`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.Runtime.Tmux = &config.Tmux{SessionDSNFile: tc.file}
-			_, err := readBoot(cfg, lookup, os.Getenv, false, quietLogger())
-			if err == nil || !strings.HasPrefix(err.Error(), tc.want) || carriesWhatTheFileHolds(err) {
-				t.Fatalf("readBoot = %v, want a refusal starting %q that carries nothing the file holds", err, tc.want)
-			}
-		})
-	}
-}
-
-// A tmux daemon with `answers` resolves at boot, beside its gh, the shared public leak check the
-// answer loop's gh tool runs before every call, in the three places it resolves a pane's:
-// PUBLIC_LEAK_CHECK, then public-leak-check.sh on PATH, then the pointer file under the
-// configuration home. With none of the three it refuses to start, naming the check and each place
-// it looked.
-func TestATmuxDaemonWithAnswersRefusesToStartWithoutALeakCheck(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), "")
-	onPath, home := t.TempDir(), t.TempDir()
-	binary(t, onPath, "gh")
-	noCheck := []string{"PATH=" + onPath, "HOME=" + home}
-	pointer := filepath.Join(home, ".config", "public-leak-check", "path")
-	want := "answers needs the shared public leak check on the daemon's host, which the answer loop's gh tool runs before every call, and none was found: " +
-		"PUBLIC_LEAK_CHECK names none, public-leak-check.sh is on no PATH entry, and the pointer file " + pointer + " could not be read: " +
-		"no such file or directory: install it with the check's own installer, or set PUBLIC_LEAK_CHECK to its path"
-	if _, err := readBoot(cfg, environLookup(noCheck), os.Getenv, false, quietLogger()); err == nil || err.Error() != want {
-		t.Fatalf("readBoot with answers and no leak check = %v, want %q", err, want)
+	// A test process that is root is the root of the second row as well, and reads that row's
+	// refusal for its own user: a daemon that is root may give its panes no user at all.
+	ownUser := "is the daemon's own user"
+	if os.Getuid() == 0 {
+		ownUser = "is root"
 	}
 
-	named := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-	checkDir := t.TempDir()
-	onCheckPath := leakguardtest.Write(t, checkDir, leakguardtest.Passes)
-	pointed := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-	if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pointer, []byte(pointed+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// A lower-case hex token fits the loader's grammar of a user name, so it reaches the lookup,
+	// whose refusal must not print it.
+	const token = "a3f9c2d17b8e4f6a0c5d9e2b7f1a4c8d"
 	for _, tc := range []struct {
-		name string
-		env  []string
-		want string
+		name, paneUser string
+		environ        []string
+		says           []string
+		absent         string
 	}{
-		{"PUBLIC_LEAK_CHECK", append(slices.Clone(noCheck), leakguard.CheckVar+"="+named), named},
-		{"public-leak-check.sh on PATH", []string{"PATH=" + onPath + string(filepath.ListSeparator) + checkDir, "HOME=" + home}, onCheckPath},
-		{"the pointer file", noCheck, pointed},
+		{name: "a user this host has no account for", paneUser: "legion-pane-nobody-made",
+			says: []string{`runtime.tmux.pane_user: this host has no user "legion-pane-nobody-made"`, "make the account and its own group first"}},
+		{name: "a token pasted where the name goes", paneUser: token, absent: token,
+			says: []string{"runtime.tmux.pane_user: this host has no user [a name that holds a token's run]", "make the account and its own group first"}},
+		{name: "root", paneUser: "root",
+			says: []string{"runtime.tmux.pane_user:", `the user "root" is root`, "reads every file on this host"}},
+		{name: "the daemon's own user", paneUser: me.Username,
+			says: []string{"runtime.tmux.pane_user:", ownUser}},
+		{name: "no sudo to run a helper through", paneUser: other.Name,
+			says: []string{"runtime.tmux.pane_user is " + other.Name, "no sudo on the daemon's PATH past its launcher directory", "LEGION_SUDO_PATH"}},
+		{name: "a daemon outside the pane user's group", paneUser: other.Name, environ: []string{"LEGION_SUDO_PATH=" + sudo},
+			says: []string{"runtime.tmux.pane_user is " + other.Name, "is not a member of that user's group", "gid " + strconv.Itoa(other.GID), "usermod -aG", "start the daemon again"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reads, err := readBoot(cfg, environLookup(tc.env), os.Getenv, false, quietLogger())
-			if err != nil || reads.answers.leakCheck != tc.want || reads.answers.leakCheckTag != "" {
-				t.Fatalf("readBoot = check %q, pin %q, %v; want the check %s and no pin", reads.answers.leakCheck, reads.answers.leakCheckTag, err, tc.want)
+			t.Parallel()
+			cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: tc.paneUser}}}
+
+			_, err := readTmux(cfg, append([]string{path}, tc.environ...), func(string) string { return "" }, false, thisHost(), quietLogger())
+
+			if err == nil {
+				t.Fatalf("readTmux refused nothing for the pane user %s", tc.paneUser)
+			}
+			for _, want := range tc.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("readTmux = %q, want it to name %q", err, want)
+				}
+			}
+			if tc.absent != "" && strings.Contains(err.Error(), tc.absent) {
+				t.Errorf("readTmux = %q, want nothing of %q", err, tc.absent)
 			}
 		})
-	}
-}
-
-// A Kubernetes daemon with `answers` reads at boot, beside its gh, the pin it installs the shared
-// public leak check at for the answer loop's gh tool: its environment's LEGION_LEAK_CHECK_TAG,
-// which the worker image sets. Without it, or with a pin not of the published shape, it refuses to
-// start, naming the check and the variable, and so does `legion config check`; a check on the
-// daemon's host is none of a Kubernetes daemon's.
-func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutTheCheckPin(t *testing.T) {
-	t.Parallel()
-	gh := binary(t, t.TempDir(), "gh")
-	machine := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-	noPin := []string{"PATH=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.CheckVar + "=" + machine}
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.LeakCheck = leakCheckSetting
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), dsnFileOf(t, conversationsDSN+"\n"))
-	const needs = "answers needs the shared public leak check, which the answer loop's gh tool runs before every call, " +
-		"and a Kubernetes daemon installs it at the tag LEGION_LEAK_CHECK_TAG names"
-	for _, tc := range []struct {
-		name string
-		env  []string
-		want string
-	}{
-		{"no pin", noPin, needs + ", which the daemon's environment does not set: run the daemon from the worker image, " +
-			"which sets it to the image's pin, or set it to the tag runtime.kubernetes.image pins (its ARG LEAK_CHECK_TAG)"},
-		{"a pin of another shape", append(slices.Clone(noPin), leakguard.TagVariable+"=v18"), needs + `, which is "v18", not of the published shape leak-check-v<n>`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := prepare(cfg, quietLogger(), overrides{environ: tc.env}); err == nil || err.Error() != tc.want {
-				t.Fatalf("prepare = %v, want %q", err, tc.want)
-			}
-			if _, _, err := CheckStart(cfg, environLookup(tc.env)); err == nil || err.Error() != tc.want {
-				t.Fatalf("CheckStart = %v, want %q", err, tc.want)
-			}
-		})
-	}
-	reads, err := readBoot(cfg, environLookup(append(slices.Clone(noPin), leakguard.TagVariable+"="+leakCheckTag)), os.Getenv, true, quietLogger())
-	if err != nil || reads.answers.leakCheckTag != leakCheckTag || reads.answers.leakCheck != "" {
-		t.Fatalf("readBoot = pin %q, check %q, %v; want the pin %s and no check of the host's", reads.answers.leakCheckTag, reads.answers.leakCheck, err, leakCheckTag)
-	}
-}
-
-// A Kubernetes daemon with `answers` refuses to start where the deployment names no shared leak
-// check (config's leak_check, leakguard.Setting): its gh tool installs the check from the
-// repository that setting names and holds it to that manifest digest, and a deployment with none
-// has neither. The refusal names the setting's two variables and its legion.yaml block, and comes
-// though the pin is set and a check is on the daemon's host; `legion config check` makes it too.
-// The same configuration with the setting reads the pin.
-func TestAKubernetesDaemonWithAnswersRefusesToStartWithoutTheLeakCheckSetting(t *testing.T) {
-	t.Parallel()
-	gh := binary(t, t.TempDir(), "gh")
-	machine := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
-	env := []string{"PATH=" + t.TempDir(), "LEGION_GH_PATH=" + gh, leakguard.CheckVar + "=" + machine, leakguard.TagVariable + "=" + leakCheckTag}
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.Answers = answersConfig(filepath.Join(t.TempDir(), "ran"), dsnFileOf(t, conversationsDSN+"\n"))
-	const want = "answers needs the shared public leak check, which the answer loop's gh tool runs before every call, " +
-		"and a Kubernetes daemon reads it from the repository the deployment's leak check setting names, which names none: " +
-		"set LEGION_LEAK_CHECK_REPOSITORY and LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's environment, " +
-		"or leak_check.repository and leak_check.manifest_sha256 in legion.yaml"
-	if _, err := prepare(cfg, quietLogger(), overrides{environ: env}); err == nil || err.Error() != want {
-		t.Fatalf("prepare with no leak check setting = %v, want %q", err, want)
-	}
-	if _, _, err := CheckStart(cfg, environLookup(env)); err == nil || err.Error() != want {
-		t.Fatalf("CheckStart with no leak check setting = %v, want %q", err, want)
-	}
-	cfg.LeakCheck = leakCheckSetting
-	if reads, err := readBoot(cfg, environLookup(env), os.Getenv, true, quietLogger()); err != nil || reads.answers.leakCheckTag != leakCheckTag {
-		t.Fatalf("readBoot under the setting = pin %q, %v; want the pin %s", reads.answers.leakCheckTag, err, leakCheckTag)
 	}
 }

@@ -143,7 +143,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	agent := ghtool.Agent{Issue: conv.Issue, Role: conv.Role, Session: conv.Session, Phase: facts.Phase, Repository: facts.Repository,
 		Head: facts.HandoffCommits[conv.Role], PullRequest: pullRequest}
 	if l.cfg.AppID != nil {
-		agent.AppID = l.cfg.AppID(conv.Role)
+		agent.AppID = l.cfg.AppID(ctx, conv.Issue, conv.Role)
 	}
 	tool, err := l.cfg.Tools.Open(ctx, agent, q.ID)
 	if err != nil {

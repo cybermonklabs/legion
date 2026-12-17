@@ -105,9 +105,9 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), notices: publisher, now: time.Now, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + releasedIssue}, nil
-		},
+		}},
 	}
 	r := &releasedRig{t: t, ctx: ctx, pool: pool, st: st, rt: rt, runner: runner, publisher: publisher,
 		token: mustClaimToken(t, releasedIssue, claim.RoleImplementer), pause: pauses}

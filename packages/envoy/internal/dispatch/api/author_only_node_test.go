@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -146,7 +147,7 @@ func (c *credentialReads) node(address string) model.GraphNode {
 // order, failing on anything but 200 or on a member count that is not theirs. With trees it is
 // read as the dashboard reads it, with `Dispatch-Trees: 1`, so that each member of kind block the
 // read answers the credential carries its text_tree.
-func (c *credentialReads) targets(trees bool, addresses ...string) []model.ReferenceTarget {
+func (c *credentialReads) targets(trees bool, addresses ...string) []displaymodel.ReferenceTarget {
 	c.t.Helper()
 	target := referenceTargetsOf(addresses...)
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -157,7 +158,7 @@ func (c *credentialReads) targets(trees bool, addresses ...string) []model.Refer
 	if response.Code != http.StatusOK {
 		c.t.Fatalf("%s: GET %s (trees %t) answers %d %s, want 200", c.name, target, trees, response.Code, response.Body.String())
 	}
-	answered := decodeBody[model.ReferenceTargets](c.t, response).Targets
+	answered := decodeBody[displaymodel.ReferenceTargets](c.t, response).Targets
 	if len(answered) != len(addresses) {
 		c.t.Fatalf("%s: the reference targets of %v (trees %t) answer %d members, want one each", c.name, addresses, trees, len(answered))
 	}
@@ -824,14 +825,14 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	// Search holds no leg for these kinds: each word answers no hit and a total of zero to both,
 	// beside the comment's own word, which it finds for both.
 	for _, reads := range []*credentialReads{aliceCookie, bobCookie} {
-		control := decodeBody[model.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(runCommentWord)))
-		if control.Total == 0 || !slices.ContainsFunc(control.Results, func(result model.SearchResult) bool {
+		control := decodeBody[displaymodel.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(runCommentWord)))
+		if control.Total == 0 || !slices.ContainsFunc(control.Results, func(result displaymodel.SearchResult) bool {
 			return result.Kind == graphstore.KindComment && result.ID == comment
 		}) {
 			t.Errorf("%s's search for %q answers %+v, want the comment %s: a search that finds nothing proves nothing", reads.name, runCommentWord, control, comment)
 		}
 		for _, node := range hidden {
-			found := decodeBody[model.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(node.word)))
+			found := decodeBody[displaymodel.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(node.word)))
 			if found.Total != 0 || len(found.Results) != 0 {
 				t.Errorf("%s's search for %q, the word of %s, answers total %d and %+v, want no hit and zero", reads.name, node.word, node.name, found.Total, found.Results)
 			}

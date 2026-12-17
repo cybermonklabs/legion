@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The live proof that when an issue Legion started closes and its last run had no retro, Legion
-# runs that retro after the close, in the way it runs a production check after a merge, and that
-# the retro of an open issue whose pull request merged sends its findings to the root architect
-# the same way (INFRA-5602, A1 and A2).
+# runs that retro after the close, as it runs a production check after a merge.
+# The task of an open issue's retro whose pull request merged tells it to report an unmet
+# requirement with report_defect.
 #
 # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
 # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
@@ -28,9 +28,9 @@
 #      child PC starts, closed done -> one retro task to P's implementer (Spawn), retro completes.
 #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
 #      200 with rating, claim and session kept with no suspend/resume/spawn, no second retro task.
-#   9. merged-early: a seventh child whose PR merges before merging -> open retro task names T's
-#      architect and the pending-sibling clause, completes, then closes on its checks after its
-#      merge with no second retro.
+#   9. merged-early: a seventh child whose PR merges before merging -> open retro task names
+#      report_defect and not T's architect's role topic. The retro completes, then the child
+#      closes on its checks after its merge with no second retro.
 #  17. sent-back-then-closed: another child whose retro moves work back to implementing (row
 #      ends failed, no rating), then closed done -> no retro after close.
 #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
@@ -72,7 +72,7 @@
 #     bash scripts/e2e/retro-after-close.sh
 # LEGION_TEST_PG_DSN is required and names a loopback PostgreSQL server; prerequisites refuses any
 # non-loopback host with exit 2 before the driver builds or the broker starts. The broker is the
-# run's own: LEGION_E2E_NATS_BIN, or the pinned v2.15.1 installed with `go install`, started with
+# run's own: LEGION_E2E_NATS_BIN, or the pinned v2.15.4 installed with `go install`, started with
 # JetStream on a port the kernel picks and stopped on any exit. RETRO_AFTER_CLOSE_EVIDENCE_DIR
 # (default a fresh directory under TMPDIR, or /tmp when unset, kept and printed) holds the
 # transcript, the nats-server's log, the daemon's own log and the driver's output.

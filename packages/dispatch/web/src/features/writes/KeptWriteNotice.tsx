@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -18,7 +18,7 @@ export function KeptWriteNotice({
   onDiscard,
   onRetry,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
+}: Omit<ComponentProps<"div">, "children"> & {
   readonly alert?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;

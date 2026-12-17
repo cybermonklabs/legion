@@ -19,9 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
@@ -419,42 +421,22 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The schema half: one timestamped pair, a census that counts nobody and an `up` that writes
-	// no row, so the deploy takes the catalog write and nothing else.
-	t.Run("the migration is a timestamped pair that writes no row", func(t *testing.T) {
-		_, database := newTestHandlerWithStore(t)
+	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
+	// the catalog write and nothing else.
+	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
 		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.*.sql"))
+		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
 		if err != nil {
 			t.Fatalf("read %s: %v", directory, err)
 		}
 		slices.Sort(found)
-		if len(found) != 2 {
-			t.Fatalf("the asks_asked_of migration is %v, want a census and an up", found)
+		if len(found) != 1 {
+			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
 		}
-		censusPath, upPath := found[0], found[1]
-		if filepath.Base(censusPath) != strings.TrimSuffix(filepath.Base(upPath), ".up.sql")+".census.sql" {
-			t.Fatalf("the migration pair is %v, want <id>_asks_asked_of.census.sql beside <id>_asks_asked_of.up.sql", found)
-		}
+		upPath := found[0]
 		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
 		if _, err := time.Parse("20060102150405", identifier); err != nil {
 			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		censusText, err := os.ReadFile(censusPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", censusPath, err)
-		}
-		statements := pgmigrate.Statements(string(censusText))
-		if len(statements) != 1 {
-			t.Fatalf("the census holds %d statements (%v), want one", len(statements), statements)
-		}
-		var counted int
-		if err := database.Pool.QueryRow(context.Background(), statements[0]).Scan(&counted); err != nil {
-			t.Fatalf("run the census %q: %v", statements[0], err)
-		}
-		if counted != 0 {
-			t.Fatalf("the census answers %d, want 0: this migration refuses no row", counted)
 		}
 
 		upText, err := os.ReadFile(upPath)
@@ -494,7 +476,7 @@ func TestAskAskedOf(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 			documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-			t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 			return documentService
 		})
 		issue := createInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")

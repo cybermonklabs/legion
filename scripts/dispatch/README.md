@@ -170,6 +170,15 @@ appended as one JSONL line as it lands, and a pass started again skips every uni
 so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
 to an outage and was discarded.
 
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
+
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
 `TestDifferentialDump`): a document version is held to the editing engine in `DisplayVersion`, and

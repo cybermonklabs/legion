@@ -27,13 +27,13 @@ import (
 )
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
-// declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles or a role the
-// deployment defines: a name of legionclaim.RolePattern but controller. Its role token is the claim
-// token of an agent of that role on its issue: the role's first agent, which takes the role's own
-// name, or a later agent, which takes a numbered name of the role (Validate). Readers ignore
-// fields they do not know, so a later writer may add some, and an entry an earlier writer stored
-// with a field since dropped, such as the `released` of an idle-released claim, reads as the entry
-// without it.
+// declares (listenerwire.LegionAgentEntry). Its role is one of legionclaim.Roles, a role the
+// deployment defines or a role the issue's plan defines: a name of legionclaim.RolePattern but
+// controller. Its role token is the claim token of an agent of that role on its issue: the role's
+// first agent, which takes the role's own name, or a later agent, which takes a numbered name of
+// the role (Validate). Readers ignore fields they do not know, so a later writer may add some, and
+// an entry an earlier writer stored with a field since dropped, such as the `released` of an
+// idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by
@@ -164,8 +164,9 @@ func ValidateRoleToken(token string) error {
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
 // legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<agent>
 // (legionclaim.CutClaimToken). The agent's name is the role for a role's first agent, one of
-// Legion's six or a role the deployment defines, and a numbered name of the role for a later
-// agent, such as implementer-2 (Validate). A token ValidateRoleToken refuses reads as neither.
+// Legion's six or a role the deployment or the issue's plan defines, and a numbered name of the
+// role for a later agent, such as implementer-2 (Validate). A token ValidateRoleToken refuses
+// reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""

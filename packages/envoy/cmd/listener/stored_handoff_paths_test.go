@@ -122,7 +122,9 @@ func TestAHandedOverSendKeepsItsHandoffOptOut(t *testing.T) {
 	assertStoredHandoffHeader(t, rig.deps.client, contracts.LegacyAgentSubject(previous), true)
 	rig.stopCleanly(t, previous, process, standIn, role)
 
-	rig.startTaker(t, successor)
+	// The successor's process leaves the copy unread: a copy its consumer took is skipped with no
+	// hand-off at all (consumerTookCopy), so only an unread copy reaches the opt-out.
+	rig.startHolder(t, successor)
 	rig.claimReplacing(t, successor, role, previous, "")
 	waitFor(t, "the direct message to be copied to the replacement session", func() bool {
 		return rig.handedOverCopies(t, successor, sent.EventID) == 1

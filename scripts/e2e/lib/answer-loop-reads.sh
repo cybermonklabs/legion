@@ -601,7 +601,7 @@ answer_totals() {
 # ---- the stopped agents' conversations ---------------------------------------------------------------
 # conversation_text NAME reads the session file or joins the SQL row and its parts.
 conversation_text() {
-  local file=${agent[$store:$1.file]:-} sql_path
+  local file=${agent["$store:$1.file"]:-} sql_path
   [ -n "$file" ] || return 1
   if [ "$store" = postgres ]; then
     sql_path=${file//\'/\'\'}

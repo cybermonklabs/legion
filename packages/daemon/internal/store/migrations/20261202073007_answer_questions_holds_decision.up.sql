@@ -27,8 +27,7 @@
 -- There is no down file: migrations here are forward-only. The release before this one names
 -- answer_questions in no statement, so it boots with the two columns standing, and its migrator
 -- refuses no version it does not know (store.Migrate). A rollback leaves the columns and this
--- version's schema_version row as they are, so no statement is owed on the way back and this
--- header carries none: the roll forward finds the version recorded and does not run this file
--- again.
+-- version's schema_version row as they are. This migration carries no way back: the roll forward
+-- finds the version recorded and does not run this file again.
 alter table answer_questions add column holds_decision boolean not null default false;
 alter table answer_questions add column decision_relayed boolean not null default false;

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
@@ -24,9 +25,10 @@ import (
 // modelTransport carries every model call of a run. It puts the endpoint's token, read again for
 // the attempt, on each request; adds the endpoint's own query parameters to it; takes the run's
 // Final schema out of a Messages API body that offers the model a tool and puts it in every other
-// body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry: at
-// once with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
-// transport error within the run's time.
+// body back in the order its caller wrote it (inFinalOrder); makes the run's one retry: at once
+// with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
+// transport error within the run's time; and keeps the error status the final attempt of each
+// call was answered with (refused).
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
@@ -43,6 +45,12 @@ type modelTransport struct {
 	// end is the end of the run or the decision on clock, which the retry's pause must come
 	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
 	end time.Time
+	// refused is the error status, a 4xx or a 5xx, that the final attempt of the last call this
+	// transport carried was answered with, and zero where that attempt was answered a success or
+	// a redirect or got no answer at all. RoundTrip writes it as each call returns, so a call
+	// whose resend got no answer after a 401, or whose retry got a success, keeps no status of an
+	// attempt before; Run reads it once the call's stream has ended (Result.Status).
+	refused atomic.Int32
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
@@ -93,7 +101,21 @@ func shownFailure(base string, err error) error {
 // defaultRetryWait is how long the retry waits when the response names no wait (retryable).
 const defaultRetryWait = time.Second
 
+// RoundTrip makes one model call (send) and records the error status its final attempt was
+// answered with, or none (modelTransport.refused).
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.send(req)
+	status := 0
+	if err == nil && resp.StatusCode >= http.StatusBadRequest {
+		status = resp.StatusCode
+	}
+	t.refused.Store(int32(status))
+	return resp, err
+}
+
+// send makes one model call: its first attempt, and the one resend or retry the response or the
+// transport error of that attempt calls for.
+func (t *modelTransport) send(req *http.Request) (*http.Response, error) {
 	var body []byte
 	if req.Body != nil {
 		var err error

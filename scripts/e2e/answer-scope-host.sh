@@ -26,7 +26,9 @@ transcript_to "$evidence/transcript.log"
 
 started=$SECONDS
 check=setup
-failure=
+# The failure the verdict names. Its name is this script's own: lib/start-settings.test.ts reads every
+# script's variables as one namespace, and fail's message holds whatever its callers pass.
+scope_failure=
 work=
 linger_enabled=0
 control=${ANSWER_SCOPE_HOST_CONTROL:-0}
@@ -39,22 +41,22 @@ verdict='answer scope host e2e'
 
 begin() { check=$1; check_started=$SECONDS; printf '== %s\n' "$check"; }
 pass() { printf 'ok %s (%ss)\n' "$check" "$((SECONDS - check_started))"; }
-fail() { failure=$*; printf 'FAIL %s: %s\n' "$check" "$failure" >&2; exit 1; }
+fail() { scope_failure=$*; printf 'FAIL %s: %s\n' "$check" "$scope_failure" >&2; exit 1; }
 
 cleanup() {
   local rc=$?
   trap - ERR
   if [ "$linger_enabled" = 1 ] && ! timeout 30 sudo -n loginctl disable-linger "$USER"; then
     printf 'FAIL teardown: could not disable linger for %s\n' "$USER" >&2
-    rc=1; check=teardown; failure='could not disable linger'
+    rc=1; check=teardown; scope_failure='could not disable linger'
   fi
   if [ -n "$work" ] && ! rm -rf -- "$work"; then
     printf 'FAIL teardown: could not remove %s\n' "$work" >&2
-    rc=1; check=teardown; failure='could not remove work directory'
+    rc=1; check=teardown; scope_failure='could not remove work directory'
   fi
   printf 'evidence: %s\n' "$evidence"
   run_verdict "$rc" "$verdict: PASS in $((SECONDS - started))s" \
-    "$verdict: FAIL at $check: ${failure:-run stopped before the check finished}"
+    "$verdict: FAIL at $check: ${scope_failure:-run stopped before the check finished}"
 }
 trap cleanup EXIT
 trap 'fail "line $LINENO exited with status $?"' ERR

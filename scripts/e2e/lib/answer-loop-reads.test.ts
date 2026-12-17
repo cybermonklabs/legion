@@ -2213,18 +2213,18 @@ gpt_model=openai/gpt-6.1-sol; gpt_model_id=gpt-6.1-sol
 inbox=$(inbox_listing); evidence=$gpt_evidence
 if a10_gpt_read ${args}; then echo held; else echo failed; fi
 echo "$read_said"`);
-    // Handed the listing last, it reads each ID=EVENT's reply from that listing, not the file.
-    const judged = gpt('A10-gpt 0 gpt-repository-module=event-one "$inbox"');
+    // Handed the listing last, it reads each ID:EVENT's reply from that listing, not the file.
+    const judged = gpt('A10-gpt 0 gpt-repository-module:event-one "$inbox"');
     expect(judged.out).toMatch(/^failed\nGPT-6\.1: /);
     expect(judged.err).toContain("GPT-6.1: A10-gpt-1 (gpt-repository-module): event event-one;");
     expect(judged.err).toContain("reply: In Reply To: event-one Message: The write-through cache");
     for (const args of [
-      "A10-gpt 0 gpt-repository-module=event-one",
-      'A10-gpt 0 "$inbox" gpt-repository-module=event-one',
-      "A10-gpt 0 '' gpt-repository-module=event-one",
+      "A10-gpt 0 gpt-repository-module:event-one",
+      'A10-gpt 0 "$inbox" gpt-repository-module:event-one',
+      "A10-gpt 0 '' gpt-repository-module:event-one",
     ]) {
       expect(gpt(args).out, args).toBe(
-        'failed\nhanded no inbox listing (inbox_listing), but "gpt-repository-module=event-one" in its place\n'
+        'failed\nhanded no inbox listing (inbox_listing), but "gpt-repository-module:event-one" in its place\n'
       );
     }
     expect(gpt("A10-gpt 0").out).toBe(
@@ -4263,7 +4263,12 @@ host.describe("the daemon's own record and state", () => {
 host.describe("A13: the branch's answer against the base commit's", () => {
   test("run_a13 executes the guide's rollback block for each base project before probing it", () => {
     const workspace = join(dir, "a13-guide");
-    const guidePath = join("docs", "rollbacks", "20261202073000_answer_tool_calls.md");
+    const guidePath = join(
+      "docs",
+      "rollbacks",
+      "sections",
+      "rolling-back-below-the-release-that-answers-for-a-stopped-agent.md"
+    );
     const guide = readFileSync(join(e2e, "..", "..", guidePath), "utf8");
     const workspaceGuide = join(workspace, guidePath);
     const block = "   ```bash\n   # Disable this project's answer hand-offs before rollback.\n";
@@ -6136,7 +6141,7 @@ a10_signed_read() { read_said="no reply to $1; ${handing(5)}"; return 1; }`,
       {
         row: "A10",
         call: "control_resumed_a10 gpt",
-        body: `control[files:A10.gpt]='gpt-repository-module=g1 gpt-repository-go=g2'; control[files:gpt.m]=0
+        body: `control[files:A10.gpt]='gpt-repository-module:g1 gpt-repository-go:g2'; control[files:gpt.m]=0
 a10_gpt_read() { read_said="no reply to $3; handed inbox of $(jq length <<<"\${!#}")"; return 1; }`,
       },
       {

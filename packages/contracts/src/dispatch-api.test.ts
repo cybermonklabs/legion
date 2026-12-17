@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
+import recordedAnswers from "../fixtures/my-answers-v1-head.json";
+import apiDocument from "../schemas/dispatch-openapi.json";
 import type { BlockTypeSchema } from "./block-schema.generated";
 import {
   type Actor,
@@ -20,6 +24,7 @@ import {
   type AskThread,
   answerNotKept,
   BlockInvalidEventPayloadSchema,
+  CHECK_STATES_UNSETTLED,
   type ChangedReference,
   type Comment,
   CommentEventPayloadSchema,
@@ -207,6 +212,18 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(409, IDEMPOTENCY_KEY_COMMITTED)).toBe(false);
     expect(retriesUnderKey(409, undefined)).toBe(false);
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
+  });
+
+  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
+  // under that key it is replayed, so neither client asks again into a later settle.
+  test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
+    expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
+    for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
+      expect(retriesUnderKey(503, code)).toBe(true);
+    }
+    for (const status of [500, 502, 504]) {
+      expect(retriesUnderKey(status, CHECK_STATES_UNSETTLED)).toBe(true);
+    }
   });
 });
 
@@ -860,6 +877,28 @@ test("models answer changes, ask answer history, and the answers page", () => {
     thread.answers,
     page.rows[0]?.current,
   ]).toEqual([answer.at, ["Hold"], [answer], [], true]);
+});
+
+test("a recorded answers page preserves the v1 contract while adding optional issue context", () => {
+  const answer = recordedAnswers satisfies MyAnswersResponse;
+  // This is the recorded Go-emitted schema; JSON imports widen its keyword literals.
+  const baseSchema = z.fromJSONSchema(baseAnswersSchema as unknown as z.core.JSONSchema.JSONSchema);
+  const schema = z.fromJSONSchema({
+    $ref: "#/$defs/MyAnswersResponse",
+    $defs: JSON.parse(
+      JSON.stringify(apiDocument.components.schemas).replaceAll("#/components/schemas/", "#/$defs/")
+    ),
+  });
+  expect(baseSchema.safeParse(answer).success).toBe(true);
+  expect(schema.parse(answer)).toEqual(answer);
+  expect(answer.rows[0]).toMatchObject({ project: "TEST", root: "TEST-1" });
+  // The old required question cannot be renamed and still pass this check.
+  const renamed = structuredClone(answer);
+  const row = renamed.rows[0];
+  if (row === undefined) throw new Error("the recorded server response has no rows");
+  Reflect.set(row, "prompt", row.question);
+  Reflect.deleteProperty(row, "question");
+  expect(baseSchema.safeParse(renamed).success).toBe(false);
 });
 
 test("models the Inbox's Reply and Agent rows and the read mark's event", () => {

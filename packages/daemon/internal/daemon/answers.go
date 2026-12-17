@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -102,13 +103,13 @@ func (a *answering) run(ctx context.Context, connError func(error) error) error 
 	defer stop()
 	group, running := errgroup.WithContext(running)
 	group.Go(func() error {
-		if err := a.handoffs.Run(store.ForConcurrentWorker(running), a.loop.Receive); err != nil {
+		if err := a.handoffs.Run(pg.Worker(running, pg.ClassSupervise), a.loop.Receive); err != nil {
 			return fmt.Errorf("the answer loop's hand-offs stopped: %w", connError(err))
 		}
 		return nil
 	})
 	group.Go(func() error {
-		a.loop.Run(store.ForConcurrentWorker(running))
+		a.loop.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	return group.Wait()
@@ -202,9 +203,10 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 		PassOn:         controllerPassOn{pool: w.pool, records: w.records, now: time.Now, log: w.log},
 		Decisions:      routedDecisions{outbox: w.outbox, now: time.Now, log: w.log},
 		Wakes:          releasedWakes{outbox: w.outbox, now: time.Now, log: w.log},
-		AppID: func(role claim.Role) string {
-			// A role the deployment does not define acts as no App; its id is then none.
-			switch app, err := appauth.AppRoleFor(role, w.deployed); {
+		AppID: func(ctx context.Context, issue string, role claim.Role) string {
+			// A role that neither the deployment nor the issue's plan defines acts as no App, and a
+			// plan that cannot be read names none; its id is then none.
+			switch app, err := w.roleApps.Of(ctx, issue, role); {
 			case err != nil:
 				return ""
 			case app == appauth.Implement:
@@ -270,14 +272,17 @@ func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p
 	} else {
 		w.log.Info("answers: the gh tool's leak guard runs the machine's shared public leak check, resolved at each call", "check", p.answers.leakCheck)
 	}
-	// Credential builds a role's bundle as a pane's is built, over the daemon's token source
-	// whole (w.apps), since a bundle reads the owners each App is installed on. It records what it
-	// read in no record of the daemon's (plan.installed, plan.left): those are what the daemon's
-	// launches and its drift check read, and an answer's bundle is neither.
+	// Credential builds a role's bundle as a pane's is built: over the daemon's token source whole
+	// (w.apps), since a bundle reads the owners each App is installed on, the role's App on its
+	// issue (w.roleApps), and the repositories the daemon records for the claim
+	// (claimRepositoriesOf), so an answer reaches the repositories its agent's claim works and no
+	// others. It records what it read in no record of the daemon's (plan.installed, plan.left):
+	// those are what the daemon's launches and its drift check read, and an answer's bundle is
+	// neither.
 	host := ghtool.Host{
 		GH: p.answers.gh, Git: p.tools["git"], Legion: legion, StateDir: cfg.StateDir,
 		LeakCheck: check, LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256, PrivateNameRules: p.secrets[leakguard.RulesSecret], Environ: environ,
-		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.deployed, w.log),
+		Credential: appauth.GitHubCredential(w.apps, p.repositories.servesRepository, cfg.RepositoryRenames, nil, nil, w.roleApps, claimRepositoriesOf(st, cfg.Project), w.log),
 		Calls:      st, Log: w.log, Now: time.Now,
 	}
 	return ghTools{host: host, bounds: cfg.Answers.Bounds}, stop, nil
@@ -375,11 +380,13 @@ func (r transientReads) Get(ctx context.Context, tag string) (leakguard.Served, 
 }
 
 // recordFacts reads an agent's issue from the daemon's record for the change note: the status
-// Dispatch showed, the phase, its pull request as the daemon's GitHub reads last observed it, and
-// the repository it works; and, for the gh tool, the commit each role's phases row records it
-// completed its round against, which a review the agent submits names as the head it read
-// (ghtool.Agent.Head). The issue, its pull request and its phases rows are read in one
-// transaction. The repository is the record's, else the one kept for the issue at its launch,
+// Dispatch showed, the phase, its pull request as the daemon's GitHub reads last observed it (the
+// own pull request of the task that merges, record.Store.MergePullRequestRow, read as its row
+// alone since nothing here writes it back), and the repository it works; and, for the gh tool,
+// the commit each role's phases row records it completed its round against, which a review the
+// agent submits names as the head it read (ghtool.Agent.Head). The issue, its pull request and its
+// phases rows are read in one transaction. The repository is the record's, else the one kept for
+// the issue at its launch,
 // else the one Dispatch resolves the issue to (questionRepository), and its read prepares and
 // launches nothing: a question starts no repository cache and adds nothing to what intake hears.
 type recordFacts struct{ w *workflowRuntime }
@@ -393,7 +400,7 @@ func (r recordFacts) Facts(ctx context.Context, key string) (answerloop.IssueFac
 		if issue, err = r.w.records.Issue(ctx, tx, key); err != nil {
 			return err
 		}
-		if pr, err = r.w.records.PullRequest(ctx, tx, key); err != nil {
+		if pr, err = r.w.records.MergePullRequestRow(ctx, tx, key); err != nil {
 			return err
 		}
 		phases, err = r.w.records.Phases(ctx, tx, key)

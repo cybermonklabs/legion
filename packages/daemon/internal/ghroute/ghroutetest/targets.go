@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // The resolver tables ghroute's TargetOf tests read (route_test.go, printed_test.go): the rows of
@@ -588,7 +589,8 @@ func WriteRoutedBundle(t testing.TB) string {
 			"sjawhar": ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("octocat/moved", "sjawhar/moved"), ghrepo.MustRename("sjawhar/gone", "nobody/gone")},
-	}); err != nil {
+		// No pane reads this bundle: the helper writes it for a routing test of this process.
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root

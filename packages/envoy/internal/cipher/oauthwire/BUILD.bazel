@@ -16,6 +16,8 @@ go_test(
     srcs = [
         "oauthwire_test.go",
         "projects_test.go",
+        "valid_for_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [":oauthwire"],
 )

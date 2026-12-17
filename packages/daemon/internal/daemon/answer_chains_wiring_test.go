@@ -291,11 +291,11 @@ func TestAStoppedAgentsAnswerCarriesTheChainsOhMyPiReadsFromItsWholeOverlayList(
 					}
 					tree := *issue
 					tree.Key, tree.Tree = root, root
-					if err := records.PutIssue(ctx, tx, tree); err != nil {
+					if _, err := seedIssueAt(ctx, tx, records, tree, tree.Phase); err != nil {
 						return err
 					}
 					issue.Tree = root
-					if err := records.PutIssue(ctx, tx, *issue); err != nil {
+					if _, err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
 						return err
 					}
 					now := time.Now()

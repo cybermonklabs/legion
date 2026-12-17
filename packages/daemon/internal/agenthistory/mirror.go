@@ -69,12 +69,18 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	}, ""
 }
 
-// agentTokenOfRole says whether token names an agent of role on project and issue, including a
-// numbered agent whose claim is distinct from the role's first agent.
+// agentTokenOfRole says whether token names an agent of role on project and issue: the role's own
+// agent (claim.RoleAgentName), or a numbered agent of it (claim.NumberedAgentRole), whose claim is
+// distinct from the role's first agent.
 func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
 	_, agent, ok := token.Cut()
-	if !ok || !claim.IsRole(role) || !claim.AgentOfRole(agent, role) {
+	if !ok || !claim.IsRole(role) {
 		return false
+	}
+	if agent != claim.RoleAgentName(role) {
+		if numbered, ok := claim.NumberedAgentRole(string(agent), []claim.Role{role}); !ok || numbered != role {
+			return false
+		}
 	}
 	want, err := claim.AgentToken(project, issue, agent)
 	return err == nil && token == want

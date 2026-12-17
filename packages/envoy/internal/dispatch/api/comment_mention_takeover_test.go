@@ -17,6 +17,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ func takeOverServer(t *testing.T) (*takeOverListener, *takeOverTries, http.Handl
 		}
 		listener.serve(w, r)
 	}))
-	t.Cleanup(front.Close)
+	testcleanup.Add(t, front.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: front.URL, clock: clock, takeoverWindow: listenerTakeoverWindow,
 	})

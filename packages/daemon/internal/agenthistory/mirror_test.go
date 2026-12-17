@@ -273,9 +273,12 @@ func (s *standIn) entry(raw []byte) (Entry, error) {
 	if err := strictly(raw, &entry); err != nil {
 		return Entry{}, err
 	}
+	role := claim.Role(entry.Role)
 	_, agent, ok := claim.Token(entry.RoleToken).Cut()
 	token, err := claim.AgentToken(entry.LegionProject, entry.Issue, agent)
-	if !ok || !claim.AgentOfRole(agent, claim.Role(entry.Role)) || err != nil || string(token) != entry.RoleToken {
+	numbered, isNumbered := claim.NumberedAgentRole(string(agent), []claim.Role{role})
+	ofRole := agent == claim.RoleAgentName(role) || isNumbered && numbered == role
+	if !ok || !ofRole || err != nil || string(token) != entry.RoleToken {
 		return Entry{}, fmt.Errorf("role_token %s is not the one %s, %s and %s build", entry.RoleToken, entry.LegionProject, entry.Issue, entry.Role)
 	}
 	if at, err := time.Parse(time.RFC3339, entry.StartedAt); err != nil || at.Location() != time.UTC || !strings.HasSuffix(entry.StartedAt, "Z") {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -281,7 +282,7 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 	spec := run.spec
-	work, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), spec.AckWait)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), spec.AckWait)
 	defer cancel()
 	stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 	_, err = handle(work, handoff, message.Data())

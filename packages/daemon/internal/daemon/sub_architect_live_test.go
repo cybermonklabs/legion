@@ -177,11 +177,11 @@ func (r *subArchitectLive) seed() {
 	r.board.show(r.tree, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.tree, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.tree, Project: r.cfg.Project,
 			Title: r.tree, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
 			LastDispatchSeq: r.seq, HandedOver: true,
-		}); err != nil {
+		}, phase.Planning); err != nil {
 			return err
 		}
 		if err := r.admit(ctx, tx, r.tree); err != nil {
@@ -455,7 +455,19 @@ func (r *subArchitectLive) failureStep() {
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPrompt(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
+	// A pass straddling the synthetic hour would count it as work and defer the next owed
+	// admission pass for two hours. The daemon's fact turn includes its pass-report hook.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	defer cancel()
+	r.built.mu.Lock()
+	pool := r.built.store.Pool()
+	r.built.mu.Unlock()
+	release, err := pool.FactTurn(ctx)
+	if err != nil {
+		t.Fatalf("take the daemon's fact turn before advancing its clock: %v", err)
+	}
 	r.clock.pass(subArchitectClockLag)
+	release()
 	r.note("advanced the daemon's clock by one hour to wall time; the next phase start can retry %s without clearing its failure history", architect)
 	handoff := r.board.handoff(c, "plan", planner.session)
 	mark = len(r.rt.Calls())
@@ -826,8 +838,8 @@ func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []s
 // publishIssueBy is publishIssue with the event's actor given: a session's own write carries
 // {"kind": "session", "id": <its session>}. No issue it publishes carries the Legion label: a child
 // needs none, and the blocker is one Legion does not work. The event stands for a write already on
-// Dispatch's board, so the board shows it first, and Dispatch's reads of key answer its links
-// (linkedDispatch).
+// Dispatch's board, so the board shows it first and stores the event (publishDispatch), and
+// Dispatch's reads of key answer its links (linkedDispatch).
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -844,14 +856,10 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event: %v", err)
-	}
-	return r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 }
 
 // register brings the launched claim of role on issue to ready, as its pane's shim and its agent

@@ -1217,14 +1217,6 @@
           "completed_at": "2026-12-03T19:09:09Z"
         },
         {
-          "name": "Isolation test for store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack)",
-          "status": "completed",
-          "conclusion": "success",
-          "number": 63,
-          "started_at": "2026-12-03T19:09:09Z",
-          "completed_at": "2026-12-03T19:09:10Z"
-        },
-        {
           "name": "Identity check test for deploy/scripts/up-dispatch.sh (fakes docker but for the runner's docker compose, which resolves the compose file)",
           "status": "completed",
           "conclusion": "success",

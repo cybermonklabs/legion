@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
 import {
+  audienceEnvironment,
   claimChecks,
   forgeActionsToken,
   PROBE_OUTCOMES,
   type ProbeContext,
   type ProofOptions,
+  proofAudience,
   proofOptions,
   requireProbeOutcome,
   requireStoredProbe,
@@ -18,6 +20,9 @@ const B = "b2".repeat(20);
 const C = "c3".repeat(20);
 const REPOSITORY = "example-org/probe";
 const DEEP = ".github/workflows/formal-models-deep-jobs.yaml";
+const AUDIENCE = "proof-only";
+/** A candidate's DISPATCH_SERVER_URL, the audience when --audience is omitted. */
+const SERVER_URL = "http://127.0.0.1:43210";
 const options: ProofOptions = {
   driverCheckout: "/driver",
   driverCommit: "d4".repeat(20),
@@ -29,7 +34,7 @@ const options: ProofOptions = {
   check: "probe-result",
   context: "standalone",
   receipt: "/output/receipt.json",
-  audience: "proof-only",
+  audience: AUDIENCE,
   defaultBranch: "main",
   negativeRef: "refs/heads/proof/negative",
   negativeCommit: C,
@@ -38,7 +43,7 @@ const options: ProofOptions = {
 
 const baseClaims = {
   iss: GITHUB_ACTIONS_ISSUER as typeof GITHUB_ACTIONS_ISSUER,
-  aud: options.audience,
+  aud: AUDIENCE,
   repository: REPOSITORY,
   workflow_ref: `${REPOSITORY}/${DEEP}@refs/heads/main`,
   workflow_sha: B,
@@ -121,27 +126,30 @@ describe("Actions result proof contract", () => {
         workflow_ref: `${REPOSITORY}/${caller}@${ref}`,
         job_workflow_ref: `${REPOSITORY}/${job}@${ref}`,
       };
-      expect(Object.values(claimChecks(configured, claims)).every(Boolean)).toBe(true);
-      expect(claimChecks(configured, { ...claims, event_name: "schedule" }).event_is_manual).toBe(
-        false
-      );
+      expect(Object.values(claimChecks(configured, claims, AUDIENCE)).every(Boolean)).toBe(true);
       expect(
-        claimChecks(configured, { ...claims, workflow_ref: "another/workflow@ref" })
+        claimChecks(configured, { ...claims, event_name: "schedule" }, AUDIENCE).event_is_manual
+      ).toBe(false);
+      expect(
+        claimChecks(configured, { ...claims, workflow_ref: "another/workflow@ref" }, AUDIENCE)
           .workflow_matches_context
       ).toBe(false);
       expect(
-        claimChecks(configured, { ...claims, job_workflow_ref: "another/job@ref" })
+        claimChecks(configured, { ...claims, job_workflow_ref: "another/job@ref" }, AUDIENCE)
           .job_workflow_matches_context
       ).toBe(false);
-      expect(claimChecks(configured, { ...claims, sha: A }).reporting_commit_matches).toBe(false);
       expect(
-        claimChecks(configured, { ...claims, ref: "refs/heads/unrelated" }).ref_matches_context
+        claimChecks(configured, { ...claims, sha: A }, AUDIENCE).reporting_commit_matches
       ).toBe(false);
-      expect(claimChecks(configured, { ...claims, aud: "wrong-audience" }).audience_matches).toBe(
-        false
-      );
-      expect(claimChecks(configured, { ...claims, exp: 0 }).token_is_current).toBe(false);
-      expect(Object.keys(claimChecks(configured, claims)).sort()).toEqual([
+      expect(
+        claimChecks(configured, { ...claims, ref: "refs/heads/unrelated" }, AUDIENCE)
+          .ref_matches_context
+      ).toBe(false);
+      expect(
+        claimChecks(configured, { ...claims, aud: "wrong-audience" }, AUDIENCE).audience_matches
+      ).toBe(false);
+      expect(claimChecks(configured, { ...claims, exp: 0 }, AUDIENCE).token_is_current).toBe(false);
+      expect(Object.keys(claimChecks(configured, claims, AUDIENCE)).sort()).toEqual([
         "audience_matches",
         "check_run_id_present",
         "configured_ancestor_differs_from_reporting",
@@ -163,10 +171,77 @@ describe("Actions result proof contract", () => {
   });
 
   test("the configured ancestor check records inequality, not an ancestry claim", () => {
-    expect(claimChecks(options, baseClaims).configured_ancestor_differs_from_reporting).toBe(true);
     expect(
-      claimChecks(options, { ...baseClaims, sha: A }).configured_ancestor_differs_from_reporting
+      claimChecks(options, baseClaims, AUDIENCE).configured_ancestor_differs_from_reporting
+    ).toBe(true);
+    expect(
+      claimChecks(options, { ...baseClaims, sha: A }, AUDIENCE)
+        .configured_ancestor_differs_from_reporting
     ).toBe(false);
+  });
+
+  test("the audience check compares the token with the resolved audience, not the option", () => {
+    const atServer = { ...baseClaims, aud: SERVER_URL };
+    expect(claimChecks(options, atServer, SERVER_URL).audience_matches).toBe(true);
+    expect(claimChecks(options, baseClaims, SERVER_URL).audience_matches).toBe(false);
+    expect(claimChecks(options, atServer, AUDIENCE).audience_matches).toBe(false);
+  });
+
+  test("without --audience the token's audience is the candidate's DISPATCH_SERVER_URL", () => {
+    const omitted = proofOptions([...ARGUMENTS, "--probe-context", "forged-token"]);
+    expect(omitted).not.toHaveProperty("audience");
+    expect(omitted?.audience).toBeUndefined();
+    expect(audienceEnvironment(omitted?.audience)).toEqual({});
+    expect(proofAudience(omitted?.audience, SERVER_URL)).toBe(SERVER_URL);
+    for (const empty of [["--audience", ""], ["--audience="]]) {
+      expect(() => proofOptions([...ARGUMENTS, "--probe-context", "standalone", ...empty])).toThrow(
+        "audience must not be empty"
+      );
+    }
+    expect(
+      proofOptions([...ARGUMENTS, "--probe-context", "standalone", "--audience", AUDIENCE])
+    ).toMatchObject({ audience: AUDIENCE });
+  });
+
+  test("an explicit http(s) origin audience is also a served origin", () => {
+    for (const [given, origin] of [
+      ["https://dispatch.example.test", "https://dispatch.example.test"],
+      ["https://dispatch.example.test/", "https://dispatch.example.test"],
+      ["http://dispatch.example.test:8080", "http://dispatch.example.test:8080"],
+      ["https://10.0.0.7:8443", "https://10.0.0.7:8443"],
+      ["https://xn--bcher-kva.example", "https://xn--bcher-kva.example"],
+    ] as const) {
+      expect(audienceEnvironment(given)).toEqual({
+        DISPATCH_RESULTS_OIDC_AUDIENCE: origin,
+        DISPATCH_SERVED_ORIGINS: origin,
+      });
+      expect(proofAudience(given, SERVER_URL)).toBe(origin);
+    }
+  });
+
+  test("an explicit audience that is no origin as Dispatch writes one names the audience alone", () => {
+    for (const given of [
+      AUDIENCE,
+      "dispatch-actions-result-proof",
+      "https://dispatch.example.test/results",
+      "https://dispatch.example.test//",
+      "https://dispatch.example.test?audience=x",
+      "https://dispatch.example.test#results",
+      "https://probe@dispatch.example.test",
+      "https://Dispatch.example.test",
+      "HTTPS://dispatch.example.test",
+      "https://dispatch.example.test:443",
+      "http://dispatch.example.test:80",
+      "http://dispatch.example.test:0",
+      "https://dispatch_results.example.test",
+      "https://ab--cd.example.test",
+      "http://[::1]:8080",
+      "ws://dispatch.example.test",
+      "dispatch.example.test",
+    ]) {
+      expect(audienceEnvironment(given)).toEqual({ DISPATCH_RESULTS_OIDC_AUDIENCE: given });
+      expect(proofAudience(given, SERVER_URL)).toBe(given);
+    }
   });
 
   test("a pending operation rejects with stopped once its signal aborts", async () => {

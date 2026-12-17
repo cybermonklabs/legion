@@ -315,7 +315,7 @@ func TestTheGateReadsASuspendedClaimWhenItsParkedStartIsLeft(t *testing.T) {
 	c := gateMachineClaim(supervise.StateLaunching)
 	c.Start = supervise.StartWork{Phase: phase.Testing, Generation: 1}
 	m, gate, inner, rt := newGateMachine(t, c, func(d *supervise.Deps) {
-		d.PhaseHolds = func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+		d.StepStands = func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
 			return false, nil
 		}
 	})

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fails when a download in the root Go workspace needs a checksum that neither go.work.sum
-# nor the go.sum files of the modules it uses hold, and when the go.mod of a module go.work uses
-# does not hold the versions the workspace resolves.
+# nor the go.sum files of the modules it uses hold, when the go.mod of a module go.work uses
+# does not hold the versions the workspace resolves, and when a used module that commits a go.sum
+# is not tidy with no workspace: go mod tidy would change its go.mod or go.sum.
 #
 # Why the checksums: the worker image's go mod download (the go-modules stage of
 # packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
@@ -14,12 +15,19 @@
 # .github/scripts/build-envoy-command.sh runs in packages/envoy for the architecture-check and
 # spec-check actions, and the heldport wrapper image's build of packages/envoy/infra.
 #
+# Why each module's go.sum: those module-mode builds read one module's go.mod and go.sum alone,
+# and with -mod=readonly a hash missing there, such as a raised version's go.mod hash, fails them
+# with "missing go.sum entry". A workspace download also reads go.work.sum and the other modules'
+# go.sum files, so the part above does not see that hash missing. So in each used module that
+# commits a go.sum, go mod tidy -diff runs with no workspace (GOWORK=off) in the copy, and any
+# change it would make fails the check, with the diff.
+#
 # Why the go.mod files: Bazel builds and tests every Go target at the one resolution of the root
 # workspace (MODULE.bazel's go_deps reads go.work), but the builds that ship resolve from one
 # module's go.mod: the envoy server image (packages/envoy/docker/Dockerfile), the GOWORK=off
 # builds of build-envoy-command.sh, the heldport wrapper image's build of packages/envoy/infra,
-# and the worker image's go-modules stage, which drops packages/envoy/infra and tools from its
-# go.work. A `go get` in one module raises that module's go.mod alone, and a new import can take
+# and the worker image's go-modules stage, which drops packages/envoy/infra from its go.work. A
+# `go get` in one module raises that module's go.mod alone, and a new import can take
 # a package from a module that only another module's go.mod requires: Bazel would then test
 # versions that no shipped build links. go work sync writes into each module's go.mod the version
 # the workspace selects of every module that provides that module a package, so it changes no
@@ -45,6 +53,8 @@
 # no error is printed, and the sync changes nothing. Compare each used module's go.mod in the
 # checkout and the copy. Unverified hashes and synced files stay in the copy, even if a kill
 # prevents its cleanup.
+# Before go work sync, go mod tidy -diff runs in each used module of the copy that holds a go.sum,
+# with GOWORK=off and the sync's build cache, for the same reason.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -151,8 +161,36 @@ compare_module_files() {
   return "$result"
 }
 
+# compare_module_sums: in each used module that commits a go.sum, run go mod tidy -diff with no
+# workspace in the copy, and name each module it would change, with the diff. It counts those
+# modules in tidied.
+tidied=0
+compare_module_sums() {
+  local dir result=0 code
+  for dir in "${uses[@]}"; do
+    [[ -e "$dir/go.sum" ]] || continue
+    tidied=$((tidied + 1))
+    code=0
+    (cd "$copy/$dir" && GOWORK=off GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod tidy -diff) \
+      > "$scratch/tidy.diff" 2> "$scratch/tidy.err" || code=$?
+    if ((code == 0)); then
+      continue
+    fi
+    result=1
+    if [[ ! -s "$scratch/tidy.diff" ]]; then
+      printf '::error file=%s/go.sum::Could not run go mod tidy -diff with no workspace in the copy, so this check says nothing about this go.sum:\n' "$dir" >&2
+      sed 's/^/  /' "$scratch/tidy.err" >&2
+      continue
+    fi
+    printf '::error file=%s/go.sum::go mod tidy with no workspace would change this module'"'"'s go.mod or go.sum, so a build of the module alone (an image, a GOWORK=off build) can fail with "missing go.sum entry". Run `GOWORK=off go mod tidy` in %s and commit what it writes. The diff:\n' "$dir" "$dir" >&2
+    sed 's/^/  /' "$scratch/tidy.diff" >&2
+  done
+  return "$result"
+}
+
 status=0
 compare_workspace_sum || status=1
+compare_module_sums || status=1
 
 if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
   echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
@@ -166,3 +204,8 @@ if ((status != 0)); then
 fi
 printf 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum\n'
 printf 'each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod\n'
+if ((tidied == 0)); then
+  printf 'no used module commits a go.sum, so no module was tidied with no workspace\n'
+else
+  printf 'each used module that commits a go.sum, %d of them, is tidy with no workspace: go mod tidy -diff in the copy changed nothing\n' "$tidied"
+fi

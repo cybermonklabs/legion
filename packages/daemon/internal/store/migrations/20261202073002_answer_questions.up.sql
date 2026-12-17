@@ -26,7 +26,7 @@
 -- neither table in any statement, and its migrator applies each migration it embeds that the
 -- database has not recorded and refuses no version it does not know (store.Migrate), so it boots
 -- with both standing. A rollback leaves the tables and this version's schema_version row as they
--- are, so no statement is owed on the way back and this header carries none: the roll forward
+-- are. This migration carries no way back: the roll forward
 -- finds the version recorded, does not run this file again, and finds every question and the
 -- day's spend as this release left them.
 create table answer_questions (

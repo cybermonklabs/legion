@@ -9,7 +9,6 @@ import {
   useQuoteIntake,
   useQuotePlacement,
   useQuoteTarget,
-  withQuote,
 } from "../threads/quote-reply";
 
 /**
@@ -23,8 +22,9 @@ import {
  * answer or question back is out (`takesAnswer`, `answerTakesQuote` in `AskBody.tsx`); a decision
  * block's body, like every other text inside a document, offers no Quote reply. Define is the
  * body's own words' alone, never the document words an anchored ask quotes (`define`). A quote
- * of a text the caller draws around the body - a reply in its thread - is handed to the answer
- * box by name (`name`, `AskBodyProps.quote`): at once where it is mounted, or as it mounts.
+ * of a reply in the ask's thread, which the caller hands the body to draw (`AskBodyProps.thread`),
+ * is handed to the answer box by name (`name`, `AskBodyProps.quote`): at once where it is mounted,
+ * or as it mounts.
  */
 export function useAnswerQuote({
   actionsRef,
@@ -53,13 +53,11 @@ export function useAnswerQuote({
   const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
     actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(answerText, blocks);
-    if (quoted === null) return;
-    setQuestionChoice(false);
-    setAnswerText(quoted.text);
-    placeQuote(quoted);
-  };
+  const quoteIntoAnswer = (blocks: readonly string[]) =>
+    placeQuote(blocks, (quoted) => {
+      setQuestionChoice(false);
+      setAnswerText(quoted);
+    });
   const rootRef = useMemo(() => ({ current: root }), [root]);
   useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {

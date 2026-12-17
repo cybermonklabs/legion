@@ -158,7 +158,7 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, harness.config, role, records, nil)
+		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
 	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
 	cancel()
@@ -200,7 +200,7 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}})
+		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
 	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))

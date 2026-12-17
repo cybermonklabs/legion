@@ -66,7 +66,7 @@ func childCloseRig(t *testing.T, cfg workflow.Config, at phase.Phase) *newsPathR
 func (r *newsPathRig) markRunStarted(key string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.MarkRunStarted(r.ctx, tx, key, 1, r.root, time.Now().Add(-time.Hour).UTC())
+		return r.records.MarkRunStarted(r.ctx, tx, key, 1, r.root, time.Now().Add(-time.Hour).UTC(), true)
 	})
 }
 
@@ -90,7 +90,7 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	r.t.Helper()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, r.root, started); err != nil {
+		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
 			return err
 		}
 		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
@@ -497,7 +497,13 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		// the issue stands in its retro, whose phase the operator's restart starts again.
 		r := childCloseRig(t, workflow.Config{}, phase.Retro)
 		r.inTx(func(tx pgx.Tx) error {
-			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, pathRoot, time.Now().Add(-time.Hour).UTC())
+			// The run's row first, as the workflow's markRunStartedAtRetro writes a run's first start at
+			// its retro, then the retro's own start.
+			started := time.Now().Add(-time.Hour).UTC()
+			if err := r.records.MarkRunStarted(r.ctx, tx, pathChild, 1, pathRoot, started, false); err != nil {
+				return err
+			}
+			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
 		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))

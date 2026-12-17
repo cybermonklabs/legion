@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -344,9 +345,9 @@ type Config struct {
 	// WebSearchTools opens each answer's web_search tool; nil is a daemon whose answers configures
 	// none (config.Answers.WebSearchOff), whose answers are offered no web_search tool.
 	WebSearchTools WebSearchTools
-	// AppID is the configured id of a role's GitHub App (config.GitHubApps), which the gh tool's
-	// log line names.
-	AppID func(claim.Role) string
+	// AppID is the configured id of the GitHub App a role acts as on an issue (config.GitHubApps),
+	// which the gh tool's log line names.
+	AppID func(ctx context.Context, issue string, role claim.Role) string
 	// Answer answers one question as its agent, on the agent's own session: the daemon's engine,
 	// (*answer.Engine).Answer.
 	Answer func(ctx context.Context, req answer.Request) (answer.Reply, error)
@@ -424,7 +425,7 @@ func New(cfg Config) (*Loop, error) {
 // reads the open questions on ctx itself, one read after another on Run's goroutine, and each
 // worker takes a hold mark of its own from ctx (schedule), so the caller gives a context outside
 // any transaction or connection of the store, as the daemon's loops run off, since a fresh mark
-// cannot see a connection the caller holds (store.ForConcurrentWorker).
+// cannot see a connection the caller holds (pg.ForConcurrentWorker).
 func (l *Loop) Run(ctx context.Context) {
 	ticker := time.NewTicker(l.cfg.Sweep)
 	defer ticker.Stop()
@@ -458,9 +459,10 @@ func (l *Loop) paused() bool { return l.cfg.Paused != nil && l.cfg.Paused() }
 // scheduled as soon as a worker ends. While the project is paused it starts none for a
 // conversation whose question a provider fault kept for the resume (kept), and once the project
 // runs it forgets every such conversation, which it schedules as any other. Each worker runs on a
-// hold mark of its own (store.ForConcurrentWorker): the workers run beside each other and beside
-// the sweep, and on ctx's one mark a worker inside a store transaction, or holding a cursor, would
-// have the pool refuse every other worker's store call and the sweep's (store.ErrNestedAcquire).
+// hold mark of its own (pg.Worker, in the supervise class of the daemon's loops): the workers run
+// beside each other and beside the sweep, and on ctx's one mark a worker inside a store
+// transaction, or holding a cursor, would have the pool refuse every other worker's store call and
+// the sweep's (poolguard.ErrNestedAcquire).
 func (l *Loop) schedule(ctx context.Context) {
 	open, err := l.cfg.Store.OpenQuestions(ctx, l.cfg.Project)
 	if err != nil {
@@ -497,7 +499,7 @@ func (l *Loop) schedule(ctx context.Context) {
 					l.Poke()
 				}
 			}()
-			l.work(store.ForConcurrentWorker(ctx), q.Session)
+			l.work(pg.Worker(ctx, pg.ClassSupervise), q.Session)
 		})
 	}
 }

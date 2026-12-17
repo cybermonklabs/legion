@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -105,11 +106,9 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "session", payload.Session}
-	var decision *answerloop.Decision
-	if d := payload.Decision; d != nil {
-		decision = &answerloop.Decision{AgentMessageDecision: *d, Conversation: store.AgentConversation{
-			Session: payload.Session, Project: r.project, Issue: row.Issue, Role: payload.Role, Token: token}}
-		attributes = append(attributes, "decision", d.ID)
+	decision := r.carriedDecision(row, payload, token)
+	if decision != nil {
+		attributes = append(attributes, "decision", decision.ID)
 	}
 	finishedUndelivered := func(why string, fields ...any) error {
 		if err := r.passUndelivered(ctx, decision); err != nil {
@@ -149,6 +148,38 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload
 		},
 		claimEnded: "outbox message for a released agent finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox message for a released agent delivered"})
+}
+
+// carriedDecision is the person's decision an agent_message row carries
+// (record.AgentMessage.Decision), as the decision of the agent's conversation the row names for
+// token, the claim the row is for; nil for a row that carries none.
+func (r *outbox) carriedDecision(row record.OutboxRow, payload record.AgentMessage, token claim.Token) *answerloop.Decision {
+	d := payload.Decision
+	if d == nil {
+		return nil
+	}
+	return &answerloop.Decision{AgentMessageDecision: *d, Conversation: store.AgentConversation{
+		Session: payload.Session, Project: r.project, Issue: row.Issue, Role: payload.Role, Token: token}}
+}
+
+// passRefusedDecision passes on the decision an agent_message row carries whose message the
+// listener refused for the message itself (finishRefused): no session of the claim is ever handed
+// that message, so the row ends undelivered, and its decision goes on as at each of agentMessage's
+// undelivered ends (passUndelivered), or it would reach nobody.
+func (r *outbox) passRefusedDecision(ctx context.Context, row record.OutboxRow) error {
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	message, ok := payload.(record.AgentMessage)
+	if !ok {
+		return fmt.Errorf("outbox row %d of kind %s holds %T, not an agent message", row.ID, row.Kind, payload)
+	}
+	token, err := record.ClaimOrOwn(r.project, row.Issue, message.Role, message.Claim)
+	if err != nil {
+		return fmt.Errorf("the %s of %s: %w", message.Role, row.Issue, err)
+	}
+	return r.passUndelivered(ctx, r.carriedDecision(row, message, token))
 }
 
 // passUndelivered passes on decision, the person's decision a message ends undelivered with, as
