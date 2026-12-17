@@ -123,6 +123,10 @@ export interface LayoutReading {
   /** With `column`, how many columns within the page's own region it compared with their room:
    *  none is a reading that saw no column of the page, whatever the region itself measured. */
   readonly columns?: number;
+  /** With `column`, each column that runs past the content box of the page's own region, by its
+   *  path and edges: a page's own negative margin, say. Not a breach kind: the layout rows read it
+   *  through their other kinds; a real-stack row's `expectColumnFills` reads it here. */
+  readonly pastRoom?: readonly string[];
   readonly breaches: readonly LayoutBreach[];
 }
 
@@ -589,8 +593,19 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
 
   const content = document.querySelector(REGION);
   let columns: number | undefined;
+  let pastRoom: readonly string[] = [];
   if (column) {
     let compared = 0;
+    const past: string[] = [];
+    // The region's content box, which no column may run past on either side.
+    const regionLeft =
+      content === null
+        ? 0
+        : content.getBoundingClientRect().left +
+          content.clientLeft +
+          Number.parseFloat(styleOf(content).paddingLeft);
+    const regionRight =
+      content === null ? 0 : regionLeft + content.clientWidth - paddingX(styleOf(content));
     const BLOCK_LEVEL = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
     const BLOCK_CONTAINER = ["block", "flow-root", "list-item"];
     const STRETCH = ["normal", "stretch", "legacy"];
@@ -637,7 +652,15 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
           continue;
         }
         if (!shown(child) || visuallyHidden(child)) continue;
-        const width = child.getBoundingClientRect().width;
+        const edges = child.getBoundingClientRect();
+        if (edges.left < regionLeft - SLACK || edges.right > regionRight + SLACK) {
+          past.push(
+            `${path(child)} spans ${Math.round(edges.left)}-${Math.round(edges.right)}px past ` +
+              `the room at ${Math.round(regionLeft)}-${Math.round(regionRight)}px`
+          );
+          continue;
+        }
+        const width = edges.width;
         const place = placing(box, child);
         const cap = style.maxWidth.endsWith("px")
           ? Number.parseFloat(style.maxWidth)
@@ -692,11 +715,12 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       }
     }
     columns = compared;
+    pastRoom = past;
   }
   const contentElements = content === null ? 0 : content.querySelectorAll("*").length;
   return {
     breaches,
-    ...(columns === undefined ? {} : { columns }),
+    ...(columns === undefined ? {} : { columns, pastRoom }),
     contentElements,
     elements: all.length,
     groups: [...groups],

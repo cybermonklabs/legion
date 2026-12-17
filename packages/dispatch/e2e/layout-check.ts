@@ -659,59 +659,10 @@ async function measureSettledPage(page: Page, column: boolean): Promise<LayoutRe
   return await page.evaluate(measureLayout, { column });
 }
 
-/** Where a column of the page runs past the room the shell leaves it: the content box of the
- *  page's own region, less its inset. A column is a drawn, in-flow, block-level box of that region
- *  and, in turn, of each such column with no inset of its own, as the column rule walks them
- *  (`capped-column` in `e2e/layout-measure.ts`); a wrapper that draws no box hands its children
- *  on. A column that scrolls is walked too: Delivery's page section scrolls down from 1280 px,
- *  which makes it a sideways scroll box as well, and a column past the room inside it is still
- *  past the room. Only the outermost column past the room is named. Runs in the page, so it
- *  closes over nothing. */
-function columnsPastTheRoom(): string[] {
-  const main = document.querySelector("[data-testid='main-content']");
-  if (main === null) return ["no [data-testid='main-content'] to read the room in"];
-  const px = (value: string): number => Number.parseFloat(value);
-  const style = getComputedStyle(main);
-  const left = main.getBoundingClientRect().left + main.clientLeft + px(style.paddingLeft);
-  const right = left + main.clientWidth - px(style.paddingLeft) - px(style.paddingRight);
-  const blockLevel = ["block", "flow-root", "list-item", "flex", "grid", "-webkit-box"];
-  const past: string[] = [];
-  const walk = (children: HTMLCollection, path: string): void => {
-    for (const child of children) {
-      const own = getComputedStyle(child);
-      const where = `${path} > ${child.tagName.toLowerCase()}`;
-      if (own.display === "contents") {
-        walk(child.children, where);
-        continue;
-      }
-      const inFlow =
-        own.float === "none" && own.position !== "absolute" && own.position !== "fixed";
-      if (!blockLevel.includes(own.display) || !inFlow || child.getClientRects().length === 0) {
-        continue;
-      }
-      const box = child.getBoundingClientRect();
-      if (box.left < left - 1 || box.right > right + 1) {
-        past.push(
-          `${where} spans ${Math.round(box.left)}-${Math.round(box.right)}px past the room at ${Math.round(left)}-${Math.round(right)}px`
-        );
-        continue;
-      }
-      const inset =
-        px(own.paddingLeft) +
-        px(own.paddingRight) +
-        px(own.borderLeftWidth) +
-        px(own.borderRightWidth);
-      if (inset === 0) walk(child.children, where);
-    }
-  };
-  walk(main.children, "main");
-  return past;
-}
-
 /** Holds the page as it is drawn now to the column rule at every width from the wide layout's
  *  first, 1280 px, to 3840 px, then puts the viewport back: no column that stops short of its room
  *  (`capped-column`), a reading that compared some column, and no column running past the room
- *  beside navigation (`columnsPastTheRoom`). A real-stack row calls it on a state the layout rows'
+ *  beside navigation (`pastRoom`). A real-stack row calls it on a state the layout rows'
  *  recordings do not draw, such as a form shown only before a setting is saved or a lookup's
  *  answer. Of the layout rule's breaches only `capped-column` is judged: such a row draws in the
  *  host's own faces, which the other kinds are not read in. */
@@ -730,7 +681,7 @@ export async function expectColumnFills(page: Page): Promise<void> {
         ...reading.breaches
           .filter((breach) => breach.kind === "capped-column")
           .map((breach) => `at ${width}: capped-column ${breach.where}: ${breach.detail}`),
-        ...(await page.evaluate(columnsPastTheRoom)).map((past) => `at ${width}: ${past}`)
+        ...(reading.pastRoom ?? []).map((past) => `at ${width}: ${past}`)
       );
     }
   } finally {
