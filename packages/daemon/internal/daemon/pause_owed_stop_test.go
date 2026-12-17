@@ -213,10 +213,10 @@ func (r *podUpdateRig) podDeletions() []string {
 	return made
 }
 
-// wantHeld sweeps three times, letting each sweep's posts land before the next, and holds the
+// wantPodHeld sweeps three times, letting each sweep's posts land before the next, and holds the
 // runtime to the reads of the pod's workspace in reads, in order, and to no deletion of the pod:
 // what a pause's hold leaves an update round. why says what holds the pod.
-func (r *podUpdateRig) wantHeld(why string, reads ...string) {
+func (r *podUpdateRig) wantPodHeld(why string, reads ...string) {
 	r.t.Helper()
 	for range 3 {
 		r.settleAll()
@@ -266,7 +266,7 @@ func TestAnOwedPauseStopHoldsAPodNoRoleProcessIsLeftIn(t *testing.T) {
 
 	pause := rig.mustPause(flag)
 	rig.stopOwed(stopped, pause)
-	rig.wantHeld("the pause's stop of the implementer is owed while the pause is in force")
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
 	rig.wantOwedStopLogged(stopped, pause)
 	const waitsLine = "supervise: no claim of this update round records a process in its pod, and a project's pause holds the pod; the round waits for the hold to end"
 	if lines := loggedMessages(t, rig.logs.String(), waitsLine); len(lines) == 0 {
@@ -298,7 +298,7 @@ func TestAnOwedPauseStopHoldsAPodAnotherRoleStillRunsIn(t *testing.T) {
 	if c := rig.claimOf(running); podOf(c.Locator) != podUpdatePod {
 		t.Fatalf("the %s records %+v, want its process live in the round's pod", running, c.Locator)
 	}
-	rig.wantHeld("the pause's stop of the implementer is owed while the pause is in force")
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
 	rig.wantOwedStopLogged(stopped, pause)
 	const waitsLine = "supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end"
 	if lines := loggedMessages(t, rig.logs.String(), waitsLine); len(lines) == 0 {
@@ -358,7 +358,7 @@ func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
 					t.Fatalf("the retired claim owes %+v, want no stop for %s", owed, outcome)
 				}
 				if outcome != "no stop" {
-					rig.wantHeld("the retired claim's pause stop still holds the pod while paused")
+					rig.wantPodHeld("the retired claim's pause stop still holds the pod while paused")
 					if outcome == "owed" {
 						rig.wantOwedStopLogged(stopped, pause)
 					}
@@ -416,7 +416,7 @@ func TestTheLastWordRefusesAReplacementOverAPauseStopOwedUnderTheLaunchTurn(t *t
 			t.Fatalf("the runtime deleted the pod by %q, want the last word under the launch turn to refuse it: the reviewer's stop is owed", made)
 		}
 		rig.wantRefusedUnderTurn(byIssueNotDueLine, "a project's pause holds the pod")
-		rig.wantHeld("the reviewer's stop is owed while the pause is in force", "launcher, ordinary")
+		rig.wantPodHeld("the reviewer's stop is owed while the pause is in force", "launcher, ordinary")
 		if asked := rig.byIssueAsks(); len(asked) != 1 || asked[0].Method != "ReplaceIssuePodNotDue" {
 			t.Fatalf("the runtime was asked to replace the pod by issue %+v, want only the call the last word refused", asked)
 		}
@@ -443,7 +443,7 @@ func TestTheLastWordRefusesAReplacementOverAPauseStopOwedUnderTheLaunchTurn(t *t
 			t.Fatalf("the runtime deleted the pod by %q, want the last word under the launch turn to refuse it: the implementer's stop is owed", made)
 		}
 		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
-		rig.wantHeld("the implementer's stop is owed while the pause is in force", "through the "+string(stopped))
+		rig.wantPodHeld("the implementer's stop is owed while the pause is in force", "through the "+string(stopped))
 		if asked := append(rig.replacements(), rig.notDue()...); len(asked) != 1 || asked[0].Method != "ReplacePodNotDue" {
 			t.Fatalf("the runtime was asked to replace the pod %+v, want only the call the last word refused", asked)
 		}
@@ -522,7 +522,7 @@ func TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead(t *testi
 			if launches := rig.launchesOf(launched); len(launches) != 1 {
 				t.Errorf("the %s was launched %d times, want once", launched, len(launches))
 			}
-			rig.wantHeld("the pause's stop of the reviewer holds the pod", "launcher, ordinary")
+			rig.wantPodHeld("the pause's stop of the reviewer holds the pod", "launcher, ordinary")
 		})
 	}
 }
@@ -547,7 +547,7 @@ func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T
 
 	first := rig.mustPause(flag)
 	rig.stopOwed(stopped, first)
-	rig.wantHeld("the pause's stop of the implementer is owed while that pause is in force")
+	rig.wantPodHeld("the pause's stop of the implementer is owed while that pause is in force")
 
 	rig.clock.advance(time.Minute)
 	rig.resumeLegion(flag, first)
@@ -556,7 +556,7 @@ func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T
 	rig.clock.advance(time.Minute)
 	second := rig.mustPause(flag)
 
-	rig.wantHeld(fmt.Sprintf("the stop of pause %d is owed while pause %d is in force", first, second))
+	rig.wantPodHeld(fmt.Sprintf("the stop of pause %d is owed while pause %d is in force", first, second))
 	rig.wantStopOwed(stopped, first)
 	rig.wantOwedStopLogged(stopped, first)
 }
@@ -579,7 +579,7 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 
 	pause := rig.mustPause(flag)
 	rig.stopOwed(stopped, pause)
-	rig.wantHeld("the pause's stop of the implementer is owed while the pause is in force")
+	rig.wantPodHeld("the pause's stop of the implementer is owed while the pause is in force")
 
 	stop.armed.Store(false)
 	rig.repairOwed(stopped)
@@ -589,7 +589,7 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	if held, err := rig.standingHolds(); err != nil || held != 1 {
 		t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
 	}
-	rig.wantHeld("the store's hold of the pod holds it while the pause is in force")
+	rig.wantPodHeld("the store's hold of the pod holds it while the pause is in force")
 	rig.wantOwedStopLogged(stopped, pause)
 
 	rig.clock.advance(time.Minute)
