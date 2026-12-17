@@ -79,13 +79,14 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 // pass. The pick takes a row only while it is still at least age old: an update of the document
 // since the read refreshed the row and armed its settlement in the process that wrote it.
 //
-// A deleted document's row is left as it stands, unpicked and unstamped: its settlement would end
-// without a word (settlement.documentRemoved), and its restore arms the settlement the row names
-// (SettleRestoredDocument). The candidates' read leaves it out, reading the document's row of
-// artifact_deletions through its primary key, so the pick, the one statement that takes a row
-// lock, names the pending table alone and locks no owner row (the rule at lockDocumentRoom). A document deleted between the read
-// and the pick is picked and stamped, and its settlement ends as a deleted document's does,
-// keeping its row.
+// The row of a document an earlier build marked deleted is left as it stands, unpicked and
+// unstamped: its settlement would end without a word (settlement.documentRemoved), and no route of
+// this build restores the document. The candidates' read leaves it out, reading the document's row
+// of artifact_deletions through its primary key, so the pick, the one statement that takes a row
+// lock, names the pending table alone and locks no owner row (the rule at lockDocumentRoom). A
+// document that build marks deleted between the read and the pick, while it serves beside this
+// one, is picked and stamped, and its settlement ends as a deleted document's does, keeping its
+// row.
 //
 // The rows come back in no order, and none is needed: every document of the pass is armed with
 // the same settle delay.

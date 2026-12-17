@@ -509,9 +509,9 @@ func defaultMark(kind, id string) markV2 {
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
 // caller's login, and $2 the one target to read, every target where it is null, by target id. A
-// document's mark is left out while its delete marks the document, as every list of documents
-// leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
-// one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+// document's mark is left out while an earlier build's delete marks the document, as every list
+// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
+// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
@@ -814,8 +814,8 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
 // the session or a snooze already past by the database's clock - leaves every mark as it was. A
-// document of a project the caller does not read is held as one that does not exist
-// (hiddenMarkedDocuments).
+// document hidden from the caller is held as one that does not exist (hiddenMarkedDocuments, by the
+// rule withinSeenDocument states).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	hidden, err := s.hiddenMarkedDocuments(r, writes)
 	if err != nil {
@@ -825,7 +825,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	for _, write := range writes {
 		if write.kind == "document" && len(hidden) != 0 {
 			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
-				s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "artifact not found"))
+				s.writeHandlerError(w, r, artifactNotFound())
 				return 0, false
 			}
 		}
@@ -863,9 +863,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 
 // hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
 // not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
-// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, holds its
-// document before the handler (withinSeenDocument), so this reads nothing for it, nor for writes
-// that mark no document whose id is a whole uuid.
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held
+// to the rule by the document check in front of it (withinSeenDocument), so this reads nothing for
+// it, nor for writes that mark no document whose id is a whole uuid.
 func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
 	if r.PathValue("kind") != "" {
 		return nil, nil
@@ -886,7 +886,7 @@ func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map
 	if err != nil {
 		return nil, err
 	}
-	return s.documentsHiddenFrom(r.Context(), caller, documentProjectsByID, documents)
+	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events

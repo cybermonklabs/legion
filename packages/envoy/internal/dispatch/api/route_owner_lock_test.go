@@ -239,31 +239,34 @@ func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model
 	return document
 }
 
-// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on a document of the issue, which
-// marks it deleted under the issue's owner lock beginDocumentMarkWrite takes before the document's
-// room (deleteArtifactAs).
+// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the issue,
+// which removes it under the issue's owner lock beginRemovalWrite holds before the document's room
+// (removeArtifact). The removal's deletes before its node write are tries (removeArtifactOnce), so
+// the witness holds back the document's node write alone (graph_nodes).
 func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Removal")
 	document := emptyDocument(t, fixture.handler, fixture.issueKey, "Scratch")
-	return fixture.routeWrite(t, "the document it deletes",
+	write := fixture.routeWrite(t, "the document it removes",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return removeDocument(t, handler, document.ID)
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusNoContent {
-				t.Fatalf("delete the document once the lock was released: status=%d body=%s",
+				t.Fatalf("remove the document once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			var marked bool
+			var left bool
 			if err := fixture.database.Pool.QueryRow(context.Background(),
-				`select coalesce(d.deleted_at is not null and d.deleted_by is not null, false) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, document.ID).Scan(&marked); err != nil {
-				t.Fatalf("read the document's mark: %v", err)
+				`select exists (select 1 from artifacts where id = $1)`, document.ID).Scan(&left); err != nil {
+				t.Fatalf("read whether the document is left: %v", err)
 			}
-			if !marked {
-				t.Fatal("the document is not marked deleted after its delete answered 204")
+			if left {
+				t.Fatal("the document is still there after its removal answered 204")
 			}
 		})
+	write.writing = "graph_nodes"
+	return write
 }
 
 // readyNamedVersion drives POST /api/v1/artifacts/{id}/versions on the issue's spec, which names

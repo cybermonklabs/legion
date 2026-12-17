@@ -84,6 +84,11 @@ type lockedItemWrite struct {
 	// refused reports an HTTP refusal after wrote has checked its exact status and no-write
 	// outcome. Such an invocation is a refusal control, not successful-contention write proof.
 	refused func() bool
+	// writing, where set, is the one table the write witness holds back once the lock is given
+	// back (storetest.HeldWaitLock.Writing): the first write the writer makes under the lock that
+	// waits for a lock rather than tries it. A try (store.TryWrite) the witness's hold of every
+	// table refused would end the writer's transaction and write again in another.
+	writing string
 	// server, send and answered are a route row's own request, set by routeWrite alone: send
 	// serves the request the row built on the test's goroutine (keptRequest) on the handler it
 	// is given, answered fails the test unless what it answered is the write the row means, and
@@ -320,7 +325,7 @@ func holdWriterBehindOwnerLock(t *testing.T, writer string, write lockedItemWrit
 		seen := witness.SawWaiting(write.pid)
 		return seen, seen
 	})
-	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, ""), write.pid, func() {
+	_, identity := storetest.WitnessRelease(t, witness, storetest.HeldOwner(write.owner, "").Writing(write.writing), write.pid, func() {
 		var unlocked bool
 		if err := holderConn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`,
 			store.OwnerLockNamespace, write.owner.LockKey()).Scan(&unlocked); err != nil {

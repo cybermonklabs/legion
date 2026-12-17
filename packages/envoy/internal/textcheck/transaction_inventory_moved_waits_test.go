@@ -73,13 +73,19 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"and a pass it ends publishes nothing, and refuses each wait for another session's lock, the index's maintenance lock among them, at 100 ms; " +
 			"the transaction is its BEGIN, the settings, the one statement and its COMMIT"}},
 	"internal/dispatch/api.(*checkStatesSettler).publishHeld": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the issue's owner lock is held before BEGIN; inside it reads the issue's published states and serial and writes them, its events and the marks it read, all by the issue's key, " +
+		why: "the issue's owner lock is held before BEGIN; inside it reads the issue's stored states and writes them and the marks it read, all by the issue's key, and appends no event, " +
 			"and an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
 	"internal/dispatch/api.(*checkStatesSettler).recordCIExpiry": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "one update of a pull request's head rows by key, a try (store.TryWriteRows, lock_timeout 1 ms); a held row is waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/api.(*server).writeIssue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "its first locks (patchHold) are held before BEGIN; inside it writes the issue, its links and its events by key, and last the merge window's owed link reads of the links it changed, a try (store.WriteBatch.QueueTry, lock_timeout 1 ms): " +
 			"an owed row the window's transaction holds rolls it back, and the write waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
+	"internal/dispatch/api.(*server).removeArtifactOnce": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
+		why: "the issue's owner lock and then the document's room, for at most artifactRemovalLockWait, are held before BEGIN (removalRoomHold); inside it reads what the untouched document holds and what cites it, each read a try (store.TryRow, lock_timeout 1 ms) and each table read through an index " +
+			"(artifactPointsQuery, refs.DocumentIsCited: on their tests' fixtures, with their values and under the generic plan alike, 18 and 14 pages, 12 ms and 10 ms at 0.687 ms a page read cold, where a scan of the whole of refs at the census's 991,424 rows reads about 16,259 pages, 11 s), " +
+			"and each delete of what the document leaves is a try that names its row (store.TryWrite, lock_timeout 1 ms), its artifact row among them with its versions, stored updates, snapshots and checkpoint and the cascades and foreign key checks that delete runs (removeArtifactRow): " +
+			"a row another transaction holds, or a table it holds in access exclusive mode, rolls it back, and the removal waits for that row or table outside it (store.Pool.WaitForRefusedTry) and removes again, within artifactRemovalLockWait all told; " +
+			"then its node, its lenses and its event under the owner lock; no statement_timeout"}},
 	"internal/dispatch/delivery.upsertPullRequestHeadOnce": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
 		why: "the delivery's claim, then the pull request's head link read lock and the locked read of its head row's issue, each a try (refs.TryPullRequestHeadLock; store.TryWriteRows, lock_timeout 1 ms); " +
 			"a drop of a row stored under a second spelling tries both rows (dropRowsTry) and the owners of its move (store.TryOwnerLocks), and the copy of the head row's issue to the delivery row, its last statement, is a try of that row (store.TryWrite): " +
@@ -96,6 +102,8 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"its update of every repository's generation row, for an event that names every repository, reads the table whole; no statement_timeout"}},
 	"internal/dispatch/cireconcile.(*Reconciler).stampGivenUp": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its update of the head row by key is a try (store.TryWrite, lock_timeout 1 ms), and a held row rolls the stamp and its mark back for the next pass to give the head up again (givenUp); the mark inserts rows no other writer locks; no statement_timeout"}},
+	"internal/dispatch/architecture.(*Importer).markDue": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "one update of a repository branch's enabled sources, a try (store.TryWrite, lock_timeout 1 ms): a source row an import's write holds rolls it back, and readAtNextPass waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
 	"internal/dispatch/store.(*Pool).TryExec": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{text: "none",
 		why: "one statement under a lock_timeout of 1 ms set for its batch's one transaction: the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows), " +
 			"the CI record watch's write of a put (writeRecord), and delivery's head row writes that take no head link read lock (MarkPullRequestHeadChecked, stampRefusedWindowHead, LeaveLinkedHeadsUnread, tryOweWindowReads, LeaveClosedHeadsUnread) " +

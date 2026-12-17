@@ -978,8 +978,10 @@ func TryWriteRows(ctx context.Context, tx pgx.Tx, read func(pgx.Rows) error, sta
 	return tryStatement(ctx, tx, func(queued *pgx.QueuedQuery) { queued.Query(read) }, statement, args...)
 }
 
-// tryRow is TryWrite of a write that answers one row, which scan reads; no row is pgx.ErrNoRows.
-func tryRow(ctx context.Context, tx pgx.Tx, scan func(pgx.Row) error, statement string, args ...any) error {
+// TryRow is TryWrite of a statement that answers one row, which scan reads; no row is
+// pgx.ErrNoRows. A read sent as one is refused at once by a table another transaction holds in
+// access exclusive mode, as a migration does, rather than wait for it inside the transaction.
+func TryRow(ctx context.Context, tx pgx.Tx, scan func(pgx.Row) error, statement string, args ...any) error {
 	return tryStatement(ctx, tx, func(queued *pgx.QueuedQuery) { queued.QueryRow(scan) }, statement, args...)
 }
 

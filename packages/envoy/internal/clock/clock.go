@@ -39,6 +39,10 @@ type Clock interface {
 	After(d time.Duration) <-chan time.Time
 	// NewTimer is a Timer whose channel receives the time once d has passed.
 	NewTimer(d time.Duration) Timer
+	// NewTimerAt is a Timer whose channel receives the time once the clock reaches at, armed
+	// for that instant in one step, as Timer.ResetAt arms one again. An at the clock has already
+	// reached fires the timer at once, as a NewTimer of zero or less does.
+	NewTimerAt(at time.Time) Timer
 	// AfterFunc calls f on a goroutine of its own once d has passed. Its Timer's C is nil.
 	AfterFunc(d time.Duration, f func()) Timer
 	// Sleep waits d, or returns ctx's error once ctx ends first.
@@ -77,6 +81,8 @@ func (realClock) Now() time.Time { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 func (realClock) NewTimer(d time.Duration) Timer { return realTimer{time.NewTimer(d)} }
+
+func (realClock) NewTimerAt(at time.Time) Timer { return realTimer{time.NewTimer(time.Until(at))} }
 
 func (realClock) AfterFunc(d time.Duration, f func()) Timer { return realTimer{time.AfterFunc(d, f)} }
 

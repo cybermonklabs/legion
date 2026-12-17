@@ -77,7 +77,7 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
 	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
-		return tryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&claim.ConnectionGeneration, &claim.ClaimedAt) },
+		return TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&claim.ConnectionGeneration, &claim.ClaimedAt) },
 			`update github_pending_links set consumed_at = clock_timestamp()
 			where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
 			and created_at > clock_timestamp() - make_interval(secs => $5)

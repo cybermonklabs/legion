@@ -70,7 +70,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 		var claimed GitHubConnection
 		err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
 			sealed = nil
-			return tryRow(ctx, tx, func(row pgx.Row) error {
+			return TryRow(ctx, tx, func(row pgx.Row) error {
 				var err error
 				claimed, err = scanGitHubConnection(row, principal, &sealed)
 				return err
