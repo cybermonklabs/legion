@@ -892,16 +892,13 @@ const reloadRequestStep = time.Minute
 // without waiting for the server to finish what it has; each reload here changes the user's grant,
 // so each one runs the server's authorization reload, and the server's log says so.
 //
-// Each request waits reloadRequestStep for its answer, and one that draws none fails the test by
-// name.
+// Each request waits at most reloadRequestStep for its answer, and one that draws none fails the
+// test by name.
 //
-// The requesters start 32 first requests from four connections at once. nats-server before 2.15.4
-// could drop the answer to one of them: it made the exporting account's prefix for the replies of
-// its service imports on the first request through one, released the account's lock, and only
-// then subscribed to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1), so a
-// request handled in between had its answer published before the subscription existed. v2.15.4,
-// the server this module links, makes every first request wait until that subscription exists
-// (server/accounts.go:2702-2711, nats-io/nats-server#8929), so the requesters start at once.
+// The requesters start 32 first requests from four connections at once. The server this module
+// links installs the reply subscription of a service import before it hands out the reply subject
+// (server/accounts.go:2702-2711), so no first request's answer is dropped and the requesters start
+// at once.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
