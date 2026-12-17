@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
 // previousCLISpec is the spec the previous build writes: a paragraph of prose and four asks.
@@ -183,9 +184,9 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // beside from what that build does, before this build starts (previousStatesAnswersOnAskNodes). A
 // build from before answers on ask nodes, as a release from before this change is, records a
 // person's answer and states none on the ask's node, so the node holds no answer until a catch-up
-// states it. A build that states them, such as this tree built as the previous build in the merge
-// group's dispatch-two-builds-same, states the answer on the ask's node as it records it, so there
-// is no window and the node holds the answer throughout.
+// states it. A build that states them, such as this tree built as the previous build in
+// dispatch_twobuild_same_test, states the answer on the ask's node as it records it, so there is no
+// window and the node holds the answer throughout.
 //
 // The previous build writes the spec and a person answers its one ask there; the previous build
 // stops and leaves the fleet; through this build an agent changes one word of the spec's prose,
@@ -368,6 +369,58 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s still owes a settlement after 60s", artifactID)
+		}
+	}
+}
+
+// fleetDepartureSlack is what the wait below allows a loaded runner on top of the registry's own
+// window, and fleetPollInterval how often it reads the registry. The wait is never slept through:
+// a process stopped as a deploy stops it deletes its row at the end of its HTTP drain, so the
+// row is usually gone by the first read.
+const (
+	fleetDepartureSlack = 5 * time.Second
+	fleetPollInterval   = 200 * time.Millisecond
+)
+
+// fleetDepartureBound is how long a stopped process's row may still count as live: a live window
+// after its last heartbeat (processes.LiveWindow), which may itself have been one heartbeat
+// before it stopped (processes.HeartbeatInterval), and the slack above. A process that
+// deregisters leaves at once and is well inside it; one killed without deregistering spends it.
+func fleetDepartureBound() time.Duration {
+	return processes.LiveWindow + processes.HeartbeatInterval + fleetDepartureSlack
+}
+
+// liveProcesses is how many rows of the registry (server_processes) are live now: a heartbeat
+// inside the live window (processes.LiveWindow).
+func (b *twoBuilds) liveProcesses(t *testing.T) int {
+	t.Helper()
+	var live int
+	if err := b.database.Pool.QueryRow(context.Background(), `
+		select count(*)
+		from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)`,
+		processes.LiveWindow.Seconds()).Scan(&live); err != nil {
+		t.Fatalf("read the live rows of the registry: %v", err)
+	}
+	return live
+}
+
+// waitForThePreviousBuildToLeaveTheFleet reads the registry until the current build's process is
+// the only live row, and returns how long that took. It polls rather than sleeps, and gives up at
+// fleetDepartureBound. It fails the test when the registry holds no live row, since the current
+// build's process is in it.
+func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
+	t.Helper()
+	started := time.Now()
+	for deadline := started.Add(fleetDepartureBound()); ; time.Sleep(fleetPollInterval) {
+		switch live := builds.liveProcesses(t); {
+		case live == 1:
+			return time.Since(started)
+		case live == 0:
+			t.Fatalf("the registry holds no live server process, though the %s serves", builds.currentName())
+		case time.Now().After(deadline):
+			t.Fatalf("the %s still counts as live %s after it stopped: the registry still holds %d live rows, past a live window (%s), a heartbeat (%s) and %s of slack",
+				builds.previousName(), time.Since(started), live, processes.LiveWindow, processes.HeartbeatInterval, fleetDepartureSlack)
 		}
 	}
 }
