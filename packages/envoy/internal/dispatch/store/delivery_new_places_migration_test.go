@@ -182,7 +182,7 @@ func TestTheDeployIDFillCopiesEveryAttribution(t *testing.T) {
 	if mismatched := mismatchedDeploys(t, store); len(mismatched) != 0 {
 		t.Errorf("after the fill these pull requests (repository, number, deploy_id, attributed) disagree with pull_request_deploys: %v", mismatched)
 	}
-	attributed := textRows(t, store, `select repo || '#' || number from delivery_pull_requests where deploy_id is not null order by 1 collate "C"`)
+	attributed := textRows(t, store, `select repo || '#' || number from delivery_pull_requests where deploy_id is not null order by (repo || '#' || number) collate "C"`)
 	if want := []string{"Acme/Widgets#2", "acme/gadgets#4", "acme/widgets#1"}; !slices.Equal(attributed, want) {
 		t.Errorf("the pull requests with a deploy_id are %v, want %v", attributed, want)
 	}
