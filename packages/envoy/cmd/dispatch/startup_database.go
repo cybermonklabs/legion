@@ -69,6 +69,13 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		os.Exit(1)
 	}
+	// text_trees is partitioned by display-tree version (migration 20261217203931): make this
+	// version's partition before serving, so no store has to. A lock timeout - a retention's detach
+	// in another process - is tried again for textTreePartitionBootWindow; past that, or on any other
+	// error, the boot logs it and serves, and the first store at this version makes the partition.
+	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
+	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
@@ -249,6 +256,40 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees
+// for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout. The lock it can
+// meet is a retention's detach or FINALIZE in another process, each bounded at 15 s, so a minute
+// outlasts any one of them.
+const textTreePartitionBootWindow = time.Minute
+
+// textTreePartitionBootPause is the pause between two of the boot's tries.
+const textTreePartitionBootPause = 250 * time.Millisecond
+
+// textTreePartitionBootFailedLine is the line the boot logs when it could not make the partition of
+// its version, before it serves anyway.
+const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes it"
+
+// ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition)
+// before the process serves, trying again after each lock timeout (55P03) until within has passed
+// since it began, and answers the error of its last try. The boot logs that error and serves:
+// reads do not need the partition, and the first store at the version makes it.
+func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := store.EnsureTextTreePartition(ctx, pool, version)
+		if err == nil || !store.IsLockTimeout(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return err
+		case <-pause.C:
+		}
+	}
 }
 
 // defaultWebDistDir resolves the SPA build directory: configured (DISPATCH_WEB_DIST) when it is
