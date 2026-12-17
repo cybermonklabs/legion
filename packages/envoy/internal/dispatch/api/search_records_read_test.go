@@ -397,8 +397,9 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // node reserved for its author), and a comment bob deletes once the search has answered; alice
 // opens the two issues. Bob, a full member, so an open reader who sees SEEN and not HIDDEN, reads
 // the record with alice's words, caller and client, the issue of SEEN with its kind, id, address,
-// owner and title, in the results and as an opened hit, and each of the other three by its rank
-// alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
+// owner and title, in the results and as an opened hit, and, as a result, with its lists, and each
+// of the other three by its rank alone, with no kind, id, address, owner or lists. Alice, who owns
+// HIDDEN and wrote the private comment,
 // reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
 // is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
 // all, since it names no project, and the page's total does not count it.
@@ -473,10 +474,9 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	}
 
 	// shown is the members a result names of an item its reader may see, sorted, and openedShown
-	// an opened hit's.
-	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
-	openedShown := append([]string{"opened_at"}, shown...)
-	slices.Sort(openedShown)
+	// an opened hit's, which names its opened_at and no lists.
+	shown := []string{"id", "kind", "lists", "owner", "rank", "ref", "title"}
+	openedShown := []string{"id", "kind", "opened_at", "owner", "rank", "ref", "title"}
 	for _, reader := range []struct {
 		login string
 		sees  []string
