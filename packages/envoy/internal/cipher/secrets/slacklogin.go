@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 // SlackLoginRefreshMargin is how much of an access token's life is left when a release of its
@@ -39,6 +40,21 @@ const SlackLoginRefreshedMessage = "broker: a Slack login was refreshed"
 // release refreshes with it once more, and Slack takes it only within a grace period it does not
 // publish; past that, the login needs a new sign-in.
 const SlackLoginRotationLostMessage = "broker: Slack rotated a Slack login's tokens and the broker could not store them"
+
+// SlackLoginMayHaveRotatedMessage is logged, at WARN, by a release whose refresh may have reached
+// Slack and got no answer the broker could read: an attempt that was sent and failed in transport,
+// or that its deadline cut, whether it was the last attempt or one sent again (MintAnswerLost). It
+// is followed by name=, source= and error=, the refresh's failure; never a token. Slack may have
+// rotated the chain, and the next refresh sends the refresh token the store still holds, which
+// Slack then takes only within the grace period SlackLoginRotationLostMessage names.
+const SlackLoginMayHaveRotatedMessage = "broker: a Slack login's refresh may have reached Slack and its answer was lost, so Slack may have rotated its tokens"
+
+// SlackLoginServedStoredMessage is logged, at WARN, by a release whose refresh failed for Slack's
+// own reason (ErrMintUpstream: a 5xx, one of Slack's failure codes, a Slack the broker could not
+// reach or that did not answer) while the stored access token had not expired, which the release
+// serves in place of a new one. It is followed by name=, source=, expires_at=, the stored token's
+// expiry, and error=, the refresh's failure; never a token.
+const SlackLoginServedStoredMessage = "broker: a Slack login's refresh failed and the broker served its stored access token, which has not expired"
 
 // SlackLoginChains is where the broker keeps each slack-login secret's refresh chain: its own
 // Postgres (store.Store.WithSlackLoginChain). A chain is named by the stored secret it belongs to
@@ -66,18 +82,25 @@ type SlackLoginChains interface {
 // or more of the token's life is left. Otherwise it refreshes the chain at Slack, still under the
 // lock, stores what Slack answered, and serves it only once that is stored, so two releases at once,
 // in one broker process or in two, make one refresh, and the second serves the token the first
-// stored. A refresh Slack refuses stores nothing and answers ErrMintRefused, a login that needs a
-// new sign-in; Slack's own failure stores nothing either and answers ErrMintUpstream. An attempt
-// that got no answer is sent again with the same refresh token, which Slack still takes for a
-// short while after it has rotated it (mintCall's resendLost). A write that fails after Slack
-// answered loses the pair Slack rotated to: the release serves nothing and answers ErrMintUpstream
-// naming that case (SlackLoginRotationLostMessage), and the next release refreshes once more with
-// the replaced refresh token, which only that grace period, whose length Slack does not publish,
-// lets through.
+// stored. The refresh has half of what is left of the release's work when it starts, and the write
+// of Slack's answer the other half, since a write cut short there loses the pair Slack rotated to.
+// A refresh Slack refuses stores nothing and answers ErrMintRefused, a login that needs a new
+// sign-in: Slack has ended the sign-in, its access token with it. Slack's own failure
+// (ErrMintUpstream) stores nothing either, and the release serves the stored access token in place
+// of a new one while that token's expiry has not come, since it works until then
+// (SlackLoginServedStoredMessage), and answers the failure once it has. An attempt that got no
+// answer is sent again with the same refresh token, which Slack still takes for a short while after
+// it has rotated it (mintCall's resendLost), and a refresh that failed after such an attempt says
+// that Slack may have rotated the chain (SlackLoginMayHaveRotatedMessage). A write that fails after
+// Slack answered loses the pair Slack rotated to: the release serves nothing and answers
+// ErrMintUpstream naming that case (SlackLoginRotationLostMessage), and the next release refreshes
+// once more with the replaced refresh token, which only that grace period, whose length Slack does
+// not publish, lets through.
 //
 // TokenURL, when set, is where every chain is refreshed in place of the stored token_url, as the
 // local stack points the minter at a stand-in Slack; HTTP is the client it refreshes through (the
-// minters' own when nil), Now its clock, Retry the policy its refresh is retried under, and Log
+// minters' own when nil), which follows no redirect, since the refresh carries the refresh token
+// and any client secret; Now is its clock, Retry the policy its refresh is retried under, and Log
 // the logger of its refresh lines (slog's default when nil). It is used by pointer: it keeps the
 // gate of each chain it has served.
 type SlackLogin struct {
@@ -172,6 +195,7 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	defer stop()
 	var served slackChain
 	refreshed := false
+	var failure error
 	err = m.Chains.WithSlackLoginChain(work, req.Source, keys.chain, seed, func(sealed []byte) ([]byte, error) {
 		current, err := keys.open(req.Source, sealed)
 		if err != nil {
@@ -181,9 +205,20 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 			served = current
 			return nil, nil
 		}
-		next, err := m.refresh(work, req.Type, signIn, current)
+		// Slack can answer at the last moment the refresh is given, so the refresh ends halfway to
+		// the work's end and leaves the write of that answer the other half.
+		refreshing, stopRefreshing := context.WithDeadline(work, time.Now().Add(time.Until(end)/2))
+		defer stopRefreshing()
+		next, err := m.refresh(refreshing, req.Type, signIn, current)
 		if err != nil {
-			return nil, err
+			if MintAnswerLost(err) {
+				m.logger().Warn(SlackLoginMayHaveRotatedMessage, "name", req.Name, "source", req.Source, "error", err)
+			}
+			if MintErrorClass(err) != "upstream" || current.Access == "" || !m.now().Before(current.Expires) {
+				return nil, err
+			}
+			served, failure = current, err
+			return nil, nil
 		}
 		stored, err := keys.seal(req.Source, next)
 		if err != nil {
@@ -204,6 +239,9 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	}
 	if refreshed {
 		m.logger().Info(SlackLoginRefreshedMessage, "name", req.Name, "source", req.Source, "expires_at", served.Expires.UTC().Format(time.RFC3339))
+	}
+	if failure != nil {
+		m.logger().Warn(SlackLoginServedStoredMessage, "name", req.Name, "source", req.Source, "expires_at", served.Expires.UTC().Format(time.RFC3339), "error", failure)
 	}
 	return Minted{Value: served.Access, Expires: served.Expires}, nil
 }
@@ -244,7 +282,7 @@ func (m *SlackLogin) refresh(ctx context.Context, secretType string, signIn Slac
 	// Read before the call, so the expiry below is measured from no later than the moment the
 	// answer describes.
 	asked := m.now()
-	payload, err := mintCall(m.Retry.start(secretType), m.HTTP, request, what, "Slack", http.StatusOK, mintResponseLimit, true, nil)
+	payload, err := mintCall(m.Retry.start(secretType), redirects.Refused(cmp.Or(m.HTTP, ownClient)), request, what, "Slack", http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return slackChain{}, err
 	}

@@ -701,6 +701,9 @@ A redirect that carries another state than the link's, an error Slack sent inste
 No line the form prints holds a token, the code or the verifier.
 A terminal shows the address you paste, which holds the code; the code works once, and only with the verifier, which the form sends to Slack alone.
 The form waits for the redirect as long as it would wait for a value: ten minutes for a `create` on GCP Secret Manager, which makes the secret before it has the value, and until the sign-in comes back or you end the form otherwise.
+A sign-in whose trade Slack answers only after that window stores nothing and exits 1, as a value read after it does.
+Nothing would then hold the access token Slack issued, so the form revokes it at `https://slack.com/api/auth.revoke`, waiting at most ten seconds, and says whether Slack revoked it; a revoke that fails is named by its HTTP status or Slack's error code, and leaves that token live until it expires.
+Slack documents `auth.revoke` as revoking the one token it is sent, here the access token; the form prints and stores the refresh token issued with it nowhere.
 
 `--slack-client-id` with any other type than `slack-login`, on a create's `--type` or under the type tag a set finds, is a usage error (exit 2) that writes nothing, and so are `--slack-redirect-uri` without it and a redirect of another shape.
 Without `--slack-client-id`, a `slack-login` create or set reads an existing sign-in's value from standard input, as it reads every typed value.

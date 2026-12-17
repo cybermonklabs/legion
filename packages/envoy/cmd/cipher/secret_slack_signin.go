@@ -33,13 +33,15 @@ import (
 )
 
 // slackAuthorizeURL is Slack's authorization endpoint, which the sign-in's link opens,
-// slackTokenURL the method it trades the code at, and slackResourceMetadataURL the Slack MCP
-// server's protected-resource metadata (RFC 9728), whose scopes the link asks for; tests point the
-// last two at a stand-in.
+// slackTokenURL the method it trades the code at, slackResourceMetadataURL the Slack MCP server's
+// protected-resource metadata (RFC 9728), whose scopes the link asks for, and slackRevokeURL the
+// method that revokes the access token of a sign-in that came back too late to store; tests point
+// the last three at a stand-in.
 var (
 	slackAuthorizeURL        = "https://slack.com/oauth/v2_user/authorize"
 	slackTokenURL            = slackTokenMethod
 	slackResourceMetadataURL = "https://mcp.slack.com/.well-known/oauth-protected-resource"
+	slackRevokeURL           = "https://slack.com/api/auth.revoke"
 )
 
 const (
@@ -53,6 +55,9 @@ const (
 	slackAnswerLimit = 1 << 20
 	// slackCodeLimit bounds the length of a code of Slack's that a refusal names.
 	slackCodeLimit = 64
+	// slackRevokeBound bounds the revoke of a sign-in that came back too late to store, which the
+	// person waits on after the create has already given up.
+	slackRevokeBound = 10 * time.Second
 )
 
 // slackRedirectPage is what the listener answers the browser Slack sends back.
@@ -137,7 +142,8 @@ func (s *slackSignInFlags) value(form, name, rerun string, deadline time.Time, s
 // the browser back to, whichever comes first: a GET the listener at redirectURI takes, or that
 // address pasted into standard input (awaitSlackRedirect). It then trades the code the address
 // carries for the sign-in (exchangeSlackCode). A redirect it cannot listen at leaves the paste, and
-// says so.
+// says so. A sign-in Slack answers once deadline has passed is not stored, and the access token
+// Slack issued for it is revoked (revokeSlackToken), which stderr says.
 func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, stderr io.Writer) (string, error) {
 	if err := disableCoreDumps(); err != nil {
 		return "", err
@@ -185,8 +191,14 @@ func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, 
 		return "", err
 	}
 	// A create stores no value once the broker has stopped holding its secret as waiting for one,
-	// as readSecretValue refuses a value read whole after the deadline.
+	// as readSecretValue refuses a value read whole after the deadline. Nothing then holds the
+	// sign-in, so its access token is revoked rather than left live until it expires.
 	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
+		if err := revokeSlackToken(signIn.AccessToken); err != nil {
+			fmt.Fprintf(stderr, "agent-secrets %s: Slack answered the trade of the code after the create's window, and the revoke of the access token it issued failed (%v), so that token stays live until it expires\n", form, err)
+		} else {
+			fmt.Fprintf(stderr, "agent-secrets %s: Slack answered the trade of the code after the create's window, so the access token it issued is revoked\n", form)
+		}
 		return "", valueTimedOut(rerun)
 	}
 	return secrets.EncodeSlackLogin(signIn)
@@ -374,6 +386,47 @@ func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (sec
 		signIn.Expires = asked.Add(time.Duration(answer.ExpiresIn) * time.Second)
 	}
 	return signIn, nil
+}
+
+// revokeSlackToken revokes token, an access token of Slack's, at slackRevokeURL, Slack's
+// auth.revoke (https://docs.slack.dev/reference/methods/auth.revoke), which takes the token as the
+// bearer and, for an app that rotates its tokens, revokes that one token alone. It is sent on a
+// client that refuses redirects, as the exchange is, within slackRevokeBound. Slack answers a
+// refusal 200 with "ok": false and its code, and says whether it revoked the token in "revoked".
+// The error names Slack's code, the HTTP status or the failed request, never the token.
+func revokeSlackToken(token string) error {
+	request, err := http.NewRequest(http.MethodPost, slackRevokeURL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
+	client := redirects.Refused(cipherclient.HTTPClient())
+	client.Timeout = slackRevokeBound
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	var answer struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Revoked bool   `json:"revoked"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, slackAnswerLimit)).Decode(&answer) != nil {
+		return errors.New("an answer that is not a JSON object of its fields")
+	}
+	switch {
+	case !answer.OK:
+		return errors.New(slackErrorCode(answer.Error))
+	case !answer.Revoked:
+		return errors.New(`"revoked": false`)
+	}
+	return nil
 }
 
 // slackErrorCode is code, an error code of Slack's, as a refusal names it: itself where it has the

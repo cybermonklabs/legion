@@ -638,17 +638,26 @@ marked with tags or annotations:
   (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
   A `slack-login` value is the seed of a refresh chain the broker keeps in its own database,
   sealed under a key drawn from the sign-in's refresh token: Slack replaces the refresh token at
-  each refresh, so the chain cannot stay in the secret store. A release serves the chain's access
+  each refresh, so the chain cannot stay in the secret store. A new sign-in starts a chain of its
+  own, and a use of the secret deletes its other chains that nothing has seeded or refreshed for a
+  day. A release serves the chain's access
   token while an hour or more of it is left, and otherwise refreshes the chain at Slack under the
   chain's row lock and stores Slack's new pair before it serves it, so two releases at once, on one
   broker pod or two, make one refresh. It never refreshes for any other reason: Slack keeps two
   tokens of a sign-in live and revokes the oldest of any more. A refresh Slack refuses stores
-  nothing and is answered `MINT_FAILED`, a login that needs a new sign-in. A refresh Slack answered
-  and the broker could not store loses Slack's new pair: that release is answered `MINT_FAILED`
-  naming the case, and the next release refreshes once more with the refresh token Slack replaced,
-  which Slack takes only within a grace period whose length it does not publish; past it, the login
-  needs a new sign-in. [Store a Slack sign-in](/legion/broker/guides/manage-a-secret/#store-a-slack-sign-in)
-  says how a person stores one.
+  nothing and is answered `MINT_FAILED`, a login that needs a new sign-in. A refresh that fails for
+  Slack's own reason, a `5xx`, one of Slack's own failure codes, or a Slack the broker could not
+  reach or that did not answer, stores nothing either: the release serves the stored access token
+  while its expiry has not come, since it works until then, and logs the failure at WARN; once that
+  expiry has come, the release is answered `MINT_FAILED`. A refresh whose request may have reached
+  Slack and got no answer logs that Slack may have rotated the login's tokens. The refresh follows
+  no redirect, and it ends halfway between its start and the end of the release's work, so the
+  write of Slack's answer keeps the other half. A refresh Slack answered and the broker could not
+  store loses Slack's new pair: that release is answered `MINT_FAILED` naming the case, and the
+  next release refreshes once more with the refresh token Slack replaced, which Slack takes only
+  within a grace period whose length it does not publish; past it, the login needs a new sign-in.
+  [Store a Slack sign-in](/legion/broker/guides/manage-a-secret/#store-a-slack-sign-in) says how a
+  person stores one.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then

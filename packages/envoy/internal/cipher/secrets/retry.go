@@ -106,11 +106,23 @@ func MintAttempts(err error) int {
 	return 0
 }
 
-// attemptsError is the error of a call that failed, carrying how many attempts it made. It says
-// what the last attempt's error says and unwraps to it.
+// MintAnswerLost reports whether an attempt of the upstream call a mint failed at, the last or one
+// sent again after it, may have reached the upstream and got no answer the broker could read: one
+// that failed in transport, or that its deadline cut, after its request may have gone out
+// (mintTransportError.sent). The upstream may have acted on that attempt although the call failed,
+// as Slack rotating a login's tokens does (SlackLogin).
+func MintAnswerLost(err error) bool {
+	var attempts *attemptsError
+	return errors.As(err, &attempts) && attempts.lost
+}
+
+// attemptsError is the error of a call that failed, carrying how many attempts it made and whether
+// any of them may have reached the upstream unanswered (MintAnswerLost). It says what the last
+// attempt's error says and unwraps to it.
 type attemptsError struct {
 	err      error
 	attempts int
+	lost     bool
 }
 
 func (e *attemptsError) Error() string { return e.err.Error() }

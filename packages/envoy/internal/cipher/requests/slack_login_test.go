@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -218,7 +219,23 @@ func TestASlackFailureThatArrivesAfterTheCallerLeftIsLogged(t *testing.T) {
 // and no third live token is made.
 func TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh(t *testing.T) {
 	t.Parallel()
+	for name, repeatable := range map[string]bool{"server default": false, "repeatable read by default": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			twoProcessesMakeOneRefresh(t, repeatable)
+		})
+	}
+}
+
+// twoProcessesMakeOneRefresh is TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh on
+// a database whose transactions default to READ COMMITTED, or where repeatable, to REPEATABLE READ
+// (storetest.RepeatableReadByDefault): the chain's transaction names READ COMMITTED, and without the
+// name the second release fails with a serialization error once the first commits.
+func twoProcessesMakeOneRefresh(t *testing.T, repeatable bool) {
 	m, _, _, _ := newFixture(t)
+	if repeatable {
+		m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
+	}
 	slack := newSlackStandIn(t)
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixNano())

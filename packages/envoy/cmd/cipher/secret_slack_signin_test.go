@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,45 +44,109 @@ const slackTestAuthorize = "https://slack.com/oauth/v2_user/authorize"
 // and the refresh token and expiry that rotation adds.
 const slackRotatingAnswer = `{"ok": true, "access_token": "` + slackTestAccess + `", "token_type": "Bearer", "scope": "chat:write", "user_id": "U12345", "app_id": "A12345", "team": {"id": "T012345", "name": "Example Workspace"}, "enterprise": null, "is_enterprise_install": false, "refresh_token": "` + slackTestRefresh + `", "expires_in": 43200}`
 
+// slackRevokedAnswer is auth.revoke's answer to a revoke it made, Slack's own example
+// (https://docs.slack.dev/reference/methods/auth.revoke).
+const slackRevokedAnswer = `{"ok": true, "revoked": true}`
+
 // slackTestScopes is what the fake's protected-resource metadata advertises, as
 // https://mcp.slack.com/.well-known/oauth-protected-resource does.
 var slackTestScopes = []string{"channels:history", "search:read.public", "users:read"}
 
 // slackFake stands in for Slack's oauth.v2.user.access, recording each exchange's form and
-// answering each with answer, and for the Slack MCP server's protected-resource metadata.
+// answering each with answer, for the Slack MCP server's protected-resource metadata, and for
+// Slack's auth.revoke, which revoke answers.
 type slackFake struct {
 	answer string
 	mu     sync.Mutex
 	forms  []url.Values
+	// late, where set, runs as the fake answers each exchange, before the answer goes out.
+	late   func()
+	revoke http.HandlerFunc
+	// others is each request the fake took at another path than the exchange's and the
+	// metadata's, in order: the revokes, and any request a redirect of one sent on.
+	others []slackCall
 }
 
-// useSlackFake serves a slackFake as slackTokenURL and slackResourceMetadataURL for the rest of t.
-// The form never fetches the authorization endpoint, so nothing stands in for it.
+// slackCall is a request the fake took: its method and path, and its Authorization header.
+type slackCall struct{ request, authorization string }
+
+// useSlackFake serves a slackFake as slackTokenURL, slackResourceMetadataURL and slackRevokeURL
+// for the rest of t, answering each revoke as Slack answers one it made. The form never fetches
+// the authorization endpoint, so nothing stands in for it.
 func useSlackFake(t *testing.T, answer string) *slackFake {
 	t.Helper()
-	fake := &slackFake{answer: answer}
+	fake := &slackFake{answer: answer, revoke: slackAnswering(http.StatusOK, slackRevokedAnswer)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/.well-known/oauth-protected-resource" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/.well-known/oauth-protected-resource":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://mcp.slack.com", "scopes_supported": slackTestScopes})
-			return
-		}
-		if r.Method != http.MethodPost || r.URL.Path != "/api/oauth.v2.user.access" || r.ParseForm() != nil {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/oauth.v2.user.access":
+			if r.ParseForm() != nil {
+				http.NotFound(w, r)
+				return
+			}
+			fake.mu.Lock()
+			fake.forms = append(fake.forms, r.PostForm)
+			late := fake.late
+			fake.mu.Unlock()
+			if late != nil {
+				late()
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = io.WriteString(w, fake.answer)
+		default:
+			fake.mu.Lock()
+			fake.others = append(fake.others, slackCall{r.Method + " " + r.URL.Path, r.Header.Get("Authorization")})
+			revoke := fake.revoke
+			fake.mu.Unlock()
+			if r.Method == http.MethodPost && r.URL.Path == "/api/auth.revoke" {
+				revoke(w, r)
+				return
+			}
 			http.NotFound(w, r)
-			return
 		}
-		fake.mu.Lock()
-		fake.forms = append(fake.forms, r.PostForm)
-		fake.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = io.WriteString(w, fake.answer)
 	}))
 	t.Cleanup(server.Close)
-	restoreToken, restoreMetadata := slackTokenURL, slackResourceMetadataURL
+	restoreToken, restoreMetadata, restoreRevoke := slackTokenURL, slackResourceMetadataURL, slackRevokeURL
 	slackTokenURL = server.URL + "/api/oauth.v2.user.access"
 	slackResourceMetadataURL = server.URL + "/.well-known/oauth-protected-resource"
-	t.Cleanup(func() { slackTokenURL, slackResourceMetadataURL = restoreToken, restoreMetadata })
+	slackRevokeURL = server.URL + "/api/auth.revoke"
+	t.Cleanup(func() {
+		slackTokenURL, slackResourceMetadataURL, slackRevokeURL = restoreToken, restoreMetadata, restoreRevoke
+	})
 	return fake
+}
+
+// slackAnswering answers status and body, as JSON, as a method of Slack's answers.
+func slackAnswering(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// answerLate makes late run as the fake answers each exchange, before the answer goes out.
+func (f *slackFake) answerLate(late func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.late = late
+}
+
+// answerRevokes makes revoke answer each auth.revoke.
+func (f *slackFake) answerRevokes(revoke http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoke = revoke
+}
+
+// calls is each request the fake took at another path than the exchange's and the metadata's,
+// in order.
+func (f *slackFake) calls() []slackCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.others)
 }
 
 // exchanges is the form of each exchange the fake was sent, in order.
@@ -285,12 +350,13 @@ func requireNoCredential(t *testing.T, output string, verifier string) {
 // because the redirect's port is held so its listen fails, which it says. It trades the code for
 // the sign-in at oauth.v2.user.access with the verifier of the link's challenge and the same
 // redirect, and stores the sign-in as the slack-login value the broker refreshes from, on each
-// store, with the broker's reread after it. No output holds a token, the code or the verifier.
+// store, with the broker's reread after it, and revokes nothing. No output holds a token, the code
+// or the verifier.
 //
 // The production changes that fail it: a verifier the challenge is not drawn from, a redirect_uri
 // in the exchange other than the link's, a stored value with the test server's URL in place of
-// Slack's method or without the resource, an expiry not counted from the exchange, and a create
-// that reads standard input as the value.
+// Slack's method or without the resource, an expiry not counted from the exchange, a create that
+// reads standard input as the value, and a revoke of a sign-in that came back in time.
 func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
@@ -316,6 +382,9 @@ func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 		}
 		if !strings.Contains(run.stderr.String(), held) {
 			t.Fatalf("stderr %q does not say the listen at %s failed", run.stderr.String(), held)
+		}
+		if calls := fake.calls(); len(calls) != 0 {
+			t.Fatalf("Slack was sent %v beside the exchange; a sign-in that came back in time revokes nothing", calls)
 		}
 		requireNoCredential(t, run.output(), verifier)
 	})
@@ -547,5 +616,64 @@ func TestASlackSignInEndsAtTheCreatesWindow(t *testing.T) {
 	requireNothingLeft(t, fake, broker, "SLACK_LOGIN")
 	if n := len(slack.exchanges()); n != 0 {
 		t.Fatalf("Slack was sent %d exchanges; want none", n)
+	}
+}
+
+// TestASlackSignInThatComesBackAfterTheCreatesWindowIsRevoked: on Secret Manager, a sign-in whose
+// trade at Slack is answered once the create's window has ended (valueReadWindow, on a fake clock
+// that the stand-in moves to the window's end as it answers the trade) stores nothing, as a value
+// read after it does: the create exits 1, the empty secret is deleted and the broker asked to
+// reread the name. The access token Slack issued would stay live with nothing holding it, so the
+// form revokes it at auth.revoke, once, with that token as the bearer and on a client that follows
+// no redirect, and says on standard error that it is revoked, or that the revoke failed, naming
+// the HTTP status or Slack's code. No output holds a token, the code or the verifier.
+//
+// The production changes that fail it: no revoke of a late sign-in, a revoke of another token than
+// the access token Slack issued, a failed revoke reported as revoked or not reported, an answer of
+// "revoked": false read as a revoke, and a revoke on a client that follows redirects.
+func TestASlackSignInThatComesBackAfterTheCreatesWindowIsRevoked(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv) and package variables the package's other tests read (promptClock, secretStdin, slackTokenURL, slackResourceMetadataURL, slackRevokeURL).
+	for _, row := range []struct {
+		name   string
+		revoke http.HandlerFunc
+		says   string
+	}{
+		{"Slack revokes it", slackAnswering(http.StatusOK, slackRevokedAnswer), "is revoked"},
+		{"Slack refuses the revoke", slackAnswering(http.StatusOK, `{"ok": false, "error": "invalid_auth"}`), "failed (invalid_auth)"},
+		{"Slack revokes nothing", slackAnswering(http.StatusOK, `{"ok": true, "revoked": false}`), `failed ("revoked": false)`},
+		{"the revoke is answered HTTP 503", slackAnswering(http.StatusServiceUnavailable, `{"ok": false, "error": "service_unavailable"}`), "failed (HTTP 503)"},
+		{"the revoke is redirected", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/api/auth.revoke/again", http.StatusTemporaryRedirect)
+		}, "failed (HTTP 307)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clk := clocktest.New(time.Now())
+			restoreClock := promptClock
+			promptClock = clk
+			t.Cleanup(func() { promptClock = restoreClock })
+			secretManager := gcptest.NewFakeSecretManager()
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, secretManager)
+			gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
+			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(secretManager, gcpTestSettings()))
+			slack := useSlackFake(t, slackRotatingAnswer)
+			// The create's window counts from the fake's moment, which stands still until this move.
+			slack.answerLate(func() { clk.Advance(valueReadWindow) })
+			slack.answerRevokes(row.revoke)
+			redirect, _ := refusedRedirect(t)
+			run := startSlackRun(t, stores, slackCreateArgs(redirect)...)
+			link := run.link(t)
+			run.send(t, redirected(redirect, url.Values{"code": {slackTestCode}, "state": {link.Get("state")}}))
+			end := run.wait(t)
+			if stderr := run.stderr.String(); end.code != 1 || !strings.Contains(stderr, row.says) || !strings.Contains(stderr, errValueTimedOut.Error()) {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want 1 naming the window and saying %q", end.code, end.stdout, stderr, row.says)
+			}
+			verifier := requireExchange(t, slack.exchanges(), redirect, link.Get("code_challenge"))
+			requireNothingLeft(t, secretManager, broker, "SLACK_LOGIN")
+			if calls, want := slack.calls(), []slackCall{{"POST /api/auth.revoke", "Bearer " + slackTestAccess}}; !slices.Equal(calls, want) {
+				t.Fatalf("Slack was sent %v beside the exchange; want %v, one revoke of the access token it issued", calls, want)
+			}
+			requireNoCredential(t, run.output(), verifier)
+		})
 	}
 }
