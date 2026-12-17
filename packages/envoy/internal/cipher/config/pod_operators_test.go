@@ -277,6 +277,22 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			names: []string{"BROKER_API_ACCOUNTS names it as the caller " + strconv.Quote("dispatch")},
 		},
 		{
+			name: "a BROKER_ENTITLEMENT_CALLERS entry names it",
+			env: func() map[string]string {
+				e := withK8sIssuer()
+				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
+				e["BROKER_DIRECTORY_ACCOUNT"] = groupReaderAccount
+				e["BROKER_ENTITLEMENT_CALLERS"] = "ada-pod=admins@example.com=" + adaAccount
+				return e
+			},
+			reachable: func(cfg Config) (string, bool) {
+				caller, calls := cfg.EntitlementCallers[identity.Account{Kind: kubernetes.Kind, Address: adaAccount}]
+				return "BROKER_ENTITLEMENT_CALLERS names " + adaAccount + " as the caller ada-pod",
+					calls && caller.Name == "ada-pod" && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+			},
+			names: []string{"BROKER_ENTITLEMENT_CALLERS names it as the caller " + strconv.Quote("ada-pod")},
+		},
+		{
 			name: "a BROKER_POD_REGISTRARS entry names it as its registrar",
 			env: func() map[string]string {
 				e := withK8sIssuer()

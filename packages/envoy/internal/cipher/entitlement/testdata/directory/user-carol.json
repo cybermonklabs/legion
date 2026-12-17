@@ -1,0 +1,16 @@
+{
+  "kind": "admin#directory#user",
+  "id": "104455667788990011223",
+  "etag": "\"example-etag-carol\"",
+  "primaryEmail": "carol@example.com",
+  "name": {
+    "givenName": "Carol",
+    "familyName": "Example",
+    "fullName": "Carol Example"
+  },
+  "customSchemas": {
+    "trial": {
+      "endDate": "2027-01-15"
+    }
+  }
+}

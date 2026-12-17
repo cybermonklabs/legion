@@ -148,6 +148,11 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
 	"BROKER_API_ACCOUNTS":                   givesARole("a BROKER_API_ACCOUNTS entry names it"),
+	"BROKER_ENTITLEMENT_CALLERS":            givesARole("a BROKER_ENTITLEMENT_CALLERS entry names it"),
+	"BROKER_ENTITLEMENT_GROUPS":             givesNone("group addresses"),
+	"BROKER_ENTITLEMENT_RECEIVER_URL":       givesNone("an address Google pushes to"),
+	"BROKER_ENTITLEMENT_CHANNEL_TOKEN_FILE": givesNone("a file path"),
+	"BROKER_CLOUD_IDENTITY_URL":             givesNone("a base URL"),
 	"BROKER_EXCHANGE_GITHUB_ISSUER":         givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":       givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":          givesNone("an audience"),

@@ -1,0 +1,8 @@
+{
+  "kind": "api#channel",
+  "id": "entitlement-admin-00112233445566778899aabbccddeeff",
+  "resourceId": "ret08u3rv24htgh289g",
+  "resourceUri": "https://admin.googleapis.com/admin/reports/v1/activity/users/all/applications/admin?alt=json",
+  "token": "channel-token-example",
+  "expiration": "1797526800000"
+}

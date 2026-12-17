@@ -1,0 +1,18 @@
+{
+  "memberships": [
+    {
+      "name": "groups/02et92p02hgqqdu/memberships/01ksv4uv2bkpk3a",
+      "preferredMemberKey": {
+        "id": "engineering@example.com"
+      },
+      "roles": [
+        {
+          "name": "MEMBER"
+        }
+      ],
+      "type": "GROUP",
+      "createTime": "2026-02-01T12:00:00Z",
+      "updateTime": "2026-02-01T12:00:00Z"
+    }
+  ]
+}

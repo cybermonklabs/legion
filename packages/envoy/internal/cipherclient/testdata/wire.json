@@ -805,6 +805,46 @@
       }
     },
     {
+      "name": "the entitlement view does not entitle the person a sign-in names",
+      "about": "A broker that keeps the entitlement view answers access_denied, 403, in the hold gate's words, to a trade that names a person no roster group lists, or whose every membership has ended. The broker has ended what that person held, their sign-ins among them, so this is a refusal a client stops on (expect.permanent is true): a person a roster group lists again signs in again. Each client prints the words whole for the person the trade names.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "ada-box-1",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 403,
+        "body": {
+          "error": "access_denied",
+          "error_description": "ada@example.com is not entitled: no roster group of this deployment lists them, or their membership has ended"
+        }
+      },
+      "expect": {
+        "outcome": "refuse",
+        "permanent": true,
+        "error_contains": "ada@example.com is not entitled: no roster group of this deployment lists them, or their membership has ended"
+      }
+    },
+    {
       "name": "an answer that carries a refresh token",
       "about": "This grant issues none: a renewal is a fresh subject token traded again. A client that kept one would hold a credential the contract says is never minted, so an answer carrying one is refused.",
       "subject": {

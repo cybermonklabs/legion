@@ -1,0 +1,41 @@
+{
+  "digest": "534eb2235f08491ecc0dffd6e672b3977eb361eb0b1df29df35024fd1dd3e7a4",
+  "as_of": "2026-12-17T09:05:00Z",
+  "groups": [
+    "engineering@example.com",
+    "research@example.com",
+    "trial@example.com"
+  ],
+  "people": [
+    {
+      "person": "alice@example.com",
+      "memberships": [
+        {
+          "group": "engineering@example.com",
+          "ends_at": null,
+          "end_missing": false
+        }
+      ]
+    },
+    {
+      "person": "carol@example.com",
+      "memberships": [
+        {
+          "group": "trial@example.com",
+          "ends_at": "2027-01-15T00:00:00Z",
+          "end_missing": false
+        }
+      ]
+    },
+    {
+      "person": "dave@example.com",
+      "memberships": [
+        {
+          "group": "trial@example.com",
+          "ends_at": null,
+          "end_missing": true
+        }
+      ]
+    }
+  ]
+}

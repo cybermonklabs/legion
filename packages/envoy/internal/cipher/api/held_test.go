@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/hold/holdtest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -78,11 +80,13 @@ func (c *gateClock) now() time.Time { return time.Now().Add(time.Duration(c.ahea
 func (c *gateClock) pastCache() { c.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }
 
 // holdBroker is newTestServer's broker with the hold of refused people: gate is the one gate
-// every point of the broker asks, and client drives its machine logins, enrollments and grants
-// over HTTP as a machine does.
+// every point of the broker asks, over the entitlement view's stand-in (view), which entitles
+// everyone until a test says otherwise, and the Dispatch stand-in; and client drives its machine
+// logins, enrollments and grants over HTTP as a machine does.
 type holdBroker struct {
 	*testServer
 	dispatch *projectaccesstest.Server
+	view     *holdtest.View
 	account  *brokerAccount
 	clock    *gateClock
 	gate     *hold.Gate
@@ -94,12 +98,13 @@ func newHoldBroker(t *testing.T) *holdBroker {
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull})
 	account := &brokerAccount{bearer: dispatch.Token}
 	clock := &gateClock{}
+	view := &holdtest.View{}
 	access := projectaccess.New(dispatch.URL, account, nil)
 	access.UseClock(clock.now)
 	var gate *hold.Gate
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		access.Keep(d.Enroll.Store, nil, nil)
-		gate = hold.New(hold.Config{Access: access, Now: clock.now})
+		gate = hold.New(hold.Config{Access: access, Entitlement: view, Now: clock.now})
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Projects, c.Exchange.Hold = access, gate })(d)
 		// One provider, as cmd/cipherd builds one: the machine login's approval records the device
@@ -108,7 +113,7 @@ func newHoldBroker(t *testing.T) *holdBroker {
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
-	return &holdBroker{testServer: ts, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client}
+	return &holdBroker{testServer: ts, dispatch: dispatch, view: view, account: account, clock: clock, gate: gate, client: client}
 }
 
 // hold has Dispatch answer ada held, past every answer the gate's client keeps.
@@ -573,4 +578,86 @@ func TestHeldIntrospectionReportsHeld(t *testing.T) {
 			}
 		}
 	}
+}
+
+// expectCoded fails t unless status and body are the refusal wantStatus code saying words.
+func expectCoded(t *testing.T, what string, status int, body []byte, wantStatus int, code, words string) {
+	t.Helper()
+	if r := refusal(body); status != wantStatus || r.Code != code || r.Error != words {
+		t.Errorf("%s answered %d %s, want %d %s saying %q", what, status, body, wantStatus, code, words)
+	}
+}
+
+// TestANotEntitledPersonIsRefusedAtTheAPI: while the broker's entitlement view does not entitle
+// ada, her session's secret request and her machine login's enrollment are refused 403
+// NOT_ENTITLED saying so, her device code is refused access_denied in the same words, and the
+// introspection of her machine login's live token answers {"active":false} and nothing else; while
+// the view cannot tell of her, each is 503 ENTITLEMENT_UNCHECKABLE carrying the view's reason, and
+// her device code temporarily_unavailable. bob's calls are served throughout, and once the view
+// entitles ada again her request is served: the view is asked at each call, and no refusal ended
+// anything.
+//
+// The fault: refuseHeld answering every kind but Served and Held 503 HOLD_UNCHECKABLE (the 403 rows
+// fail naming the code), or introspection's route answering an entitlement it cannot read 503
+// HOLD_UNCHECKABLE (the 503 introspection row fails naming the code).
+func TestANotEntitledPersonIsRefusedAtTheAPI(t *testing.T) {
+	t.Parallel()
+	const reason = "the roster groups have not been read yet"
+	notEntitled := heldAda + " is not entitled: no roster group of this deployment lists them, or their membership has ended"
+	unread := "whether " + heldAda + " is entitled cannot be read: " + reason
+	b := newHoldBroker(t)
+	ada, adaKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-ada", heldAda)
+	bob, bobKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-bob", servedBob)
+	adaCredential, adaLauncherKey := b.mintLauncherCredential(t, heldAda, "ada-box")
+	adaMachine := b.login(t, heldAda, "ada-login-box")
+	bobMachine := b.login(t, servedBob, "bob-login-box")
+	enrol := func(credential string, key *ecdsa.PrivateKey) (int, []byte) {
+		t.Helper()
+		sessionThumbprint := thumbprintOf(t, newSigningKey(t))
+		return b.launcher(t, key, credential, http.MethodPost, "/v1/enrollments", map[string]any{
+			"kind": "session", "runtime_id": "session-" + sessionThumbprint, "thumbprint": sessionThumbprint,
+		})
+	}
+	redeem := func(host string) error {
+		t.Helper()
+		key := newSigningKey(t)
+		login := b.client.DeviceLogin(t, key, heldAda, host)
+		b.client.ApproveMachineLogin(t, heldAda, login.UserCode)
+		_, err := b.client.DeviceToken(t, key, login)
+		return err
+	}
+
+	b.view.NotEntitled(heldAda)
+	status, body := b.ask(t, ada, adaKey)
+	expectCoded(t, "ada's secret request while the view does not entitle her", status, body, http.StatusForbidden, "NOT_ENTITLED", notEntitled)
+	status, body = enrol(adaCredential, adaLauncherKey)
+	expectCoded(t, "ada's enrollment while the view does not entitle her", status, body, http.StatusForbidden, "NOT_ENTITLED", notEntitled)
+	if n := b.count(t, `select count(*) from enrollments where launcher_credential_id = $1`, adaCredential); n != 0 {
+		t.Errorf("ada's refused enrollment made %d enrollments, want none", n)
+	}
+	expectOAuthRefusal(t, "ada's device code while the view does not entitle her", redeem("ada-refused-box"), http.StatusForbidden, "access_denied", notEntitled)
+	if status, answer, refused := b.introspectAs(t, adaMachine.token.AccessToken); status != http.StatusOK || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
+		t.Errorf("the introspection of ada's machine login's token while the view does not entitle her = %d %+v %+v, want 200 {\"active\":false} and nothing else", status, answer, refused)
+	}
+	status, body = b.ask(t, bob, bobKey)
+	expectServed(t, "bob's secret request", status, body)
+	if status, answer, refused := b.introspectAs(t, bobMachine.token.AccessToken); status != http.StatusOK || !answer.Active {
+		t.Errorf("the introspection of bob's machine login's token = %d %+v %+v, want 200 and active", status, answer, refused)
+	}
+
+	b.view.Unknown(heldAda, reason)
+	status, body = b.ask(t, ada, adaKey)
+	expectCoded(t, "ada's secret request while the view cannot tell of her", status, body, http.StatusServiceUnavailable, "ENTITLEMENT_UNCHECKABLE", unread)
+	status, body = enrol(adaCredential, adaLauncherKey)
+	expectCoded(t, "ada's enrollment while the view cannot tell of her", status, body, http.StatusServiceUnavailable, "ENTITLEMENT_UNCHECKABLE", unread)
+	expectOAuthRefusal(t, "ada's device code while the view cannot tell of her", redeem("ada-unread-box"), http.StatusServiceUnavailable, "temporarily_unavailable", unread)
+	if status, _, refused := b.introspectAs(t, adaMachine.token.AccessToken); status != http.StatusServiceUnavailable || refused.Code != "ENTITLEMENT_UNCHECKABLE" || refused.Error != unread {
+		t.Errorf("the introspection of ada's machine login's token while the view cannot tell of her = %d %+v, want 503 ENTITLEMENT_UNCHECKABLE saying %q", status, refused, unread)
+	}
+	status, body = b.ask(t, bob, bobKey)
+	expectServed(t, "bob's secret request while the view cannot tell of ada", status, body)
+
+	b.view.Entitled(heldAda)
+	status, body = b.ask(t, ada, adaKey)
+	expectServed(t, "ada's secret request once the view entitles her again", status, body)
 }

@@ -3,13 +3,16 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/hold/holdtest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -55,13 +58,15 @@ func (a *brokerAccount) Read() (string, error) {
 }
 
 // holdDispatch is the broker's hold of refused people as cmd/cipherd builds it where
-// BROKER_PROJECT_ACCESS_URL is set: a real hold.Gate over the Dispatch stand-in, on the Dispatch
-// client the exchange asks too, keeping Dispatch's answers in a broker database of its own. The
-// gate writes apart from the token endpoint's transaction, so which database holds
-// person_standing is no part of what a trade decides. The gate and its client read a clock the
-// test moves past the client's cache of an answer.
+// BROKER_PROJECT_ACCESS_URL is set: a real hold.Gate over the entitlement view's stand-in and the
+// Dispatch stand-in, on the Dispatch client the exchange asks too, keeping Dispatch's answers in a
+// broker database of its own. The gate writes apart from the token endpoint's transaction, so which
+// database holds person_standing is no part of what a trade decides. The gate and its client read
+// a clock the test moves past the client's cache of an answer; the view entitles everyone until a
+// test says otherwise.
 type holdDispatch struct {
 	standIn *projectaccesstest.Server
+	view    *holdtest.View
 	account *brokerAccount
 	access  *projectaccess.Client
 	gate    *hold.Gate
@@ -77,7 +82,7 @@ func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people
 	for _, p := range people {
 		kinds[p] = projectaccess.MemberFull
 	}
-	d := &holdDispatch{standIn: projectaccesstest.NewServer(t, rows, kinds)}
+	d := &holdDispatch{standIn: projectaccesstest.NewServer(t, rows, kinds), view: &holdtest.View{}}
 	d.account = &brokerAccount{bearer: d.standIn.Token}
 	d.access = projectaccess.New(d.standIn.URL, d.account, nil)
 	d.access.UseClock(d.now)
@@ -88,7 +93,7 @@ func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people
 	t.Cleanup(st.Close)
 	d.store = st
 	d.access.Keep(st, nil, nil)
-	d.gate = hold.New(hold.Config{Access: d.access, Now: d.now})
+	d.gate = hold.New(hold.Config{Access: d.access, Entitlement: d.view, Now: d.now})
 	return d
 }
 
@@ -271,4 +276,57 @@ func TestHeldExchangeEntryIsRefused(t *testing.T) {
 	expectTrade(t, "the trade of ada's pod while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
 	status, body = f.exchange(t, readPod, readKey)
 	expectTrade(t, "the trade of a pod whose entry names no person, while Dispatch refuses the broker's account", status, body, http.StatusOK, "", "")
+}
+
+// TestANotEntitledPersonIsRefusedAtTheTokenEndpointAndIntrospectedInactive: a dev box session's
+// trade of its machine login's token is refused access_denied, in words that say the person is not
+// entitled, minting nothing, while the broker's entitlement view does not entitle the person who
+// approved the login, and temporarily_unavailable, carrying the view's reason, while it cannot tell
+// of them; bob's trade is served throughout. Introspection answers that person's live token
+// {"active":false} and nothing else while the view does not entitle them, as RFC 7662 answers a
+// token the broker does not honour, and *oauth.HoldUncheckableError of the view's kind while it
+// cannot tell, so the route answers 503 ENTITLEMENT_UNCHECKABLE; bob's is active.
+//
+// The faults: heldRefusal answering every kind but Served, Held and BrokerRefused server_error (the
+// trades are 500); HoldAnswer answering NotEntitled as an uncheckable hold (the token is an error,
+// not inactive).
+func TestANotEntitledPersonIsRefusedAtTheTokenEndpointAndIntrospectedInactive(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, nil, person, servedBob)
+	f := newExchangeFixture(t, d.configure)
+	adaKey, bobKey := newKey(t), newKey(t)
+	adaToken := f.devBoxToken(t, adaKey, person)
+	bobToken := f.devBoxToken(t, bobKey, servedBob)
+	trade := func(token, session string, key *ecdsa.PrivateKey) (int, map[string]any) {
+		t.Helper()
+		return f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, session), key)
+	}
+	const reason = "the roster groups have not been read yet"
+	notEntitled := person + " is not entitled: no roster group of this deployment lists them, or their membership has ended"
+	unread := "whether " + person + " is entitled cannot be read: " + reason
+
+	d.view.NotEntitled(person)
+	before := f.count(t, "oauth_access_tokens")
+	status, body := trade(adaToken, "ada-devbox", adaKey)
+	expectTrade(t, "ada's machine token trade while the view does not entitle her", status, body, http.StatusForbidden, "access_denied", notEntitled)
+	expectNothingMinted(t, f, "ada's refused trade", before)
+	status, body = trade(bobToken, "bob-devbox", bobKey)
+	expectTrade(t, "bob's machine token trade", status, body, http.StatusOK, "", "")
+	if answer, err := f.provider.Introspect(context.Background(), adaToken); err != nil || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
+		t.Errorf("Introspect of ada's token while the view does not entitle her = %+v, %v; want {\"active\":false} and nothing else", answer, err)
+	}
+	if answer, err := f.provider.Introspect(context.Background(), bobToken); err != nil || !answer.Active {
+		t.Errorf("Introspect of bob's token = %+v, %v; want active", answer, err)
+	}
+
+	d.view.Unknown(person, reason)
+	before = f.count(t, "oauth_access_tokens")
+	status, body = trade(adaToken, "ada-devbox", adaKey)
+	expectTrade(t, "ada's machine token trade while the view cannot tell of her", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", unread)
+	expectNothingMinted(t, f, "ada's trade the view could not decide", before)
+	answer, err := f.provider.Introspect(context.Background(), adaToken)
+	var uncheckable *oauth.HoldUncheckableError
+	if !errors.As(err, &uncheckable) || uncheckable.Verdict.Kind != hold.EntitlementUnknown || err.Error() != unread || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
+		t.Errorf("Introspect of ada's token while the view cannot tell of her = %+v, %v; want no answer and *oauth.HoldUncheckableError of hold.EntitlementUnknown saying %q", answer, err, unread)
+	}
 }

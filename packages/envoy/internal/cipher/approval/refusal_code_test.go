@@ -118,6 +118,11 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			defer r.release(ada)
 			return b.FromPage(t, "/approve", decision(formA, "approve"))
 		}, http.StatusForbidden, "MEMBERSHIP_HELD"},
+		{"a decision by an approver the entitlement view does not entitle", func(t *testing.T) ciphertest.Response {
+			r.view.NotEntitled(ada)
+			defer r.view.Entitled(ada)
+			return b.FromPage(t, "/approve", decision(formA, "approve"))
+		}, http.StatusForbidden, "NOT_ENTITLED"},
 		{"an approval of a profile the page printed otherwise", func(t *testing.T) ciphertest.Response {
 			form := decision(formA, "approve")
 			form.Add("profile_digest", a.recordID+" TEST_SECRET "+strings.Repeat("0", 64))
@@ -199,8 +204,8 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			}
 		})
 	}
-	if driven != 22 {
-		t.Fatalf("the table drove %d of the page's 22 refusals", driven)
+	if driven != 23 {
+		t.Fatalf("the table drove %d of the page's 23 refusals", driven)
 	}
 
 	// The page that answers a sign-out refuses nothing, and prints no answer id.

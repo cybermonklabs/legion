@@ -53,7 +53,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/entitlement"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -117,17 +119,25 @@ type e2eServer struct {
 	uiToken string
 	// issuer is the provider people sign in to the broker's approval page at.
 	issuer *oidctest.Issuer
+	// issuerKey is the key that issuer signs every caller's token with.
+	issuerKey *oidctest.Key
 	// reloads is the clock the policy's reload ticker and each reload's bound run on
 	// (policy.NewCurrentOn), which only the test moves.
 	reloads *clocktest.Fake
+	// Enroll is the broker's enrollment service, which the entitlement view ends a leaver's
+	// credentials through.
+	Enroll *enroll.Service
 }
 
 // e2eOptions are what a test points the broker's upstreams at, each what main.go reads from a
 // setting: the namespace's secrets; the profiles file (BROKER_PROFILES_FILE), "" for none; the
 // Directory API (BROKER_DIRECTORY_URL) and the reader account (BROKER_DIRECTORY_ACCOUNT); IAM
 // Service Account Credentials, Google's in production; Anthropic's token exchange; the bindings
-// of BROKER_SERVICE_ACCOUNT_SECRETS; and the clock the group reader dates its reads by, time.Now
-// when nil.
+// of BROKER_SERVICE_ACCOUNT_SECRETS; the clock the group reader dates its reads by, time.Now
+// when nil; and the entitlement view (BROKER_ENTITLEMENT_GROUPS), built by entitlement from the
+// broker's enrollment service and public URL and handed to the hold gate and the routes as
+// cmd/cipherd's newEntitlement and newHoldGate hand it, nil for none, with its callers
+// (BROKER_ENTITLEMENT_CALLERS).
 type e2eOptions struct {
 	secrets                                []memory.Secret
 	profiles                               string
@@ -135,6 +145,8 @@ type e2eOptions struct {
 	anthropicURL                           string
 	serviceAccounts                        map[string]string
 	now                                    func() time.Time
+	entitlement                            func(enr *enroll.Service, publicURL string) *entitlement.View
+	entitlementCallers                     map[identity.Account]api.EntitlementCaller
 }
 
 // The airlock's proxy URL and certificate every e2e broker's releases carry
@@ -224,7 +236,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		OAuth: provider, Replay: enr.Replay,
 	}
 
-	api.Register(mux, api.Deps{
+	deps := api.Deps{
 		PublicURL:   srv.URL,
 		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
 		Callers:     ciphertest.ClusterCallers(t, issuer.URL(), dispatchAudience),
@@ -234,15 +246,31 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
 		// People sign in to the page at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), srv.URL, st, reqMachine),
-	})
+	}
+	if o.entitlement != nil {
+		view := o.entitlement(enr, srv.URL)
+		deps.Hold = hold.New(hold.Config{Entitlement: view})
+		deps.Entitlement, deps.EntitlementCallers = view, o.entitlementCallers
+	}
+	api.Register(mux, deps)
 
 	// The caller's token lives well inside the hour one may, as a projected token does.
 	callerClaims := issuer.Claims(dispatchAccount, dispatchAudience)
 	callerClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &e2eServer{
 		URL: srv.URL, Store: st, Secrets: local, Log: logged, Groups: reader,
-		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer, reloads: reloads,
+		uiToken: issuer.Mint(t, issuerKey, callerClaims), issuer: issuer, issuerKey: issuerKey, reloads: reloads,
+		Enroll: enr,
 	}
+}
+
+// accountToken is account's own projected ServiceAccount token, as a caller of the API presents
+// it, living well inside the hour one may.
+func (s *e2eServer) accountToken(t *testing.T, account string) string {
+	t.Helper()
+	claims := s.issuer.Claims(account, dispatchAudience)
+	claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
+	return s.issuer.Mint(t, s.issuerKey, claims)
 }
 
 // e2eSecrets are the memory store's secrets. Every one testApprover owns is human-tier but

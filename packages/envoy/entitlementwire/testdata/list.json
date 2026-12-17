@@ -1,0 +1,51 @@
+{
+  "digest": "78985c641ff8a849aaab438ae6f13499b587cd1d4ea79b146dee76566a0bbac5",
+  "as_of": "2026-12-17T09:00:00Z",
+  "groups": [
+    "engineering@example.com",
+    "research@example.com",
+    "trial@example.com"
+  ],
+  "people": [
+    {
+      "person": "alice@example.com",
+      "memberships": [
+        {
+          "group": "engineering@example.com",
+          "ends_at": null,
+          "end_missing": false
+        }
+      ]
+    },
+    {
+      "person": "bob@example.com",
+      "memberships": [
+        {
+          "group": "trial@example.com",
+          "ends_at": "2027-01-01T00:00:00Z",
+          "end_missing": false
+        }
+      ]
+    },
+    {
+      "person": "carol@example.com",
+      "memberships": [
+        {
+          "group": "trial@example.com",
+          "ends_at": "2027-01-15T00:00:00Z",
+          "end_missing": false
+        }
+      ]
+    },
+    {
+      "person": "dave@example.com",
+      "memberships": [
+        {
+          "group": "trial@example.com",
+          "ends_at": null,
+          "end_missing": true
+        }
+      ]
+    }
+  ]
+}
