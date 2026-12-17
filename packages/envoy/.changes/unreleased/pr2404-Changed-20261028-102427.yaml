@@ -49,8 +49,9 @@ body: |-
     reopened`; a failed try logs `listener lease bucket reopen failed; retrying` and is tried again
     after 1 s, the wait doubling up to 30 s. A bucket whose stream only elects a leader is not
     opened again. A pod that finds the lease record absent after it has seen a record, or seen the
-    bucket deleted, settles as it does over a dead holder. The start dials the lease's connection
-    again when nats.go closes it for good during the start, and waits out a refused credential.
+    bucket deleted, takes it only once it has stayed absent for 5 s, and settles as it does over a
+    dead holder. The start dials the lease's connection again when nats.go closes it for good during
+    the start, and waits out a refused credential.
     `packages/envoy/cmd/listener/README.md` describes the run model.
 time: 2026-10-28T10:24:27.185064233Z
 custom:

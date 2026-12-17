@@ -53,14 +53,18 @@ a field this build does not know is kept across every rewrite.
 | Constant (`lease.go`) | Value | What it does |
 | --- | --- | --- |
 | `leaseRenewEvery` | 1 s | The holder renews the record with a compare-and-set at its last revision. |
-| `leaseTTL` | 5 s | A standby takes an unreleased record that has not changed for this long, measured on its own monotonic clock from when it first saw that revision. |
+| `leaseTTL` | 5 s | A standby takes an unreleased record that has not changed for this long, measured on its own monotonic clock from when it first saw that revision, and an absent record the bucket may have lost once it has stayed absent this long. |
 | `leaseMargin` | 1 s | The holder counts itself the holder until the start of its last successful renewal plus `leaseTTL` minus this, so its term ends before any standby can take the record. |
 | `leaseStandbyPoll` | 500 ms | How often a standby reads the record. |
 | `leaseReceiveLost` | 3 s | How long this pod's receive connection may be down before the holder stops renewing and releases the record ("Take-over" below). |
 
 A standby takes an absent record with a create, a released one at once, and an unreleased one only once the TTL has passed; no wall clocks are compared.
 An absent record that a pod finds after it has read or written a record of the key, or after a call of its found the bucket's stream gone, went with that stream, deleted and made again empty, while its holder's term ran on, so the pod takes it as one carrying `unsettled` and settles ("Take-over" below): that holder steps down at its next renewal, dropping what it had in hand, which comes back only at its ack wait.
+The pod takes such a record only once every poll has found it absent for the TTL, timed from the first (`lease.absentSince`), as it waits out an unreleased record:
+that holder counts itself the holder until the start of its last renewal before the loss plus `leaseTTL` minus `leaseMargin`, however its later renewals fail, and a term that settles subscribes at once, beside that holder's subscription.
+A poll whose read fails or finds a record, and one made while the pod's receive connection is down, start the timing again.
 A machine's first pod, which has done neither, takes an absent record at once.
+One that starts just after a holder's record went with the stream takes it at once too, while that holder still holds, but its term does not settle, so it waits out that holder's subscription before it subscribes, as it waits out a pre-lease build's ("Two builds of the listener" below).
 A take reads its write back by key, a direct get that any copy of the bucket may answer: a read of a lower revision, or of no record just after the take's own create, came from a copy behind the stream's leader and is read again, up to five reads 50 ms apart (`lease.readBack`), and only a revision above the take's own counts the take lost.
 A take whose copy is still behind at the fifth read is not held, and the standby reads the record again a poll later, not at once, since that same copy would answer the read.
 A holder whose renewal finds its record taken (a compare-and-set conflict) steps down and unsubscribes.

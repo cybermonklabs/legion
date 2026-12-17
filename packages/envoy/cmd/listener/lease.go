@@ -20,12 +20,13 @@ import (
 // every leaseRenewEvery and counts itself the holder until the start of its last successful
 // renewal + leaseTTL - leaseMargin, on its monotonic clock. A standby reads the record every
 // leaseStandbyPoll and takes it once the same revision has stayed unchanged for a full leaseTTL
-// on its own monotonic clock, measured from when it first saw that revision. No wall clocks are
-// compared: the holder's validity ends at its renewal's start + 4 s, and a standby takes no
-// earlier than that write + 5 s, which is safe while the two pods' clock rates differ by less
-// than 20 %. Renewing is not the whole of holding: a holder whose receive connection has been
-// down for leaseReceiveLost releases the record however well its own renewals land, and a
-// standby takes none while its receive connection is down (lease.receiveDown).
+// on its own monotonic clock, measured from when it first saw that revision, and an absent record
+// that may have gone with the bucket's stream once it has stayed absent as long (lease.absentLost).
+// No wall clocks are compared: the holder's validity ends at its renewal's start + 4 s, and a
+// standby takes no earlier than that write + 5 s, which is safe while the two pods' clock rates
+// differ by less than 20 %. Renewing is not the whole of holding: a holder whose receive
+// connection has been down for leaseReceiveLost releases the record however well its own renewals
+// land, and a standby takes none while its receive connection is down (lease.receiveDown).
 const (
 	leaseRenewEvery  = time.Second
 	leaseTTL         = 5 * time.Second
@@ -151,8 +152,9 @@ type lease struct {
 	// the revision a standby is timing and when it first saw it, whether the holder's lapse has
 	// been signalled, whether a streak of failed bucket calls has been logged, the revision
 	// of the record this process last released on giving the lease up and when (GiveUp), when
-	// this pod's receive connection went down, zero while it is up (receiveDown), and whether an
-	// absent record is one the bucket lost (absentLost).
+	// this pod's receive connection went down, zero while it is up (receiveDown), whether an
+	// absent record is one the bucket lost (absentLost), and when a standby first found such a
+	// record absent (absentSince).
 	seenRev          uint64
 	seenAt           time.Time
 	lapseSignalled   bool
@@ -165,9 +167,21 @@ type lease struct {
 	// after that went with the stream, deleted and made again empty by the first reopen to find it
 	// gone, while its holder's term ran on: that holder's next renewal finds the record gone and it
 	// steps down, dropping what it had in hand, which the durable sends again only at its ack wait.
-	// So such an absent record is taken as one carrying unsettled, and its term settles. A pod that
-	// has done neither, a machine's first, takes an absent record at once.
+	// So such an absent record is taken as one carrying unsettled, and its term settles. It is
+	// taken only once it has stayed absent for the ttl (absentSince), as an unreleased record is
+	// once it has stayed unchanged that long: the holder whose record went with the stream holds
+	// until the start of its last renewal before the loss + ttl - margin, however its renewals
+	// fail after it, and a term that settles subscribes to the durable at once, beside that
+	// holder's binding, so a take any sooner has two pods receiving and relaying. A pod that has
+	// done neither, a machine's first, takes an absent record at once.
 	absentLost bool
+	// absentSince is when this pod first found the record absent, with absentLost set, in a run of
+	// polls that each found it absent; zero otherwise. A poll that reads a record or fails, one
+	// made while the receive connection is down, and the take end the run. Unlike a revision, which
+	// shows the record did not change across the reads that failed between two that found it, an
+	// absence shows nothing of the time between two reads: a record written and lost again in a
+	// gap a read failed to see could name a holder still inside its validity.
+	absentSince time.Time
 
 	mu sync.Mutex
 	// kv is the listener state bucket's handle every call of the lease goes through (bucket),
@@ -693,13 +707,15 @@ func (l *lease) ownRevision() (uint64, bool, error) {
 // at its revision, at once) or unchanged for a full ttl since this process first saw its
 // revision (Update at that revision). The released revision this process wrote on giving the
 // lease up it takes only two standby polls after that (GiveUp), so another standby takes it first.
-// An absent record after this pod has known one, or seen the bucket's stream gone, is taken as one
-// carrying unsettled, so its term settles (absentLost).
+// An absent record after this pod has known one, or seen the bucket's stream gone, is taken only
+// once it has stayed absent for a full ttl since this process first found it absent, and as one
+// carrying unsettled, so its term settles (absentLost, absentSince); any other absent record is
+// taken at once.
 //
 // down is whether this pod's receive connection is down (receiveDown): it then reads the record,
 // so its /healthz still names the holder, and takes none, since a pod that receives nothing would
-// hold the machine's lease and deliver nothing from it. It forgets the revision it was timing
-// with it, so once the connection is back it stands by again from that poll on.
+// hold the machine's lease and deliver nothing from it. It forgets the revision or the absence it
+// was timing with it, so once the connection is back it stands by again from that poll on.
 func (l *lease) poll(down bool) time.Duration {
 	entry, err := l.bucket().Get(l.key)
 	seen := l.now()
@@ -709,13 +725,24 @@ func (l *lease) poll(down bool) time.Duration {
 		l.record = leaseRecord{}
 		l.mu.Unlock()
 		l.seenRev = 0
-		if down {
+		switch {
+		case down:
+			l.absentSince = time.Time{}
+			return l.cfg.standbyPoll
+		case !l.absentLost:
+			return l.acquire(nil, leaseRecord{}, leaseTakenAbsent)
+		case l.absentSince.IsZero():
+			l.absentSince = seen
+			return l.cfg.standbyPoll
+		case seen.Sub(l.absentSince) < l.cfg.ttl:
 			return l.cfg.standbyPoll
 		}
-		var absent leaseRecord
-		absent.Unsettled = l.absentLost
-		return l.acquire(nil, absent, leaseTakenAbsent)
+		l.absentSince = time.Time{}
+		var lost leaseRecord
+		lost.Unsettled = true
+		return l.acquire(nil, lost, leaseTakenAbsent)
 	}
+	l.absentSince = time.Time{}
 	if err != nil {
 		l.noteFailure("read", err)
 		return l.cfg.standbyPoll

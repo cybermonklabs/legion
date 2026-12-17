@@ -39,10 +39,12 @@ import (
 // with neither stale_binding nor unsettled, and finds the durable push-bound finds a listener build
 // from before the lease bound to it with nats.Bind, during the first roll onto this build: a
 // released holder has already unsubscribed, and an absent record this pod need not settle means no
-// holder of this build. It polls the durable every durableBindPoll, renewing its lease meanwhile,
-// and subscribes once the binding is gone. Waiting past durableTakeoverAlarmAfter, it logs
-// durableTakeoverAlarmLine at ERROR, which the deployed alarm matches, and again every
-// durableTakeoverAlarmEvery; it never exits for this, since a restart would wait the same.
+// holder of this build, or one whose record went with the bucket's stream as this pod started,
+// which this wait keeps it from receiving beside (lease.absentLost). It polls the durable every
+// durableBindPoll, renewing its lease meanwhile, and subscribes once the binding is gone. Waiting
+// past durableTakeoverAlarmAfter, it logs durableTakeoverAlarmLine at ERROR, which the deployed
+// alarm matches, and again every durableTakeoverAlarmEvery; it never exits for this, since a
+// restart would wait the same.
 //
 // A holder that cannot read, create, correct or subscribe to the durable retries every
 // durableBindPoll and times its failures from the start of the first since the term began or an

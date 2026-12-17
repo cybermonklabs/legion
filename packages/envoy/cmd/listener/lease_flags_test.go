@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -234,13 +235,27 @@ func remakeListenerState(t *testing.T, kv bus.KeyValue) {
 // before them and a session's order breaks. So a pod that has read or written a record of the key,
 // or seen the bucket's stream answer no call, takes an absent record as one carrying unsettled: the
 // old holder after its step-down, a standby that read the holder's record whether or not it saw the
-// bucket gone, and a pod that saw the bucket gone before it read any record. A pod that has done
-// neither takes an absent record at once, as a machine's first pod does. Before, every pod took an
-// absent record at once.
+// bucket gone, and a pod that saw the bucket gone before it read any record.
+//
+// Such a pod takes the absent record only at its first poll a full ttl after it first found it
+// absent, as it takes an unreleased record that has stayed unchanged that long. The old holder holds
+// until the start of its last renewal before the loss + ttl - margin, however its later renewals
+// fail, and a term that settles subscribes to the durable at once, beside any binding: a take any
+// sooner has two pods holding, both subscribed to the durable and both relaying its sessions. Here
+// pod-a is not stepped after the loss unless a row says so, so it holds as long as a holder whose
+// every later call fails would, and no two pods may hold at once after any step. Before, such a pod
+// took the absent record at its first poll, while pod-a held for up to 4 s more.
+//
+// A pod that has done neither takes an absent record at once and does not settle, as a machine's
+// first pod does. pod-a still holds then, but that term counts a push binding as a pre-lease build's
+// and waits it out before it subscribes or relays (durableReceiver.serve), and pod-a's own
+// subscription is such a binding, so the two do not both receive.
 func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
+		name string
+		// settle is whether the taker's term settles, and so whether it takes the absent record
+		// only a ttl after it first found it absent, rather than at once.
 		settle bool
 		// lose drops the bucket and makes it again around pod-a, the holder, and returns the pod
 		// whose next round finds the record absent.
@@ -263,6 +278,26 @@ func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *t
 			b.step()
 			dropListenerState(t, kv)
 			remakeListenerState(t, kv)
+			return b
+		}},
+		{name: "a standby that read the holder's record, after the holder's renewal found the stream gone", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, a *lease) *lease {
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			b.step()
+			dropListenerState(t, kv)
+			clock.advance(leaseRenewEvery)
+			a.step()
+			remakeListenerState(t, kv)
+			clock.advance(leaseStandbyPoll)
+			return b
+		}},
+		{name: "a standby that read the holder's record and then found the stream gone", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, _ *lease) *lease {
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			b.step()
+			dropListenerState(t, kv)
+			clock.advance(leaseRenewEvery)
+			b.step()
+			remakeListenerState(t, kv)
+			clock.advance(leaseStandbyPoll)
 			return b
 		}},
 		{name: "a pod that saw the bucket gone before it read any record", settle: true, lose: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, _ *lease) *lease {
@@ -288,13 +323,125 @@ func TestLeaseAnAbsentRecordAfterTheBucketWasLostIsTakenAsOneThatMustSettle(t *t
 				t.Fatalf("pod-a did not take the lease: %+v", a.Status())
 			}
 			taker := row.lose(t, kv, clock, a)
-			taker.step()
+			// The taker's next poll is the first to find the record absent.
+			absent := clock.now()
+			for {
+				taker.step()
+				if row.settle && taker != a && taker.Holding() && a.Holding() {
+					t.Fatalf("%s took the absent record %s after it first found it absent, while pod-a still held: %+v",
+						taker.instance, clock.now().Sub(absent), taker.Status())
+				}
+				if taker.Holding() {
+					break
+				}
+				if clock.now().Sub(absent) >= leaseTTL {
+					t.Fatalf("%s did not take the absent record at its poll %s after it first found it absent: %+v", taker.instance, leaseTTL, taker.Status())
+				}
+				clock.advance(leaseStandbyPoll)
+			}
+			want := time.Duration(0)
+			if row.settle {
+				want = leaseTTL
+			}
+			if waited := clock.now().Sub(absent); waited != want {
+				t.Fatalf("%s took the absent record %s after it first found it absent, want %s", taker.instance, waited, want)
+			}
 			status := taker.Status()
 			if !status.Holding || status.How != leaseTakenAbsent || status.Settle != row.settle {
 				t.Fatalf("status = %+v, want holding, taken from an absent record, settle %v", status, row.settle)
 			}
 			if record, _ := readLease(t, kv); record.Unsettled != row.settle {
 				t.Fatalf("record = %+v, want unsettled %v", record.leaseFields, row.settle)
+			}
+		})
+	}
+}
+
+// deleteLease deletes the lease record, as an operator's delete does, leaving a delete marker that
+// reads as no record.
+func deleteLease(t *testing.T, kv bus.KeyValue) {
+	t.Helper()
+	if err := kv.Delete(leaseTestKey); err != nil {
+		t.Fatalf("delete the lease record: %v", err)
+	}
+}
+
+// pollUntilHeld steps l a standby poll apart, from a poll now, until it holds the lease, and returns
+// how long after that first poll it took it. It fails the test once 2 ttl have passed with no take.
+func pollUntilHeld(t *testing.T, l *lease, clock *fakeLeaseClock) time.Duration {
+	t.Helper()
+	start := clock.now()
+	for {
+		l.step()
+		if l.Holding() {
+			return clock.now().Sub(start)
+		}
+		if clock.now().Sub(start) >= 2*leaseTTL {
+			t.Fatalf("%s took no lease within %s: %+v", l.instance, 2*leaseTTL, l.Status())
+		}
+		clock.advance(leaseStandbyPoll)
+	}
+}
+
+// A pod times an absent record the bucket may have lost (lease.absentLost) only across a run of
+// polls that each find it absent, from the first of them: a poll that reads a record, one whose
+// read fails, one made while its receive connection is down, and its own take end the run, and it
+// takes the record a full ttl after the next poll that finds it absent. Polls a standby poll apart
+// see every record written after the run began and held for longer than a poll; a failed read, a
+// down connection or a hold can each miss one written and lost again meanwhile, whose holder may
+// still be inside its validity. Here pod-b knows pod-gone's record, which is then deleted, so no
+// pod holds, and each row ends pod-b's run 1 s in, leaving the record absent.
+func TestLeaseTimesAnAbsentRecordOnlyAcrossPollsThatEachFindItAbsent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, b *lease, signal *receiveSignal)
+	}{
+		{name: "a poll that reads a record", end: func(t *testing.T, kv bus.KeyValue, _ *fakeLeaseClock, b *lease, _ *receiveSignal) {
+			putLease(t, kv, `{"holder":"pod-gone","boot":"0011223344556677"}`)
+			b.step()
+			deleteLease(t, kv)
+		}},
+		{name: "a poll whose read fails", end: func(t *testing.T, kv bus.KeyValue, _ *fakeLeaseClock, b *lease, _ *receiveSignal) {
+			dropListenerState(t, kv)
+			b.step()
+			remakeListenerState(t, kv)
+		}},
+		{name: "a poll while the receive connection is down", end: func(_ *testing.T, _ bus.KeyValue, _ *fakeLeaseClock, b *lease, signal *receiveSignal) {
+			signal.down()
+			b.step()
+			signal.backUp()
+		}},
+		{name: "its own take", end: func(t *testing.T, kv bus.KeyValue, clock *fakeLeaseClock, b *lease, _ *receiveSignal) {
+			pollUntilHeld(t, b, clock)
+			deleteLease(t, kv)
+			clock.advance(leaseRenewEvery)
+			b.step()
+			if b.Holding() {
+				t.Fatalf("pod-b still holds after its renewal found its record deleted: %+v", b.Status())
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			clock := newFakeLeaseClock()
+			signal := newReceiveSignal()
+			b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+			b.SetReceiveSignal(signal.get)
+			putLease(t, kv, `{"holder":"pod-gone","boot":"0011223344556677"}`)
+			b.step()
+			deleteLease(t, kv)
+			for range 2 {
+				b.step()
+				clock.advance(leaseStandbyPoll)
+			}
+			row.end(t, kv, clock, b, signal)
+			if waited := pollUntilHeld(t, b, clock); waited != leaseTTL {
+				t.Fatalf("pod-b took the absent record %s after the run's end, want %s: a new run from its next poll", waited, leaseTTL)
+			}
+			if status := b.Status(); status.How != leaseTakenAbsent || !status.Settle {
+				t.Fatalf("status = %+v, want taken from an absent record, settling", status)
 			}
 		})
 	}
