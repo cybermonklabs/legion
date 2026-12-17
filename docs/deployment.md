@@ -406,6 +406,11 @@ This lets concurrent pod cache writers finish without waiting forever on a stuck
 The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
 Upstream work, cache invalidation and last-use updates still end with the request's context.
 Cache read or write errors do not fail the GitHub call.
+Beside the entries, `.reads` records the finished objects the pod read, which the `first` and `repeated` counts of the `legion_gh_calls` line below come from: the SHA-256 of each exact request path, and no token or answer.
+It keeps the 32,768 most recently read paths, a megabyte, and drops the least recently read first; no path expires by age, since a finished object never changes.
+The record lasts only as long as the cache directory: in an issue pod the volume's cache trimmer can delete `legion-gh` with the ETag cache's entries ([Configuration](kubernetes/configuration.md)), and each read after that counts as `first` again.
+It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
+Its write sets the cache's write marker as a store does, so a `legion gh` killed during that write leaves the marker, and the next store removes the write's temporary file; a marker already there stays for that store.
 
 `legion gh` refuses no REST call for the number of calls its session has made, and keeps no allowance: Legion sets no limit on an agent's GitHub calls.
 The relay and bundle-authenticated curl reads send every request upstream and count it on the call's `legion_gh_calls` line below.
@@ -446,10 +451,20 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 ```
 
 A run-name that is empty gives the run GitHub's own title, so a run of any other start keeps its title.
-`ci.yaml`'s own `run-name` titles a keyed dispatch `CI · <request_id>`, and a dispatch without one keeps GitHub's own title, `CI`. The merge bot dispatches nothing: its staging's CI, and that of a merge group's final tree no staging tested, is `ci.yaml`'s run on the bot's push of its own `automation/merge-bot/` branch, which keeps GitHub's title of a push run and which the bot binds by its commit and branch.
+A keyed dispatch also asks GitHub for the run it starts.
+In API version 2022-11-28, the version gh sends and the one GitHub takes for a request that names none, a dispatch answers with its run only where its body sets `return_run_details` to `true`, and with 204 where it does not, so the relay sets it.
+Version 2026-03-10 removed the parameter and answers every dispatch with its run, so a request in that version goes without it.
+gh gets GitHub's answer, the run's `workflow_run_id`, `run_url` and `html_url`, as GitHub wrote it, and the relay reads no list of runs for a dispatch GitHub answered.
+`ci.yaml`'s own `run-name` titles a keyed dispatch `CI · <request_id>`, and a dispatch without one keeps GitHub's own title, `CI`. The merge bot dispatches nothing: its staging's CI, and that of a last merge group whose tree differs from the tested tree, is `ci.yaml`'s run on the bot's push of its own `automation/merge-bot/` branch, which keeps GitHub's title of a push run and which the bot binds by its commit, its branch and its App as the run's actor.
 A reader of a run that names the workflow reads the workflow file's path (`workflow_run.path`) and not the run's name, which is its run-name where it has one: `.github/workflows/image-candidate.yaml` does.
-A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made before it dispatches: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
-It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch (the run's `workflow_run_id`, `run_url` and `html_url` where gh asked for them with `return_run_details`, else 204), and dispatches nothing again; where no run holds the id, it dispatches again under the same id and stamps that send.
+A dispatch whose earlier attempt, made within 15 minutes, has no answer and is held by no call keeps that attempt's id and looks for the run that attempt made, and does not dispatch it again, since that attempt's send may have started the run: it waits until the latest send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the attempt's first send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until the latest send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
+It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch that asked for its run (the run's `workflow_run_id`, `run_url` and `html_url`).
+Where no run holds the id by then, or the list cannot be read by then or GitHub refuses its read, gh gets a 502 whose message says that the outcome is unknown and a run may have started, names the attempt's key, and says to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) for a run whose title holds the key before dispatching again.
+That answer settles the attempt, so the same dispatch made after it goes out at once, under an id of its own, and lists nothing.
+The relay keeps a lost dispatch from going out again only where a run of it finds the journaled attempt.
+A session with no journal, one with no session id or whose state home is not an absolute path, sends its dispatches unkeyed, as written. Where the journal cannot be opened or written, or the attempt's lock cannot be taken, the relay reports it on standard error and sends the dispatch unkeyed, with nothing journaled.
+Where the journal cannot be read or does not parse, the relay reports it on standard error with the journal's path and starts it empty, so the attempts it held are lost; this holds for comments too.
+A run of such a dispatch again after a lost answer, a run whose journal started empty, and a run of any dispatch more than 15 minutes after its lost send find no attempt to look for and dispatch, so each can start a second run.
 An answer below 500 settles a keyed dispatch, since GitHub starts no run of a dispatch it refuses: the same command again dispatches at once, under an id of its own, and lists nothing.
 A dispatch after an answered one gets an id of its own, and so does one that runs while an identical dispatch is being sent: that call holds the lock on its attempt, so two identical dispatches at the same moment are two dispatches, each with its own `request_id`, and GitHub starts two runs.
 A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
@@ -470,7 +485,12 @@ It does not indicate whether GitHub charged quota.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the attempts of the guard's own visibility reads, and those of the shared check's visibility read and fork-parent lookup that a separate `legion gh` hands to the call that runs the guard.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` is always 0, since `legion gh` refuses no call for its number, and stays because readers of the line parse it; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.
-Each `rest_paths` value is an object of nonzero `charged` and `revalidated` counts.
+Each `rest_paths` value is an object of nonzero `charged`, `revalidated`, `first` and `repeated` counts.
+`first` and `repeated` count the answered reads, a 2xx or a 3xx, of a finished object: a job's log (`actions/jobs/{id}/logs`), an attempt's logs (`actions/runs/{id}/attempts/{n}/logs`), an artifact's archive (`actions/artifacts/{id}/zip`) or a blob (`git/blobs/{sha}`).
+A run's logs (`actions/runs/{id}/logs`) are not a finished object, since a re-run gives that path the new attempt's logs, so their route counts neither.
+A read is `first` where no `legion gh` of the pod had read its exact path, and `repeated` where one had, so `repeated` counts the reads a cache kept for the pod's life would answer.
+A read the pod's record could not be checked against counts as a cache error and as neither, so where a finished object's route has more `charged` and `revalidated` than `first` and `repeated`, the rest are refused answers, a 4xx or a 5xx, which no cache would answer, and reads nobody can say were repeated, as is every read of a `legion gh` built before these two counts.
+An attempt's logs share the route `actions/runs/*/attempts` with the attempt's own record and its jobs, which neither count.
 Repository routes use at most four path segments after the repository, or `repo` for the repository itself.
 Routes outside a repository retain a leading `/` and at most two segments, such as `/user/repos`.
 Digit-bearing segments become `*`, and each route key is cut at 64 bytes.

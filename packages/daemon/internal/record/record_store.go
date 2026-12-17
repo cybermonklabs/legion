@@ -1517,9 +1517,8 @@ type Store interface {
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
-	// RecentClaimIssues is every issue of the Dispatch project with a claim that holds its role, or
-	// a claim that changed at or after since, in key order: the issues the boot publishes.
-	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
+	// RecentClaimIssues is the shown claims' issues that hold a role or changed since.
+	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
 	// StatePublished says whether the state events are on (Postgres.PublishState): the switch a
 	// writer reads before it judges an event of its own, the admission pass before its block
 	// (QueueAdmissionBlock).
@@ -1594,6 +1593,12 @@ type Store interface {
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
+	// OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for
+	// role, other than a conflict notice, older than row id, whatever its lease or its next_at.
+	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
+	// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
+	// notice and row except, the outbox still holds, and whether it holds one.
+	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
 	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
 	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
 	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
