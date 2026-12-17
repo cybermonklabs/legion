@@ -27,16 +27,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs on a pull request whose change reaches it, and in every merge group and daily run.
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits; it measures above 600 s, so it is tagged `slow` and runs in merge groups and the daily run, not on a pull request.
-  `//scripts:check_comment_citations` refuses a comment line that the change adds to a Go, TypeScript or JavaScript file outside the `test-data` and `history` classes when it cites a Dispatch issue or a pull request of this repository (`scripts/check-comment-citations.ts`).
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request runs it.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
   On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` merges first: the `priority-conflicts` step of the `targets` job fails on any other pull request, and any merge group, that would conflict with one that is approved or in the merge queue, and its failure fails `targets` and so `ci-ok`.
-  When it names one, wait for that pull request to merge.
-  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, and resolve it.
+- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
+  If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
+  The queue removes an entry that no longer merges onto the entries ahead of it.
+  An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
+  After a removal for a conflict, its author merges `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict, resolves it and queues the pull request again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

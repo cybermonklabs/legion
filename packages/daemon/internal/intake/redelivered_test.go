@@ -234,7 +234,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 }
 
 // redeliveredGitHubEvents is the id of every event processed_events holds from GitHub, sorted in
-// Go's byte order as processedGitHubEvents sorts them. A row from source envoy is a report of the
+// Go's byte order as gitHubEventIDs sorts them. A row from source envoy is a report of the
 // test's own listener, which the daemon is meant to apply (the test's comment), and is left out;
 // a row from any other source fails the test.
 func redeliveredGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {

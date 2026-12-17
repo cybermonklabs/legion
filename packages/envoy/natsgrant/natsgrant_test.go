@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1264,13 +1265,14 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
+	// its package (bazel/go/defs.bzl, test_files).
+	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	files := token.NewFileSet()
 	declared := map[string]string{}
-	for _, entry := range entries {
-		path := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		file, err := parser.ParseFile(files, path, nil, 0)

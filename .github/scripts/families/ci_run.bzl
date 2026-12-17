@@ -52,8 +52,38 @@ def ci_run_targets():
             "go-cpu-runner.py",
             "go_build_tags.py",
             "go_cpu_record.py",
+            "leg_selection.py",
             "test-lib.sh",
         ],
+    )
+
+    # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
+    # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
+    # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
+    # 0, for a log GitHub holds no more, refuses, cuts or counts otherwise; and the external-test
+    # query's block. The reading runs the pinned copy of ci-reading.py version 23 that ci-test-results
+    # embeds, checked against its sha256.
+    harness_test(
+        name = "ci_run_reading_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_run_reading_test",
+        ],
+        data = [
+            "ci_run_reading.py",
+            "ci_run_reading_test.py",
+            "//tools/bazelci/cmd/ci-test-results:pinned/ci-reading-v23.py",
+        ],
+    )
+
+    # The one reader of a run's leg inventory that coverage and coverage-list --from-bep share:
+    # the started jobs' legs on each route, what each leg owes, a manifest from before `started`,
+    # and each refusal, over manifests written as the targets job writes them.
+    harness_test(
+        name = "leg_selection_test",
+        src = "leg_selection.test.sh",
+        data = ["leg_selection.py"],
     )
 
     # Job test-arm64: the Postgres service settings and their read-back.

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch appends no `check.state_changed` and no `github_repository.invalidated`, two event types
+  that `legion-envoy-v37.0.0`, the release a rollback reaches, does not know: a page of that release
+  shows its reload banner for each one it is sent live, and its Activity tab fails on a stored
+  `check.state_changed` after a rollback. The check states settler still runs: it computes each
+  state, stores it in `check_states` and `check_state_sets` with `event_seq` 0 (no event carried
+  it), and deletes the marks it read. A `test` handoff stores no `check_states_serial`, as
+  `legion-envoy-v37.0.0` stores none, and its answers and reads leave the member out. The
+  delivery intake still moves each repository generation and notifies `dispatch_github_authority`;
+  a page keeps its copy of a GitHub snippet until it reloads. A release may append both types
+  again once its rollback target knows them, as this release's pages do; its settler must then
+  publish the states stored with `event_seq` 0, which it otherwise finds unchanged.
+time: 2026-12-16T06:59:11.801093602Z
+custom:
+    Issue: INFRA-9171
