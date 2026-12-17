@@ -110,7 +110,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   prints the token or anything else the command prints. c-goal runs with the cybermonklabs App
   installation, and may take about three hours:
 
-  ```
+  ```sh
   go run ./cmd/merge-bot-check goal --repo cybermonklabs/legion --from <cutover> --days 7 \
     --github-token-command 'gh-app-token agent --owner cybermonklabs --repo legion' --record <file>
   ```
