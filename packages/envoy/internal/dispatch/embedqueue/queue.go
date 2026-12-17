@@ -346,7 +346,7 @@ const pendingHeadSlack = time.Second
 // row's text makes it due at once, and a crashed claimer's row is due once its claim passes.
 func unclaimed(e string) string {
 	return `not exists (select from embeddings_claims c where c.kind = ` + e + `.kind and c.id = ` + e +
-		`.id and c.content_hash = ` + e + `.content_hash and c.claimed_until > now())`
+		`.id and c.content_hash = ` + e + `.content_hash)`
 }
 
 // dueRead is the bound of nextPendingDue, its own implicit transaction (runWithin): statementBound
