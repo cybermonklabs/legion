@@ -1,0 +1,285 @@
+package upkeeptest
+
+import (
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
+)
+
+// line is one line as the server's text handler writes it.
+func line(message string, args ...any) Line {
+	var out strings.Builder
+	slog.New(slog.NewTextHandler(&out, nil)).Info(message, args...)
+	return Line(strings.TrimSuffix(out.String(), "\n"))
+}
+
+func state(option string, hnsw, btree map[string]uint32) TableState {
+	return TableState{Option: option, HNSW: hnsw, Btree: btree}
+}
+
+// Each predicate of cf-rebuild passes on the reading the server's correct behaviour leaves and
+// fails, on that predicate by name, on the reading the wrong build named beside it leaves. A
+// predicate that passed a wrong reading, or failed under another name, would let a negative control
+// count for the wrong reason.
+func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
+	rebuild := indexupkeep.LineRebuild
+	started := indexupkeep.LineStarted
+	refused := indexupkeep.LineRefused
+	cleanup := indexupkeep.LineCleanup
+	gave := indexupkeep.LineGaveWay
+	dropped := indexupkeep.LineLeftoverDropped
+	overdue := indexupkeep.LineOverdue
+	before := state("off", map[string]uint32{"h1": 1, "h2": 2}, map[string]uint32{"b1": 10})
+	after := state("off", map[string]uint32{"h1": 11, "h2": 12}, map[string]uint32{"b1": 10})
+	leftover := []Index{{Name: "h1_ccnew", Valid: false}}
+	diskWant := map[string]string{"free_bytes": "", "reserve_bytes": "", "need_bytes": "", "disk_factor": "2"}
+	busyWant := map[string]string{"busy_cores": "12.8", "current_cores": "16"}
+	for _, row := range []struct {
+		predicate string // the wrong build, in Verification's negative control, beside each
+		pass      func() error
+		wrong     func() error
+	}{
+		{"rebuild_oids", // the line omits the OID it produced (a)
+			func() error {
+				return judgeRebuildOIDs("rebuild_oids", line(rebuild, "oid_before", 1, "oid_after", 11), 1, 11)
+			},
+			func() error {
+				return judgeRebuildOIDs("rebuild_oids", line(rebuild, "oid_before", 1, "oid_after", ""), 1, 11)
+			}},
+		{"option_after_rebuilds", // sets the option off before the table's rebuilds (a)
+			func() error {
+				return judgeOptionAfterRebuilds(before.HNSW, []TableState{state("", before.HNSW, nil),
+					state("", map[string]uint32{"h1": 11, "h2": 2}, nil), state("off", after.HNSW, nil)})
+			},
+			func() error {
+				return judgeOptionAfterRebuilds(before.HNSW, []TableState{state("off", map[string]uint32{"h1": 11, "h2": 2}, nil)})
+			}},
+		{"unnamed_untouched", // touches an unnamed table (a)
+			func() error { return judgeUntouched(before, before, nil) },
+			func() error {
+				return judgeUntouched(before, state("off", map[string]uint32{"h1": 11, "h2": 2}, before.Btree), nil)
+			}},
+		{"first_sight_kept", // rebuilds a new graph at first sight (c)
+			func() error {
+				return judgeFirstSight(before, before, []IndexRecord{{Index: "s.h1", Bytes: 8192, Population: 50}, {Index: "s.h2", Bytes: 8192}})
+			},
+			func() error {
+				return judgeFirstSight(before, after, []IndexRecord{{Index: "s.h1", Bytes: 8192}, {Index: "s.h2", Bytes: 8192}})
+			}},
+		{"off_rebuilt_at_once",
+			func() error { return judgeRebuiltAtOnce(before, []TableState{before, after}) },
+			func() error { return judgeRebuiltAtOnce(before, []TableState{before, state("", after.HNSW, nil)}) }},
+		{"option_reset",
+			func() error {
+				return judgeOptionReset("", []Line{line(indexupkeep.LineOption, "action", "reset", "outcome", "done")})
+			},
+			func() error { return judgeOptionReset("off", nil) }},
+		{"option_lock_bounded",
+			func() error {
+				return judgeOptionLockBounded(31*time.Second, "off", []Line{line(indexupkeep.LineOption, "outcome", "lock_not_taken")}, "")
+			},
+			func() error { return judgeOptionLockBounded(3*time.Minute, "off", nil, "") }},
+		{"size_by_predicate", // scales by the table's rows, not the predicate's (b)
+			func() error { return judgeRebuilt("size_by_predicate", before, after, "h1", nil) },
+			func() error { return judgeRebuilt("size_by_predicate", before, before, "h1", nil) }},
+		{"inserts_start_nothing", // counts inserts (c)
+			func() error { return judgeNoStart("inserts_start_nothing", nil, before, before) },
+			func() error {
+				return judgeNoStart("inserts_start_nothing", []Line{line(started, "index", "s.h1")}, before, after)
+			}},
+		{"partition_due",
+			func() error {
+				return judgeRebuilt("partition_due", before, state("off", map[string]uint32{"h1": 11, "h2": 2}, nil), "h1", []string{"h2"})
+			},
+			func() error { return judgeRebuilt("partition_due", before, after, "h1", []string{"h2"}) }},
+		{"disk_present_only", // counts room the disk could grow (d)
+			func() error {
+				return judgeRefusal("disk_present_only", indexupkeep.GuardDisk, []Line{line(refused, "guard", "disk", "free_bytes", 1, "reserve_bytes", 2, "need_bytes", 3, "disk_factor", 2)}, nil, diskWant)
+			},
+			func() error {
+				return judgeRefusal("disk_present_only", indexupkeep.GuardDisk, nil, []Line{line(started, "statement", "rebuild")}, diskWant)
+			}},
+		{"busy_per_sample", // computes busy cores from the current cores (d, the tier case)
+			func() error {
+				return judgeRefusal("busy_per_sample", indexupkeep.GuardLoad, []Line{line(refused, "guard", "load", "busy_cores", 12.8, "current_cores", 16)}, nil, busyWant)
+			},
+			func() error {
+				return judgeRefusal("busy_per_sample", indexupkeep.GuardLoad, nil, []Line{line(started, "statement", "rebuild", "busy_cores", 6.4)}, busyWant)
+			}},
+		{"cleanup_pause_only", // applies the load and freezing guards to the cycle's cleanup (d)
+			func() error {
+				return judgeCleanupPauseOnly(map[indexupkeep.Guard]bool{"disk": true, "load": true, "gauge": true, "freezing": true, "other_builds": true}, false)
+			},
+			func() error {
+				return judgeCleanupPauseOnly(map[indexupkeep.Guard]bool{"disk": true, "load": false, "gauge": true, "freezing": false, "other_builds": true}, false)
+			}},
+		{"other_database_ignored",
+			func() error { return judgeOtherDatabaseIgnored(nil, []Line{line(started, "statement", "rebuild")}) },
+			func() error {
+				return judgeOtherDatabaseIgnored([]Line{line(refused, "guard", "other_builds")}, nil)
+			}},
+		{"admitted_when_clear",
+			func() error {
+				return judgeAdmitted("admitted_when_clear", []Line{line(started, "statement", "rebuild")})
+			},
+			func() error {
+				return judgeAdmitted("admitted_when_clear", []Line{line(started, "statement", "cleanup")})
+			}},
+		{"cleanup_one_worker", // runs the cleanup vacuum without PARALLEL 0 (e)
+			func() error { return judgeOneWorker(0, 0, 40) },
+			func() error { return judgeOneWorker(2, 0, 40) }},
+		{"orphan_holds_key", // has no maintenance key (f)
+			func() error {
+				return judgeOrphanHoldsKey([]Holder{{PID: 7, Application: storeReindex}}, 7, storeReindex)
+			},
+			func() error { return judgeOrphanHoldsKey(nil, 7, storeReindex) }},
+		{"found_names_oids", // the rebuild line omits the produced OID (f)
+			func() error {
+				return judgeFoundCompletion(line(rebuild, "outcome", "completed_found", "oid_before", 1, "oid_after", 11, "duration", "unknown"), 1, 11)
+			},
+			func() error {
+				return judgeFoundCompletion(line(rebuild, "outcome", "completed_found", "oid_before", 1, "duration", "unknown"), 1, 11)
+			}},
+		{"cleanup_found",
+			func() error { return judgeCleanupFound([]Line{line(cleanup, "outcome", "completed_found")}, 0, 4, 5) },
+			func() error { return judgeCleanupFound([]Line{line(cleanup, "outcome", "completed")}, 1, 4, 6) }},
+		{"unfinished_retried",
+			func() error {
+				return judgeUnfinishedRetried(line(rebuild, "outcome", "unfinished"), []Line{line(dropped, "leftover", "s.h1_ccnew")}, true)
+			},
+			func() error { return judgeUnfinishedRetried(line(rebuild, "outcome", "failure"), nil, true) }},
+		{"foreign_build_kept", // drops a leftover while another build runs on the table (f)
+			func() error { return judgeForeignBuildKept([]bool{true, true, true}, nil, nil) },
+			func() error {
+				return judgeForeignBuildKept([]bool{true, false}, errors.New("index was dropped"), []Line{line(dropped, "leftover", "s.h1_ccnew")})
+			}},
+		{"leftover_dropped", // no leftover check (f, g, h, i, j, o)
+			func() error {
+				return judgeLeftoverDropped(leftover, nil, []Line{line(dropped, "leftover", "s.h1_ccnew")})
+			},
+			func() error { return judgeLeftoverDropped(leftover, leftover, nil) }},
+		{"release_first", // the lock watch does not cancel a maintenance backend (g)
+			func() error {
+				return judgeReleaseFirst(5*time.Second, 12*time.Second, nil, line(rebuild, "outcome", "cancelled"), []Line{line(gave, "application", storeReindex)})
+			},
+			func() error {
+				return judgeReleaseFirst(5*time.Minute, 12*time.Second, errors.New("lock timeout"), line(rebuild, "outcome", "completed"), nil)
+			}},
+		{"foreign_lock_kept",
+			func() error { return judgeForeignLockKept(nil, []Line{line(gave, "pid", 9)}, 8) },
+			func() error { return judgeForeignLockKept(errors.New("terminated"), []Line{line(gave, "pid", 8)}, 8) }},
+		{"completes_after_give_ways",
+			func() error { return judgeCompletesAfterGiveWays(3, []Line{line(cleanup, "outcome", "completed")}) },
+			func() error { return judgeCompletesAfterGiveWays(3, []Line{line(cleanup, "outcome", "cancelled")}) }},
+		{"freezing_cancel",
+			func() error {
+				return judgeFreezingCancel(line(rebuild, "outcome", "cancelled"), []Line{line(gave, "to", "freezing s.t age 99")}, "700", "900")
+			},
+			func() error { return judgeFreezingCancel(line(rebuild, "outcome", "completed"), nil, "700", "700") }},
+		{"cancel_not_failure",
+			func() error {
+				return judgeEnded("cancel_not_failure", line(rebuild, "outcome", "cancelled"), indexupkeep.OutcomeCancelled, true)
+			},
+			func() error {
+				return judgeEnded("cancel_not_failure", line(rebuild, "outcome", "failure"), indexupkeep.OutcomeCancelled, true)
+			}},
+		{"one_at_a_time", // has no maintenance key (k)
+			func() error {
+				return judgeOneAtATime([][]Running{{{PID: 1, Application: storeReindex}, {PID: 3, Application: storeFreeze}}, {{PID: 2, Application: storeCleanup}}})
+			},
+			func() error {
+				return judgeOneAtATime([][]Running{{{PID: 1, Application: storeCleanup}, {PID: 2, Application: storeCleanup}}})
+			}},
+		{"freeze_beside",
+			func() error {
+				return judgeFreezeBeside([][]Running{{{Application: storeReindex}, {Application: storeFreeze}}})
+			},
+			func() error {
+				return judgeFreezeBeside([][]Running{{{Application: storeReindex}}, {{Application: storeFreeze}}})
+			}},
+		{"all_rebuilt_first", // cleans up after rebuilding only the due index (l)
+			func() error {
+				return judgeAllRebuiltFirst([]string{"h3", "h2", "h1"}, []Line{line(started, "statement", "rebuild", "index", "s.h3"),
+					line(started, "statement", "rebuild", "index", "s.h2"), line(started, "statement", "rebuild", "index", "s.h1"),
+					line(started, "statement", "cleanup")})
+			},
+			func() error {
+				return judgeAllRebuiltFirst([]string{"h3", "h2", "h1"}, []Line{line(started, "statement", "rebuild", "index", "s.h1"),
+					line(started, "statement", "cleanup")})
+			}},
+		{"dead_cleared",
+			func() error { return judgeDeadCleared(5000, 3) },
+			func() error { return judgeDeadCleared(5000, 4800) }},
+		{"btree_untouched", // rebuilds every index of the table (l)
+			func() error { return judgeBtreeUntouched(before, after) },
+			func() error {
+				return judgeBtreeUntouched(before, state("off", after.HNSW, map[string]uint32{"b1": 20}))
+			}},
+		{"cleanup_rerun",
+			func() error {
+				return judgeCleanupRerun([]Line{line(cleanup, "outcome", "cancelled"), line(cleanup, "outcome", "completed")})
+			},
+			func() error { return judgeCleanupRerun([]Line{line(cleanup, "outcome", "cancelled")}) }},
+		{"stale_restarts", // never restarts a stale cycle (l)
+			func() error {
+				return judgeStaleRestarts([]Line{line(indexupkeep.LineCycleRestarted, "table", "s.t")}, true)
+			},
+			func() error { return judgeStaleRestarts(nil, false) }},
+		{"retired_kept",
+			func() error { return judgeRetiredKept(5, 5, []Line{line(started, "index", "s.h1")}, "r1") },
+			func() error { return judgeRetiredKept(5, 6, []Line{line(started, "index", "s.r1")}, "r1") }},
+		{"no_gauge_once",
+			func() error { return judgeNoGaugeOnce([]Line{line(indexupkeep.LineNoGauge)}, nil) },
+			func() error {
+				return judgeNoGaugeOnce([]Line{line(indexupkeep.LineNoGauge), line(indexupkeep.LineNoGauge)}, []Line{line(started, "statement", "rebuild")})
+			}},
+		{"warned_each_pass",
+			func() error {
+				return judgeWarnedEachPass("warned_each_pass", []Line{line(overdue), line(overdue), line(overdue)}, 4)
+			},
+			func() error { return judgeWarnedEachPass("warned_each_pass", []Line{line(overdue)}, 4) }},
+		{"ages_survive_restart", // measures either warning's age from its own process start (n)
+			func() error {
+				return judgeAgesSurvive("ages_survive_restart", "due_at", line(overdue, "due_at", "2026-12-17T10:00:00Z"), line(overdue, "due_at", "2026-12-17T10:00:00Z"))
+			},
+			func() error {
+				return judgeAgesSurvive("ages_survive_restart", "due_at", line(overdue, "due_at", "2026-12-17T10:00:00Z"), line(overdue, "due_at", "2026-12-17T10:05:00Z"))
+			}},
+		{"hold_survives_restart", // forgets the last hold reason on restart (n)
+			func() error { return judgeHoldSurvives(line(overdue, "held", "guard"), line(overdue, "held", "guard")) },
+			func() error { return judgeHoldSurvives(line(overdue, "held", "guard"), line(overdue, "held", "")) }},
+		{"refusal_retried",
+			func() error {
+				return judgeRefusalRetried([]Line{line(rebuild, "index", "s.h1", "outcome", "failure", "sqlstate", "53100")},
+					[]Line{line(started, "index", "s.h1", "workers", 2), line(started, "index", "s.h1", "workers", 2)}, "h1", "2")
+			},
+			func() error {
+				return judgeRefusalRetried([]Line{line(rebuild, "index", "s.h1", "outcome", "failure", "sqlstate", "53100")},
+					[]Line{line(started, "index", "s.h1", "workers", 2), line(started, "index", "s.h1", "workers", 0)}, "h1", "2")
+			}},
+		{"runs_past_deadline", // cancels the cycle's statement at the deadline (p)
+			func() error {
+				return judgeRunsPastDeadline([]Line{line(overdue, "due_at", "x", "held", ""), line(overdue, "due_at", "x", "held", "")}, 2,
+					line(rebuild, "outcome", "completed"), line(cleanup, "outcome", "completed"))
+			},
+			func() error {
+				return judgeRunsPastDeadline([]Line{line(overdue, "due_at", "x", "held", ""), line(overdue, "due_at", "x", "held", "")}, 2,
+					line(rebuild, "outcome", "cancelled"), Line(""))
+			}},
+	} {
+		t.Run(row.predicate, func(t *testing.T) {
+			if err := row.pass(); err != nil {
+				t.Fatalf("the correct reading failed: %v", err)
+			}
+			err := row.wrong()
+			var failure *Failure
+			if !errors.As(err, &failure) || failure.Predicate != row.predicate {
+				t.Fatalf("the wrong reading gave %v, want a failure of %s", err, row.predicate)
+			}
+		})
+	}
+}

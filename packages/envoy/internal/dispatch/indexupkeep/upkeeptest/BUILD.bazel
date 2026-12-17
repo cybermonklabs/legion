@@ -6,6 +6,7 @@ go_library(
         "copy.go",
         "gauge.go",
         "harness.go",
+        "judge.go",
         "reads.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/indexupkeep/upkeeptest",
@@ -20,7 +21,10 @@ go_library(
 
 go_test(
     name = "upkeeptest_test",
-    srcs = ["harness_test.go"],
+    srcs = [
+        "harness_test.go",
+        "judge_test.go",
+    ],
     embed = [":upkeeptest"],
     deps = [
         "//packages/envoy/internal/dispatch/dbgauge",
