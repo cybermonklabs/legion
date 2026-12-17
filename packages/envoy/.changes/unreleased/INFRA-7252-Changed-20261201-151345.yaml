@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `envoy-infra:gcp:Dispatch`'s Cloud NAT, RouterNat `<hostname>`, now sets `minPortsPerVm` 1024,
+  `enableDynamicPortAllocation` true, `maxPortsPerVm` 65536 and `enableEndpointIndependentMapping`
+  false, so each node of the component's own cluster gets 1,024 ports at least and more on demand,
+  up to 65,536; before, it kept Google's default static allocation, and a busy node that used all
+  of its ports had its new connections dropped. The next apply of a stack updates the NAT.
+  Google's documentation says that switching to dynamic port allocation breaks no established
+  connection unless the maximum is below 1,024 or below the previous minimum, and 65,536 is
+  neither; with automatic address allocation the NAT can take more regional external addresses as
+  nodes ask for ports.
+time: 2026-12-01T15:13:45Z
+custom:
+  Issue: INFRA-7252

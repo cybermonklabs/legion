@@ -8,10 +8,10 @@ import (
 )
 
 // TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove holds each route that settles what only
-// the person settles to the approve scope in its declaration. TestNoBrokerTokenGetsApprove walks
-// whatever rows name approve, so a row that stops naming it leaves that walk and the test still
-// passes, while every broker token a machine holds, which holds no approve, is then answered on
-// it. This pins the rows themselves: a review, a decision's Keep, a credential's approve, deny and
+// the person settles to the approve scope in its declaration. The refusal test walks whatever
+// rows name approve, so a row that stops naming it leaves that walk and the test still passes.
+// The missing scope check could admit a broker token that does not hold approve.
+// This pins the rows themselves: a review, a decision's Keep, a credential's approve, deny and
 // machine lookup, the revoke of a credential grant, a machine login and a sign-in, and a personal
 // token's mint, change and revoke. Each is pinned at /api/v1 (its declaration's OAuthScopes) and
 // at the /api/v2 route that answers it, on that row's own scopes or, for the decision a credential
@@ -35,7 +35,7 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		route, declared := declaredRoute(name)
 		scopes := route.OAuthScopes
 		if !declared || !slices.Contains(scopes, model.ScopeApprove) {
-			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token, which never holds %s, is answered there",
+			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token that lacks %s may use the route",
 				name, scopes, model.ScopeApprove, model.ScopeApprove)
 		}
 	}
@@ -66,13 +66,13 @@ func TestEveryRowThatSettlesWhatAPersonSettlesNeedsApprove(t *testing.T) {
 		case !mounted:
 			t.Errorf("%s is no route the table mounts", row.name)
 		case row.state == "" && !slices.Contains(route.OAuthScopes, model.ScopeApprove):
-			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token, which never holds %s, is answered there",
+			t.Errorf("%s names the scopes %v, want %s among them: without it a broker token that lacks %s may use the route",
 				row.name, route.OAuthScopes, model.ScopeApprove, model.ScopeApprove)
 		case row.state != "" && !slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
 			return rule.Where.In == partBody && rule.Where.Name == "state" && rule.Value == row.state &&
 				slices.Contains(rule.Scopes, model.ScopeApprove)
 		}):
-			t.Errorf("%s holds the state %s to the rules %+v, want one naming %s: without it a broker token, which never holds %s, decides there",
+			t.Errorf("%s holds the state %s to the rules %+v, want one naming %s: without it a broker token that lacks %s may decide there",
 				row.name, row.state, route.Authorities, model.ScopeApprove, model.ScopeApprove)
 		}
 	}

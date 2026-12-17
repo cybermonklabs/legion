@@ -12,6 +12,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -32,29 +33,31 @@ func newService(t *testing.T, params ...string) *Service {
 }
 
 // serviceOn returns a Service on st with no pod verifier configured, wired to the real
-// session-name binder as cmd/cipherd/main.go wires it, so every enrollment these tests make is
-// held to the rule that a session name belongs to one principal. Tests that need a pod verifier
+// session-name binder and the identity registry as cmd/cipherd/main.go wires them, so every
+// enrollment these tests make is held to the rule that a session name belongs to one principal,
+// and every subject and principal is read and spelled by its identity provider. The registry lists
+// no machine; a test that needs one listed sets Policy (fleets). Tests that need a pod verifier
 // call withPodVerifier.
 func serviceOn(st *store.Store) *Service {
-	return &Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool)}
+	registry := registryOf(nil)
+	return &Service{Store: st, Lease: time.Hour, Sessions: oauthstore.New(st.Pool), Subjects: registry, Policy: registry.Policy()}
 }
 
-// withPodVerifier wires svc to a real K8sPodVerifier backed by a fresh local OIDC issuer, and
-// returns the issuer and its published signing key so a test can mint pod tokens.
 func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	verifier, err := oidc.New(context.Background(), issuer.URL(), testAudience)
+	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
 	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
+		t.Fatalf("kubernetes.New: %v", err)
 	}
-	svc.Pod = K8sPodVerifier{Verifier: verifier}
+	svc.Pod = pods.PodVerifier([]string{testAudience})
 	return issuer, key
 }
 
-// mintPodToken mints a projected service-account token bound to podUID, the shape
-// K8sPodVerifier.Verify reads.
+// mintPodToken mints a projected service-account token bound to podUID, the shape the pod
+// provider's verifier reads.
 func mintPodToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, subject, podUID string) string {
 	t.Helper()
 	claims := issuer.Claims(subject, testAudience)
@@ -451,6 +454,56 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 	fresh, err = svc.Replay(ctx, jti, expires)
 	if err != nil || fresh {
 		t.Fatalf("Replay(second, same jti) = fresh=%v err=%v, want fresh=false", fresh, err)
+	}
+}
+
+// TestReplayPrunesTheExpiredJTIsOnceAnInterval pins that a process prunes proof_jtis at its first
+// Replay on the pool and then at most once a jtiPruneEvery: every DPoP proof the broker verifies
+// records its jti, so a prune at each one would read the table's expired entries several times a
+// second. A jti that expired after the prune stays until the next one, and once the interval has
+// passed the next Replay prunes it.
+func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	expired := func(jti string) {
+		t.Helper()
+		if _, err := svc.Store.Pool.Exec(ctx, `insert into proof_jtis (jti, expires_at) values ($1, now() - interval '1 minute')`, jti); err != nil {
+			t.Fatalf("record the expired jti %s: %v", jti, err)
+		}
+	}
+	kept := func(jti string) bool {
+		t.Helper()
+		var present bool
+		if err := svc.Store.Pool.QueryRow(ctx, `select exists (select 1 from proof_jtis where jti = $1)`, jti).Scan(&present); err != nil {
+			t.Fatalf("read the jti %s: %v", jti, err)
+		}
+		return present
+	}
+	replay := func() {
+		t.Helper()
+		if fresh, err := svc.Replay(ctx, uuid.New().String(), time.Now().Add(time.Hour)); err != nil || !fresh {
+			t.Fatalf("Replay(a new jti) = fresh=%v err=%v, want fresh=true", fresh, err)
+		}
+	}
+
+	expired("expired-before-the-first")
+	replay()
+	if kept("expired-before-the-first") {
+		t.Fatal("the first Replay of the process left an expired jti; want it pruned")
+	}
+	expired("expired-within-the-interval")
+	for range 5 {
+		replay()
+	}
+	if !kept("expired-within-the-interval") {
+		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
+	}
+	svc.jtiPruneMu.Lock()
+	svc.jtiPruneAfter = time.Now().Add(-time.Second)
+	svc.jtiPruneMu.Unlock()
+	replay()
+	if kept("expired-within-the-interval") {
+		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
 	}
 }
 
@@ -913,5 +966,95 @@ func TestASlotIsRefusedOffAPodAndWhenMalformed(t *testing.T) {
 	var n int
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from enrollments`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("enrollments written by refused creates = %d (%v), want none", n, err)
+	}
+}
+
+// TestADaemonLoginEnrolsItsWorkerPods pins BROKER_SERVICE_ENROLLERS at an enrolment, on the
+// settings Legion's worker split leaves: BROKER_SERVICES binds the workers' account to
+// legion-worker and no account to legion-daemon, the service the daemon's login logs in as. With
+// the setting unset, or empty, the daemon's login enrols no worker pod (ErrPodNotLaunched): a
+// login launches only the pods of its own service. With legion-daemon=legion-worker
+// it enrols one, and the enrollment records the account the pod's token proved. It is still
+// refused a pod of legion-cache, a service BROKER_SERVICES binds that the setting does not list
+// for legion-daemon, and a pod of an account no setting binds, so the setting admits the pairs it
+// lists and no other.
+func TestADaemonLoginEnrolsItsWorkerPods(t *testing.T) {
+	const cachePodAccount = "system:serviceaccount:legion:legion-cache"
+	r := newPodRig(t)
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}}
+	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker", cachePodAccount: "legion-cache"}
+	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
+
+	for _, control := range []struct {
+		name      string
+		enrollers map[string][]string
+	}{
+		{name: "unset"},
+		{name: "empty", enrollers: map[string][]string{}},
+	} {
+		r.svc.ServiceEnrollers = control.enrollers
+		podUID := "pod-uid-worker-" + control.name
+		if enr, err := r.enrollSession(t, daemon, workerPodAccount, podUID, "worker-"+control.name); !errors.Is(err, ErrPodNotLaunched) {
+			t.Fatalf("Create(a worker pod under the daemon's login, the setting %s) = %+v, %v; want ErrPodNotLaunched", control.name, enr, err)
+		}
+	}
+
+	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+	enr, err := r.enrollSession(t, daemon, workerPodAccount, "pod-uid-worker", "worker-g1")
+	if err != nil || enr.Subject == nil || *enr.Subject != workerPodAccount {
+		t.Fatalf("Create(a worker pod under the daemon's login, legion-daemon=legion-worker listed) = %+v, %v; want it enrolled with subject %s", enr, err, workerPodAccount)
+	}
+	for i, account := range []string{cachePodAccount, strangerPodAccount} {
+		podUID := "pod-uid-unlisted-" + string(rune('a'+i))
+		if enr, err := r.enrollSession(t, daemon, account, podUID, "unlisted-"+string(rune('a'+i))); !errors.Is(err, ErrPodNotLaunched) {
+			t.Errorf("Create(a %s pod under the daemon's login, legion-daemon=legion-worker listed) = %+v, %v; want ErrPodNotLaunched", account, enr, err)
+		}
+	}
+}
+
+// TestADaemonLoginEndsTheWorkerPodsItEnrolled pins BROKER_SERVICE_ENROLLERS at a revoke: a pod a
+// login enrols under the setting is a pod it ends, since launches is the one lookup Create and
+// sameLauncher both read. On the per-pod schema (newPerPodRig) a replaced daemon pod holds a
+// credential of its own, so its end of a worker pod its predecessor enrolled goes through
+// sameLauncher, and with legion-daemon=legion-worker listed it ends that pod at once. Another
+// service's login, which the setting lists for nothing, enrols no worker pod (ErrPodNotLaunched)
+// and ends none (ErrNotEnrollingCredential), leaving it live. The two negative controls it
+// catches: a launches that reads the setting at an enrolment but not in sameLauncher (the second
+// login's end is refused), and a launches that admits any pair (the other-launcher login enrols
+// the worker pod).
+func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
+	r := newPerPodRig(t)
+	ctx := context.Background()
+	r.svc.ServiceLogins = map[string]ServiceLogin{launcherAccount: {Service: "legion-daemon"}, otherLauncherAccount: {Service: "other-launcher"}}
+	r.svc.ServicesByAccount = map[string]string{workerPodAccount: "legion-worker"}
+	r.svc.ServiceEnrollers = map[string][]string{"legion-daemon": {"legion-worker"}}
+
+	first := r.login(t, launcherAccount, "pod-uid-daemon-1")
+	worker, err := r.enrollSession(t, first, workerPodAccount, "pod-uid-worker", "worker-g1")
+	if err != nil {
+		t.Fatalf("Create(a worker pod under the daemon's first login) = %v", err)
+	}
+	id := worker.ID.String()
+
+	other := r.login(t, otherLauncherAccount, "pod-uid-other")
+	if enr, err := r.enrollSession(t, other, workerPodAccount, "pod-uid-worker-other", "worker-g2"); !errors.Is(err, ErrPodNotLaunched) {
+		t.Fatalf("Create(a worker pod under the other-launcher login) = %+v, %v; want ErrPodNotLaunched", enr, err)
+	}
+	if err := r.svc.Revoke(ctx, other, id, "launcher:"+other.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+		t.Fatalf("Revoke(the daemon's worker pod, by the other-launcher login) = %v, want ErrNotEnrollingCredential", err)
+	}
+	if r.revoked(t, id) {
+		t.Fatalf("enrollment %s ended, want it untouched by the other-launcher login", id)
+	}
+
+	second := r.login(t, launcherAccount, "pod-uid-daemon-2")
+	if second.ID == first.ID {
+		t.Fatalf("the second daemon pod's credential = %s, the first's: the row needs a credential of its own so the end goes through sameLauncher", second.ID)
+	}
+	if err := r.svc.Revoke(ctx, second, id, "launcher:"+second.ID.String()); err != nil {
+		t.Fatalf("the second daemon pod ends the worker pod its predecessor enrolled: %v", err)
+	}
+	if !r.revoked(t, id) {
+		t.Fatalf("enrollment %s is still live, want it ended by the second daemon pod", id)
 	}
 }

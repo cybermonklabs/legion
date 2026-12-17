@@ -10,6 +10,7 @@
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__",
       "$JS.ACK.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__.>",
       "$JS.API.INFO",
+      "$JS.API.STREAM.NAMES",
       "$JS.API.STREAM.INFO.KV_envoy_interests",
       "$JS.API.STREAM.CREATE.KV_envoy_interests",
       "$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -95,7 +96,9 @@
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
-      "$JS.ACK.ENVOY_NOTIFICATIONS.*.>"
+      "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+      "$KV.envoy_session_consumers.>"
     ],
     "deny": [
       "notifications.dispatch.>",

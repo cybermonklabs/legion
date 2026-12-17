@@ -26,6 +26,7 @@ import (
 // that could not be asked — leave the claim exactly as it stood; none of those four writes the
 // claim.
 func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		probe fake.ProbeResult
@@ -113,6 +114,7 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 // The negative control is the read's write taken out (ReadProcess's persist): the restored claim
 // is charged again, and the death after the restart leaves the count where it stood.
 func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestartIsCounted(t *testing.T) {
+	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
 	deaths := h.claim().Budgets.Deaths
 	if !h.store.load(h.token).DeathCharged {
@@ -148,6 +150,7 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 // would clear the record its death left and the charge with it. Neither moves, and the runtime
 // is asked nothing at all.
 func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim that records no process", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateSuspended)
@@ -232,6 +235,7 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 // letProcessGoFor): the task goes back unconfirmed under a new id, the process is let go, the
 // claim is suspended by whoever asked, and nothing is charged.
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
+	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	held := h.pending().ID
 
@@ -266,6 +270,7 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 // process is what tells the two apart, and the row is driven after it: that is the order the
 // route takes, reading the process before it posts the suspension.
 func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testing.T) {
+	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	h.restart()
 
@@ -300,10 +305,10 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 // or a restart forgot the one that did. No death was judged then (died), so the suspension that
 // lands over the process does died's work for it (suspendOverADeadProcess): once its suspension is
 // written it sends the clean stop of the dead process's Envoy session (sessionGone), and it takes
-// the dead turn's task back with the note of the end the read found (goneOutOfMemory). It records
-// that end as the death it is (recordEnd, endDied), so the task goes back behind the record's
-// sentence naming the death. A pod that ran out of memory is the commonest end of a process in
-// that window, so both verdicts of gone are asked, in both windows.
+// the dead turn's task back with the note of the end the read found (goneDeath's OutOfMemory). It
+// records that end as the death it is (recordEnd, endDied), so the task goes back behind the
+// record's sentence naming the death. A pod that ran out of memory is the commonest end of a
+// process in that window, so both verdicts of gone are asked, in both windows.
 //
 // The negative controls are the stop dropped from the suspension, where the listener would keep
 // the dead session's role and issue claims while the fresh session forgets its id; the verdict's
@@ -311,6 +316,7 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 // note; and the end left to the stop's let-go, which records it as a suspension, where the task
 // would be sent again saying a suspension ended a process that had died.
 func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote(t *testing.T) {
+	t.Parallel()
 	for _, window := range []struct {
 		name    string
 		restart bool
@@ -358,14 +364,15 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 					t.Errorf("the claim holds %+v, want the dead turn's task back under a new id, unconfirmed, interrupted and marked out of memory %v",
 						p, verdict.outOfMemory)
 				}
-				cause := deathCause(runtime.Observation{Kind: runtime.Gone})
+				read := runtime.Observation{Kind: runtime.Gone}
+				cause := deathCause(read)
 				if c := h.claim().LastDeathCause; c != cause {
 					t.Errorf("the claim records its last death as %q, want the read's own account %q", c, cause)
 				}
 				ended := h.claim().EndedWork
-				if ended.Cause != endDied(cause) || !ended.Turn || !ended.TaskTurn || !ended.Tells() {
+				if ended.Cause != endDied(read) || !ended.Turn || !ended.TaskTurn || !ended.Tells() {
 					t.Errorf("the claim records the let-go's end as %+v, want the read's death %q, with the dead turn and its task, untold",
-						ended, endDied(cause))
+						ended, endDied(read))
 				}
 				want := relaunchSentence(ended, true) + "\n\n" + held.Task
 				if verdict.outOfMemory {
@@ -398,6 +405,7 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 // before the take-back's write, which leaves the session stopped behind a refused suspension, and
 // the cause not put back, which leaves the claim naming a death it did not take back.
 func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
 			h, stopped := sessionStops(t)
@@ -492,6 +500,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 // The read of the process is the whole of what separates this claim from the one above: both are
 // stored working with a process recorded, and this one's runs.
 func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
@@ -530,6 +539,7 @@ func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
 // replaces that process (launchWaits, wakeNow). The read records the gone verdict in both — it
 // judges nothing else, so it drops no compaction and runs no launch — and the suspension waits.
 func TestASuspendIsHeldForACompactionOrAParkedLaunchOverADeadProcess(t *testing.T) {
+	t.Parallel()
 	t.Run("a session in a compaction", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)

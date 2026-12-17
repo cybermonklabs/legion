@@ -191,7 +191,7 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 		}
 		if _, err := direct.Exec(ctx, `insert into issues
 			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'planning', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
+			values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
 			t.Fatalf("seed the record: %v", err)
 		}
 		github := newRepositoryGitHub(t, "main")
@@ -210,7 +210,9 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 			run: func(*testing.T) error {
 				var err error
 				if kind == "fill" {
-					_, err = fillRepositories(ctx, faulted, records, client, "LEGION", state, named, ghrepo.Renames{}, productionRepositoryReads(), log)
+					_, err = fillRepositories(ctx, repositoryBackfill{
+						pool: faulted, records: records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: named, reads: productionRepositoryReads(), log: log,
+					})
 				} else {
 					_, err = nameRepositories(ctx, faulted, records, "LEGION", named, ghrepo.Renames{}, productionRepositoryReads(), log)
 				}

@@ -6,9 +6,11 @@
  *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
  *  sign-in and no database reset in the run at all.
  *
- *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of both
- *  stubbed projects - `stub` and `stub-phone` - and every other project's `testIgnore`
- *  (e2e/playwright.config.ts). It declares its own `test` with `stubbed(seed)`:
+ *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
+ *  stubbed projects `stub` and `stub-phone` and is in the `testIgnore` of every project but
+ *  the three stubbed ones (e2e/playwright.config.ts). The third, `stub-layout`, takes one such
+ *  file, `layout-rule.stub.e2e.ts`, as its `testMatch`, and `stub` ignores that file. Each such
+ *  file declares its own `test` with `stubbed(seed)`:
  *
  *      const test = stubbed(async () => {
  *        await createProject({ key: "CORE", name: "Core" });
@@ -31,8 +33,8 @@
  *  which runs the same rows against the real harness, writes each row's HAR normalised
  *  (e2e/stub/recording.ts) and each row's scene beside it under `e2e/__recordings__/`.
  *
- *  What a stubbed row may assert, and what it may not, is `packages/dispatch/README.md`, "The
- *  stubbed layer". The short of it: a row that writes and then reads its own write does not
+ *  What a stubbed row may assert, and what it may not, is `packages/dispatch/e2e/stub/README.md`,
+ *  "The stubbed layer". The short of it: a row that writes and then reads its own write does not
  *  belong here, because the recording answers the refetch with the state recorded before the
  *  write and the row would pass while proving nothing.
  */
@@ -40,6 +42,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
@@ -77,7 +80,7 @@ async function answerTheBuildPoll(page: Page): Promise<void> {
  *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
  *  state, which is a state no stubbed row means to assert. */
 async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket("**/ws/live", (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     socket.onMessage((sent) => {
       if (typeof sent !== "string") return;
       let frame: LiveClientFrame;
@@ -184,9 +187,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       }
 
       // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
-      // has no server, no database and no fakes, and `e2e/seed.ts` would spawn `psql` against a
+      // has no server, no database and no fakes, and `e2e/reset.ts` would spawn `psql` against a
       // database that does not exist.
-      const { resetDatabase } = await import("../seed");
+      const { resetDatabase } = await import("../reset");
       const { signIn } = await import("../users");
       await resetDatabase();
       await signIn(context, "alice");

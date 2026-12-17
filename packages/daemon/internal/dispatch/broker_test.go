@@ -1,8 +1,8 @@
 // broker_test.go drives the client under dispatch_token_broker against the real secrets broker
 // (packages/envoy's own httptest server, mounted through ciphertest.NewRig) and a stand-in for
 // Dispatch that records what reaches it. It skips without BROKER_TEST_DATABASE_URL (the rig's own
-// skip), except on GitHub Actions, where the daemon's test job sets it and a skip would hide that
-// it stopped (newBrokerRig).
+// skip), except on GitHub Actions, where the test jobs of .github/workflows/ci.yaml set it and a
+// skip would hide that it stopped (newBrokerRig).
 //
 // It is the only file of this package that imports anything under github.com/sjawhar/envoy/...,
 // and only through the public facades, because Go's internal-package rule refuses this module an
@@ -30,12 +30,12 @@ import (
 )
 
 // newBrokerRig is ciphertest.NewRig, failing rather than skipping on GitHub Actions when
-// BROKER_TEST_DATABASE_URL is unset: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml
-// names its Postgres service there, and a silent skip would let this test stop running unnoticed.
+// BROKER_TEST_DATABASE_URL is unset: the test jobs of .github/workflows/ci.yaml set it to their
+// Postgres service, and a silent skip would let this test stop running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the daemon-go job of .github/workflows/ci-job-daemon-go.yaml names its Postgres service")
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the test jobs of .github/workflows/ci.yaml set it to their Postgres service")
 	}
 	return ciphertest.NewRig(t)
 }
@@ -111,7 +111,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice); err != nil {
+	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the broker's token: %v", err)
 	}
 	brokered := server.last(t)
@@ -129,7 +129,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 
 	const fileToken = "dispatch-file-token"
-	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice); err != nil {
+	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the file's bearer: %v", err)
 	}
 	bearer := server.last(t)

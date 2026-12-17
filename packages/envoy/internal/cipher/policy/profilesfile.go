@@ -15,18 +15,22 @@ import (
 )
 
 // profilesFile is the profiles file as its author writes it: one JSON object, {"kinds": [...],
-// "profiles": [...]}. Kinds is optional, since a file whose names are none of them behind the
-// proxy declares no kind, and a file written before kinds existed has none.
+// "profiles": [...], "namespaces": [...]}. Kinds is optional, since a file whose names are none of
+// them behind the proxy declares no kind, and a file written before kinds existed has none.
+// Namespaces is optional too: it is the namespaces the deployment holds as its own (Namespaces),
+// and a file that declares none leaves each namespace a person's.
 type profilesFile struct {
-	Kinds    []proxyrules.Kind `json:"kinds"`
-	Profiles *[]profileEntry   `json:"profiles"`
+	Kinds      []proxyrules.Kind `json:"kinds"`
+	Profiles   *[]profileEntry   `json:"profiles"`
+	Namespaces []string          `json:"namespaces"`
 }
 
 // decodeProfiles is the strict read both readers of a profiles file share (ParseProfiles,
-// DecodeProfiles). It decodes the file once, with encoding/json/v2 under encoding/json's own
-// options, so a name matches a field whatever its case, an object may repeat a name and a string
-// that is not UTF-8 is read with U+FFFD in its place, as encoding/json read every file the broker
-// served before; but it rejects a member the profiles file does not name, and it reports
+// DecodeProfiles), answering its kinds, its profiles and its namespaces as written. It decodes the
+// file once, with encoding/json/v2 under encoding/json's own options, so a name matches a field
+// whatever its case, an object may repeat a name and a string that is not UTF-8 is read with
+// U+FFFD in its place, as encoding/json read every file the broker served before; but it rejects
+// a member the profiles file does not name, and it reports
 // each fault as encoding/json/v2 does, with the JSON pointer and the byte offset of the fault, from
 // which the refusal names the field and the byte offset, line and column, since a person reads the
 // file by line. It refuses:
@@ -44,7 +48,7 @@ type profilesFile struct {
 //   - a file with no profiles list, or a null one: a file of no profiles says so, {"profiles": []};
 //   - a profile's proxy key that is neither a kind's name nor an object (proxyField), naming the
 //     form it is and the forms it takes.
-func decodeProfiles(data []byte) ([]proxyrules.Kind, []profileEntry, error) {
+func decodeProfiles(data []byte) ([]proxyrules.Kind, []profileEntry, []string, error) {
 	dec := jsontext.NewDecoder(bytes.NewReader(data), json.DefaultOptionsV1())
 	var file *profilesFile
 	err := jsonv2.UnmarshalDecode(dec, &file, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true), json.ReportErrorsWithLegacySemantics(false))
@@ -53,34 +57,34 @@ func decodeProfiles(data []byte) ([]proxyrules.Kind, []profileEntry, error) {
 	var form *proxyFormError
 	switch {
 	case errors.Is(err, io.EOF):
-		return nil, nil, errors.New("the file is empty: it holds no JSON object")
+		return nil, nil, nil, errors.New("the file is empty: it holds no JSON object")
 	case errors.As(err, &semantic) && errors.Is(err, jsonv2.ErrUnknownName):
-		return nil, nil, fmt.Errorf("unknown field %q%s, at %s", semantic.JSONPointer.LastToken(), within(semantic.JSONPointer.Parent()), position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("unknown field %q%s, at %s", semantic.JSONPointer.LastToken(), within(semantic.JSONPointer.Parent()), position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic) && errors.As(err, &form):
-		return nil, nil, fmt.Errorf("%s %s, at %s", dotted(semantic.JSONPointer), form.why, position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("%s %s, at %s", dotted(semantic.JSONPointer), form.why, position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic) && semantic.JSONPointer == "":
-		return nil, nil, fmt.Errorf("the file is a JSON %s, not one JSON object, at %s", kindWords(semantic.JSONKind), position(data, semantic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("the file is a JSON %s, not one JSON object, at %s", kindWords(semantic.JSONKind), position(data, semantic.ByteOffset))
 	case errors.As(err, &semantic):
-		return nil, nil, fmt.Errorf("%s is not a %s, at %s%s", dotted(semantic.JSONPointer), semantic.GoType, position(data, semantic.ByteOffset), because(semantic.Err))
+		return nil, nil, nil, fmt.Errorf("%s is not a %s, at %s%s", dotted(semantic.JSONPointer), semantic.GoType, position(data, semantic.ByteOffset), because(semantic.Err))
 	case errors.As(err, &syntactic) && errors.Is(err, io.ErrUnexpectedEOF):
-		return nil, nil, fmt.Errorf("not JSON: the file ends inside its JSON object, at %s", position(data, syntactic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("not JSON: the file ends inside its JSON object, at %s", position(data, syntactic.ByteOffset))
 	case errors.As(err, &syntactic):
-		return nil, nil, fmt.Errorf("not JSON: %v%s, at %s", syntactic.Err, within(syntactic.JSONPointer), position(data, syntactic.ByteOffset))
+		return nil, nil, nil, fmt.Errorf("not JSON: %v%s, at %s", syntactic.Err, within(syntactic.JSONPointer), position(data, syntactic.ByteOffset))
 	case err != nil:
-		return nil, nil, fmt.Errorf("not one JSON object: %w", err)
+		return nil, nil, nil, fmt.Errorf("not one JSON object: %w", err)
 	}
 	if file == nil {
-		return nil, nil, errors.New("the file is null: it holds no JSON object")
+		return nil, nil, nil, errors.New("the file is null: it holds no JSON object")
 	}
 	// The decoder stops at the end of the object, before the white space after it, so whatever
 	// follows that white space is a second value, a stray bracket or a word alike.
 	if rest := bytes.TrimLeft(data[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
-		return nil, nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
+		return nil, nil, nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
 	}
 	if file.Profiles == nil {
-		return nil, nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
+		return nil, nil, nil, errors.New(`"profiles" is missing or null: the file is one JSON object {"profiles": [...]}, and a file of no profiles is {"profiles": []}`)
 	}
-	return file.Kinds, *file.Profiles, nil
+	return file.Kinds, *file.Profiles, file.Namespaces, nil
 }
 
 // proxyField is a profile's proxy key as the file writes it, which takes one of two forms: a

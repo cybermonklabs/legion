@@ -18,7 +18,8 @@ package main
 //   - {"op":"unsub","sid":<int>} ends that subscription;
 //   - {"op":"pub","subject":<s>,"data":<base64>} publishes data on s, which must be the receipt
 //     subject of a frame this socket forwarded in the last relaySocketReplyWindow and data one of
-//     the relay's reply words (received, progress, done, nak), else
+//     the relay's reply words (received, progress, done, nak), a refusal's class that parses
+//     (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), else
 //     {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
@@ -69,7 +70,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,8 +161,9 @@ const (
 	relaySocketFlushWait = 5 * time.Second
 	// relaySocketCheckWait bounds one ask of the broker.
 	relaySocketCheckWait = 10 * time.Second
-	// relaySocketCloseGrace is how long a socket the server closed waits for its client's close
-	// frame before it drops the connection, so the close frame is read before the connection ends.
+	// relaySocketCloseGrace is how long a socket the server closed waits for its close frame to be
+	// written and its client's answer before it drops the connection, so the close frame is read
+	// before the connection ends.
 	relaySocketCloseGrace = time.Second
 	// relaySocketPongFloor is the least the reader waits for a frame or a pong before it takes
 	// the client for gone, whatever relaySocketCheckEvery a test gives it.
@@ -204,14 +205,7 @@ var relaySocketCheckBuild string
 // relaySocketCheckInterval is relaySocketCheckBuild when a build set it, and relaySocketCheckDefault
 // otherwise. A build that set it to anything but a positive duration is a broken build, and stops.
 func relaySocketCheckInterval() time.Duration {
-	if relaySocketCheckBuild == "" {
-		return relaySocketCheckDefault
-	}
-	every, err := time.ParseDuration(relaySocketCheckBuild)
-	if err != nil || every <= 0 {
-		panic("main.relaySocketCheckBuild is " + strconv.Quote(relaySocketCheckBuild) + ", which is no positive duration")
-	}
-	return every
+	return listenerBuildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
 }
 
 // relaySockets is an edge listener's relay sockets: the route that opens them and every one this
@@ -391,8 +385,9 @@ func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
 
 // stop closes every open socket with 1012, so each client opens it again at once on another
 // replica, refuses every upgrade after it 503, and then closes the sockets' own NATS connection.
-// It returns once each close frame is written, or its connection dropped for a client that reads
-// nothing, within relaySocketCloseGrace (end). It is safe to call more than once.
+// It waits for each close frame to be written or its connection to be dropped (end).
+// Each socket's close-write grace starts after its unsubscribes, drop and logging.
+// It is safe to call more than once.
 func (s *relaySockets) stop() {
 	if s == nil {
 		return
@@ -666,10 +661,11 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak; the relay ignores any other),
-// published on the sockets' connection and flushed before the reader reads on. A pub of another
-// subject or another body is refused publish_not_granted, so a client publishes nothing but
-// receipts, each a word long.
+// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
+// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
+// replies the relay reads and no other, published on the sockets' connection and flushed before
+// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
+// a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
@@ -686,13 +682,18 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 }
 
 // relayReceiptBody reports whether data is one of the replies the owning relay reads (onReply),
-// read as onReply reads it.
+// read as onReply reads it: a reply word, or a refusal summary or a refusal's class by the same
+// parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 		return true
 	}
-	return false
+	if _, summary := parseRelayRefusalSummary(data); summary {
+		return true
+	}
+	_, class := parseRelayRefusedClass(data)
+	return class
 }
 
 // forward takes one message of a subscription, on the subscription's own goroutine: a relay frame
@@ -906,10 +907,9 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // end ends the socket once: it forwards nothing more, drops every subscription and the frames it
 // held and had not begun to write (drop; the pump settles the one it is writing once its write
 // returns).
-// With code 0 - a read or a write that failed - it drops the connection at once. Otherwise it
-// writes the close frame of code and drops the connection once the client has answered it or
-// relaySocketCloseGrace has passed since end began, so a close and a stop are bounded by the grace
-// whatever the client reads.
+// With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
+// unsubscribes, drop and logging, the close frame's write and the client's answer share
+// relaySockets.closeGrace from then, whatever the client reads.
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
 		socket.ended.Store(true)

@@ -22,8 +22,15 @@ type GiveUps interface {
 
 // operatorCaller is who the record keeps as having closed a give-up through the operator's door,
 // or through the controller's door with a controller grant the operator's bearer minted, which
-// names no controller session.
+// names no controller session. A status write made with such a grant names it too (callerOf).
 const operatorCaller = "operator"
+
+// controllerSessionCaller is who the record keeps as having closed a give-up through the
+// controller's door with a controller grant the controller's registered session minted, and who a
+// status write made with such a grant names (callerOf): `controller session <session>`.
+func controllerSessionCaller(session string) string {
+	return "controller session " + session
+}
 
 // IntakeSelection names the give-ups a replay or a discard takes: GiveUp, one record by its id,
 // or Consumer and ThroughSeq, every open record of that consumer at or below that stream sequence
@@ -165,7 +172,7 @@ func (s *server) giveUpController(w http.ResponseWriter, r *http.Request, grantI
 	if by.Kind == store.PauseByOperator {
 		return operatorCaller, true
 	}
-	return "controller session " + by.Session, true
+	return controllerSessionCaller(by.Session), true
 }
 
 // replayGiveUps runs the replay of the give-ups selection names for caller and answers it, through

@@ -35,7 +35,6 @@ include "broker-fence";
         # A certificate signing request created by name is no grant alone: csr_chains judges the chain,
         # which needs no create.
         def applies($r): $r.verb == "create" and $r.sub == "" and $r.name == "" and $r.group != "certificates.k8s.io";
-        # The rules each binding gives, null when the input does not hold its role (or it aggregates).
         def rules_of($b; $objects): ($b.metadata.namespace // "") as $bns
           | ([$objects[] | select(.kind == ($b.roleRef.kind // "") and .metadata.name == $b.roleRef.name
                                   and (.kind == "ClusterRole" or (.metadata.namespace // "") == $bns))]) as $found
@@ -46,12 +45,9 @@ include "broker-fence";
             elif $b.roleRef.kind == "ClusterRole" and $b.roleRef.name == "view" then []
             else null end;
         def subject_of($s; $bns): [$s.kind, ($s.namespace // (if $s.kind == "ServiceAccount" then $bns else "" end)), $s.name];
-        # may_write($held; $subject; $r; $verb; $n): whether $subject may $verb the object $n of $r's
-        # resource, where $r is asked, by any binding $held lists.
         def may_write($held; $subject; $r; $verb; $n): any($held[]; .subject == $subject and (.cluster or ($r.ns != "" and .bns == $r.ns))
           and any(.rules[]; matches_but_name($r + {verb: $verb})
                             and (((.resourceNames // []) | length) == 0 or has_(.resourceNames; $n))));
-        # A right's `why` (a become right's chain, become-rights.jq) follows its label.
         def named_label($r; $names): "\($r.verb) \($r.resource)\(if $r.sub != "" then "/" + $r.sub else "" end)\(if $r.group != "" then "." + $r.group else "" end)"
           + " \($names | join(", "))" + (if $r.ns != "" then " in " + $r.ns else " cluster-wide" end)
           + (if ($r.why // "") != "" then ", " + $r.why else "" end);

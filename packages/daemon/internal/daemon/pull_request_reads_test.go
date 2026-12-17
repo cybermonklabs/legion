@@ -36,7 +36,7 @@ import (
 func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *atomic.Int32) *httptest.Server {
 	t.Helper()
 	pull := `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
-		`"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
+		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/CAPTURE-1","sha":"` + head + `","repo":{"full_name":"acme/widgets"}},"updated_at":"` + updated.Format(time.RFC3339) + `","mergeable":true,"mergeable_state":"clean"}`
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch strings.ToLower(r.URL.Path) {
 		case "/repos/acme/widgets/pulls":
@@ -223,7 +223,7 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 
 // The read does not take the list's head filter on trust: a filter GitHub did not apply as meant
 // would list other pull requests, so it takes one only when its head is the issue's branch, and one
-// on another branch records nothing.
+// on another branch of the repository itself records nothing.
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -233,7 +233,35 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main"},"head":{"ref":"it/IT-1","sha":"other"},"updated_at":"2026-10-26T19:30:00Z"}]`))
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}]`))
+	}))
+	t.Cleanup(server.Close)
+	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
+		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
+	}
+	if got := headReads(t, pool, "opened-read"); got != 0 {
+		t.Fatalf("the read applied %d opened facts, want none", got)
+	}
+}
+
+// The per-issue read lists the open pull requests on the issue's branch through
+// githubrest.Client.OpenPullRequestsOn, which takes a listed pull request only when its head is in
+// its own base repository (its fork matrix is githubrest's
+// TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository). A fork's pull request on the
+// issue's branch, listed alone, records nothing.
+func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "handoff")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
+			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}]`))
 	}))
 	t.Cleanup(server.Close)
 	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
@@ -289,11 +317,25 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+		seeded, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+		if err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff, Summary: "implemented"})
+		step := seeded.RunningAt(phase.Implementing)[0]
+		run, found, err := records.LatestRun(ctx, tx, seeded.Key, step.Place.StepPlace(step.Task))
+		if err != nil {
+			return err
+		}
+		if !found {
+			t.Fatal("the seeded implementation step has no stored run")
+		}
+		var completed time.Time
+		if handoff != "" {
+			completed = time.Now().UTC()
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: run.Claim,
+			StepTask: step.Task, StepPlace: step.Place.Position, HandoffCommit: handoff, Summary: "implemented", CompletedAt: completed})
 	}); err != nil {
 		t.Fatalf("seed the issue: %v", err)
 	}
@@ -307,8 +349,11 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 // webhook would have carried, which records it and moves the issue on; a pull request the record
 // holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
 // spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
-// that follow find the record. An issue whose implementer has not completed, or whose pull
-// request is recorded open or merged, costs no read.
+// that follow find the record. An issue whose pull request is recorded open or merged costs no
+// read. An issue whose implementer has not completed costs one list of its branch, since its task
+// has begun with no pull request recorded there (taskBranchesUnrecorded): the read records the open
+// pull request GitHub lists, and the issue stays in implementing with nobody told, since only an
+// implementing task whose implementer completed is told of a missing pull request (tellMissing).
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -324,7 +369,7 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 		{"the implementer completed", "handoff", "", "", phase.Testing, 1, "acme/widgets"},
 		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", phase.Testing, 1, "acme/widgets"},
 		{"GitHub intake hears the repository in another spelling", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
-		{"the implementer has not completed", "", "", "", phase.Implementing, 0, ""},
+		{"the implementer has not completed", "", "", "", phase.Implementing, 1, "acme/widgets"},
 		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", phase.Implementing, 0, ""},
 		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", phase.Implementing, 0, ""},
 	} {
@@ -363,6 +408,17 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 			}
 			if got := headReads(t, pool, "opened-read"); got != 1 {
 				t.Fatalf("the read applied %d opened facts, want 1", got)
+			}
+			if tc.handoff == "" {
+				var told int
+				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = 'CAPTURE-1' and kind = any($1)`,
+					[]string{string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)}).Scan(&told); err != nil {
+					t.Fatalf("read the notices of CAPTURE-1: %v", err)
+				}
+				if applied := headReads(t, pool, "pull-request-missing"); told != 0 || applied != 0 {
+					t.Fatalf("the read queued %d notices of CAPTURE-1 and applied %d missing pull requests, want none: its implementer has not completed",
+						told, applied)
+				}
 			}
 		})
 	}
@@ -490,7 +546,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 	}, Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main"},`+
+		pull := fmt.Sprintf(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},`+
 			`"head":{"ref":"legion/CAPTURE-1","sha":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":%q,"mergeable":true,"mergeable_state":"clean"}`,
 			g.head, g.updated.Format(time.RFC3339))
 		switch r.URL.Path {
@@ -530,7 +586,7 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeState,
+		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeStateOf,
 		ReadBaseMergeStates: w.queueBaseMergeStates}, log)
 	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
 	return w

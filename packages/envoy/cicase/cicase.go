@@ -1,25 +1,29 @@
 // Package cicase holds the cases a check.state_changed event may name in ci_case for a check a CI
-// job runs, for a caller outside this module: the cases where the job ended at the head (a
-// conclusion GitHub wrote, or job_recorded), and the cases where it has not ended there, or its
-// end could not be read. Each list is the one generated from packages/contracts
-// (internal/contracts), the list the event's schema closes ci_case to.
+// job runs: the cases where the job ended at the head (a conclusion GitHub wrote, or
+// job_recorded), and the cases where it has not ended there, or its end could not be read. The
+// event's schema closes ci_case to the lists of packages/contracts. Of the ended cases, Go
+// generates job_recorded alone (internal/contracts) and reads the conclusions from cievidence's
+// table (cievidence.Conclusion.Ended), so that table stays the one list of GitHub's conclusions
+// in the module; a test of this package holds the two to the schema's list. The cases where the
+// job has not ended are the list generated from packages/contracts.
 //
-// It exists because Go's internal rule bars a module outside envoy from
-// github.com/sjawhar/envoy/internal/contracts, where the lists are generated. No package of the
-// envoy module imports this one: an envoy package that needs a case reads internal/contracts
-// directly.
+// A module outside envoy reads the cases here, since Go's internal rule bars it from
+// github.com/sjawhar/envoy/internal/contracts, and a package of the envoy module that asks which
+// list a case is of reads them here too.
 package cicase
 
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Ended says whether ciCase is a case of a job that ended at the head: a conclusion GitHub wrote
-// (success, the three that prove nothing, and the fails), or job_recorded.
+// that cievidence's table holds as ended (success, the three that prove nothing, and the fails),
+// or job_recorded.
 func Ended(ciCase string) bool {
-	return slices.Contains(contracts.CheckCICasesEnded, ciCase)
+	return ciCase == contracts.CheckCICaseJobRecorded || cievidence.Conclusion(ciCase).Ended()
 }
 
 // NotEnded says whether ciCase is a case of a job that has not ended at the head, or whose end

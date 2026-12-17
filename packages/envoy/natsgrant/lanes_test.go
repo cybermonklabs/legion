@@ -24,15 +24,16 @@ func publishes(grant natsgrant.Permissions, subject string) bool {
 	return matches(grant.Publish) && !matches(grant.PublishDeny)
 }
 
-// Check l5 of dispatch://INFRA-3589, over natsgrant's own grants, which a hub renders and the auth
+// Check, over natsgrant's own grants, which a hub renders and the auth
 // service answers a connection with: only Dispatch's NATS user may publish directly on Dispatch's
 // lane, and only the user of the listener that receives GitHub's webhook may publish directly on
 // GitHub's lane. The rows are infra/core's lanes_test.go rows, each set named by the natsgrant
 // grant core wraps, then the rows of WebhookListener, the webhook listener's grant as the auth
 // service answers it, then the rows of Edge, the edge listener's grant, to which the spec gives
 // neither lane. A session on a shared host user can still have a message stored under either
-// lane, by a stream update that adds a subject transform, until the host's sessions connect through
-// the auth service (dispatch://INFRA-840); this test checks the deny alone. Every other grant built
+// lane, by a stream update that adds a subject transform, until each session of the host connects
+// through the auth service with its own broker token, in place of the host user it shares with the
+// listener; this test checks the deny alone. Every other grant built
 // on the listener grant still publishes the rest of notifications.>, a role lane among them.
 // Dispatch's user may not publish the listener's resume lane, and still publishes the kept lane,
 // the wake topic and a session's agent subject. The listener sets keep the resume and kept lanes,
@@ -100,9 +101,10 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // TestEachGrantMatchesTheSetItReplaces compares the allow lists alone, and the lane deny adds deny
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
-// resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's
-// or the JetStream reader's grant. The webhook listener's grants differ from the listener's in that
-// deny alone.
+// resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
+// the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
+// grant of the Job that makes its durable. The webhook listener's grants differ from the
+// listener's in that deny alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -133,11 +135,14 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"SessionPattern()": natsgrant.SessionPattern(),
-		"Session(ses_a)":   session,
-		"Daemon()":         natsgrant.Daemon(),
-		"Measure()":        natsgrant.Measure(),
-		"JSRead()":         natsgrant.JSRead(),
+		"SessionPattern()":    natsgrant.SessionPattern(),
+		"Session(ses_a)":      session,
+		"Daemon()":            natsgrant.Daemon(),
+		"Measure()":           natsgrant.Measure(),
+		"JSRead()":            natsgrant.JSRead(),
+		"StepDown()":          natsgrant.StepDown(),
+		"OSSVFind()":          natsgrant.OSSVFind(),
+		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)

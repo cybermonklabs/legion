@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The broker's own OpenID Connect client at a test's provider (BROKER_SIGNIN_CLIENT_ID and the
@@ -54,8 +55,9 @@ func WithApprovalHold(gate *hold.Gate) ApprovalOption {
 	return func(c *approval.Config) { c.Hold = gate }
 }
 
-// WithApprovalClock gives the page's sign-in c to space its failed discovery reads on
-// (approval.Config.Clock); nil keeps the wall clock.
+// WithApprovalClock gives the page c as its clock (approval.Config.Clock): its sign-in spaces its
+// failed discovery reads on c, and it bounds its read of whether the signed-in person may decide
+// secret requests on c (projectaccess.RelayedReadBound); nil keeps the wall clock.
 func WithApprovalClock(c clock.Clock) ApprovalOption {
 	return func(cfg *approval.Config) { cfg.Clock = c }
 }
@@ -142,9 +144,15 @@ type Browser struct {
 }
 
 // NewBrowser is a browser with no cookies for the broker at brokerURL, reached through transport,
-// whose sign-in provider is issuer.
+// whose sign-in provider is issuer. It owns a clone of a concrete *http.Transport, closed when t
+// ends; other RoundTripper implementations remain caller-owned.
 func NewBrowser(t *testing.T, brokerURL string, transport http.RoundTripper, issuer *oidctest.Issuer) *Browser {
 	t.Helper()
+	if base, ok := transport.(*http.Transport); ok {
+		owned := base.Clone()
+		t.Cleanup(owned.CloseIdleConnections)
+		transport = owned
+	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +221,7 @@ func (b *Browser) send(t *testing.T, req *http.Request, cookies []*http.Cookie) 
 // Get opens path on the broker, or an absolute URL, sending cookies beside the jar's.
 func (b *Browser) Get(t *testing.T, path string, cookies ...*http.Cookie) Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, b.target(path), nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, b.target(path), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +231,7 @@ func (b *Browser) Get(t *testing.T, path string, cookies ...*http.Cookie) Respon
 // Post posts form to path with headers, sending cookies beside the jar's.
 func (b *Browser) Post(t *testing.T, path string, form url.Values, headers map[string]string, cookies ...*http.Cookie) Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, b.target(path), strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, b.target(path), strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}

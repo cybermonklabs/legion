@@ -45,10 +45,11 @@ type heldFixture struct {
 //
 // The walk is read off a projected state, never from the renderer alone, so the row the pass
 // publishes and the sentence it serves are proved of one state. An entry no fixture walks fails
-// the test: an entry added to the table is given a fixture here. at_work is the one exception:
-// the issues that read it stand in accepting, retro or merging, which keep no slot, and are not
-// held (record.HeldAtWork), one whose tree runs is served no answer (atWorkInSlotlessPhase), and no
-// fixture here builds the member of a tree that runs nothing that the entry is served to.
+// the test: an entry added to the table is given a fixture here. at_work is the one exception.
+// Under the daemon's rule, these issues stand in accepting, retro or merging without a live
+// binding (record.SlotRule.KeepsSlotAt) and are not held (record.HeldAtWork). An issue whose
+// tree runs gets no answer (atWorkInSlotlessPhase). No fixture here builds a member of a
+// tree that does not run and to which `why` serves that entry.
 func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
 	// The Dispatch link a blocked fixture adds: LEGION-101 waits on LEGION-900, which is open.
@@ -105,9 +106,9 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": shutGate("LEGION-100")},
 	}
 	// An issue beneath an ancestor the daemon has accepted, in a running tree under an open
-	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101, stands
-	// in merging, which holds no slot (record.KeepsSlot), so it holds no row. Dispatch names it a
-	// child of the root, and it is open, so the root's own first phase at admitted waits for it
+	// gate, with the rows the admission pass leaves such a tree. The ancestor, LEGION-101,
+	// stands in merging without a live binding, so it needs no slot (record.KeepsSlot).
+	// Dispatch shows it as an open child of the root, so the root's first phase waits for it
 	// (the children-first wait): the root gave its row back for that wait and carries the mark of
 	// the release (ReleasedForWaitAt), as LEGION-170 does in held_test.go. No issue of the tree
 	// holds a row.
@@ -139,9 +140,10 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	// (blockers.ChildRows), so it is walked under blocked. The unlisted fixture is the same parent
 	// once its last open child has gone, here done, which no row of blocked names: it stands there
 	// until the admission pass takes it back to the start it held, and its held row names nothing.
+	waitingParent := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)
+	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: opened}
 	awaitingChildren := projectionStore{
-		issues: []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted),
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "in_progress", phase.AwaitingChildren)},
+		issues:     []record.Issue{treeRoot("LEGION-100", "todo", phase.Admitted), waitingParent},
 		slots:      []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: projectedAt}},
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
@@ -151,7 +153,8 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	childrenFinished.mirror = []record.DispatchIssueRow{{Key: "LEGION-102", Project: "LEGION", Status: "done", Parent: "LEGION-101"}}
 	// A root held before its retro for the issue beneath it, a parent whose plan has no acceptance
 	// step (record.HoldForChildren), in a running tree under an open gate, and that child at work
-	// holding the row its phase keeps. The held root keeps no row, since retro keeps none.
+	// holding the row its phase keeps. The parent keeps no slot while held before its retro,
+	// even with a live binding (record.SlotRule.KeepsSlotAt).
 	heldParent := treeRoot("LEGION-100", "needs_review", phase.Held)
 	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 	childrenBeforeRetro := projectionStore{
@@ -160,14 +163,46 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
-	// A root whose task was stopped in its merge (record.HoldTaskStopped), where it keeps no row,
-	// in a tree under an open gate.
+	// A root whose task was stopped in its merge (record.HoldTaskStopped), in a tree under
+	// an open gate. The root has no live binding, so it keeps no slot where it stands.
 	stoppedRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
 	stoppedRoot.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	taskStopped := projectionStore{
 		issues:     []record.Issue{stoppedRoot},
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+	}
+	// A root whose task's last step passed, held before its retro while a fix of its task reads its
+	// failed job (record.HoldForFix), and a root held there until each check a CI job runs passes at
+	// the head of its open pull request (record.HoldForCI), where one check's job runs, one passed
+	// and one failed. Each stands in a tree under an open gate, and neither keeps a row, since
+	// retro keeps none.
+	fixHeldRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
+	fixHeldRoot.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
+	fixRunning := projectionStore{
+		issues:     []record.Issue{fixHeldRoot},
+		lifecycles: []string{"LEGION-100"},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+		planTasks:  []record.PlanTask{{Issue: "LEGION-100", Generation: 1, Task: "a"}},
+		fixes: map[string]record.TaskFix{"LEGION-100": {Issue: "LEGION-100", Generation: 1, Task: "a", Fix: 1,
+			State: record.FixReading, Check: "ci / test", Head: fixHead, Place: 1}},
+	}
+	ciHeldRoot := treeRoot("LEGION-100", "needs_review", phase.Held)
+	ciHeldRoot.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForCI}
+	ciAtHead := projectionStore{
+		issues:     []record.Issue{ciHeldRoot},
+		lifecycles: []string{"LEGION-100"},
+		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
+		pullRequests: map[string]*record.PullRequest{"LEGION-100": {Issue: "LEGION-100", Repo: "acme/widgets", Number: 7,
+			Branch: "legion/LEGION-100", HeadSHA: fixHead, Generation: 1, State: record.PullRequestOpen}},
+		headStates: map[string]map[string]record.HeadStates{"LEGION-100": {fixHead: {
+			Checks: []string{"ci / build", "ci / lint", "ci / test"},
+			States: map[string]record.HeldCheckState{
+				"ci / build": {Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
+				"ci / lint":  {Check: "ci / lint", State: "yes", CICase: "success"},
+				"ci / test":  {Check: "ci / test", State: "no", Reason: "fail", CICase: "failure"},
+			},
+		}}},
 	}
 
 	byRoot := []string{"LEGION-100"}
@@ -223,6 +258,12 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldTaskStopped, api.WhyUnlisted}: {taskStopped,
 			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldTaskStopped},
 			"Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."},
+		{record.HeldFixRunning, api.WhyUnlisted}: {fixRunning,
+			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldFixRunning, HeldBy: []string{"ci / test", fixHead}},
+			"It passed the last step of its task, so the daemon holds it before its retro while a fix of its task reads its failed job or runs, started for the check and the head ci / test and c0de0000000000000000000000000000000000ff. Its retro does not start while the fix runs."},
+		{record.HeldCIAtHead, api.WhyUnlisted}: {ciAtHead,
+			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldCIAtHead, HeldBy: []string{"ci / build", "ci / test"}},
+			"It passed the last step of its task, so the daemon holds it before its retro until each check a CI job runs passes at its task's head; these have not passed there yet: ci / build and ci / test. Its retro does not start while one of them has not passed."},
 		{record.HeldUnclassified, api.WhyUnlisted}: {unclassified,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldUnclassified},
 			"The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, so no slot has been offered to it. No rule of the held list says what it waits for."},
@@ -301,9 +342,11 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 // heldSentences serves under `blocked` exactly the words the ladder reads before
 // dispatch_blocker (record.HeldBefore), and under `unlisted` every word of the ladder but
-// dispatch_blocker and children_first, which no unlisted issue carries because every issue the
-// ladder gives either stands in `admission.blocked`. Each of its words is a word of the ladder.
-// A reorder of the ladder, or an entry that drifts from it, fails here.
+// dispatch_blocker, children_first and close_waits, which no unlisted issue carries: every issue
+// the ladder gives dispatch_blocker or children_first stands in `admission.blocked`, and every
+// issue it gives close_waits stands in verifying, which whyStates answers `waiting` before it
+// reads a held word (closeWaitReason). Each of its words is a word of the ladder. A reorder of the
+// ladder, or an entry that drifts from it, fails here.
 func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T) {
 	for word := range heldSentences {
 		if !slices.Contains(record.HeldReasons, word) {
@@ -317,7 +360,7 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 				word, blocked, want, want)
 		}
 		_, unlisted := heldWordReason(api.WhyUnlisted, record.HeldIssue{Reason: word})
-		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst; unlisted != want {
+		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst && word != record.HeldCloseWaits; unlisted != want {
 			t.Errorf("heldSentences serves %s under unlisted = %t, want %t", word, unlisted, want)
 		}
 	}

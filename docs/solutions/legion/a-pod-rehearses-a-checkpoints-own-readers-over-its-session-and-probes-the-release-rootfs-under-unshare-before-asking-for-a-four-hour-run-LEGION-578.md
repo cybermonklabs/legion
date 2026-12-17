@@ -9,7 +9,7 @@ tags:
   - gvisor
   - probe-image
 date: 2026-10-16
-status: active
+status: superseded in part — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server for LEGION_TEST_PG_DSN, on which a plan test of internal/record fails; the rest stands
 module: skills/legion-worker
 related_issues:
   - "LEGION-578"
@@ -52,6 +52,11 @@ related_issues:
   has no `xz`) give an `initdb`/`pg_ctl` that runs as the pod user on a high loopback port in
   under five seconds; `LEGION_TEST_PG_DSN=postgres://postgres@127.0.0.1:<port>/postgres`. The
   testcontainers-backed cases still need Docker and are skipped by name in the pod, green in CI.
+  A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector instead, which
+  `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts (`skill://legion-worker/references/tools.md`,
+  "The database your tests use"): use it. The zonky server is PostgreSQL 16, on which
+  `internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails
+  (`docs/testing.md`, "The server `LEGION_TEST_PG_DSN` names").
 - When a review changes how a checkpoint judges (its comparand, its binding, a guard) and not what
   it drives (its instructions, its kills, its fixtures), the architect may rule a narrower
   re-proof: the module's arms in a unit, the exact runtime read driven once against the real daemon

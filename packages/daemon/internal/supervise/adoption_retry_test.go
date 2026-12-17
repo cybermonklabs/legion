@@ -14,11 +14,6 @@ import (
 // puts on a phase task's adoption lapses (internal/daemon's turnEndReportGrace).
 const reportGrace = 13 * time.Second
 
-// turnReportHold is a tester whose phase task is held before its adoption because the
-// implementer's turn has just ended and its report is owed. Its IssueBackgroundWork answers as
-// the daemon's does (claimBackgroundWork): the hold awaits the report until the grace runs out on
-// the harness's clock (retryAt) or the report comes (reported), and is a report of work running,
-// which has no deadline, once running is set.
 type turnReportHold struct {
 	*harness
 	bot               runtime.GitIdentity
@@ -26,8 +21,6 @@ type turnReportHold struct {
 	reported, running bool
 }
 
-// newTurnReportHold delivers the tester's phase task while the implementer's report is owed, and
-// fails the test unless the task is held.
 func newTurnReportHold(t *testing.T) *turnReportHold {
 	t.Helper()
 	r := &turnReportHold{harness: newHarnessOf(t, testerClaim()),
@@ -35,7 +28,7 @@ func newTurnReportHold(t *testing.T) *turnReportHold {
 	r.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return r.bot, nil }
 	turnEnd := r.clock.Now()
 	r.retryAt = turnEnd.Add(reportGrace)
-	r.deps.IssueBackgroundWork = func(context.Context, string) (AdoptionBackgroundHold, error) {
+	r.deps.IssueBackgroundWork = func(context.Context, AdoptionCopy) (AdoptionBackgroundHold, error) {
 		switch {
 		case r.running:
 			return AdoptionBackgroundHold{Holder: testToken, HolderGeneration: 1, Kinds: []string{"async-job"}, Since: turnEnd}, nil
@@ -52,8 +45,6 @@ func newTurnReportHold(t *testing.T) *turnReportHold {
 	return r
 }
 
-// requireHeld fails the test if any working copy was adopted or the tester was prompted while
-// what holds its task (why) stood.
 func (r *turnReportHold) requireHeld(why string) {
 	r.t.Helper()
 	if adoptions := r.calls("AdoptWorkingCopy"); len(adoptions) != 0 {
@@ -64,8 +55,6 @@ func (r *turnReportHold) requireHeld(why string) {
 	}
 }
 
-// requireSent fails the test unless the working copy was adopted once, for the tester's App, and
-// the tester was prompted with its task once.
 func (r *turnReportHold) requireSent(when string) {
 	r.t.Helper()
 	if adoptions := r.calls("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Identity != r.bot {
@@ -107,6 +96,7 @@ func (r *turnReportHold) taskTimers() (kinds []TimerKind, graceSeq uint64) {
 // report that comes first, and the wake that sends the task, end the hold and its timer with it.
 // A report of work running has no deadline, so it holds the task with no timer, past the grace.
 func TestAPhaseTaskHeldForATurnsReportIsAdoptedAtTheGraceDeadlineWithNoSweep(t *testing.T) {
+	t.Parallel()
 	t.Run("the grace runs out", func(t *testing.T) {
 		r := newTurnReportHold(t)
 		_, graceSeq := r.taskTimers()

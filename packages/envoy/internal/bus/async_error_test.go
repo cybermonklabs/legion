@@ -8,13 +8,17 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 // A KV watcher's ordered consumer reports nats.ErrConsumerNotActive only while its connection is
@@ -29,7 +33,8 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
 
-	report := options(logs.logger, "async-error-test", nil, nil, nil, nil, nil, nil).AsyncErrorCB
+	lines := newCallbackLines(logs.logger, "async-error-test")
+	report := options(lines, "async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
 	report(nil, &nats.Subscription{Subject: "_INBOX.watcher"}, nats.ErrConsumerNotActive)
 	report(nil, &nats.Subscription{Subject: "_INBOX.other"}, nats.ErrSlowConsumer)
 	report(nil, &nats.Subscription{Subject: "_INBOX.recreate"}, fmt.Errorf("%w: recreating ordered consumer", nats.ErrConsumerNotFound))
@@ -37,10 +42,8 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 
 	// Only records that name the client count, so each report must carry its client's name.
 	var levels []string
-	for _, record := range logs.records(t) {
-		if record["name"] == "async-error-test" {
-			levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
-		}
+	for _, record := range recordsHandedBefore(t, lines, logs, "async-error-test") {
+		levels = append(levels, fmt.Sprint(record["subject"], "=", record["level"]))
 	}
 	if got, want := strings.Join(levels, " "), "_INBOX.watcher=WARN _INBOX.other=ERROR _INBOX.recreate=ERROR _INBOX.drained=ERROR"; got != want {
 		t.Fatalf("async error levels = %s, want %s", got, want)
@@ -109,7 +112,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 
 			name := "handshake-" + row.name + "-test"
 			url := "nats://" + listener.Addr().String()
-			opts := options(logs.logger, name, []string{url}, nil, nil, nil, nil, nil)
+			opts := options(newCallbackLines(logs.logger, name), name, []string{url}, connectCallbacks{}, nil)
 			opts.ReconnectWait = 50 * time.Millisecond
 			nc, err := opts.Connect()
 			if err != nil {
@@ -147,14 +150,13 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 
 	// The same EOF for a connection that is connected, and a slow consumer, stay ERRORs.
 	other := captureLogs()
-	report := options(other.logger, "other-async-error-test", nil, nil, nil, nil, nil, nil).AsyncErrorCB
+	otherLines := newCallbackLines(other.logger, "other-async-error-test")
+	report := options(otherLines, "other-async-error-test", nil, connectCallbacks{}, nil).AsyncErrorCB
 	report(&nats.Conn{}, nil, io.EOF)
 	report(nil, &nats.Subscription{Subject: "_INBOX.slow"}, nats.ErrSlowConsumer)
 	var levels []string
-	for _, record := range other.records(t) {
-		if record["name"] == "other-async-error-test" {
-			levels = append(levels, fmt.Sprint(record["level"], " ", record["msg"], " ", record["error"]))
-		}
+	for _, record := range recordsHandedBefore(t, otherLines, other, "other-async-error-test") {
+		levels = append(levels, fmt.Sprint(record["level"], " ", record["msg"], " ", record["error"]))
 	}
 	if got, want := strings.Join(levels, " | "), "ERROR envoy nats async error EOF | ERROR envoy nats async error nats: slow consumer, messages dropped"; got != want {
 		t.Fatalf("other async errors logged %q, want %q", got, want)
@@ -165,6 +167,7 @@ func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 // the peer's close, the peer's reset and a read past its deadline. An error the handshake builds
 // itself, as a credentials callback's, is none of them.
 func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -216,6 +219,164 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 			t.Errorf("%s (%v): handshakeReadFailed = %t, want %t", row.name, row.err, got, row.want)
 		}
 	}
+}
+
+// A connection whose peer closes or resets it - a NATS server restarting, or a link dropped
+// between the two - fails both of its loops: the read loop reports the loss as a disconnect, and
+// nats.go's flusher reports a write of what the client had buffered to the async error callback,
+// with no subscription (nats.go v1.55.0 flusher). Whichever runs first, it is one drop, so the
+// flusher's report is a WARN; reported before the read loop marks the connection RECONNECTING it
+// was an ERROR, which failed TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles at
+// its deliberate drop (`envoy nats async error … error="broken pipe"`). The errors are the
+// kernel's own, read from writes to a real socket the peer reset. A write that failed for another
+// reason, its deadline passed, stays an ERROR, as do a read reset and a write reported with a
+// subscription. The last row sends the peer's reset through nats.go's own flusher on a connected
+// client, as the drop did.
+func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
+	t.Parallel()
+	reset, timedOut := realWriteErrors(t)
+	// The flusher row sends the last of them, the "broken pipe" the listener logged in CI.
+	if !errors.Is(reset[len(reset)-1], syscall.EPIPE) {
+		t.Fatalf("the kernel failed the writes to the connection its peer reset with %v, want EPIPE last", reset)
+	}
+	_, uri := testnats.Start(t)
+	connected, err := nats.Connect(uri)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(connected.Close)
+	if status := connected.Status(); status != nats.CONNECTED {
+		t.Fatalf("client is %v, want CONNECTED", status)
+	}
+
+	logs := captureLogs()
+	const name = "peer-closed-write-test"
+	lines := newCallbackLines(logs.logger, name)
+	report := options(lines, name, nil, connectCallbacks{}, nil).AsyncErrorCB
+	var want []string
+	for _, err := range reset {
+		report(connected, nil, err)
+		want = append(want, "WARN "+natsconn.ConnectionClass(err))
+	}
+	report(connected, nil, timedOut)
+	want = append(want, "ERROR "+natsconn.ConnectionClass(timedOut))
+	report(connected, nil, io.EOF)
+	want = append(want, "ERROR EOF")
+	readReset := &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}
+	report(connected, nil, readReset)
+	want = append(want, "ERROR "+natsconn.ConnectionClass(readReset))
+	report(connected, &nats.Subscription{Subject: "peer.closed.write"}, reset[len(reset)-1])
+	want = append(want, "ERROR "+natsconn.ConnectionClass(reset[len(reset)-1]))
+	var got []string
+	for _, record := range recordsHandedBefore(t, lines, logs, name) {
+		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
+	}
+	if strings.Join(got, " | ") != strings.Join(want, " | ") {
+		t.Errorf("async errors of a connected client logged %q, want %q", got, want)
+	}
+
+	t.Run("through the flusher", func(t *testing.T) {
+		t.Parallel()
+		logs := captureLogs()
+		const name = "peer-closed-flush-test"
+		var fail atomic.Pointer[error]
+		opts := options(newCallbackLines(logs.logger, name), name, []string{uri}, connectCallbacks{}, nil)
+		opts.CustomDialer = dialerFunc(func(network, address string) (net.Conn, error) {
+			conn, err := net.Dial(network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &writeFailingConn{Conn: conn, fail: &fail}, nil
+		})
+		nc, err := opts.Connect()
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(nc.Close)
+		// From here each write fails as the kernel failed a write to the connection its peer
+		// reset, while the read side still reads: the flusher meets the reset first.
+		fail.Store(&reset[len(reset)-1])
+		if err := nc.Publish("peer.closed.flush", []byte("buffered")); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+		record := testwait.Until(t, "the flusher to report its failed write", func() (map[string]any, bool) {
+			for _, record := range logs.records(t) {
+				if record["name"] == name && record["msg"] == "envoy nats async error" {
+					return record, true
+				}
+			}
+			return nil, false
+		})
+		if status := nc.Status(); status != nats.CONNECTED {
+			t.Fatalf("the client is %v once the flusher reported, want CONNECTED: the read loop ran first", status)
+		}
+		if got, want := fmt.Sprint(record["level"], " ", record["error"]), "WARN "+natsconn.ConnectionClass(reset[len(reset)-1]); got != want {
+			t.Fatalf("the flusher's failed write was logged %q, want %q", got, want)
+		}
+	})
+}
+
+// realWriteErrors returns the errors the kernel gave writes to a loopback connection whose peer
+// reset it, until two had failed (ECONNRESET, then EPIPE, on Linux), and the error of a write
+// whose deadline had passed.
+func realWriteErrors(t *testing.T) (reset []error, timedOut error) {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	pair := func() (net.Conn, net.Conn) {
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err == nil {
+				accepted <- conn
+			}
+		}()
+		conn, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		peer := testwait.Receive(t, "the loopback peer to accept", accepted)
+		t.Cleanup(func() { _ = peer.Close() })
+		return conn, peer
+	}
+	conn, peer := pair()
+	_ = peer.(*net.TCPConn).SetLinger(0)
+	_ = peer.Close()
+	testwait.Until(t, "two writes to the connection its peer reset to fail", func() (string, bool) {
+		if _, err := conn.Write([]byte("PUB x 0\r\n\r\n")); err != nil {
+			reset = append(reset, err)
+		}
+		return fmt.Sprint(reset), len(reset) >= 2
+	})
+	stalled, _ := pair()
+	_ = stalled.SetWriteDeadline(time.Now().Add(-time.Second))
+	if _, timedOut = stalled.Write([]byte("PUB x 0\r\n\r\n")); timedOut == nil {
+		t.Fatal("a write past its deadline did not fail")
+	}
+	return reset, timedOut
+}
+
+// dialerFunc is a nats.CustomDialer made of a function.
+type dialerFunc func(network, address string) (net.Conn, error)
+
+func (f dialerFunc) Dial(network, address string) (net.Conn, error) { return f(network, address) }
+
+// writeFailingConn is a connection whose writes fail with the error fail holds once a row stores
+// one, while its reads go on.
+type writeFailingConn struct {
+	net.Conn
+	fail *atomic.Pointer[error]
+}
+
+func (c *writeFailingConn) Write(b []byte) (int, error) {
+	if err := c.fail.Load(); err != nil {
+		return 0, *err
+	}
+	return c.Conn.Write(b)
 }
 
 // Only the server's refusal of the client's core subscription, on its subject and in its queue

@@ -6,9 +6,9 @@ import { budgetLabel } from "./capability-report";
 
 /**
  * INFRA-927: a capability check that loses the boot-time race stayed reported open for the
- * session's whole life, so the measurement left the boot and rides the session's own 5 s interval
- * (`SESSION_ACTIVITY_PERIOD_MS`, extensions/legion.ts) while the session is idle, for at most
- * `CAPABILITY_ATTEMPTS` measurements, until every row of one report is present.
+ * session's whole life, so the measurement left the boot and rides a 5 s managed interval of the
+ * session's own (`CAPABILITY_TICK_MS`, armed in extensions/legion.ts) while the session is idle,
+ * for at most `CAPABILITY_ATTEMPTS` measurements, until every row of one report is present.
  *
  * Three things the code below does not show:
  *
@@ -36,6 +36,11 @@ import { budgetLabel } from "./capability-report";
  * own clock.
  */
 
+/** How far apart the schedule's ticks are: 5 s, the step every tick count below is read in. The
+ * session arms this period for the schedule alone, apart from the period it reads its background
+ * work on (`LEGION_SESSION_ACTIVITY_PERIOD_MS`, extensions/legion.ts), so a pane that reads its
+ * work faster still measures at the same seconds. */
+export const CAPABILITY_TICK_MS = 5_000;
 /** The earliest tick at which the architect measures: 30 s after the interval was registered,
  * which leaves the boot and the first task well clear. */
 export const CAPABILITY_FIRST_DUE_TICK = 6;
@@ -60,7 +65,8 @@ export interface CapabilitySchedule {
  * the host's managed interval.
  *
  * `claim` is the registered claim, read for its `role` (which spreads the six roles of an issue
- * pod one tick apart), and for its `issue` and `claimToken` (the log lines). `isIdle` is the live
+ * pod one tick apart, and puts a role of the deployment after them), and for its `issue` and
+ * `claimToken` (the log lines). `isIdle` is the live
  * idle answer, read afresh at every reading: `undefined` is a host that answers nothing about its
  * idleness, and counts as idle. `measure` is one whole measurement of the six rows, `send` is one
  * `claims/ready` carrying a report, which resolves when the daemon took it and rejects on a
@@ -82,11 +88,13 @@ export function createCapabilitySchedule(deps: {
   /** The ticks since the interval was registered; `1` at the first tick. */
   let count = 0;
   /** The tick the next attempt is due at: the architect at the sixth (30 s), the merger at the
-   * eleventh (55 s), so one pod's roles start their attempts on different ticks. Each role counts
+   * eleventh (55 s), and a role of the deployment, which `LEGION_ROLES` does not hold, at the
+   * twelfth (60 s), so one pod's roles start their attempts on different ticks. Each role counts
    * from its own interval, which starts at its own boot, and a role busy at its due tick measures
    * at its first idle tick instead, so the offset spreads the attempts rather than keeping two
    * measurements from ever overlapping. */
-  let dueTick = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf(deps.claim.role);
+  const rank = LEGION_ROLES.findIndex((role) => role === deps.claim.role);
+  let dueTick = CAPABILITY_FIRST_DUE_TICK + (rank === -1 ? LEGION_ROLES.length : rank);
   /** The measurements spent, bounded by `CAPABILITY_ATTEMPTS` for the life of the process. */
   let attempts = 0;
   /** True while a measurement or a send is in flight. */

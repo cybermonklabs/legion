@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 const afterMergeC2 = newHeadCommit
@@ -81,28 +83,90 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 	}
 }
 
+// TestANewDeployAnswersAnUnknownAudience: a deploy the route records owes its deploy.recorded
+// events, which the fan-out worker appends on the issues that hold a live check of the program
+// outside the request (delivery.RunDeployFanOut), so the answer of either version, and its replay
+// under its key, calls the write's audience unknown rather than nobody. The test server runs no
+// fan-out worker, so the deploy still owes its events once it is answered. A deploy that names the
+// program's current build again records nothing and owes no event, so its answer is a known empty
+// audience.
+func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
+	t.Parallel()
+	for _, version := range deployVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			path := "/api/" + version + "/deploys"
+			const key = "a-new-deploy"
+			first := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", key)
+			if first.Code != http.StatusCreated {
+				t.Fatalf("POST %s: %d %s, want 201", path, first.Code, first.Body)
+			}
+			var owed int
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 1 {
+				t.Fatalf("%d deploys owe their deploy.recorded events (read error %v), want the one recorded", owed, err)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, first).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("POST %s of a new deploy answered the recipients %+v, want an unknown audience", path, recipients)
+			}
+			again := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", key)
+			if again.Code != http.StatusCreated || !replayed(again) {
+				t.Fatalf("POST %s repeated under its key: %d replayed=%t %s, want the stored 201 replayed", path, again.Code, replayed(again), again.Body)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, again).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("POST %s repeated under its key answered the recipients %+v, want the unknown audience its first answer named", path, recipients)
+			}
+			same := keyedRequest(t, handler, http.MethodPost, path, deployBody("renderer", afterMergeC1), "alice", "the-current-build-again")
+			if same.Code != http.StatusOK {
+				t.Fatalf("POST %s of the current build again: %d %s, want 200", path, same.Code, same.Body)
+			}
+			if recipients := decodeBody[struct{ writeRecipientFields }](t, same).Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+				t.Errorf("POST %s of the current build again answered the recipients %+v, want a known empty audience", path, recipients)
+			}
+		})
+	}
+}
+
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	t.Parallel()
-	rig := newAfterMergeRig(t)
+	// Every row is refused before the route reads GitHub (results_deploys.go checks the repo, the
+	// program, the commit and deployed_at first), so the server holds no App.
+	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
+	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
+		// name is the subtest's name where the field and its value make a poor one, as a time
+		// value does.
+		name  string
 		field string
 		value any
 	}{
-		{"repo", "not-a-repository"}, {"program", "legion-ACME"}, {"program", ""},
-		{"program", strings.Repeat("a", 65)}, {"commit", "not-a-commit"},
-		{"commit", strings.Repeat("A", 40)}, {"deployed_at", time.Now().UTC().Add(6 * time.Minute)},
+		{field: "repo", value: "not-a-repository"}, {field: "program", value: "legion-ACME"}, {field: "program", value: ""},
+		{field: "program", value: strings.Repeat("a", 65)}, {field: "commit", value: "not-a-commit"},
+		{field: "commit", value: strings.Repeat("A", 40)},
+		{field: "generation", value: 0}, {field: "generation", value: -1},
+		{name: "image_digest of upper-case hexadecimal", field: "image_digest", value: "sha256:" + strings.Repeat("AB", 32)},
+		{field: "image_digest", value: "sha512:abc"}, {field: "config_fingerprint", value: ""},
+		{name: "config_fingerprint of 129 characters", field: "config_fingerprint", value: strings.Repeat("f", 129)},
+		// The route judges deployed_at against its own clock plus five minutes
+		// (results_deploys.go); this value is a microsecond past that on the fake the server runs
+		// on.
+		{name: "deployed_at more than five minutes in the future", field: "deployed_at", value: fake.Now().Add(5*time.Minute + time.Microsecond)},
 	} {
-		t.Run(test.field+fmt.Sprint(test.value), func(t *testing.T) {
+		name := test.name
+		if name == "" {
+			name = test.field + fmt.Sprint(test.value)
+		}
+		t.Run(name, func(t *testing.T) {
 			body := deployBody("renderer", afterMergeC1)
 			body[test.field] = test.value
-			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/deploys", body, "alice")
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", body, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_INPUT") {
 				t.Fatalf("bad %s answered %d: %s, want DEPLOY_INPUT", test.field, response.Code, response.Body)
 			}
 		})
 	}
 	var count int
-	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("bad requests left %d deploys, want none; read error %v", count, err)
 	}
 }
@@ -165,13 +229,12 @@ func requireNotCounted(t *testing.T, check liveCheckAnswer, id, reason string) {
 }
 
 func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	for _, subject := range []string{"production", "graph"} {
 		t.Run(subject, func(t *testing.T) {
+			t.Parallel()
 			rig := newAfterMergeRig(t)
-			restore := useTheNextReleasesManifest(t)
 			issue := rig.issue(t, "A running program", fmt.Sprintf(":::check{#live when=\"after_merge\" subject=%q program=\"renderer\"}\nThe running program answers.\n:::\n", subject))
-			restore()
 			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 101, headCommit, issue, "main", afterMergeM)
 			rig.github.carry("main", afterMergeM, afterMergeC0, afterMergeC1, afterMergeC2)
 			rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)

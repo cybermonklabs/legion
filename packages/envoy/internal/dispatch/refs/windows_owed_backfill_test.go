@@ -70,19 +70,23 @@ func markedDocuments(t *testing.T, database *store.Store) []string {
 	return marked
 }
 
-// windowMarkers is every marker standing in the database, each with the moment it was set, so a
-// run that re-stamps a row it has already marked is a difference here. The time is read as text
-// because what this compares is whether the stored value changed at all.
+// windowMarkers is every marker standing in the database, each with the moment it was set and
+// the xmin of the row that carries it. The xmin is what proves a marked row was left alone: any
+// write of the row moves it, so an unchanged xmin proves the row was not rewritten, whatever the
+// clock did between two readings - a run that rewrites a row it has already marked is a
+// difference here even when it writes back the moment the row carried. The moment is read as
+// text so a difference shows what such a write did to the stored value, and the rows listed show
+// a marker a run set or cleared.
 func windowMarkers(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'comment/' || comment_id::text || ' ' || windows_owed_at::text from comment_block_state where windows_owed_at is not null
+		select 'comment/' || comment_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from comment_block_state where windows_owed_at is not null
 		union all
-		select 'message/' || message_id::text || ' ' || windows_owed_at::text from message_block_state where windows_owed_at is not null
+		select 'message/' || message_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from message_block_state where windows_owed_at is not null
 		union all
-		select 'ask/' || ask_id::text || ' ' || windows_owed_at::text from ask_block_state where windows_owed_at is not null
+		select 'ask/' || ask_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from ask_block_state where windows_owed_at is not null
 		union all
-		select 'document/' || artifact_id::text || ' ' || windows_owed_at::text from document_block_versions where windows_owed_at is not null
+		select 'document/' || artifact_id::text || ' ' || windows_owed_at::text || ' xmin ' || xmin::text from document_block_versions where windows_owed_at is not null
 		order by 1`)
 	if err != nil {
 		t.Fatalf("read the window markers: %v", err)
@@ -116,13 +120,13 @@ func clearWindowMarkers(t *testing.T, database *store.Store) {
 // what a row stored before the column looks like, and marking those rows is the whole of what a
 // backfill is for.
 //
-// The third is the owner this round found unmarked: an item the block index has reached (its
-// state row carries the sum of the text it was indexed from) that holds no current block and
-// still holds the windows its old text left. The arm's own predicate takes it -
+// The third is the owner a backfill that requires a block leaves unmarked: an item the block index
+// has reached (its state row carries the sum of the text it was indexed from) that holds no current
+// block and still holds the windows its old text left. The arm's own predicate takes it -
 // `s.body_sha256 is not null or held.block is not null` (item_blocks.go:1057) - and windows it to
-// no window, which deletes those stale windows and clears the marker in the one statement. The
-// backfill that required a block marked nothing for it, so no arm ever listed it and the stale
-// windows survived the upgrade (INFRA-988).
+// no window, which deletes those stale windows and clears the marker in the one statement. A
+// backfill that required a block would mark nothing for it, so no arm would list it and its stale
+// windows would stay.
 var windowBackfillStates = []windowState{{
 	name:   "windowed, and the windows stand for its blocks",
 	block:  currentBlock,
@@ -147,10 +151,10 @@ var windowBackfillStates = []windowState{{
 }}
 
 // documentWindowBackfillStates is the same four states for a document, whose arm reads
-// `v.version is not null or held.block is not null` (blocks.go:463): the third is the document
-// the first backfill left unmarked, a version holding no block - an issue created with no spec
-// carries a spec.md whose markdown is empty - that still holds the windows an earlier version
-// left.
+// `v.version is not null or held.block is not null` (blocks.go:463): the third is the document a
+// backfill that requires a block leaves unmarked, a version holding no block - an issue created
+// with no spec carries a spec.md whose markdown is empty - that still holds the windows an earlier
+// version left.
 var documentWindowBackfillStates = []documentWindowState{{
 	name:    "windowed, and the windows stand for its blocks",
 	block:   true,
@@ -178,11 +182,10 @@ var documentWindowBackfillStates = []documentWindowState{{
 // arm would then take, which is the arm's own predicate and not a narrower one: an item holding
 // no current block is the arm's too, and the arm windows it to none.
 //
-// What it refuses is the gap this round measured: a backfill that required the item to hold a
-// block marks no comment that holds none and one stale window, so no arm ever lists it and its
-// stale windows outlive the upgrade. Run against the `where exists (select 1 from <blocks> …)`
-// those statements carried before this change, the marked set below is missing exactly that
-// item for each of the three kinds.
+// What it refuses is a backfill that requires the item to hold a block: such a backfill marks no
+// comment that holds none and one stale window, so no arm ever lists it and its stale windows
+// outlive the upgrade. With the `where exists (select 1 from <blocks> …)` such a backfill
+// carries, the marked set below is missing exactly that item for each of the three kinds.
 func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)
@@ -234,9 +237,10 @@ func TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake(t *testing.T) 
 }
 
 // A backfill run twice leaves every row it marked exactly as it found it: a marker carries the
-// moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Without the
-// `windows_owed_at is null` guard the items' backfill answered UPDATE 7 over rows it had just
-// marked itself (INFRA-988).
+// moment the work was owed, so re-stamping it is a rewrite of a value a reader had. Each marked
+// row is compared by its xmin and its moment (windowMarkers), so the verdict does not wait on the
+// database clock moving between the two runs. Without the `windows_owed_at is null` guard the
+// items' backfill answered UPDATE 7 over rows it had just marked itself.
 func TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked(t *testing.T) {
 	t.Parallel()
 	fixture := newOwedWindowFixture(t, windowBackfillStates)

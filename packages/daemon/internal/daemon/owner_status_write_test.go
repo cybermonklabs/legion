@@ -49,14 +49,14 @@ type issueLogEntry struct {
 	changed []string
 }
 
-// issueLogDispatch is the child as Dispatch shows it, from one event log. GetIssue answers the
+// issueLogDispatch is the child as Dispatch shows it, from one event log. IssueRow answers the
 // status of the last event and its sequence. SetStatusAt writes only at the sequence of the read it
 // is given, and refuses a write at any other sequence with ISSUE_CHANGED, as Dispatch does.
-// EventsAfter serves the log after a sequence in Dispatch's own shape. Each write the daemon makes
-// is an event of its own session. onRead runs once, before the first GetIssue answers, and onWrite
-// once, before the first SetStatusAt reads its sequence. A row sets one of them to add the owner's
-// events while a set-back is in flight, its lease taken: before its read, or between its read and
-// its write.
+// EventsAfter serves the log after a sequence in Dispatch's own shape, and IssueEvent an event of it
+// by its id. Each write the daemon makes is an event of its own session. onRead runs once, before
+// the first IssueRow answers, and onWrite once, before the first SetStatusAt reads its sequence. A
+// row sets one of them to add the owner's events while a set-back is in flight, its lease taken:
+// before its read, or between its read and its write.
 type issueLogDispatch struct {
 	outboxDispatch
 	log             []issueLogEntry
@@ -107,7 +107,7 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 	return raw
 }
 
-func (d *issueLogDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	if read := d.onRead; read != nil {
 		d.onRead = nil
 		read()
@@ -116,6 +116,10 @@ func (d *issueLogDispatch) GetIssue(context.Context, string) (dispatch.Issue, er
 	last := d.last()
 	return dispatch.Issue{Key: ownerMoveChild, Status: last.status, Title: ownerMoveChild, Rank: "B", Parent: &parent,
 		ResolvedRepo: "acme/widgets", LastSeq: last.seq}, nil
+}
+
+func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
@@ -127,7 +131,13 @@ func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, s
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
-	return d.GetIssue(context.Background(), ownerMoveChild)
+	return d.IssueRow(context.Background(), ownerMoveChild)
+}
+
+// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
+// would take the write, and the log would show none.
+func (d *issueLogDispatch) SetStatusMarked(ctx context.Context, read dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, read, status)
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
@@ -138,6 +148,14 @@ func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64)
 		}
 	}
 	return events, nil
+}
+
+func (d *issueLogDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	events := make([]json.RawMessage, 0, len(d.log))
+	for _, entry := range d.log {
+		events = append(events, d.raw(entry))
+	}
+	return storedEvent(events, key, id)
 }
 
 // ownerMoveRig is the tree the test runs, the daemon's two handlers that a Dispatch event goes
@@ -229,6 +247,7 @@ func (r *ownerMoveRig) catchUp() {
 		if err != nil || result.Refusal != nil {
 			r.t.Fatalf("apply event %d (%s of %s by %s) = %+v, %v", entry.seq, entry.typ, entry.status, entry.actor.Name(), result.Refusal, err)
 		}
+		settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 		r.applied = entry.seq
 	}
 }
@@ -308,6 +327,14 @@ func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 // over the move is named as the write, before the record that took its event back.
 func (r *ownerMoveRig) holds(status string, move int64) {
 	r.t.Helper()
+	r.holdsRecorded(status, status, move)
+}
+
+// holdsRecorded is holds where the record reads recorded at phase done, not the owner's status:
+// an owner's move out of done on a closed child whose record holds no merge keeps the record's
+// status done, since only a person's backlog confirms that the work never merged (D17).
+func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
+	r.t.Helper()
 	if writes := r.daemonWritesAfter(move); len(writes) != 0 {
 		r.t.Fatalf("the daemon wrote %v on the child after the owner's move, want nothing: Dispatch ends at %s, and the owner's moves end at %s",
 			writes, r.dispatch.last().status, status)
@@ -316,8 +343,8 @@ func (r *ownerMoveRig) holds(status string, move int64) {
 		r.t.Fatalf("Dispatch ends with the child at %s, want the owner's %s", shown, status)
 	}
 	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if child.Phase != phase.Done || child.Status != status {
-		r.t.Fatalf("the child's record = phase %s, status %s, want the owner's %s at phase done", child.Phase, child.Status, status)
+	if child.Phase != phase.Done || child.Status != recorded {
+		r.t.Fatalf("the child's record = phase %s, status %s, want %s at phase done", child.Phase, child.Status, recorded)
 	}
 	for _, write := range r.statusWritesLeft() {
 		if write.Status != status {
@@ -380,8 +407,8 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 				if err != nil {
 					return err
 				}
-				child.Phase, child.Status = phase.Testing, "testing"
-				if err := r.records.PutIssue(ctx, tx, *child); err != nil {
+				child.Status = "testing"
+				if _, err := seedIssueAt(ctx, tx, r.records, *child, phase.Testing); err != nil {
 					return err
 				}
 				queued, err := record.NewOutboxRow(ownerMoveChild, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now())
@@ -430,7 +457,10 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus, "backlog")
 			r.run()
-			r.holds("backlog", move)
+			// The owner's done closed the child, and its record holds no merge: the owner's backlog
+			// after it keeps the record closed at done (D17: a non-person's backlog cannot bypass the
+			// next closed-history decision), while Dispatch shows the owner's backlog.
+			r.holdsRecorded("backlog", record.DoneStatus, move)
 			r.yielded(move)
 		}},
 		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {

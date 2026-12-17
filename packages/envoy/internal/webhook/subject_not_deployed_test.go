@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -23,11 +24,10 @@ import (
 // 2xx, which GitHub takes as delivered.
 func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *testing.T) {
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(client.Close)
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
 	js, err := raw.JetStream()
@@ -36,13 +36,13 @@ func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *te
 	}
 	const topic = "notifications.github.sjawhar.legion.push"
 	bustest.NarrowStream(t, js, nil)
-	bustest.AwaitDeployedCapture(t, client, topic, false, 15*time.Second)
+	bustest.AwaitDeployedCapture(t, client, topic, false)
 	before, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the narrowed stream: %v", err)
 	}
 
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -52,7 +52,7 @@ func TestAGitHubDeliveryWhileTheDeployedStreamLacksItsSubjectIsAnswered503(t *te
 	req.Header.Set("X-GitHub-Event", "push")
 	req.Header.Set("X-Hub-Signature-256", githubSign("s", push))
 	rec := httptest.NewRecorder()
-	GitHubHandler("s", "@legion", "", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil)).ServeHTTP(rec, req)
+	GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil)).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", rec.Code, rec.Body.String())

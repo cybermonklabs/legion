@@ -1,3 +1,6 @@
+/** @stack real each row signs in for real and turns the new page on through that login's stored
+ *  preference, and the view row's counts are the server's coverage, results and block reads of the
+ *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -9,6 +12,7 @@ import {
   createProject,
   createProjectDocument,
 } from "./api";
+import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -27,6 +31,7 @@ import {
   phase,
   presetChooser,
   presetCount,
+  presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
@@ -34,10 +39,11 @@ import {
   presetToolbar,
   viewportAt,
 } from "./issue-page";
-import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { expectOpeningLanded, expectViewTookFocus, focusThePage } from "./issue-page-g";
+import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, type Route, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
@@ -125,22 +131,12 @@ async function boxOf(
   return box;
 }
 
-/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
- *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. */
-async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => ({
-    client: element.clientWidth,
-    scroll: element.scrollWidth,
-  }));
-  expect(
-    scroll,
-    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
-  ).toBeLessThanOrEqual(client);
-}
-
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// nine loads of the issue and two trips away and back: it measures the rail, Details and the
+// Contents pane from 1440 px down to 390 px, widens Details and keeps it across a reload, and
+// walks six widths with Details closed and open.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
 }) => {
@@ -201,7 +197,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     ).toBeVisible();
     await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
     await page.goBack();
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
+    await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
     await expectOpeningLanded(page);
 
@@ -282,8 +278,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // The Inbox selects its one entry, so its address may carry `?item=`.
     await expect(page).toHaveURL(/^https?:\/\/[^/]+\/(\?[^/]*)?$/);
     await page.goBack();
-    // Where the Inbox pushed its selection as an entry of its own, the issue is one more back.
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
+    await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
@@ -314,8 +309,10 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         message: "the pane is not 240 px wide at 1240 px",
       })
       .toBe(240);
-    await page.setViewportSize(viewportAt(1440));
-    await gotoIssue(page, presetPath(key, "spec"));
+    // At 1440 px Spec's own address loads with no pane, and the stage has the column's 1328 px.
+    // A load and not a resize from 1240 px, which is across the pane's 260 px width at 1241 px
+    // and the view row's five controls at 1280 px (`ISSUE_PAGE_BREAKPOINTS`).
+    await openAt(page, viewportAt(1440), presetPath(key, "spec"), true);
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
     expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
 
@@ -415,24 +412,36 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(sheet).toBeHidden();
 
     // At each of R10's widths, Details closed and open, nothing is wider than the window, the
-    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
-    for (const width of WIDTHS) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways. The
+    // page stands at 390 px from the load above, with its sheet closed. It is loaded at each width
+    // across a breakpoint of the frame from the width before it (`acrossABreakpoint`) - 768, 1024
+    // and 1280 px - and resized (`resizeTo`) to 320 px, on the same side of every breakpoint as
+    // 390 px, and to 1440 px, on the same side of every breakpoint as 1280 px.
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        const load = acrossABreakpoint(previous, width);
+        await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
+        if (load) await expectOpeningLanded(page);
+      }
+      // Each load here and above has landed its opening before the focus leaves its row for the
+      // page, and a resize starts no opening, so the page places no focus of its own at any width
+      // here. Leaving the control the presses since left the focus on, for the page itself, lets
+      // `openDetails`' Shift+M reach the page's own binding.
+      await focusThePage(page);
       for (const open of [false, true]) {
         if (open) await openDetails(page);
         await assertPageFits(page);
         await assertWhole(filterRow(page));
         await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
-        // The shell draws the rail in the render that routes to the new page, from a width query
-        // read as it renders, and the view row was drawn above, so one count says whether this
-        // width has the rail.
+        // The shell draws the rail from a width query, whose render the load or the resize above
+        // waited out, so one count says whether this width has the rail.
         if ((await iconRail(page).count()) > 0) {
           await assertWhole(iconRail(page));
           await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
         }
-        // The page draws the Contents pane in the render that draws the view row read above,
-        // from a width query read as it renders, so one count says whether this width has it.
+        // The page draws the Contents pane from a width query, whose render the load or the
+        // resize above waited out, so one count says whether this width has it.
         if ((await contentsPane(page).count()) > 0) {
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
@@ -445,8 +454,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await closeDetails(page);
         }
       }
-      // The view row read above draws the Outline control in its own render, from a width query
-      // read as it renders, so one count says whether this width has it.
+      // The view row draws the Outline control from a width query, whose render the load or the
+      // resize above waited out, so one count says whether this width has it.
       if ((await outlineControl(page).count()) > 0) {
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
@@ -494,6 +503,10 @@ async function rowControls(page: Page): Promise<{
 // query's answer @phone", its "the filter row is one line at every width @phone" less the words
 // box, and five chords of `e2e/keyboard-issue.e2e.ts`'s "every chord the page bound before the
 // redesign brings a target on screen with the focus in it".
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// twenty loads of the issue: it presses four views on and off, loads all seven by address, presses
+// seven t chords, reads the menu at 1279 and 390 px, and measures every control of the row at six
+// widths.
 test("the controls are toggles with an address each, one line at every width, and the t chords reach them @phone", async ({
   browser,
 }) => {
@@ -592,7 +605,12 @@ test("the controls are toggles with an address each, one line at every width, an
     await page.keyboard.press("Escape");
     await expect(keys).toBeHidden();
 
-    // The chords, each with its pressed control and its address.
+    // The chords, each with its pressed control and its address. A view a chord opens takes the
+    // focus onto its tab-stop row once that row is drawn, after the view's reads have answered,
+    // and while nothing holds the focus it takes it again (`ViewStage`, `slots/stage.tsx`), so a
+    // row that left the focus for the page before then would have the view take it back: each
+    // chord's view that draws a row takes the focus first (`expectViewTookFocus`). Plan and
+    // Decisions draw none for this seed (`SEEDED_COUNTS`), so nothing takes the focus there.
     for (const [second, view] of [
       ["s", "spec"],
       ["k", "verification"],
@@ -607,12 +625,14 @@ test("the controls are toggles with an address each, one line at every width, an
         addressOf(key, view)
       );
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
+      if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
     }
     // A chord on the view that is on turns it off: `t s` twice comes back to Conversation.
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
     await expect(page).toHaveURL(addressOf(key, "spec"));
+    await expectViewTookFocus(page);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");
@@ -631,14 +651,11 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetChooser(page).click();
       await expect(openMenu(page)).toHaveCount(1);
       await expect(
-        openMenu(page).getByRole("menuitemradio"),
+        presetMenu(page).getByRole("radio"),
         "the menu does not hold every view"
       ).toHaveCount(PRESET_ORDER.length);
       for (const preset of PRESET_ORDER) {
-        await expect(presetMenuItem(page, preset)).toHaveAttribute(
-          "aria-checked",
-          preset === "spec" ? "true" : "false"
-        );
+        await expect(presetMenuItem(page, preset)).toBeChecked({ checked: preset === "spec" });
       }
       await page.keyboard.press("Escape");
       await expect(openMenu(page)).toHaveCount(0);
@@ -657,29 +674,46 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetMenuItem(page, "conversation").click();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
     }
-    // With the menu open under the Outline sheet, Escape closes the sheet and leaves the menu.
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    // A press on Outline while the menu is open closes the menu first, as a press outside every
+    // shared panel does, and Escape in the sheet then closes the sheet alone. The menu, opened
+    // again, closes on the next Escape. Conversation, chosen above, left the page at its own
+    // address at 390 px, and the press on the one control below takes the focus wherever it is.
     await presetChooser(page).click();
     await expect(openMenu(page)).toHaveCount(1);
     await outlineControl(page).click();
     await expect(outlineSheet(page)).toHaveCount(1);
+    await expect(openMenu(page), "opening the sheet left the menu open under it").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(outlineSheet(page), "Escape in the sheet did not close it").toHaveCount(0);
-    await expect(openMenu(page), "Escape in the sheet closed the menu under it").toHaveCount(1);
+    await expect(openMenu(page), "Escape in the sheet opened the menu again").toHaveCount(0);
+    await presetChooser(page).click();
+    await expect(openMenu(page)).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(openMenu(page)).toHaveCount(0);
+    // Each width by a load, since each is across a breakpoint of the frame from the width before
+    // it (`ISSUE_PAGE_BREAKPOINTS`): 390 px and 1023 px lie either side of the header's 761 px and
+    // the rail's 768 px.
     for (const width of [1023, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${key}/conversation`, true);
       await expect(outlineControl(page), `no Outline control at ${width} px`).toHaveCount(1);
     }
 
     // At each of R10's widths, 390 px first, the row is one line, at most 35 px tall from
     // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
-    // its name.
-    for (const width of PHONE_FIRST) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+    // its name. The page stands at 390 px from the load above. It is loaded at each width across
+    // a breakpoint of the frame from the width before it (`acrossABreakpoint`) - 768, 1024 and
+    // 1280 px - and resized (`resizeTo`) to 320 px, on the same side of every breakpoint as
+    // 390 px, and to 1440 px, on the same side of every breakpoint as 1280 px.
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        await openAt(
+          page,
+          viewportAt(width),
+          `/issues/${key}/conversation`,
+          acrossABreakpoint(previous, width)
+        );
+      }
       await assertPageFits(page);
       const limit = width >= 1280 ? 35 : 51;
       await expect
@@ -710,8 +744,9 @@ test("the controls are toggles with an address each, one line at every width, an
       // A control's words are the text it shows less what it hides from assistive technology,
       // such as a glyph that names nothing (WCAG 2.5.3 reads words).
       const named = filterRow(page).locator("button:visible");
-      // The poll above waited for the row to draw at this width and its controls were measured
-      // since, with no press between, so one count lists the buttons it shows.
+      // The poll above waited for the row to draw at this width, after the load or the resize,
+      // and its controls were measured since, with no press between, so one count lists the
+      // buttons it shows.
       for (let at = 0; at < (await named.count()); at += 1) {
         // The count above found this control drawn, and its words are the ones its render wrote,
         // so one read says whether it shows any words.
@@ -730,7 +765,8 @@ test("the controls are toggles with an address each, one line at every width, an
       }
     }
 
-    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away.
+    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away. Each width
+    // by a load, since each is across every breakpoint of the frame from the width before it.
     for (const [width, stays] of [
       [390, true],
       [1440, false],
@@ -860,6 +896,112 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
   });
 }
 
+// A pointer press on the view chooser's control while its menu is open closes the menu with the
+// focus back on the control, as the old chooser did. The menu holds the focus on its checked
+// choice, and the press closes it, so a close that does not give the focus back leaves it on the
+// body. It runs in Firefox and WebKit by the view chooser's clause of each of those projects
+// (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
+test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "spec"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      await expect(
+        presetMenuItem(page, "spec"),
+        `at ${width} px the menu did not take the focus on the view that is on`
+      ).toBeFocused();
+      await presetChooser(page).click();
+      await expect(
+        openMenu(page),
+        `at ${width} px the second press left the menu open`
+      ).toHaveCount(0);
+      await expect(
+        presetChooser(page),
+        `at ${width} px the second press on the control left the focus off it`
+      ).toBeFocused();
+    }
+  });
+});
+
+// Below 1024 px a press on Outline while the view chooser's menu is open closes the menu, whose
+// choice held the focus, and opens the outline sheet. Safari focuses no button a pointer presses,
+// so the focus was on the body as the sheet opened, and the sheet's Escape left it there. The row
+// presses Outline as Safari does, its mousedown taking no focus, in each engine, and runs in WebKit
+// by the view chooser's clause of that project (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
+test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1023, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      const outline = outlineControl(page);
+      await outline.evaluate((button) =>
+        button.addEventListener("mousedown", (event) => event.preventDefault())
+      );
+      await outline.click();
+      const sheet = outlineSheet(page);
+      await expect(sheet).toBeVisible();
+      await expect(
+        openMenu(page),
+        `at ${width} px the press on Outline left the view chooser's menu open`
+      ).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+      await expect(
+        outline,
+        `at ${width} px the sheet's Escape left the focus off Outline`
+      ).toBeFocused();
+    }
+  });
+});
+
+// Space on the view that is on, in the open view chooser's menu, closes the menu with the focus on
+// the control and changes nothing, as Enter does there and as Space did on the old chooser's
+// `menuitemradio` buttons. The choices are radios now, and a radio that is already checked takes
+// Space as no change, for which Firefox sends the press's click and Chromium and WebKit send none.
+// The menu's own Space handler overrides that: it prevents the key's default and presses the
+// choice in every engine (`DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
+// chooser's clause of each of those projects (e2e/README.md, "The Playwright configuration"),
+// because the engines differ in that click: Firefox sends one, which the handler must stop, and
+// WebKit sends none, so there the handler's own press must close the menu.
+test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      for (const close of ["Enter", " "] as const) {
+        const name = close === " " ? "Space" : close;
+        await gotoIssue(page, presetPath(key, "spec"));
+        await presetChooser(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(openMenu(page)).toHaveCount(1);
+        await expect(presetMenuItem(page, "spec")).toBeFocused();
+        await page.keyboard.press(close);
+        await expect(
+          openMenu(page),
+          `at ${width} px ${name} on the view that is on left the menu open`
+        ).toHaveCount(0);
+        await expect(
+          presetChooser(page),
+          `at ${width} px ${name} on the view that is on left the focus off the control`
+        ).toBeFocused();
+        await expect(page).toHaveURL(addressOf(key, "spec"));
+      }
+    }
+  });
+});
+
 // A focus that enters the view row while it stays at the top of the screen leaves a scrolled page
 // where it is (decision 113 of the parts, review 5930786767): each control in the row
 // takes a top scroll margin of minus the row's height. The row stands in the band the page's
@@ -919,7 +1061,12 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds, the menu's items among them, takes the margin.
+    // Each control the row holds takes the margin. The menu's choices are not controls of
+    // the row: they are radios of the shared panel (`DisplayMenu`), which draws them in the body,
+    // outside the row, so the row's margin, a rule on what the row holds, does not reach them, and
+    // the panel is fixed over the page. So the page itself is read for them: each of the seven
+    // takes the focus in turn, by a focus rather than a click, which would first scroll it into
+    // view, and the page stays where it is at each (`stays`).
     await pressChooser();
     await expect(openMenu(page)).toHaveCount(1);
     const margins = await filterRow(page).evaluate((row) =>
@@ -933,6 +1080,15 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       "a control of the view row takes no top scroll margin of minus the padding"
     ).toEqual(new Set([`-${padding}`]));
     await stays("opening the view menu again");
+    await expect(
+      presetMenu(page).getByRole("radio"),
+      "the view menu does not hold every view"
+    ).toHaveCount(PRESET_ORDER.length);
+    for (const preset of PRESET_ORDER) {
+      await presetMenuItem(page, preset).focus();
+      await expect(presetMenuItem(page, preset)).toBeFocused();
+      await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
+    }
   });
 });
 
@@ -1253,5 +1409,67 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       await arrival;
       await page.unroute("**/assets/IssuePage-*.js", hold);
     }
+  });
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": the stored
+// page choice removes the phone dialog holding focus without a focusout.
+// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
+test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, presetPath(key, "spec"));
+    const spec = issuePage(page).locator("[data-spec-tree]");
+    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
+    await expect(
+      spec.locator("[data-spec-statement]"),
+      "the Spec tree did not draw the seeded requirement rows"
+    ).toHaveCount(requirements.length);
+    const second = await page.context().newPage();
+    await second.goto("/settings");
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
+    await page.bringToFront();
+    // Main survives the host swap. The old cleanup would return to it, so a detached opener
+    // cannot make this row pass without the margin's veto.
+    const main = page.getByRole("main");
+    const opener = await main.evaluateHandle((element) => element);
+    const scroller = await page.locator(":root").evaluateHandle((element) => element);
+    await main.evaluate((element) => element.focus({ preventScroll: true }));
+    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
+    await nextFrames(page);
+    await expect(main, "the persistent opener took no focus").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
+    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
+    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    expect(
+      await scroller.evaluate((box) => box.scrollTop),
+      "the scroll comparison started at the top"
+    ).toBeGreaterThan(0);
+    await choice.uncheck();
+    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
+    await expect(
+      issuePage(page),
+      "the stored choice did not replace the first tab's host"
+    ).toHaveCount(0);
+    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
+    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
+    expect(
+      await opener.evaluate((element) => element.isConnected),
+      "the host swap disconnected the saved opener"
+    ).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab replaced the open phone margin host"
+    );
   });
 });

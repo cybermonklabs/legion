@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestACreateWaitingOnTheLockEndsWithItsDeadline: while another process holds the memory file's
-// lock, a create whose deadline passes stops waiting, answers an error before the lock is released,
-// and writes nothing, then or after the release. Control: with the lock free, the same create
-// makes its secret.
 func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 	t.Run("control: the lock free", func(t *testing.T) {
 		w, _ := openCreateWriter(t, memory.Options{})

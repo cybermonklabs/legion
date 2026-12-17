@@ -1,18 +1,21 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
-import { linkHoverText, secondaryButtonBorder, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, secondaryButtonBorder } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { type AgentNames, CachedAuthor } from "./CachedAuthor";
 import { PAGE_QUOTE } from "./reply-quote-page";
 
-// The phone stylesheet makes every link an inline-flex 44 px tap target, which does not truncate
-// its own text; the quote therefore truncates in an inner element, whatever the link is.
+// Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link an
+// inline-flex 44 px tap target. The quote truncates in an inner element because an inline-flex
+// link does not truncate its own text.
 const quoteClasses = `flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs ${secondaryButtonBorder} ${textMutedOnCanvas}`;
 
 /** The quote's rule and words, and its link's hover, by the palette its host hands (`palette`),
@@ -116,7 +119,11 @@ export function ReplyQuote({
         This passage was removed.
       </span>
     ) : author === undefined || quotedText !== "" ? (
+      // A passage is a block cut from inside the parent's body, a piece; the parent's body quoted
+      // whole is a whole stored text (`MarkdownPreview`'s `wholeText`).
       <MarkdownPreview
+        // api/display_trees.go newReplyBlockRead carries a passage excerpt; the parent body is whole.
+        taskComments={passage ? EMPTY_CUT : WHOLE_TEXT}
         className="min-w-0"
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}
@@ -124,6 +131,7 @@ export function ReplyQuote({
         source={source}
         surface="reply-quote"
         tree={quotedTree}
+        wholeText={!passage}
       />
     ) : null;
   // A quote that names its author from the cache, or draws in the new page's palette, is drawn

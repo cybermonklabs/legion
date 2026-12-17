@@ -10,7 +10,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
@@ -30,7 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -71,15 +70,21 @@ const (
 	readerPodUID  = "pod-uid-reader"
 	// exchangeRepository is the repository both workflow settings list here: releaseWorkflow on
 	// refs/heads/main, an exact BROKER_EXCHANGE_WORKFLOWS entry whose runs write project for
-	// person, and resultsWorkflow on every branch one segment below refs/heads/, the
-	// BROKER_EXCHANGE_RESULT_WORKFLOWS entry whose runs write only project's results, under
-	// resultsSession. resultsBranch is the branch a run of it was started on, at commitSHA.
+	// person, and resultsWorkflow, taken at resultsWorkflowRef, the repository's default branch,
+	// on every branch one segment below refs/heads/, the BROKER_EXCHANGE_RESULT_WORKFLOWS entry
+	// whose runs write only project's results, under resultsSession. resultsBranch is the branch a
+	// run of it was started on, at commitSHA, by resultsCaller, the workflow on that branch that
+	// calls resultsWorkflow at resultsWorkflowRef, and workflowSHA is the commit of the called file
+	// whose jobs the run ran (job_workflow_sha).
 	exchangeRepository = "example-org/example-repo"
 	releaseWorkflow    = ".github/workflows/release.yaml"
 	resultsWorkflow    = ".github/workflows/ci-results.yaml"
+	resultsWorkflowRef = "refs/heads/main"
+	resultsCaller      = ".github/workflows/ci.yaml"
 	resultsSession     = "ci-results:" + exchangeRepository + "/" + resultsWorkflow
 	resultsBranch      = "refs/heads/topic"
 	commitSHA          = "0123456789abcdef0123456789abcdef01234567"
+	workflowSHA        = "89abcdef0123456789abcdef0123456789abcdef"
 	// enrolmentAudience is what a pod's enrolment token and a listed caller's own token carry;
 	// exchangeAudience is what a token presented to the exchange must carry, and workflowAudience
 	// what a GitHub workflow run's would. A token minted for one is not spendable at another.
@@ -97,11 +102,15 @@ const (
 	firstPodUID  = "pod-uid-1"
 	secondPodUID = "pod-uid-2"
 	thirdPodUID  = "pod-uid-3"
-	// longAccessSeconds is the access-token lifetime of the run every step but the renewal drives,
-	// long enough that a token minted at its start is still live at its end; shortAccessSeconds is
-	// the few seconds the renewal run is started with, so that proof waits seconds, not minutes.
-	longAccessSeconds  = 900
-	shortAccessSeconds = 2
+	// longAccessSeconds is the access-token lifetime of every broker run here but the renewal's,
+	// long enough that a token minted at its start is still live at its end unless its row ends
+	// it in the database.
+	longAccessSeconds = 900
+	// renewalAccessSeconds is the renewal run's access-token lifetime: BROKER_ACCESS_TOKEN_SECONDS'
+	// maximum, and not its default of 900 s (internal/cipher/config), so a broker that ignores the
+	// setting stamps the default and fails the row's stamped-lifetime check at once. No token the
+	// row mints lapses on its own while the row runs.
+	renewalAccessSeconds = 3600
 	// The two fleets the Google half of this test drives, each a placeholder: pinnedFleet's
 	// account is held to one Compute Engine project and one instance-name pattern and is given a
 	// person and a project, so its machines write as that person; poolFleet's is pinned to
@@ -146,6 +155,64 @@ const (
 func fakeSecret(path, owner, value string) string {
 	return `{"name": "` + path + `", "tags": {"owner": "` +
 		owner + `", "tier": "agent"}, "value": "` + value + `"}`
+}
+
+// requireStampedLifetime fails t unless the broker stamped token, which an exchange answered with
+// answer at answered on the test's clock, with lifetime, by three bounds that hold however long the
+// exchange took. The library stamps the request's requestedAt as it starts on the request, and the
+// expiry at issue as its clock then plus the lifetime (authelia.com/provider/oauth2
+// handler/rfc8693/access_token_type_handler.go:174), before it answers. So the stored expiry is at
+// least requestedAt plus the lifetime, which fails a stamp shorter by more than the time from
+// requestedAt to issue, and at most answered plus the lifetime, since the broker runs on the test's
+// clock, which fails a stamp longer by more than the time from issue to the answer. It answers
+// expires_in after it stored the token, as the whole seconds from its clock then to that expiry
+// (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so the answer is at
+// most the lifetime. Each failure after the row is read prints the expiry's distance from
+// requestedAt.
+func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration, answered time.Time) {
+	t.Helper()
+	_, signature, ok := strings.Cut(token, ".")
+	if !ok || signature == "" {
+		t.Fatal("cannot read the access token's request ID or stamped lifetime: the token has no signature")
+	}
+	var requestID string
+	var expiresAt, requestedAt time.Time
+	if err := db.QueryRow(testwait.Context(t), `select request_id, expires_at, (request->>'requestedAt')::timestamptz
+		from oauth_access_tokens where signature = $1`, signature).Scan(&requestID, &expiresAt, &requestedAt); err != nil {
+		t.Fatalf("cannot read the access token's request ID or stamped lifetime: %v", err)
+	}
+	stamped := expiresAt.Sub(requestedAt)
+	if expiresAt.Before(requestedAt.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at least %s after requestedAt", requestID, stamped, lifetime)
+	}
+	if expiresAt.After(answered.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at most %s after the exchange answered", requestID, stamped, lifetime)
+	}
+	expiresIn, ok := answer["expires_in"].(float64)
+	if !ok {
+		t.Fatalf("exchange for request %s (stamped lifetime %s) did not answer expires_in as a JSON number", requestID, stamped)
+	}
+	if expiresIn > lifetime.Seconds() {
+		t.Fatalf("exchange for request %s (stamped lifetime %s) answered expires_in = %g seconds, want at most %g", requestID, stamped, expiresIn, lifetime.Seconds())
+	}
+}
+
+// endAccessTokens ends the access tokens that condition, with arg as its $1, names, as a lapse
+// ends them: in each row and in its stored session's access-token expiry, which introspection
+// reads, as exchangeFixture.expire in internal/cipher/oauth does. It sets each end to at, the
+// test's clock, which the broker shares and judges the stored expiry by (authelia.com/provider/oauth2
+// handler/oauth2/strategy_hmac.go:136), so the broker's next request meets an ended token at any
+// load, and a broker that keeps a grace window after an end, longer than its next request takes to
+// arrive, answers that request live and fails the row.
+func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at time.Time) int64 {
+	t.Helper()
+	tag, err := conn.Exec(testwait.Context(t), `update oauth_access_tokens set expires_at = $2,
+		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+		where `+condition, arg, at)
+	if err != nil {
+		t.Fatalf("end the stored access tokens: %v", err)
+	}
+	return tag.RowsAffected()
 }
 
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
@@ -264,49 +331,52 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	})
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, started with an access-token lifetime of a
-		// few seconds: the proof is that the first token lapses, not that the test waits.
+		// Its own broker run, on a database of its own, whose tokens live renewalAccessSeconds: no
+		// token it mints lapses while the row runs, so the row ends the first one in the database.
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, shortAccessSeconds)})
+		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
-		renewalAddr := renewalBroker.Addr
-		renewal := newLiveBroker(renewalAddr, key)
+		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
 		renewal.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "pod-uid-renewal"), renewalSession, registrarToken)
 
 		status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered := time.Now()
 		first, _ := body["access_token"].(string)
 		if status != http.StatusOK || first == "" {
 			t.Fatalf("the renewing role's first exchange = %d %v, want 200 with an access token", status, body)
 		}
 
-		// The lifetime the broker stamped on the first token, read from the one row it stored
-		// an access token in: the expiry it wrote against the moment the exchange request was
-		// made (the stored request's requestedAt), both on the broker's clock. The stamp is the
-		// configured lifetime plus the milliseconds the exchange took between those two moments,
-		// so it is read to the whole second.
+		// The first token is the one row this broker stored an access token in, stamped with
+		// the lifetime the broker was started with. No sweep can take that row before this
+		// read, since it lives renewalAccessSeconds.
+		db := connectToBroker(t, renewalDB)
 		var tokens int
-		var stamped float64
-		if err := connectToBroker(t, renewalDB).QueryRow(t.Context(), `select count(*), coalesce(max(extract(epoch from expires_at - (request->>'requestedAt')::timestamptz)), 0)::float8
-			from oauth_access_tokens`).Scan(&tokens, &stamped); err != nil {
-			t.Fatalf("read the first token's stored lifetime: %v", err)
+		if err := db.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
+			t.Fatalf("count the stored access tokens: %v", err)
 		}
-		if lifetime := time.Duration(stamped * float64(time.Second)); tokens != 1 || lifetime.Truncate(time.Second) != shortAccessSeconds*time.Second {
-			t.Fatalf("the broker stored %d access tokens, the first stamped to live %s from its request; want one, stamped with the %ds access-token lifetime this broker was started with", tokens, lifetime, shortAccessSeconds)
+		if tokens != 1 {
+			t.Fatalf("the broker stored %d access tokens after one exchange, want one", tokens)
+		}
+		lifetime := renewalAccessSeconds * time.Second
+		requireStampedLifetime(t, db, first, body, lifetime, answered)
+
+		// The first token ends in the database at the test's clock (endAccessTokens), so its one
+		// introspection answers inactive at once, at any load.
+		_, signature, _ := strings.Cut(first, ".")
+		if rows := endAccessTokens(t, db, "signature = $1", signature, time.Now()); rows != 1 {
+			t.Fatalf("ending the first access token updated %d rows, want one", rows)
+		}
+		status, body = renewal.introspect(t, first, apiToken)
+		if status != http.StatusOK || body["active"] != false {
+			t.Fatalf("introspection of the expired first token = %d %v, want 200 and inactive", status, body)
 		}
 
-		// The first token lapses at this broker's own access-token lifetime, which it was
-		// started with: the row waits for the introspection that says so. Each introspection
-		// spends the listed caller's address bucket, so it is asked every tenth of a second.
-		testwait.UntilPolling(t, 100*time.Millisecond, "the first access token to lapse", func() (map[string]any, bool) {
-			status, body := renewal.introspect(t, first, apiToken)
-			if status != http.StatusOK {
-				t.Fatalf("introspection of the first token = %d %v, want 200", status, body)
-			}
-			return body, body["active"] == false
-		})
-
+		// The same standing pod token is exchanged again under the renewing role's own session
+		// name, which the same principal may claim again (oauthstore.BindSession), and the new
+		// token is stamped with the same lifetime and introspects live under that session.
 		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered = time.Now()
 		second, _ := body["access_token"].(string)
 		if status != http.StatusOK || second == "" {
 			t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
@@ -314,6 +384,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		if second == first {
 			t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
 		}
+		requireStampedLifetime(t, db, second, body, lifetime, answered)
 		status, body = renewal.introspect(t, second, apiToken)
 		if status != http.StatusOK || body["active"] != true || body["session"] != renewalSession {
 			t.Fatalf("introspection of the renewed token = %d %v, want 200, live, under the session %s", status, body, renewalSession)
@@ -548,7 +619,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	db := connectToBroker(t, databaseURL)
 	binary := buildBroker(t)
 	key := proofKey(t)
-	oldPrincipal, movedPrincipal := exchange.AccountPrincipal(podAccount), exchange.AccountPrincipal(pairedPodAccount)
+	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	// Each account's one pod, which its deployment's daemon registers for the name before it
 	// trades under it.
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -602,6 +673,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	if takes := recordsWith(paired.Log(), exchangeTookName, nil); len(takes) != 1 {
 		t.Fatalf("the paired broker logged %d %q lines, want the one take: %v", len(takes), exchangeTookName, takes)
 	}
+	awaitLogCaughtUp(t, unpaired)
 	if takes := recordsWith(unpaired.Log(), exchangeTookName, nil); len(takes) != 0 {
 		t.Fatalf("the unpaired broker logged %v, want no take: its refusal took nothing", takes)
 	}
@@ -637,7 +709,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	// does, which is what lets a person sign in and press Approve against this broker.
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 	paired := startPairedRegistrar(t, databaseURL, cluster, github, clusterKey, "BROKER_SIGNIN_ISSUER="+cluster.URL())
-	rig := carryRig{t: t, ctx: context.Background(), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
+	rig := carryRig{t: t, ctx: testwait.Context(t), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
 	const oldPod, movedPod = "pod-uid-old", "pod-uid-moved"
 
 	t.Log("--- the old account's pod enrols the name under the service's one login and is granted a person's secret")
@@ -651,7 +723,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	if status != http.StatusOK || body["access_token"] == nil {
 		t.Fatalf("the moved account's pod trading under %s = %d %v, want 200 with an access token: a paired account takes the name its pair holds", pairedSession, status, body)
 	}
-	movedPrincipal := exchange.AccountPrincipal(pairedPodAccount)
+	movedPrincipal := kubernetes.Principal(pairedPodAccount)
 	if holder, _ := sessionHolder(t, rig.db, pairedSession); holder != movedPrincipal {
 		t.Fatalf("after the trade the name %s is held by %q, want the moved account %q", pairedSession, holder, movedPrincipal)
 	}
@@ -686,7 +758,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 
 	t.Log("--- before any exchange, the old account's pod enrols under the name the read entry fixes")
 	paired.pods.enroll(paired.launcher, "pod-uid-old", podAccount, readerSession)
-	held := exchange.AccountPrincipal(podAccount)
+	held := kubernetes.Principal(podAccount)
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the old account's enrolment the name %s is held by %q (the configuration's hold: %t), want %q, an ordinary claim", readerSession, holder, fixed, held)
 	}
@@ -698,6 +770,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the paired account's refusal the name %s is held by %q (the configuration's hold: %t), want %q still, an ordinary claim", readerSession, holder, fixed, held)
 	}
+	awaitLogCaughtUp(t, paired.broker)
 	if takes := recordsWith(paired.broker.Log(), enrollmentTookName, nil); len(takes) != 0 {
 		t.Fatalf("the broker logged %v, want no take: its refusal took nothing", takes)
 	}
@@ -745,7 +818,7 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 		// compared whole: a person, a project or a second scope would each be a field the
 		// literal does not carry.
 		answer := live.introspected(t, token, apiToken)
-		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt}
+		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a read entry's token holds the scope read and the project scope none, names its service and the session it fixes, and names no person and no project", answer, want)
 		}
@@ -806,6 +879,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 				t.Fatalf("the narrowed answers hold no answer for %s", c.kind)
 			}
 			want.AsOf = c.cut
+			want.ValidFor = answer.ValidFor
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("introspection answered %+v, want %+v", answer, want)
 			}
@@ -815,18 +889,22 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 
 // TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount is the live proof of a job entry, on
 // the real binary and a fresh schema: a pod of the account BROKER_EXCHANGE_JOB_ACCOUNTS lists for
-// public,PRIVA with a session of its own presents its projected token with a DPoP proof of its own
-// key and no client credential, naming no session and no project, and is answered a token the
-// listed API account reads back as exactly the job's: its account as the service, the project
-// scope public, the one private project its entry lists, the session the entry fixes, this
-// test's own key, and no person and no OAuth scope. Nothing was registered for the pod, since the
-// entry fixes the session.
+// public,PRIVA with a session of its own, the entry naming the cluster's issuer in its issuer
+// field after that session, presents its projected token with a DPoP proof of its own key and no
+// client credential, naming no session and no project, and is answered a token the listed API
+// account reads back as exactly the job's: its account as the service, the project scope public,
+// the one private project its entry lists, the session the entry fixes, this test's own key, and
+// no person and no OAuth scope. Nothing was registered for the pod, since the entry fixes the
+// session.
 func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 	t.Parallel()
 	const (
 		jobAccount = "system:serviceaccount:example-ns:example-sweeper"
 		jobSession = "example-sweeper"
 		jobPodUID  = "pod-uid-sweeper"
+		// jobIssuer is the cluster's issuer's name in BROKER_K8S_OIDC_ISSUER, which the job
+		// entry names.
+		jobIssuer = "cluster"
 	)
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -839,7 +917,8 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession)})
+		"BROKER_K8S_OIDC_ISSUER="+jobIssuer+"="+cluster.URL(),
+		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	var token string
@@ -856,26 +935,10 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 		if token == "" {
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
-		status, body := live.introspect(t, token, apiToken)
-		if status != http.StatusOK {
-			t.Fatalf("introspection by the listed API account %s = %d %v, want 200", apiAccount, status, body)
-		}
-		// Read back through the one declaration both ends of the route share, so the answer is
-		// compared whole: a person or a scope would each be a field the literal does not carry.
-		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var answer oauthwire.Introspection
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			t.Fatalf("the introspection answer %s is not an introspection: %v", raw, err)
-		}
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: jobSession, Service: jobAccount, ProjectScope: oauthwire.ProjectScopePublic, Projects: []string{"PRIVA"}, ExpiresAt: answer.ExpiresAt}
+		answer := live.introspected(t, token, apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: jobSession, Service: jobAccount, ProjectScope: oauthwire.ProjectScopePublic, Projects: []string{"PRIVA"}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: a job's token names its account as its service, the project scope public and the private projects its entry lists, and no person and no scope", answer, want)
-		}
-		if answer.ExpiresAt <= time.Now().Unix() {
-			t.Errorf("introspection answered exp %d, which is not in the future", answer.ExpiresAt)
 		}
 	})
 }
@@ -931,7 +994,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
 		answer := live.introspected(t, token, apiToken)
-		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ExpiresAt: answer.ExpiresAt}
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: personlessSession, Service: personlessAccount, ProjectScope: oauthwire.ProjectScopeNamed, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want %+v: an entry naming no person mints a named token that names the account as its service and the session it fixes, and names no person, no project and no scope", answer, want)
 		}
@@ -953,6 +1016,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		if !ok {
 			t.Fatal("the narrowed answers hold no answer for pod-entry-no-person")
 		}
+		want.ValidFor = answer.ValidFor
 		if !reflect.DeepEqual(answer, want) {
 			t.Errorf("introspection answered %+v, want the golden answer %+v: the read trade keeps the account as its service and the session, narrows the project scope to read-named and holds read alone", answer, want)
 		}
@@ -979,13 +1043,30 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 }
 
 // mintRunToken is a GitHub workflow run's token for the exchange: a run of workflowPath of
-// exchangeRepository on gitRef, run run of its workflow, carrying the claims GitHub puts in every
-// run's token, the run's commit, attempt, runner and the check run of its job among them. Each
-// call mints a fresh jti, as a run does: the exchange accepts one once.
+// exchangeRepository on gitRef whose job is written in that workflow, run run of its workflow
+// (mintCalledRunToken).
 func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowPath, gitRef, run string) string {
 	t.Helper()
-	now := time.Now()
 	runRef := exchangeRepository + "/" + workflowPath + "@" + gitRef
+	return mintCalledRunToken(t, github, key, runRef, runRef, gitRef, run)
+}
+
+// mintResultRunToken is the token of a run on gitRef whose job is the result entry's:
+// resultsCaller on gitRef calls resultsWorkflow at resultsWorkflowRef (mintCalledRunToken).
+func mintResultRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, gitRef, run string) string {
+	t.Helper()
+	return mintCalledRunToken(t, github, key, exchangeRepository+"/"+resultsCaller+"@"+gitRef,
+		exchangeRepository+"/"+resultsWorkflow+"@"+resultsWorkflowRef, gitRef, run)
+}
+
+// mintCalledRunToken is a GitHub workflow run's token for the exchange: a run of exchangeRepository
+// on gitRef that entered through workflowRef and whose job is written in jobRef, at its commit
+// workflowSHA, run run of its workflow, carrying the claims GitHub puts in every run's token, the
+// run's commit, attempt, runner and the check run of its job among them. Each call mints a fresh
+// jti, as a run does: the exchange accepts one once.
+func mintCalledRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, workflowRef, jobRef, gitRef, run string) string {
+	t.Helper()
+	now := time.Now()
 	return github.Mint(t, key, map[string]any{
 		"iss":                github.URL(),
 		"sub":                "repo:" + exchangeRepository + ":ref:" + gitRef,
@@ -994,8 +1075,9 @@ func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, work
 		"exp":                now.Add(5 * time.Minute).Unix(),
 		"jti":                "run-" + run + "-" + strconv.FormatInt(now.UnixNano(), 10),
 		"repository":         exchangeRepository,
-		"workflow_ref":       runRef,
-		"job_workflow_ref":   runRef,
+		"workflow_ref":       workflowRef,
+		"job_workflow_ref":   jobRef,
+		"job_workflow_sha":   workflowSHA,
 		"ref":                gitRef,
 		"sha":                commitSHA,
 		"event_name":         "push",
@@ -1009,26 +1091,6 @@ func mintRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key, work
 // runForm is the exchange request of a workflow run presenting subjectToken and naming session.
 func runForm(subjectToken, session string) url.Values {
 	return with(exchangeForm(subjectToken, session), "subject_token_type", oauthwire.SubjectTokenTypeGitHub)
-}
-
-// introspected is the answer the listed API account reads token back as, failing the test on
-// any status but 200. It is decoded through the one declaration both ends of the route share, so
-// a caller compares the answer whole.
-func introspected(t *testing.T, live *liveBroker, token, apiToken string) oauthwire.Introspection {
-	t.Helper()
-	status, body := live.introspect(t, token, apiToken)
-	if status != http.StatusOK {
-		t.Fatalf("introspection by the listed API account %s = %d %v, want 200", apiAccount, status, body)
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answer oauthwire.Introspection
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatalf("the introspection answer %s is not an introspection: %v", raw, err)
-	}
-	return answer
 }
 
 // TestAnExactWorkflowTokenCarriesNoCI is the live proof that a workflow listed exactly
@@ -1055,8 +1117,8 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the exchange of a run of %s = %d %v, want 200 with an access token", releaseWorkflow, status, body)
 	}
-	answer := introspected(t, live, token, apiToken)
-	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt}
+	answer := live.introspected(t, token, apiToken)
+	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: "ci-release", Person: person, ProjectScope: "named", Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("introspection answered %+v (run %+v), want %+v: an exact workflow entry's token writes its named project, holds no scope and carries no run", answer, answer.CI, want)
 	}
@@ -1531,7 +1593,10 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	dispatch := projectAccessStandIn(t)
-	broker := startBroker(t, brokerOptions{Env: projectAccessEnv(t, databaseURL, cluster, github, dispatch)})
+	broker := startBroker(t, brokerOptions{
+		Binary: buildBrokerWithTestTimeUnit(t),
+		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"),
+	})
 	broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	trade := func(t *testing.T, who, host, session, projects string) (*liveBroker, int, map[string]any) {
 		t.Helper()
@@ -1584,47 +1649,39 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	})
 	t.Run("the same trade while Dispatch cannot be reached is refused, for the client to trade again", func(t *testing.T) {
 		// The device-code grant of erin's machine login asks the hold gate about her. With Dispatch
-		// down it caches that failed person read for two seconds, which MemberKind now shares. An
-		// exchange inside that window is correctly refused from the failure but cannot prove an
+		// down it caches that failed person read for the broker's failure window (50 ms here via
+		// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production), which MemberKind now shares.
+		// An exchange inside that window is correctly refused from the failure but cannot prove an
 		// exchange read Dispatch. Keep Dispatch down and retry until the exchange itself reaches
 		// the stand-in; that attempt proves the outage refusal below.
 		dispatch.SetDown(true)
 		t.Cleanup(func() { dispatch.SetDown(false) })
 		live, access := devBoxSession(t, broker.Addr, apiToken, fullMember, "example-host-erin-1")
 		before := dispatch.Calls()
-		outageDeadline := time.Now().Add(10 * time.Second)
-		var status int
-		var body map[string]any
-		for {
-			status, body = live.exchange(t, machineTrade(access, "erin-box-1", ""))
-			if dispatch.Calls() > before {
-				break
-			}
-			if time.Now().After(outageDeadline) {
-				t.Fatalf("the trade asked the stand-in nothing while it was down, so this case proves nothing about an outage")
-			}
-			time.Sleep(250 * time.Millisecond)
+		type tradeAnswer struct {
+			status int
+			body   map[string]any
 		}
-		description, _ := body["error_description"].(string)
-		if status != http.StatusServiceUnavailable || body["error"] != "temporarily_unavailable" || body["access_token"] != nil ||
+		outage := testwait.Until(t, "the trade to ask the stand-in while Dispatch is down", func() (tradeAnswer, bool) {
+			status, body := live.exchange(t, machineTrade(access, "erin-box-1", ""))
+			return tradeAnswer{status, body}, dispatch.Calls() > before
+		})
+		description, _ := outage.body["error_description"].(string)
+		if outage.status != http.StatusServiceUnavailable || outage.body["error"] != "temporarily_unavailable" || outage.body["access_token"] != nil ||
 			!strings.Contains(description, "Dispatch could not be asked what kind of member") {
 			t.Fatalf("%s's trade naming no project while Dispatch was down = %d %v %q, want 503 temporarily_unavailable saying Dispatch could not be asked what kind of member the approver is",
-				fullMember, status, body["error"], description)
+				fullMember, outage.status, outage.body["error"], description)
 		}
 		dispatch.SetDown(false)
-		// The broker answers a person's member-kind read that failed from that failure for two
-		// seconds after it came back (projectaccess's failureTTL), so the client's next trade is
-		// answered 503 inside that window and minted after it. The broker is its own process, so
-		// the window is waited out, bounded at five times its length.
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			status, body = live.exchange(t, machineTrade(access, "erin-box-1", ""))
-			if status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-		if got := projectsOf(t, introspected(t, live, body, fullMember)); got != nil {
+		// The broker answers a person's member-kind read that failed from that failure for its
+		// failure window (50 ms here via BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production)
+		// after it came back, so the client's next trade is answered 503 inside that window and
+		// minted once it passes.
+		recovered := testwait.Until(t, "the trade to stop being refused 503 once Dispatch answers", func() (tradeAnswer, bool) {
+			status, body := live.exchange(t, machineTrade(access, "erin-box-1", ""))
+			return tradeAnswer{status, body}, status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests
+		})
+		if got := projectsOf(t, introspected(t, live, recovered.body, fullMember)); got != nil {
 			t.Fatalf("%s's token minted once Dispatch answers again names %v, want none", fullMember, got)
 		}
 	})
@@ -1759,6 +1816,88 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 	}
 }
 
+func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *testing.T) {
+	t.Parallel()
+	const (
+		controllerAccount = "system:serviceaccount:example-ns:example-controller"
+		firstSession      = "ses_ctrl_live_1"
+		replacementSess   = "ses_ctrl_live_2"
+		workerSession     = "ses_worker_live_1"
+	)
+	databaseURL := storetest.URL(t)
+	cluster, github := oidctest.New(t), oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+
+	key := proofKey(t)
+	jkt, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
+	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
+
+	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		"BROKER_EXCHANGE_ACCOUNTS="+controllerAccount+"="+project+"="+person+" "+podAccount+"="+project+"="+person,
+		"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS="+controllerAccount,
+		"BROKER_POD_REGISTRARS="+registrarAccount+"="+controllerAccount+" "+registrarAccount+"="+podAccount,
+	)
+	broker := startBroker(t, brokerOptions{Env: env})
+	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 2})
+	live := newLiveBroker(broker.Addr, key)
+
+	// register records that the pod uid of account may exchange under session, as the registrar
+	// does before it starts that pod. Each subtest registers its own pod and session, so it holds
+	// whichever subtests run before it.
+	register := func(t *testing.T, account, uid, session string) {
+		t.Helper()
+		live.registered(t, mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid), session, registrarToken)
+	}
+	// trade is the exchange of the token of account's pod uid for session.
+	trade := func(t *testing.T, account, uid, session string) url.Values {
+		t.Helper()
+		return exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, uid), session)
+	}
+
+	for _, step := range []struct {
+		name, uid, session string
+	}{
+		{"initial controller session", "pod-uid-ctrl-1", firstSession},
+		{"resumed controller session on second pod", "pod-uid-ctrl-2", firstSession},
+		{"fresh-session replacement on third pod", "pod-uid-ctrl-3", replacementSess},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			register(t, controllerAccount, step.uid, step.session)
+			answer := live.introspected(t, live.exchanged(t, trade(t, controllerAccount, step.uid, step.session)), apiToken)
+			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
+				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+			if !reflect.DeepEqual(answer, want) {
+				t.Errorf("%s: introspection answered %+v, want %+v", step.name, answer, want)
+			}
+		})
+	}
+
+	t.Run("read narrowing drops issue-create", func(t *testing.T) {
+		register(t, controllerAccount, "pod-uid-ctrl-3", replacementSess)
+		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerAccount, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
+			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		if !reflect.DeepEqual(answer, want) {
+			t.Errorf("read-narrowed introspection answered %+v, want %+v", answer, want)
+		}
+	})
+
+	t.Run("unmarked issue-pod account receives no issue-create scope", func(t *testing.T) {
+		register(t, podAccount, "pod-uid-worker-1", workerSession)
+		answer := live.introspected(t, live.exchanged(t, trade(t, podAccount, "pod-uid-worker-1", workerSession)), apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		if !reflect.DeepEqual(answer, want) {
+			t.Errorf("unmarked worker introspection answered %+v, want %+v: no scope", answer, want)
+		}
+	})
+}
+
 // googleExchangeEnv is exchangeEnv with the Google half configured: the issuer standing in for
 // Google's, the audience a machine's identity token must carry, the two fleets, the pins of the
 // first, and the person and project the first writes for. The second fleet is listed with no pin
@@ -1866,14 +2005,14 @@ type liveBroker struct {
 // newPlainBroker drives the broker listening at addr with no key: the routes a listed caller
 // reaches present that caller's ServiceAccount token and sign no proof.
 func newPlainBroker(addr string) *liveBroker {
-	return &liveBroker{base: "http://" + addr, plain: &http.Client{}}
+	return &liveBroker{base: "http://" + addr, plain: brokerHTTP}
 }
 
 // newLiveBroker drives the broker listening at addr, signing a proof of key for every request the
 // exchange judges a credential-less caller on.
 func newLiveBroker(addr string, key *ecdsa.PrivateKey) *liveBroker {
 	live := newPlainBroker(addr)
-	live.dpop = &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	live.dpop = &http.Client{Transport: cipherclient.NewDPoPTransport(key, brokerTransport)}
 	return live
 }
 
@@ -1894,21 +2033,13 @@ func (l *liveBroker) introspect(t *testing.T, token, bearer string) (int, map[st
 // introspected is token's introspection answer as the listed account whose token bearer is reads
 // it, read back through the one declaration both ends of the route share (oauthwire.Introspection)
 // so a test compares it whole. It fails the test on any status but 200 and on an answer that is no
-// introspection, and holds the answer's exp to the future, which a comparison built from that same
-// exp cannot catch.
+// introspection, and independently checks validity (scalarAnswer) and that exp is in the future
+// before a caller copies dynamic metadata into an expected identity.
 func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.Introspection {
 	t.Helper()
-	status, body := l.introspect(t, token, bearer)
+	status, answer, body := l.scalarAnswer(t, token, bearer)
 	if status != http.StatusOK {
 		t.Fatalf("introspection by the listed API account = %d %v, want 200", status, body)
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var answer oauthwire.Introspection
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		t.Fatalf("the introspection answer %s is not an introspection: %v", raw, err)
 	}
 	if answer.ExpiresAt <= time.Now().Unix() {
 		t.Errorf("introspection answered exp %d, which is not in the future", answer.ExpiresAt)
@@ -1935,26 +2066,40 @@ func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) 
 
 // brokerCall is one request to the live broker as send makes it: the method and path, the body
 // and the content type it is sent under (empty for a request that carries neither), the bearer
-// whose Authorization header goes on when it is not empty, and the request half as the transcript
-// shows it, with every credential named rather than repeated.
+// whose Authorization header goes on when it is not empty, extra headers, and the request half
+// as the transcript shows it, with every credential named rather than repeated.
 type brokerCall struct {
 	method      string
 	path        string
 	contentType string
 	body        string
 	bearer      string
+	header      http.Header
 	shown       string
 }
 
 // send sends one request to the broker, reads its answer and logs both halves as the live run's
-// transcript. The answer is handed back as the bytes the broker sent, because what a route's
-// answer has to be is its caller's to hold it to: JSON for most of them, and RFC 7009's empty
-// body for a revocation that worked.
+// transcript, the answer's Retry-After beside its status when it carries one. The answer is handed
+// back as the bytes the broker sent, because what a route's answer has to be is its caller's to
+// hold it to: JSON for most of them, and RFC 7009's empty body for a revocation that worked.
 func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (int, []byte) {
 	t.Helper()
-	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
+	status, _, answer := l.sendWithHeader(t, client, call)
+	return status, answer
+}
+
+// sendWithHeader is send answering the headers of the broker's answer too, for a caller that
+// holds the answer to one of them, such as the Retry-After of a 503.
+func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brokerCall) (int, http.Header, []byte) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, values := range call.header {
+		request.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
 	}
 	if call.contentType != "" {
 		request.Header.Set("Content-Type", call.contentType)
@@ -1971,57 +2116,83 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("> %s %s %s\n< %d %s", call.method, call.path, call.shown, response.StatusCode, shownAnswer(answer))
-	return response.StatusCode, answer
+	status := strconv.Itoa(response.StatusCode)
+	if after := response.Header.Get("Retry-After"); after != "" {
+		status += " (Retry-After: " + after + ")"
+	}
+	t.Logf("> %s %s %s\n< %s %s", call.method, call.path, call.shown, status, shownBody(answer))
+	return response.StatusCode, response.Header, answer
 }
 
-// post sends one form to the broker and answers the status and the JSON body it gave.
-func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string) (int, map[string]any) {
+// post sends one form to the broker and answers the status and the JSON body it gave, with
+// header's fields on the request where one is given.
+func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	status, answer := l.send(t, client, brokerCall{
-		method: http.MethodPost, path: path, contentType: formContentType,
-		body: form.Encode(), bearer: bearer, shown: shownForm(form),
-	})
+	call := formCall(path, form, bearer)
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, client, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, shownBody(answer), err)
 	}
 	return status, body
 }
 
+// formCall is the brokerCall that posts form to path, every credential in it named in the
+// transcript rather than repeated.
+func formCall(path string, form url.Values, bearer string) brokerCall {
+	return brokerCall{
+		method: http.MethodPost, path: path, contentType: formContentType,
+		body: form.Encode(), bearer: bearer, shown: shownForm(form),
+	}
+}
+
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
+// named in the transcript rather than repeated, with header's fields on the request where one is
+// given.
+func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
+	t.Helper()
+	call := jsonCall(t, path, fields, bearer)
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
+	var body map[string]any
+	if err := json.Unmarshal(answer, &body); err != nil {
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, shownBody(answer), err)
+	}
+	return status, body
+}
+
+// jsonCall is the brokerCall that posts fields to path as one JSON body, every credential in it
 // named in the transcript rather than repeated.
-func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string) (int, map[string]any) {
+func jsonCall(t *testing.T, path string, fields map[string]any, bearer string) brokerCall {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shown := map[string]any{}
-	for name, value := range fields {
-		if credentialFields[name] || name == "pod_token" {
-			shown[name] = "<" + name + ">"
-			continue
-		}
-		shown[name] = value
-	}
-	status, answer := l.send(t, l.plain, brokerCall{
+	return brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
-		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
-	})
-	var body map[string]any
-	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+		body: string(encoded), bearer: bearer, shown: shownBody(encoded),
 	}
-	return status, body
 }
 
 // formContentType is what an OAuth request's form body is sent as (RFC 6749 Section 3.2).
 const formContentType = "application/x-www-form-urlencoded"
 
-// credentialFields are the request fields whose value is a credential; the transcript names those
-// and shows every other field in full, since a refusal's own sentence is the evidence.
-var credentialFields = map[string]bool{"subject_token": true, "token": true, "client_secret": true}
+// credentialFields are the fields whose value is a credential, in a request or an answer and at
+// any depth: the transcript names each of those and shows every other field in full, since a
+// refusal's own sentence is the evidence. code is a machine login's user code in a request and an
+// approve request's code in a token answer; the one code shownValue shows is a refusal's.
+var credentialFields = map[string]bool{
+	"subject_token": true, "actor_token": true, "token": true, "pod_token": true,
+	"access_token": true, "refresh_token": true, "id_token": true,
+	"device_code": true, "user_code": true, "code": true, "code_verifier": true,
+	"client_secret": true, "client_assertion": true, "assertion": true, "proxy_password": true,
+}
 
 // shownForm is a request's form as the transcript shows it.
 func shownForm(form url.Values) string {
@@ -2036,18 +2207,104 @@ func shownForm(form url.Values) string {
 	return shown.Encode()
 }
 
-// shownAnswer is the broker's answer as the transcript shows it: what it sent, with the access
-// token a token answer carries named rather than repeated. An answer that is not a JSON object —
-// a revocation's empty body, or a refusal in some other form — is shown as it came, since it
-// carries no token to name.
-func shownAnswer(answer []byte) string {
-	shown := strings.TrimSpace(string(answer))
-	var body map[string]any
-	if err := json.Unmarshal(answer, &body); err != nil {
+// shownBody is a JSON request body or a broker answer as the transcript shows it: the one JSON
+// object or array it holds, with every credential in it named rather than repeated (shownValue).
+// Any other body is shown as its length alone, saying whether it was empty: a body the transcript
+// cannot read field by field, one that is not JSON, holds a bare JSON value or more than one, or
+// was cut short at the read's limit, may carry a credential anywhere in it.
+func shownBody(body []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) == nil && decoder.Decode(new(any)) == io.EOF {
+		switch value.(type) {
+		case map[string]any, []any:
+			var shown strings.Builder
+			encoder := json.NewEncoder(&shown)
+			encoder.SetEscapeHTML(false)
+			if encoder.Encode(shownValue(value, true)) == nil {
+				return strings.TrimSuffix(shown.String(), "\n")
+			}
+		}
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return fmt.Sprintf("(an empty body of %d bytes)", len(body))
+	}
+	return fmt.Sprintf("(a body of %d bytes that is not one JSON object or array)", len(body))
+}
+
+// shownValue is value, decoded from JSON, with the value of each field credentialFields names
+// replaced by that field's name in angle brackets, at every depth. It shows one code: a top-level
+// code beside a top-level error (top), the refusal code of both of the broker's refusal shapes,
+// {"code", "error"} and the OAuth {"error", "error_description", "code"}.
+func shownValue(value any, top bool) any {
+	switch value := value.(type) {
+	case map[string]any:
+		_, refusal := value["error"]
+		shown := make(map[string]any, len(value))
+		for name, field := range value {
+			if credentialFields[name] && !(top && refusal && name == "code") {
+				shown[name] = "<" + name + ">"
+				continue
+			}
+			shown[name] = shownValue(field, false)
+		}
+		return shown
+	case []any:
+		shown := make([]any, len(value))
+		for i, item := range value {
+			shown[i] = shownValue(item, false)
+		}
 		return shown
 	}
-	if token, _ := body["access_token"].(string); token != "" {
-		shown = strings.ReplaceAll(shown, token, "<access_token>")
+	return value
+}
+
+// TestTheTranscriptShowsNoCredential plants a value in every credential field of a form, a JSON
+// body and an answer that nests them, and in bodies the transcript cannot read field by field, and
+// requires the transcript to show none of them. Control: a refusal's code is no credential, and
+// the transcript keeps it.
+func TestTheTranscriptShowsNoCredential(t *testing.T) {
+	t.Parallel()
+	planted := func(name string) string { return "planted-" + name + "-value" }
+	form, fields := url.Values{}, map[string]any{}
+	for name := range credentialFields {
+		form.Set(name, planted(name))
+		fields[name] = planted(name)
 	}
-	return shown
+	flat, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, err := json.Marshal(map[string]any{
+		"token_type":      "DPoP",
+		"approve_request": map[string]any{"state": oauthwire.ApproveRequestPending, "code": planted("code")},
+		"grants":          []any{map[string]any{"refresh_token": planted("refresh_token")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, shown string }{
+		{"a form holding every credential field", shownForm(form)},
+		{"a JSON body holding every credential field", shownBody(flat)},
+		{"an answer holding credentials below its top level", shownBody(nested)},
+		{"a body that is not JSON", shownBody([]byte("device_code=" + planted("device_code")))},
+		{"a body cut short", shownBody(flat[:len(flat)-1])},
+		{"a body holding two JSON objects", shownBody(append(slices.Clip(flat), flat...))},
+		{"a body holding a bare JSON string", shownBody([]byte(strconv.Quote(planted("token"))))},
+	} {
+		var shown []string
+		for name := range credentialFields {
+			if strings.Contains(c.shown, planted(name)) {
+				shown = append(shown, name)
+			}
+		}
+		slices.Sort(shown)
+		if len(shown) != 0 {
+			t.Errorf("the transcript of %s shows the planted value of %v", c.name, shown)
+		}
+	}
+	if shown := shownBody([]byte(`{"error":"invalid_grant","code":"EXAMPLE_REFUSAL"}`)); !strings.Contains(shown, "EXAMPLE_REFUSAL") {
+		t.Errorf("the transcript of a refusal = %s, want its code shown", shown)
+	}
 }

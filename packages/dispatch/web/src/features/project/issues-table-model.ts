@@ -1,5 +1,5 @@
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
-import type { ColumnFiltersState } from "@tanstack/react-table";
+import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
 import type { LayoutColumns } from "../../components/table-layout";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
@@ -27,10 +27,6 @@ export const ISSUE_ROW_ATTRIBUTE = "data-issue-row";
 export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
 export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
 
-/** The one key the List keeps a project's table under in the browser: the reader's layout, and
- *  the record of an action a reload interrupted. */
-export const tableStorageKey = (project: string) => `dispatch.project-table.${project}`;
-
 export const AGES = ["Today", "This week", "This month", "Older"] as const;
 export const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 export const PAGE_SIZES = [25, 50, 100, 250, ALL_ROWS];
@@ -47,12 +43,6 @@ export const UNCLAIMED_FACET = "Nobody or lapsed";
 /** The Claimed by value of an issue no one has claimed, and the heading its group reads under.
  *  Which issues carry it is read off the issues alone: the agent registry never changes it. */
 export const NOBODY_FACET = "Nobody";
-
-/** How many of one action's writes are in flight at once, whether it is sending them for the
- *  first time or Finish is retrying what a refusal left behind. A selection is as large as the
- *  project, and "Select all N matching" is two clicks away, so the table sends a bounded
- *  stream rather than every request at once; each write is still independent in the store. */
-export const WRITES_IN_FLIGHT = 8;
 
 /** How a column filters, and everything a filter of its kind needs: a column that filters by
  *  picking values cannot exist without the values a row files under, nor one that filters by
@@ -354,6 +344,17 @@ export const defaultView: View = {
   pageSize: 50,
   selection: null,
 };
+/** The sort a table whose listing is read in pages (`readsInPages`) opens with: none,
+ *  so its rows stand in the order the server answers them, lifecycle status and then rank, the
+ *  one order its first page can be drawn in before the rest is in. Queue, the default of every
+ *  other table, orders rows by their place among every queued issue, which only the whole
+ *  listing holds. */
+export const SERVER_ORDER: SortingState = [];
+/** Shared by the table's waiting controls, empty state and Start next action. */
+export const ISSUE_ROWS_WAIT = "once every issue is in";
+/** A sort as the address spells it: each column, `-` before a descending one, comma-separated. */
+const sortText = (sorting: SortingState) =>
+  sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 const hasLabel = (issue: Pick<IssueSummary, "labels">, label: string) =>
   (issue.labels ?? []).some((value) => value.toLowerCase() === label);
 /** The server matches a label on `lower(label)`, so the table does too: an issue labelled
@@ -548,7 +549,6 @@ const paramFor = (id: string) => {
 const columnForParam: ReadonlyMap<string, string> = new Map(
   COLUMNS.map((column) => [paramFor(column.id), column.id])
 );
-const defaultSort = defaultView.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 /** What a narrowing that names itself in no other way is called. */
 const DEFAULT_SELECTION_LABEL = "Selected issues";
 
@@ -604,7 +604,14 @@ const viewName = (key: string, stateKey: string | undefined): string | undefined
       ? key.slice(stateKey.length + 1)
       : undefined;
 
-export function readUrl(params: URLSearchParams, stateKey?: string): View {
+/** The view `params` holds for this table, under its `stateKey`; a table whose address names no
+ *  sort reads `defaultSorting`, the sort it opens with: Queue (`defaultView`), or the server's own
+ *  order for a table whose listing is read in pages (`SERVER_ORDER`). */
+export function readUrl(
+  params: URLSearchParams,
+  stateKey?: string,
+  defaultSorting: SortingState = defaultView.sorting
+): View {
   const key = (name: string) => viewKey(name, stateKey);
   const sorting = (params.get(key("sort")) ?? "")
     .split(",")
@@ -650,7 +657,7 @@ export function readUrl(params: URLSearchParams, stateKey?: string): View {
         ? []
         : sorting.length
           ? sorting
-          : defaultView.sorting,
+          : defaultSorting,
     grouping: canGroupBy(grouping) ? [grouping] : [],
     filters,
     // Read whole: the search box cuts what the reader types (`useTableAddress`'s `setSearch`),
@@ -678,7 +685,37 @@ export function narrowsNothing(view: View): boolean {
     view.filters.every(({ id, value }) => id === "status" && isDefaultStatus(value))
   );
 }
-export function writeUrl(params: URLSearchParams, state: View, stateKey?: string): URLSearchParams {
+/**
+ * Whether `view` of a table read in pages shows exactly the rows its read answers, in the order
+ * the server answers them, so the first page can be drawn before the whole read is in: no
+ * sort of the table's own (`SERVER_ORDER`), no grouping, nothing that narrows the rows
+ * (`narrowsNothing`) but the one filter the read applies itself - the open statuses on the open
+ * read, none on the read of every issue (`everyIssue`) - and a page of the table that starts
+ * within the `rowsIn` rows read so far (`pageStartsIn`). Every other view sorts or narrows the
+ * whole listing, or shows rows not read yet, and waits for the whole read. The flags beside the
+ * view, Needs you and Unread, narrow it too.
+ */
+export function viewAnsweredByRead(view: View, everyIssue: boolean, rowsIn: number): boolean {
+  return (
+    view.sorting.length === 0 &&
+    view.grouping.length === 0 &&
+    narrowsNothing(view) &&
+    view.filters.length === (everyIssue ? 0 : 1) &&
+    pageStartsIn(view, rowsIn)
+  );
+}
+/** Whether the first row of the page of the table `view` shows is among the first `rowsIn` rows:
+ *  a link to the tenth page of a table whose first page of 200 issues alone is in starts past
+ *  them, and would draw an empty page. */
+export function pageStartsIn(view: View, rowsIn: number): boolean {
+  return view.page * view.pageSize < rowsIn;
+}
+export function writeUrl(
+  params: URLSearchParams,
+  state: View,
+  stateKey?: string,
+  defaultSorting: SortingState = defaultView.sorting
+): URLSearchParams {
   const key = (name: string) => viewKey(name, stateKey);
   const next = copyAddress(params);
   for (const param of [...next.keys()]) {
@@ -692,8 +729,8 @@ export function writeUrl(params: URLSearchParams, state: View, stateKey?: string
       next.delete(param);
   }
   // A control left at its default says nothing, so a shared link carries only what was changed.
-  const sort = state.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
-  if (sort !== defaultSort) next.set(key("sort"), sort);
+  const sort = sortText(state.sorting);
+  if (sort !== sortText(defaultSorting)) next.set(key("sort"), sort);
   if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
   if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
   for (const filter of state.filters) {

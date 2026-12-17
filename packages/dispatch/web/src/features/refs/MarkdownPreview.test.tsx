@@ -12,6 +12,8 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -55,16 +57,23 @@ const issue: IssueReferenceSummary = {
 
 /** A preview's own props, with the shape of the host it is drawn in: whether a reference in it
  *  is a live link is the host's property, never a prop of the preview (`ReferenceHostIs`). */
-type PreviewProps = ComponentProps<typeof MarkdownPreview> & { host?: ReferenceHost };
+type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
+  host?: ReferenceHost;
+  taskComments?: TaskCommentScope;
+};
 
 /** Renders one preview under a query client (a reference inside resolves its title through
  *  one), and hands back its root and a rerender with new props. */
 function renderPreview(props: PreviewProps) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrap = ({ host = "record", ...next }: PreviewProps): ReactNode => (
+  const wrap = ({
+    host = "record",
+    taskComments = WHOLE_TEXT,
+    ...next
+  }: PreviewProps): ReactNode => (
     <QueryClientProvider client={client}>
       <ReferenceHostIs host={host}>
-        <MarkdownPreview {...next} />
+        <MarkdownPreview {...next} taskComments={taskComments} />
       </ReferenceHostIs>
     </QueryClientProvider>
   );
@@ -84,6 +93,10 @@ function marks(element: HTMLElement): (string | null)[] {
 function words(element: HTMLElement): string {
   return (element.textContent ?? "").replace(/\s+/g, " ").trim();
 }
+
+/** The element a reference to CORE-1 renders into, once CORE-1's summary is read: it names the
+ *  issue by its key, its status's words and its title, and draws the status mark and the key. */
+const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 
 // The parse worker's fake is restored first: that ends a wait no body ended
 // (`parse-worker-fixture.ts`), which closes the act the wait holds open before `cleanup`
@@ -114,11 +127,12 @@ test("a hit inside bold or code text is marked inside the formatting, with no sy
   }
 });
 
-test("a hit inside a dispatch:// reference keeps its highlight on the reference's resolved title", async () => {
+test("a hit inside a dispatch:// reference keeps its highlight on the key the reference draws", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
   // q=CORE-1, as Postgres answers it: `Tracked as dispatch://<b>CORE</b><b>-1</b> since
   // Monday` - ts_headline marks the address's words one by one, so the reference stands in three
-  // text nodes. The preview reads it whole, names the issue, and marks the name whole.
+  // text nodes. The preview reads it whole, draws the issue's status mark and its key, and marks
+  // the key whole.
   const bare = stored("a-marked-reference");
   const { preview, rerender, view } = renderPreview({
     highlightClassName: "hit",
@@ -127,13 +141,17 @@ test("a hit inside a dispatch:// reference keeps its highlight on the reference'
     tree: bare.snippet,
   });
   try {
-    await waitFor(() => expect(preview()).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull());
     const reference = preview().querySelector<HTMLElement>("[data-dispatch-ref]");
     if (reference === null) throw new Error("the reference did not render as one");
-    expect(reference.textContent).toBe("CORE-1 Design decision");
-    expect(marks(preview())).toEqual(["CORE-1 Design decision"]);
-    expect(reference.querySelector("mark")?.textContent).toBe("CORE-1 Design decision");
-    expect(preview().textContent).toBe("Tracked as CORE-1 Design decision since Monday.");
+    expect(reference.textContent?.trim()).toBe("CORE-1");
+    expect(reference.querySelector("svg[data-status-glyph]")).toHaveAttribute(
+      "aria-label",
+      "In progress"
+    );
+    expect(marks(preview())).toEqual(["CORE-1"]);
+    expect(reference.querySelector("mark")?.textContent).toBe("CORE-1");
+    expect(words(preview())).toBe("Tracked as CORE-1 since Monday.");
 
     // The same search over a bare key: `Tracked as <b>CORE</b><b>-1</b> since Monday`.
     const key = stored("a-marked-key");
@@ -143,13 +161,13 @@ test("a hit inside a dispatch:// reference keeps its highlight on the reference'
       markdown: snippetSource(key.markdown),
       tree: key.snippet,
     });
-    await waitFor(() => expect(marks(preview())).toEqual(["CORE-1 Design decision"]));
-    expect(preview().querySelector("[data-dispatch-ref] mark")?.textContent).toBe(
-      "CORE-1 Design decision"
-    );
+    await waitFor(() => expect(marks(preview())).toEqual(["CORE-1"]));
+    expect(preview().querySelector("[data-dispatch-ref] mark")?.textContent).toBe("CORE-1");
+    expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull();
 
     // q=design on a hand-written link to the same target: a link whose words its author wrote
-    // keeps those words (R8), so the hit is marked where the reader reads it.
+    // keeps those words (R8), after the issue's status mark, so the hit is marked where the
+    // reader reads it.
     const linkHit = stored("a-marked-link-to-a-reference");
     rerender({
       highlightClassName: "hit",
@@ -158,10 +176,11 @@ test("a hit inside a dispatch:// reference keeps its highlight on the reference'
       tree: linkHit.snippet,
     });
     await waitFor(() =>
-      expect(preview().querySelector("[data-dispatch-ref]")?.textContent).toBe("the design")
+      expect(preview().querySelector("[data-dispatch-ref]")?.textContent?.trim()).toBe("the design")
     );
     const linked = preview().querySelector<HTMLElement>("[data-dispatch-ref]");
     expect(linked?.querySelector("mark")?.textContent).toBe("design");
+    expect(linked?.firstElementChild).toHaveAttribute("data-status-glyph", "◐");
     expect(marks(preview())).toEqual(["design"]);
     expect(preview().textContent).not.toContain("](");
   } finally {
@@ -170,14 +189,14 @@ test("a hit inside a dispatch:// reference keeps its highlight on the reference'
   }
 });
 
-test("a hit on a stored autolink's key reads as the reference it links to, its title marked whole", async () => {
+test("a hit on a stored autolink's key reads as the reference it links to, its key marked whole", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
   // q=CORE over the link a document stores for the autolink `<dispatch://CORE-1>`, as Postgres
   // answers it once the cut is widened back to the whole link: `See
   // [dispatch://<b>CORE</b>-1](dispatch://<b>CORE</b>-1) since Monday.` - ts_headline marks the
   // key in the address as well as in the words. The server keeps the mark on the words alone, so
   // the link still points at CORE-1: a link whose words are its own address reads as the issue's
-  // name, and a title drawn in place of marked words is marked whole.
+  // status mark and its key, and a key drawn in place of marked words is marked whole.
   const hit = stored("a-marked-autolink-to-a-reference");
   const { preview, view } = renderPreview({
     highlightClassName: "hit",
@@ -186,13 +205,14 @@ test("a hit on a stored autolink's key reads as the reference it links to, its t
     tree: hit.snippet,
   });
   try {
-    await waitFor(() => expect(preview()).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull());
     const reference = preview().querySelector<HTMLElement>("[data-dispatch-ref]");
     if (reference === null) throw new Error("the autolink did not render as a reference");
-    expect(reference.textContent).toBe("CORE-1 Design decision");
-    expect(reference.querySelector("mark")?.textContent).toBe("CORE-1 Design decision");
-    expect(marks(preview())).toEqual(["CORE-1 Design decision"]);
-    expect(preview().textContent).toBe("See CORE-1 Design decision since Monday.");
+    expect(reference.textContent?.trim()).toBe("CORE-1");
+    expect(reference.querySelector("svg[data-status-glyph]")).not.toBeNull();
+    expect(reference.querySelector("mark")?.textContent).toBe("CORE-1");
+    expect(marks(preview())).toEqual(["CORE-1"]);
+    expect(words(preview())).toBe("See CORE-1 since Monday.");
     expect(preview().textContent).not.toContain("dispatch://");
     await waitFor(() =>
       expect(reference.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1")
@@ -454,6 +474,29 @@ test("a body the engine cannot parse shows its literal text, led, and never as H
   }
 });
 
+test("a body holding raw HTML shows its characters and never as HTML", async () => {
+  // A comment holding `<script>alert(1)</script> astrolabe <mark>x</mark>`: a text Dispatch has
+  // no stored reading of, so the preview parses it as a body. The raw HTML is the characters
+  // its author typed, and the body is not the fallback.
+  const source = "<script>alert(1)</script> astrolabe <mark>x</mark>";
+  const { preview, view } = renderPreview({
+    lead: "Replying to Planner — ",
+    lines: 2,
+    markdown: source,
+  });
+  try {
+    await waitFor(() => expect(preview().textContent).toBe(`Replying to Planner — ${source}`));
+    expect(preview().getAttribute("data-markdown-fallback")).toBeNull();
+    expect(preview().querySelector("script")).toBeNull();
+    // The author's own `<mark>` is text, not an element: nothing in the source drew as HTML,
+    // and only a run the server marked in a tree is a `<mark>` here.
+    expect(preview().querySelector("mark")).toBeNull();
+    expect(marks(preview())).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the hover text is the whole text as plain words, never its source, and a preview not asked for one has none", async () => {
   const body = (fixtures as { name: string; markdown: string; latest: DisplayTree }[]).find(
     (fixture) => fixture.name === "a-two-block-title"
@@ -479,4 +522,56 @@ test("the hover text is the whole text as plain words, never its source, and a p
   } finally {
     view.unmount();
   }
+});
+
+/** What a full-title preview of `tree` draws once its title has come: its markup, its title and
+ *  whether the tree reads as it did before. */
+async function drawnPreview(
+  tree: DisplayTree,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ html: string; kept: boolean; title: string | null }> {
+  const before = structuredClone(tree);
+  const { preview, view } = renderPreview({
+    fullTitle: true,
+    lines: 2,
+    markdown: "",
+    taskComments,
+    tree,
+  });
+  try {
+    await waitFor(() => expect(preview()).toHaveAttribute("title"));
+    return {
+      html: preview().innerHTML,
+      kept: Bun.deepEquals(tree, before, true),
+      title: preview().getAttribute("title"),
+    };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) draws as nothing in the preview's line and in its
+// title, from the tree pmdoc's generator recorded for each file of the case table
+// (`task-form-drawing-fixture.ts`): each drawing is the drawing of the same tree with only that
+// comment taken out of its JSON, and every other comment draws as written.
+for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+  test(`a preview of ${name} draws its line and its title as the same tree with only the form's comment taken out`, async () => {
+    const drawn = await drawnPreview(tree());
+    const reference = await drawnPreview(withoutFormComments(tree()));
+    expect(drawn.html).toBe(reference.html);
+    expect(drawn.title).toBe(reference.title);
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+    for (const value of shown) expect(drawn.title).toContain(value);
+    if (hidden > 0) {
+      expect(drawn.title).not.toContain("<!--");
+      expect(drawn.html).not.toContain("&lt;!--");
+    }
+  });
+}
+
+test("a preview drawn with the empty cut draws the form's comment in its line and its title, as it always has", async () => {
+  const drawn = await drawnPreview(formTree("task-form-checked-heading"), EMPTY_CUT);
+  expect(drawn.title).toBe(`${COMMENT} Heading CHARLIE`);
+  expect(drawn.html).toContain("&lt;!-- --&gt;");
+  expect(drawn.kept).toBe(true);
 });

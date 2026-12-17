@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the session cannot start a shell command from Dispatch, its report shows the error details on one line.
+time: 2026-12-05T06:21:23Z
+custom:
+  Issue: pr7080

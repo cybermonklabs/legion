@@ -36,11 +36,11 @@ import (
 // has. A request presenting no such token passes straight through and is resolved where it
 // always was. The one layer that reads the decision before the route resolves its caller is the
 // limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
-// itself: it answers a read-only token on every route outside the read class, and one that
-// carries a cut on every read that holds no past answer, a results token on every route the
-// results list does not name, and an approve-only token on every route the approve list does not
-// name. A personal token is the gate's own to resolve, and the gate carries that result, its
-// refusal included, as this carries its decision.
+// itself. It admits every credential class on caller-introspection routes. Elsewhere it
+// refuses a read-only token outside the read class, a token that carries a cut on a read that
+// holds no past answer, a results token outside the results list, and an approve-only token
+// outside the approve list. A personal token is the gate's own to resolve, and the gate carries
+// that result, its refusal included, as this carries its decision.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -56,7 +56,7 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
 // which is what whileCallerResolves asks on that socket's every heartbeat. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
-// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillResolves).
+// narrower, the sign-in cookie alone, which is all it is admitted by (signInStillReadsRoom).
 //
 // The exception is a broker-issued token. The heartbeat's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
@@ -82,10 +82,11 @@ func errNoBrokerConfigured() *apiError {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
-// brokerPersonScopes is what a broker token that acts for its person holds, a read-only one
-// included, but for an approve-only token (brokerApproveOnlyScopes): the person scope alone, never
-// approve (brokerTokenActor). Every such credential shares this one slice, as personCredential
-// shares model.Scopes, so a request allocates none; nothing writes it.
+// brokerPersonScopes is the person scope alone (brokerTokenActor). It is the default for
+// broker tokens acting for their person, including read-only ones. A confirmed box sign-in,
+// an approve-only token and a Dispatch sign-in each use a different scope set. Every credential
+// using this slice shares it, as personCredential shares model.Scopes, so a request allocates
+// none. Nothing writes it.
 var brokerPersonScopes = []string{model.ScopePerson}
 
 // brokerApproveOnlyScopes is what an approve-only token holds (brokerTokenActor): the person and
@@ -94,11 +95,21 @@ var brokerPersonScopes = []string{model.ScopePerson}
 // allocates one; nothing writes it.
 var brokerApproveOnlyScopes = []string{model.ScopePerson, model.ScopeApprove}
 
-// legionStatusScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
-// alone. It is a slice of its own, as brokerPersonScopes is, so no request allocates one and
-// nothing appends to another credential's scopes. Read it, never write it: every daemon's
-// credential shares this one slice.
-var legionStatusScopes = []string{model.ScopeLegionStatus}
+// brokerSignInApproveScopes is the shared scope set of a confirmed box sign-in. Nothing writes it.
+var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
+
+// daemonTokenScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
+// alone, which proves that token for the records a daemon writes of an issue, its step records,
+// its plans and its role holders (isIssueDaemon). It is a slice of its own, as brokerPersonScopes is, so no
+// request allocates one and nothing appends to another credential's scopes. Read it, never write
+// it: every daemon's credential shares this one slice.
+var daemonTokenScopes = []string{model.ScopeLegionStatus}
+
+// issueCreateScopes is the scopes of a marked project controller's own broker token:
+// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
+// allocates one and nothing appends to another credential's scopes. Read it, never write it:
+// every marked controller's credential shares this one slice.
+var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
 // under the DPoP scheme: the broker is asked whether the token is live and the caller is held to
@@ -122,7 +133,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // `person` or `approve` turn it away (gateRouteScopes).
 //
 // A caller that names a service and no person under the project scope named and names no project
-// is an account entry's that names no person and no project (cipher/exchange's Set.Pod): its
+// is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
 // service is the account, system:serviceaccount:<namespace>:<name>, and its writes are recorded
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to
@@ -145,20 +156,23 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // account and writes nothing, as every read-only token does. The broker narrows no job's token.
 // Its credential is marked read-only (model.Credential.ReadOnly), with the token's cut
 // (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// outside the read class (routeDecl.Read, v2ReadClasses) and on GET /ws/live, ahead of the scope
-// gate, the sign-in check, an account entry's write as its account and everything else the route
-// does. A token that carries a cut is answered as of its cut on every read of kind answers
-// (asOfGate), and GET /api/v1/whoami and GET /api/v2/me name the cut (asOfCaller); every other
-// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the
-// session it names, reading as that session does.
+// outside the read class (routeDecl.Read, routeRow.Read) but the caller-introspection routes,
+// and on GET /ws/live, ahead of the scope gate, the sign-in check, an account entry's write as its
+// account and everything else the route does. A token that carries a cut is answered as of its
+// cut on every read of kind answers (asOfGate); GET /api/v1/whoami and GET /api/v2/me name the cut
+// (asOfCaller), caller-introspection routes answer with no cut, and the reads of several records
+// (asOfMemberReads) leave each single read's own layers to answer it. Every other read and GET
+// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. On a read it serves, it is the session it names,
+// reading as that session does.
 //
 // A results token is held to its list the same way: the scope results alone, the project scope
 // results, a person, one project and the CI run it was minted for (ciphertoken.Caller.ResultsOnly,
 // which a verifier built with Options.ServesResults answers, and Dispatch's is). Its credential
 // is marked results-only with the run (model.Credential.ResultsOnly, model.Credential.CI) and
 // holds no OAuth scope, its project rides on model.Actor.Project as a named token's does, and
-// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that does not state
-// ResultsScope (routeDecl.ResultsScope), ahead of everything else the route does.
+// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
+// ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
+// route does.
 //
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
@@ -166,7 +180,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     revoked or expired).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
-//     a missing or wrong 'ath', or a proof already spent.
+//     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
+//     and target URI).
 //   - 401 BROKER_TOKEN_KEY_MISMATCH — a sound proof signed by a key that is not the token's
 //     'jkt', which is what makes a stolen token useless.
 //   - 401 BROKER_TOKEN_NOT_A_SESSION — the broker holds the token live, but it is not a
@@ -176,16 +191,24 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     or its project scope and its scope are a shape no broker mints - the scope read or results,
 //     a cut, or a run beside a project scope that writes, the project scope none, results or a
 //     narrowed one in any shape but its own token's, a job's shapes broken (public beside a person
-//     or a scope, named beside no person and a scope), or the scope approve in any shape but an
-//     approve-only token's. A machine login's own access token is one of these, and Dispatch
-//     records every write under the session its credential proved, so it acts on none of them
-//     rather than letting a request body name a session for a credential that names none.
+//     or a scope, named beside no person and a scope), or the scope approve outside the
+//     approve-only shape (approve alone) or the confirmed box sign-in shape (person approve).
+//     A machine login's own access token is also not a session credential. Dispatch records
+//     every write under the session its credential proved, so it never lets a request body
+//     name a session for a credential that names none.
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
-//     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
-//     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
-//     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
-//     would discard a token that may be perfectly live, where a 503 asks it to come back.
+//     bucket; nothing was asked of the broker. The address is the one the router resolved under
+//     DISPATCH_TRUSTED_PROXY_RANGES (auth.ForwardedAddress, which cmd/dispatch's
+//     brokerTokenVerifier gives the verifier; the setting is in the configuration reference,
+//     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
+//     wait in Retry-After as well as in its prose, as the broker's own 429s do.
+//   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
+//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
+//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
+//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
+//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
+//     broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -217,30 +240,49 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// The class only, as serviceTokenActor logs one: this runs before any authorization, so
 		// anything the caller chose would be theirs to write into the operator's log.
 		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
-		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
+		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		return model.Actor{}, false, refusal
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
-	// own agent acting for them, so it reads, writes and answers their questions as they do. No
-	// broker-issued token a machine holds gets approve, whatever its project scope
-	// (brokerPersonScopes): every one is made from a file on the machine that holds it, a machine
-	// login or a person's sign-in, so whoever copies that file holds it, and approve settles what
-	// only the person settles - an approval, a credential decision or revoke, a personal token.
-	// Those need the person's browser session, a personal token the person gave approve, or the
-	// one broker-issued token no machine holds: an approve-only token (ciphertoken.Caller.
-	// ApproveOnly), which the secrets broker mints for a person's approve grant, binds to its own
-	// pod's key and spends through its proxy without ever releasing it. That token holds person
-	// and approve (brokerApproveOnlyScopes), never p0, and is marked approve-only, so
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly)
-	// before any route runs. A token scoped to a project gets no person scope, because the
+	// own agent acting for them, so it reads, writes and answers their questions as they do.
+	// On a broker that serves no approve capability, a box sign-in approves only after its
+	// person confirms it as Dispatch's human caller. Only that caller decides.
+	//
+	// On a broker that serves the approve capability, every person's box sign-in can approve,
+	// whatever its approve column holds. A sign-in whose person confirmed approve sends its
+	// reviews and answers straight to Dispatch. Every other sign-in approves through Cipher's
+	// proxy (grantApprove). A broker serves the capability when its profiles file holds a dpop
+	// block named DISPATCH_APPROVE_TOKEN (approveCapabilityOf, cmd/cipherd/approve.go).
+	//
+	// A process that copies a sign-in's file holds that sign-in's approve where the person
+	// granted it. With it, the process reviews documents, answers approval asks,
+	// settles decision blocks, keeps blocks, and revokes the person's credential grants,
+	// machine logins, sign-ins and personal tokens.
+	// On a broker that serves no approve capability, such a process creates or approves no
+	// credential, since such a credential would outlive the sign-in's revoke.
+	// Dispatch marks the confirmed sign-in's token SignInApprove and refuses it on
+	// the credential creation and approval routes.
+	//
+	// The exception: on a broker that serves the approve capability, grantApprove's
+	// approve-only token reaches the machine-login and dispatch login decision routes, as it
+	// does today.
+	// There, such a process can approve a machine login or a dispatch login sign-in.
+	// The broker binds the token to its own pod's key and spends it through the proxy without
+	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
+	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
+	// their /api/v2 successors and caller-introspection routes before any route runs.
+	// A confirmed box sign-in's token also holds person and approve, never p0.
+	//
+	// A token scoped to a project gets no person scope, because the
 	// deployment mapped that token to a project and not to the person: it proves a session, not
 	// that any person stands behind the request. A token that names a service and no person gets
 	// none either, whatever scope the broker answered: there is no person for it to act as, and a
 	// scope that said otherwise would let it act as the session's own id on the routes that read
 	// what belongs to a person. A job's token, named or public, is one of those.
-	// A Dispatch sign-in carries its consentable, possibly empty, scope set instead of
-	// brokerPersonScopes: person and p0 each where its person ticked it, so it is the one
-	// broker-issued token that may hold p0, and never approve.
 	//
 	// A read-only token is read by its base word (ciphertoken.Caller.ProjectScope) as the same
 	// token without read would be: one narrowed from a token that acts as its person still acts
@@ -250,55 +292,70 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// same way, as its ResultsOnly mark.
 	//
 	// A token scoped to one project whose answer holds legion-status gets that scope alone
-	// (legionStatusScopes). The broker grants it to a Legion daemon's own token only. A named
+	// (daemonTokenScopes). The broker grants it to a Legion daemon's own token only. A named
 	// token that names no project, including the shared public-session account's token, which
-	// names a person, gets no scope: legion-status on it would allow status writes to Legion
-	// issues of every project. Dispatch does not check the token's session: the broker decides
+	// names a person, gets no scope: legion-status on it would prove it a daemon's own token for
+	// the step records, the plans and the role holders of no one project (isIssueDaemon). Dispatch does not
+	// check the token's session: the broker decides
 	// who holds the scope. No credential holds it beside person, and no act records it: the act
 	// of a proven session (bearerSessionActor) and of a person (actingPerson) record the
 	// credential's scopes through actScopes, which leaves legion-status out. oneProject is also
 	// the test for the one project the token may write (actor.Project, below), for a named token
 	// or a results token, so the scope and project checks cannot drift apart. A results token
 	// never holds legion-status.
+	//
+	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
+	// The broker grants it only to an account entry marked by
+	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// shared public-session account's token, gets no scope because oneProject is false. The
+	// broker never grants issue-create beside legion-status; an answer that held both would get
+	// daemonTokenScopes alone, since that case comes first below.
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
 	case caller.ApproveOnly:
 		scopes = brokerApproveOnlyScopes
+	case caller.Approve:
+		scopes = brokerSignInApproveScopes
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
 		// The consented token's scope set as callerOf copied it for this request: each word
-		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
+		// supported by the reader (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
 		// which holds no scope. It is the caller's own copy, so the actor holds it as it is.
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
 		scopes = brokerPersonScopes
 	case caller.LegionStatus && oneProject:
-		scopes = legionStatusScopes
+		scopes = daemonTokenScopes
+	case caller.IssueCreate && oneProject:
+		scopes = issueCreateScopes
 	}
 	actor := model.Actor{
 		Kind: "session",
 		ID:   caller.Session,
-		// The broker proved this session, so the credential already names the agent behind the
-		// request and no request body has to name it, and the actor is Proven. A read-only token
-		// is marked as one, with the cut it reads at, a results token as such with its run, and an
-		// approve-only token as one, which are what refuseLimitedToken reads and the results route
-		// holds the result to; the project scope and the list are carried as the broker answered
-		// them, the scope as its base word (ciphertoken.Caller.ProjectScope), which is what
-		// writeNeedsASignedInPerson reads of a caller naming a service and no person: a job's token
-		// and an account entry's token naming no person write, and a machine's nobody signed in on
-		// does not. The principal is the one the listener records a registration on this token as,
-		// which a successor's reply is held to.
+		// The broker proved this session, with or without a person behind it, so the credential
+		// already names the agent behind the request and no request body has to name it, and the
+		// actor is Proven: on the credential that acts and on every actor recorded from it
+		// (bearerSessionActor), so the one author rule tells it from a session a body named. A
+		// read-only token is marked as one, with the cut it reads at, a results token as such with
+		// its run, and an approve-only token as one, which are what refuseLimitedToken reads and
+		// the results route holds the result to; the project scope and the list are carried as the
+		// broker answered them, the scope as its base word (ciphertoken.Caller.ProjectScope), which
+		// is what writeNeedsASignedInPerson reads of a caller naming a service and no person: a
+		// job's token and an account entry's token naming no person write, and a machine's nobody
+		// signed in on does not. The principal is the one the listener records a registration on
+		// this token as, which a successor's reply is held to.
 		Credential: &model.Credential{
-			Scopes:       scopes,
-			Session:      caller.Session,
-			ReadOnly:     caller.ReadOnly,
-			ApproveOnly:  caller.ApproveOnly,
-			Cut:          caller.Cut,
-			ProjectScope: caller.ProjectScope,
-			Projects:     caller.Projects,
-			ResultsOnly:  caller.ResultsOnly,
-			CI:           caller.CI,
-			Principal:    caller.Principal(),
+			Scopes:        scopes,
+			Session:       caller.Session,
+			ReadOnly:      caller.ReadOnly,
+			ApproveOnly:   caller.ApproveOnly,
+			SignInApprove: caller.Approve,
+			Cut:           caller.Cut,
+			ProjectScope:  caller.ProjectScope,
+			Projects:      caller.Projects,
+			ResultsOnly:   caller.ResultsOnly,
+			CI:            caller.CI,
+			Principal:     caller.Principal(),
 		},
 		Proven: true,
 	}
@@ -312,8 +369,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	// Only a token an operator's entry mapped to one project names that project, and a job's
 	// named token, whose entry names one project, names it the same way, so the project check
-	// judges the two alike. Such a token writes every project's objects that a token naming no
-	// project may write. The one exception is a private project it does not name
+	// judges the two alike. Such a token cannot reach a private project it does not name
 	// (access.CredentialCovers). A target that resolves to no project or to nothing is still
 	// refused it (withinProjectScope). A named token naming none (the shared public-session
 	// account's, and an account entry's naming no person) writes wherever Dispatch's own rules let
@@ -334,17 +390,23 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		actor.Project = &project
 	}
 	// The writer the line names: the person, or the service for a token that names none, under
-	// the `service:` prefix requestKeyLogin spells a service with, so one field never reads a
-	// fleet's name or an account as a person's login. A results token's writer is the session of
-	// its run: the airlock authenticated the run, and the person its result entry names ran
-	// nothing and stays inside the server (R12).
+	// serviceLoginPrefix, as requestKeyLogin spells a service. A results token's writer is the
+	// session of its run, which the broker names under brokerResultsWriterPrefix: the airlock
+	// authenticated the run, and the person its result entry names ran nothing and stays inside
+	// the server (R12).
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
 		writer = caller.Session
 	case writer == "":
-		writer = "service:" + caller.Service
+		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
 }
+
+// brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names
+// (brokerTokenActor): the broker names every run of a result entry's workflow
+// ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
+// is how a broker token's writer that names no person is told from a person's login.
+const brokerResultsWriterPrefix = "ci-results:"

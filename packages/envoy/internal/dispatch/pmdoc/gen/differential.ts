@@ -1,6 +1,8 @@
 // differential.ts - the browser editor's reading for the pmdoc differential (differential.sh).
 //
 //   bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...
+// Use `./-name` for paths starting with `-`. Bun consumes `--` right after the script path.
+// Put `--` before the first field name that starts with `-`, after the paths.
 //
 // Each line of <in.jsonl> is a JSON object with an "id". For every named field holding a string,
 // the fork's headless engine parses that string as markdown, as the browser editor imports a
@@ -12,11 +14,10 @@
 // (createHeadlessProof's readOnly, packages/proof-editor/src/lib-headless.ts), and each field is
 // written under a second key, "<field>_readonly", so one file never holds two readings under one
 // name. That is what the cross-reader gate holds Go's display read against.
-import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { setBlockIdGenerator } from "@legion/proof-editor";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
+import { parseScriptArgs } from "./args.ts";
+import { createMarkdownReader } from "./engine.ts";
 
 /**
  * Reads a file one line at a time, holding one line rather than the whole file: a census corpus
@@ -50,21 +51,18 @@ function* lines(path: string): Generator<string> {
   }
 }
 
-const args = process.argv.slice(2);
-const readOnly = args.includes("--read-only");
-const [input, output, ...fields] = args.filter((argument) => argument !== "--read-only");
+const usage = "usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...";
+const { positionals, values } = parseScriptArgs(usage, {
+  options: { "read-only": { type: "boolean", default: false } },
+  allowPositionals: true,
+});
+const readOnly = values["read-only"];
+const [input, output, ...fields] = positionals;
 if (!input || !output || fields.length === 0) {
-  console.error("usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...");
+  console.error(usage);
   process.exit(2);
 }
-const blockSchema = JSON.parse(
-  readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
-);
-let blockNumber = 0;
-setBlockIdGenerator(() => `b-${String(++blockNumber).padStart(6, "0")}`);
-const engine = readOnly
-  ? await createHeadlessProof({ blockSchema, readOnly: true })
-  : await createHeadlessProof({ blockSchema });
+const { readMarkdown } = await createMarkdownReader(readOnly);
 const suffix = readOnly ? "_readonly" : "";
 
 const out = openSync(output, "w");
@@ -79,12 +77,7 @@ for (const line of lines(input)) {
       read[key] = null;
       continue;
     }
-    blockNumber = 0;
-    try {
-      read[key] = { pm: engine.parseMarkdown(markdown).toJSON() };
-    } catch (error) {
-      read[key] = { err: String(error) };
-    }
+    read[key] = readMarkdown(markdown);
   }
   const text = `${JSON.stringify(read)}\n`;
   const length = Buffer.byteLength(text);

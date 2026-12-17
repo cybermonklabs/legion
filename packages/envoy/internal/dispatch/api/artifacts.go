@@ -26,14 +26,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -57,11 +58,19 @@ const (
 	maxNewArtifactKeyBytes = 2692
 )
 
+// listArtifacts answers GET /api/v1/issues/{key}/artifacts: the issue's artifacts, a deleted
+// document left out unless the request asks include_deleted=true, which lists it with its mark
+// (loadArtifacts); a value of include_deleted other than true or false is 400 INVALID_QUERY
+// (includeDeletedQuery).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
+	includeDeleted, ok := includeDeletedQuery(w, r)
+	if !ok {
+		return
+	}
+	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"), includeDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -71,6 +80,20 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
+}
+
+// includeDeletedQuery reads the ?include_deleted= of an /api/v1 list of documents, the issue's
+// (listArtifacts) and the project's (listProjectArtifacts), as search reads ?keywords_only=
+// (parseQueryBool), except untrimmed: a blank value, a repeated parameter or any value but true
+// or false is refused 400 INVALID_QUERY, as /api/v2's decoder refuses them on the same lists, and
+// ok is false.
+func includeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
+	includeDeleted, present, valid := parseQueryBool(r.URL.Query(), "include_deleted", false, false)
+	if present && !valid {
+		writeError(w, r, apicode.InvalidQuery, "include_deleted must be true or false")
+		return false, false
+	}
+	return includeDeleted, true
 }
 
 type artifactUploadInput struct {
@@ -98,6 +121,8 @@ type artifactUploadInput struct {
 	// document's are checked as bytes for U+0000 and for a byte that is not UTF-8
 	// (documentTextRefusal), which a JSON body's content, read as a string, holds neither of.
 	file bool
+	// filePicker reports the exact source marker in the parsed multipart form.
+	filePicker bool
 }
 
 // artifactTarget is the owner an upload or a slug lookup names: an issue (IssueKey), a project
@@ -119,6 +144,24 @@ func (target artifactTarget) refPrefix() string {
 		return *target.IssueKey
 	}
 	return target.Project
+}
+
+// atSlug is the predicate, over artifacts' own columns, of target's artifact at slug, and its
+// values: the ref_key the unique index finds the row by, and the owner the target names. A ref_key
+// does not say which kind of owner stands before its `/<slug>`, so under an issue's path a
+// project's key spells the ref_key of that project's own document, and under a project's path an
+// issue's key spells that of the issue's document. With the owner held too, an issue's path reads
+// only an issue's artifact, a project's path only one no issue holds and a conversation's only its
+// own, and a key of the other kind reads as one no row holds.
+func (target artifactTarget) atSlug(slug string) (where string, args []any) {
+	refKey := target.refPrefix() + "/" + slug
+	switch {
+	case target.Session != "":
+		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
+	case target.IssueKey != nil:
+		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
+	}
+	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
 }
 
 type jsonArtifactUpload struct {
@@ -166,16 +209,24 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up.
+// looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
+// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
 // stored answer, a first upload still running, one that committed and lost its answer - goes on to
 // that layer whatever the issue's state now: an upload that landed before the issue closed is
 // replayed its 201, and one still running is told KEY_IN_FLIGHT, unspooled, until the first
-// answers.
+// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
+// to that layer before anything here is looked at, so the layer answers it from the key alone, and
+// a key that stops answering between the two looks is answered the run's refusal here as on every
+// other route.
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
+			handler(w, r)
+			return
+		}
 		requestKey, keyed, err := requestKeyHeader(r)
 		if keyed && err != nil {
 			handler(w, r)
@@ -188,7 +239,14 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		refusal := s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
+		refusal := err
+		switch {
+		case err == nil && !reads:
+			refusal = pgx.ErrNoRows
+		case err == nil:
+			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
+		}
 		if refusal == nil {
 			handler(w, r)
 			return
@@ -204,12 +262,8 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		// key holds, and a check that failed is answered with its own error.
 		var ownerRefusal *apiError
 		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.statusFor(r) < http.StatusInternalServerError {
-			answers, err := s.requestKeyAnswersItself(r.Context(), requestKeyLogin(actor, human), requestKey)
-			if err != nil {
-				// As the keyed layer answers its own failed lookup: under the key, which nothing has
-				// claimed, so the client asks again under it.
-				w.Header().Set(contracts.IdempotencyKeyHeader, requestKey)
-				s.writeHandlerError(w, r, err)
+			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
+			if failed {
 				return
 			}
 			if answers {
@@ -228,17 +282,57 @@ type artifactUploadResponse struct {
 	Version  model.Version  `json:"version"`
 }
 
-// uploadAnswer is the body an upload answers, built on q - the upload's own transaction - once
-// every write of the upload is made and before it commits (storeArtifact), given the artifact and
-// the version as the upload wrote them: /api/v1's (answerUploadV1) or /api/v2's
-// (uploadArtifactV2). An error it returns rolls the upload back and is answered in place of the
-// body.
+// uploadAnswer builds the body from the artifact and version: /api/v1's answerUploadV1 or
+// /api/v2's answerUploadV2. On the first attempt q is the upload's transaction, after its
+// writes and before it commits, so an error rolls the upload back.
 type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
 
 // answerUploadV1 is the body the /api/v1 uploads answer: the artifact with the versions the
 // upload read it with, and the version it wrote. It reads nothing.
 func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
-	return artifactUploadResponse{Artifact: artifact, Version: version}, nil
+	return uploadBodyV1(artifact, version), nil
+}
+
+func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUploadResponse {
+	return artifactUploadResponse{Artifact: artifact, Version: version}
+}
+
+// uploadRecovery identifies the version the keyed upload committed.
+type uploadRecovery struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
+}
+
+// replayUpload reads the upload's committed artifact and version without writing another version.
+// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
+// advice.
+func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
+	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
+		ctx, pool := r.Context(), s.deps.Store.Pool
+		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// loadArtifact reads versions in number order (artifactVersionsStatement).
+		index, found := slices.BinarySearchFunc(artifact.Versions, point.Version, func(v model.Version, number int) int {
+			return cmp.Compare(v.Number, number)
+		})
+		if !found {
+			err := pgx.ErrNoRows
+			if requestAPIVersion(r) == apiV2 {
+				err = errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		body, err := buildBody(ctx, r, artifact, artifact.Versions[index])
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusCreated, body)
+	}
 }
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
@@ -328,6 +422,11 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if !ok {
 		return
 	}
+	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
+	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return
@@ -374,16 +473,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		}
 	}
 	input.contentType = storedType
-	// Whether the credential is a person's, for the check of who writes an issue's spec or
-	// Verification document (refuseSpecWriter), read before storeArtifact opens its transaction.
-	// Every upload to an issue reads it, a file's too: a file named verification.md takes the slug
-	// that reads as the issue's Verification document (documentPlays). An upload to a project or to
-	// a session reads nothing for it.
-	writer := specWriter{actor: actor}
-	if target.IssueKey != nil {
-		writer = s.specWriterOf(r, actor)
-	}
-	s.storeArtifact(w, r, input, writer, kind, target, answer)
+	s.storeArtifact(w, r, input, actor, kind, target, answer)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -411,6 +501,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -526,7 +617,9 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	sentName := r.FormValue("name")
+	warnOfALoneCR(r, "name", sentName)
+	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
 		if err == nil {
@@ -546,6 +639,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
+	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		content:      content,
@@ -554,6 +648,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
+		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, true
 }
 
@@ -694,7 +789,7 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // from its row (fleetServesFilesFromRows, read here in the read phase through db).
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	db store.Queryer,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -757,24 +852,34 @@ func newestFileVersion(ctx context.Context, q queryer, kind, artifactID string) 
 	return versions[0], nil
 }
 
+// personScoped reports whether a bearer's document write is the person's own, its credential
+// holding the person scope, so the write's context is marked as theirs (docs.WithPersonScope): an
+// agent's write may not drop or retype an answered ask's block (docs.ErrAnsweredAskKept), and a
+// person's may. A browser's actor is the person already, so only a bearer's credential is read,
+// whose recorded actor, the session it names, cannot say. It is read before the write's
+// transaction opens: resolving a personal token reads the pool, which a request holding the
+// transaction's connection may not (store.Pool's guard).
+func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
+	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
 	input artifactUploadInput,
-	writer specWriter,
+	actor model.Actor,
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
 ) {
-	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	// A file's object is written before the transaction opens, once the refusals the transaction
-	// would make, the check of who writes the issue's Verification document among them, have been
-	// made (putUploadedFile, artifact_files.go).
-	if !s.putUploadedFile(w, r, writer, kind, sha, input, target) {
+	// would make have been made (putUploadedFile, artifact_files.go).
+	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
 	}
+	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -786,6 +891,9 @@ func (s *server) storeArtifact(
 	// the event - is queued at the point it is made, for Commit to run back to back.
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	if personScoped {
+		documentCtx = docs.WithPersonScope(documentCtx)
+	}
 	var issueStatus *string
 	var project, session *string
 	switch {
@@ -835,13 +943,17 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
+		if refusal := decisionsAreNodes(target, input.name); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
 		slug, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, nil, slug); err != nil {
-			s.writeHandlerError(w, r, err)
+		if refusal := fileUnderRoleNameRefusal(target, kind, input.name, nil, slug); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
 			return
 		}
 		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
@@ -867,20 +979,28 @@ func (s *server) storeArtifact(
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
-		s.writeHandlerError(w, r, err)
+	} else if refusal := artifactDeletedError(artifact); refusal != nil {
+		// A document an earlier build marked deleted keeps its name and its slug, so an upload under
+		// either would be the next version of a document no reader is shown: it is refused, read
+		// under the owner's lock.
+		s.writeHandlerError(w, r, refusal)
+		return
+	} else if refusal := fileUnderRoleNameRefusal(target, kind, input.name, &artifact, ""); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	} else if artifact.Retired {
+		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, input.name))
 		return
 	} else if artifact.Kind != kind {
 		// A Markdown upload under the name of an issue's role document that an earlier upload
 		// stored as a file or an image - before fileUnderRoleNameRefusal, or from a client that
 		// typed the upload by its path - makes it that document, as its next version: the reader
-		// that finds the document by its slug already reads it as the plan, the Verification
-		// document or the decisions document. One
-		// statement sets both columns, since artifacts_role_is_an_issue_document holds a role to
-		// a document. The file's versions keep their rows, and a reader of a version decides
-		// by what that version stores (serveArtifactVersion). Every other change of kind is
-		// refused: a document never becomes a file, an artifact at any other slug keeps its kind,
-		// and a write with no content makes no document of one that exists.
+		// that finds the document by its slug already reads it as the plan or the Verification
+		// document. One statement sets both columns, since artifacts_role_is_an_issue_document
+		// holds a role to a document. The file's versions keep their rows, and a reader of a
+		// version decides by what that version stores (serveArtifactVersion). Every other change
+		// of kind is refused: a document never becomes a file, an artifact at any other slug keeps
+		// its kind, and a write with no content makes no document of one that exists.
 		role := documentRole(target, kind, artifact.Slug)
 		if role == nil || input.blank {
 			s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
@@ -920,19 +1040,6 @@ func (s *server) storeArtifact(
 			artifact.Role = *role
 		}
 	}
-	// The check of who writes an issue's spec or Verification document, on the row as this upload
-	// leaves it - a new one with the role its slug gave it, an older one with its role repaired -
-	// before the first document call, so an upload that would change nothing is refused too. It
-	// judges a file as well as a document: a file row whose slug is verification-md, which takes no
-	// role, is the issue's Verification document by that slug (specWriterDocumentName). Where a
-	// file store holds files, the same check answered a file first, before its object was written
-	// (refuseUploadBeforeItsObject); this one decides, under the owner's lock.
-	if target.IssueKey != nil {
-		if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	// A project artifact's owner is the artifact itself, and until here this transaction has not
 	// taken its lock: the issue branch above locks its issue, but this one only read its project.
 	// For a document the document service takes that lock itself, before the room, when the write
@@ -943,6 +1050,14 @@ func (s *server) storeArtifact(
 	// its event's append, after that insert, holding a transaction id.
 	if target.IssueKey == nil && target.Session == "" && !created {
 		if err := s.requireOpenOwner(r.Context(), tx, ownerForArtifact(artifact)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		// The find above read the row before this lock, and a retirement takes it too
+		// (docs.RetireDocument): one committed since is read here, under it. An issue's upload
+		// finds its document under its issue's lock already, which is the lock a retirement of
+		// that document takes, and an agent's conversation holds no document.
+		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1011,6 +1126,12 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var diff *string
 	if !created && kind == "doc" {
 		// This route writes its version itself rather than through the document service, so its
@@ -1024,14 +1145,15 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// It carries the document's newest approval when its text is the approved text again and
-		// its decision blocks are as their rows have them, as every version the document service
-		// writes does (docs.carryApproval): an exact undo uploaded is the approved document,
-		// unless its text breaks the form of The Spec (carryBreaksForm). It runs where the route's
-		// other document work runs, so the open approval request and the ask rows it reads are as
-		// this transaction's own queued writes leave them, its own writes join the queue, and its
-		// events reach the ledger beside the move's.
-		if err := docs.CarryRestoredApproval(
+		// It carries the document's newest approval as every version the document service writes
+		// does (docs.carryApproval): when its text is the approved text again, or when every
+		// difference from it is a carry case - the readings of its decisions and answered asks, and
+		// the server-owned ask attributes an upload drops - and its ask blocks agree with their
+		// nodes, unless its text breaks the form of The Spec (carryBreaksForm). It runs where the
+		// route's other document work runs, so the open approval request and the ask rows it reads
+		// are as this transaction's own queued writes leave them, its own writes join the queue,
+		// and its events reach the ledger beside the move's.
+		if err := docs.CarryUploadedApproval(
 			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1116,12 +1238,10 @@ func (s *server) storeArtifact(
 	// commit, between the write phase and the commit (docs.Ledger.CommitReading), and not after the
 	// commit: a read it makes that fails then rolls the upload back, so its 500 is true of what is
 	// stored. A request under an Idempotency-Key that committed nothing leaves its key released
-	// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh; a read after
-	// the commit would answer 500 for a version that holds, its key marked committed in the commit
-	// itself (markRequestKeyCommitted), so the retry would hear 409 KEY_COMMITTED and never the
-	// answer, and a retry with no key would store the version again. The answer is written only
-	// once the commit holds, and the key keeps what the handler wrote once it returns
-	// (settleRequestKey), so the body a key keeps is the one this commit made.
+	// (keyedWrites, releaseRequestKey), and a retry under it stores the version afresh. After
+	// the commit, a keyed retry would instead read the version from its recovery point; a
+	// retry with no key would store another version. The answer is written only once the
+	// commit holds, and the key keeps what the handler wrote once it returns (settleRequestKey).
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer(ctx, tx, artifact, version)
@@ -1129,6 +1249,9 @@ func (s *server) storeArtifact(
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if input.filePicker && target.Session != "" {
+		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
 	}
 	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
 	if !created && !converted && input.precondition == nil {
@@ -1171,6 +1294,14 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers the read of one artifact on its four routes: by id, an issue's or a
+// project's document by its slug or filename, and an agent's conversation's file by its slug. A
+// retired document (model.Artifact.Retired, which docs.ArtifactColumns reads from
+// artifact_retirements, and at a cut from that table's shadow at the cut) answers as any other,
+// with Dispatch-Document-Retired (contracts.DispatchDocumentRetiredHeader) beside its body: the
+// body keeps the shape every client of a release before reads strictly, and no list of its owner's
+// documents names it, so the header is how a reader that named it learns it is retired. A
+// refusal at a cut drops the header with the rest of the answer's (refusedAnswerHeaders).
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1188,6 +1319,9 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1195,14 +1329,33 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/issues/{key}/artifacts/{slug}/text and
 // GET /api/v1/projects/{key}/artifacts/{slug}/text answer, and the text the /api/v2 artifact
 // reads take for include=text (documentText), whose fields each document row carries
-// (artifactRowsV2). Blocks is absent unless the request asked for it: ?blocks=true at /api/v1,
-// include=text,blocks at /api/v2.
+// (artifactRowsV2). For a reader that sent `Dispatch-Asks: 1` (contracts.DispatchAsksHeader),
+// Markdown holds no server-owned attribute on any ask block (docs.TextWithAsks); for every other
+// reader it holds the kept form of them (docs.KeptText). Asks answers each ask block of it, in
+// document order: its state and answer, read from the ask. Token is the same for both. Blocks is
+// absent unless the request asked for it: ?blocks=true at /api/v1, include=text,blocks at /api/v2.
 type artifactText struct {
-	Markdown string `json:"markdown"`
+	// Asks comes first so the fields stand in the sorted order of their keys, as the map the
+	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
+	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
+	// release before answered every document, and the document marks it optional to a reader.
+	Asks []model.TextAsk `json:"asks,omitzero"`
+	// DeleteCount is how many times the document has been deleted (artifact_deletions'
+	// delete_count), read after the text (documentDeleteCount) and answered for every document, 0
+	// for one never deleted: the dashboard reads it with the text it admits a document by, and
+	// puts it on the document socket it opens next, where the server closes a connection that
+	// carries a lower count than the document's with a code of its own
+	// (contracts.DocumentDeletedCloseCode). It is a pointer, set by every text read of this build,
+	// so the document marks the member optional: the release before this one does not answer it,
+	// two builds serve one database while a release rolls, and a reader that finds none sends
+	// none, which the socket admits as it did before the count. The /api/v2 rows that include the
+	// text do not carry it.
+	DeleteCount *int64 `json:"delete_count,omitempty"`
+	Markdown    string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string            `json:"token"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
+	Token        string                   `json:"token"`
 	// Version is the newest version whose stored markdown is Markdown, read after the markdown by
 	// that markdown (versionOfText), so a review naming it approves the text this read answered,
 	// and Unsettled is false. Unsettled is true when Markdown equals no stored version's markdown:
@@ -1215,13 +1368,35 @@ type artifactText struct {
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
 
+// getArtifactText answers the text read of a document by its owner and slug,
+// GET /api/v1/issues/{key}/artifacts/{slug}/text and GET /api/v1/projects/{key}/artifacts/{slug}/text.
+// A document it does not hold is 404 ARTIFACT_NOT_FOUND, which a first upload of a name reads as
+// "no base".
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
+	s.writeArtifactText(w, r, func(err error) error { return err })
+}
+
+// getArtifactTextByID answers GET /api/v1/artifacts/{id}/text. A document Dispatch does not hold is
+// 404 ARTIFACT_TEXT_NOT_FOUND here (textNotFound, and the route's NotFoundMessage for an id the
+// prefix layer finds no document for), a document of a project the caller does not read among
+// them, whose read by id answers as one Dispatch does not hold (loadArtifactRowByID), where every
+// other read of a document by its id answers ARTIFACT_NOT_FOUND: a page of the release before the
+// delete mark deletes every edit its browser saved of a document whose by-id text read answers
+// ARTIFACT_NOT_FOUND, and those edits can be the only copy of what a person typed, so this read
+// never answers that code.
+func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
+	s.writeArtifactText(w, r, textNotFound)
+}
+
+// writeArtifactText is the text read both routes answer, with notFound the refusal each gives an
+// error of a read of the document.
+func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	if artifact.Kind != "doc" {
@@ -1230,7 +1405,12 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, notFound(err))
+		return
+	}
+	// The count is read after the text, so it is never older than the text the page admits by.
+	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
+		s.writeHandlerError(w, r, notFound(err))
 		return
 	}
 	// The tree is built only for a caller that asked for one: the command line and the agent
@@ -1249,62 +1429,121 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// artifactTextBody is what the text routes answer, with the blocks for a request that asked
-// for them with ?blocks=true (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true")
+// textNotFound is the by-id text read's refusal of err (getArtifactTextByID): err, unless it says
+// the document is not held, the 404 ARTIFACT_NOT_FOUND of the document's read or pgx.ErrNoRows from
+// a read of its row after that one, which a removal that committed between the two leaves. It
+// answers those as 404 ARTIFACT_TEXT_NOT_FOUND, whose words say that the edits a browser saved of
+// the document are kept.
+func textNotFound(err error) error {
+	if !isArtifactNotFound(err) && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return errorf(apicode.ArtifactTextNotFound, "%s", textNotFoundMessage)
 }
 
-// documentText is a document's markdown and token, with its blocks beside them where withBlocks
-// asks for them, and the version it names beside that markdown (versionOfText): the newest
-// version whose stored markdown it is, or, where no version stores it, the newest version with
-// unsettled true. It is what the /api/v1 text routes answer and what include=text adds to a
-// /api/v2 artifact row, with the blocks where include names blocks too; include=blocks alone
-// reads documentBlocks instead (artifactRowsV2). The markdown, the token and the blocks come from
-// one rendering of one tree (docs.TextWithTokenAndBlocks), so a write by another session cannot
-// leave a listing's byte ranges indexing markdown they were not computed over; nil blocks for a
-// read that asked for none, which pays for none of that rendering. At a cut they come from the
-// document's newest version then, and the live document is not read (artifactTextAtTheCut). The
-// version is read once the markdown is rendered, by that markdown: no database read holds a
-// room's tree, so the version cannot come from the tree's read, and a version another session
-// writes between the two stores other text, so it is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks bool) (artifactText, error) {
-	var text artifactText
-	_, atCut := asof.CutFrom(ctx)
-	switch {
-	case atCut:
-		markdown, token, blocks, err := s.artifactTextAtTheCut(ctx, artifactID, withBlocks)
-		if err != nil {
-			return artifactText{}, err
-		}
-		text = artifactText{Markdown: markdown, Token: token, Blocks: blocks}
-	case withBlocks:
-		markdown, token, blocks, err := s.deps.Docs.TextWithTokenAndBlocks(ctx, artifactID)
-		if err != nil {
-			return artifactText{}, err
-		}
-		if err := s.describeBlocks(ctx, artifactID, blocks); err != nil {
-			return artifactText{}, err
-		}
-		// A document with no blocks answers the empty list, never a missing key: the key is absent
-		// only where the request asked for no blocks.
-		if blocks == nil {
-			blocks = []model.ArtifactBlock{}
-		}
-		text = artifactText{Markdown: markdown, Token: token, Blocks: &blocks}
-	default:
-		markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifactID)
-		if err != nil {
-			return artifactText{}, err
-		}
-		text = artifactText{Markdown: markdown, Token: token}
+// textNotFoundMessage is the words of every 404 ARTIFACT_TEXT_NOT_FOUND: the document is gone,
+// and the edits the browser saved of it are kept for the person to copy or discard.
+const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
+
+// readsAsks reports whether this request said that it reads the asks member of the text routes'
+// answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
+// served markdown with none of the eight server-owned attributes on any ask block
+// (docs.TextWithAsks), which it uploads back unchanged: every reader of this build that reads asks
+// sends it, `dispatch doc-read` and the dashboard among them. A request without it, which is every
+// reader of a release before this one, is served the kept form (docs.KeptText), from which that
+// reader reads which asks are answered or resolved, and by whom (R5). Both forms answer the same
+// token. The /api/v2 artifact reads with include=text read it as the text routes do (documentText).
+func readsAsks(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
+}
+
+func varyOnAsks(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", contracts.DispatchAsksHeader)
+		handler(w, r)
 	}
-	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Markdown)
+}
+
+// artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
+// the blocks for a request that asked for them with ?blocks=true (documentText).
+func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
+	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+}
+
+// documentText is a document's markdown, with no server-owned attribute on any ask block for a
+// reader that reads asks (docs.TextWithAsks) and the kept form of them where kept, for every other
+// reader (docs.KeptText), its token and its asks, with its blocks beside them where withBlocks asks
+// for them, and the version it names beside that markdown (versionOfText): the newest version whose
+// stored markdown it is, or, where no version stores it, the newest version with unsettled true. A
+// version stores an ask block in the kept form (R5), so the version is named by the markdown in that
+// form (docs.AskedText.Kept), which a reader that reads asks reads with the kept attributes taken
+// off. It is what the /api/v1 text routes answer and what include=text adds to a /api/v2 artifact
+// row, with the blocks where include names blocks too; include=blocks alone reads documentBlocks
+// instead (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
+// tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
+// were not computed over; nil blocks for a read that asked for none, which pays for none of that
+// rendering. At a cut they come from the document's newest version then, in the same form, and the
+// live document is not read (artifactTextAtTheCut). The version is read once the markdown is
+// rendered, by that markdown: no database read holds a room's tree, so the version cannot come from
+// the tree's read, and a version another session writes between the two stores other text, so it
+// is not named over this one.
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (artifactText, error) {
+	var text docs.AskedText
+	var blocks *[]model.ArtifactBlock
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		var err error
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, withBlocks, kept); err != nil {
+			return artifactText{}, err
+		}
+	} else {
+		read := s.deps.Docs.TextWithAsks
+		// kept for one release: stored-ask-state
+		if kept {
+			read = s.deps.Docs.KeptText
+		}
+		var err error
+		if text, err = read(ctx, artifactID, withBlocks); err != nil {
+			return artifactText{}, err
+		}
+		if withBlocks {
+			if err := s.describeBlocks(ctx, artifactID, text.Blocks); err != nil {
+				return artifactText{}, err
+			}
+			// A document with no blocks answers the empty list, never a missing key: the key is
+			// absent only where the request asked for no blocks.
+			listed := text.Blocks
+			if listed == nil {
+				listed = []model.ArtifactBlock{}
+			}
+			blocks = &listed
+		}
+	}
+	// kept for one release: stored-ask-state
+	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return artifactText{}, err
 	}
-	text.Version, text.Unsettled = version, unsettled
-	return text, nil
+	return artifactText{
+		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+	}, nil
+}
+
+// documentDeleteCount is how many times the document artifactID has been deleted
+// (artifact_deletions.delete_count, 0 for a document with no row there): each delete of an earlier
+// build of the marked delete added one, in the statement that marked the document, and its restore
+// left it; no route of this build writes it. A text route answers it beside the text
+// (artifactText.DeleteCount) for the dashboard to carry on its document socket, which the server
+// holds to the document's own count (docs.Service.ServeHTTP).
+// At a past time it is the count the events before the cut give (asof), as every other column of
+// the row is read. A document with no artifacts row is an error.
+func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
+	var deletes int64
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1
+	`, artifactID).Scan(&deletes); err != nil {
+		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
+	}
+	return &deletes, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
@@ -1453,7 +1692,7 @@ type artifactVersionText struct {
 	Markdown string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
-	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
+	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
 }
@@ -1534,7 +1773,12 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
 // `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
-// that document (storeArtifact), and that version is served as the file it was.
+// that document (storeArtifact), and that version is served as the file it was. The version of the
+// route that called it (requestAPIVersion) decides the validator of a download and of a file's
+// bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's answers do not
+// change (a file keeps its bare stored hash, a download carries no ETag, and neither reads
+// If-None-Match). A document version's JSON on /api/v2 is tagged by the conditional-read layer
+// (tagAnswers).
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
@@ -1558,8 +1802,19 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		markdown := *stored
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
-			// JSON's `markdown` field holds, with no display tree read.
-			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
+			// entity-tag of that text, its file name and its type (versionETag) and answers a reader
+			// who holds that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers
+			// do not change.
+			const answerType = "text/markdown; charset=utf-8"
+			if requestAPIVersion(r) == apiV2 {
+				tag := versionETag(markdown, filename, answerType)
+				if versionNotModified(w, r, tag, downloadCacheControl) {
+					return
+				}
+				w.Header().Set("ETag", tag)
+			}
+			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
@@ -1591,12 +1846,12 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// A past version's text is read in the version mode: the attributes the server wrote
 		// into that text are part of what that version said (pmdoc.DisplayVersion).
 		//
-		// No write stores that mode - every writer stores the latest one, and the two modes read
-		// one text into two different trees - so this read is where a version's tree first
-		// reaches the table: it reads the table, and stores what the table did not hold on a
-		// goroutine of its own, beside the rest of the request. A version is read again far
-		// more often than it is written, which is what makes the first read's store worth its
-		// one statement.
+		// No write stores that mode - a document's writer stores the latest one, a body's writer
+		// the body one, and the modes read one text into different trees - so this read is where
+		// a version's tree first reaches the table: it reads the table, and stores what the table
+		// did not hold on a goroutine of its own, beside the rest of the request. A version is
+		// read again far more often than it is written, which is what makes the first read's
+		// store worth its one statement.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
@@ -1616,32 +1871,43 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
-// one read; a number the document has no version of has no entry. The change set reads named
-// versions' own text here (twoVersionsMarkdown); the decisions of each named version read it with
-// its renderer version (storedDecisionsQuery).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]string, error) {
+// storedVersion is what one version of a document stores, as the change set and the footnote read
+// read it: its Markdown, nil for a version that stores none, and whether the version stores a
+// file's bytes instead, in its row or by its hash in the file store, which a document holds from
+// before a Markdown upload made the file or the image it was that document (storeArtifact). A
+// version that stores neither has no type its row records.
+type storedVersion struct {
+	markdown *string
+	file     bool
+}
+
+// versionsMarkdown is what each of numbers that the document has stores, by number, in one read
+// (storedVersion); a number the document has no version of has no entry. It reads whether a
+// version holds bytes or a hash and never the bytes, which are a whole file's. The change set
+// reads its two versions here (twoVersionsMarkdown), and the footnote read the version a pin names
+// (documentMarkdownAt).
+func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
+		select number, markdown, content is not null or sha256 is not null from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	markdown := make(map[int]string, len(numbers))
+	stored := make(map[int]storedVersion, len(numbers))
 	for rows.Next() {
 		var number int
-		var text string
-		if err := rows.Scan(&number, &text); err != nil {
+		var version storedVersion
+		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
 			return nil, err
 		}
-		markdown[number] = text
+		stored[number] = version
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return markdown, nil
+	return stored, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -1710,7 +1976,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(input.Summary)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 	if summary == "" {
 		writeError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
@@ -1719,8 +1986,6 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Read before the transaction opens (specWriterOf), for the check below.
-	writer := s.specWriterOf(r, actor)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1740,12 +2005,6 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	}
 	if artifact.Kind != "doc" {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before the document call, so a named version that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -1876,6 +2135,13 @@ type editArtifactResponse struct {
 	// moved, in document order, and a line for each one it removed or emptied. It is empty for a
 	// batch that left the document as it was.
 	Written string `json:"written"`
+	// UnguardedBlocks is, for an edit under a block guard, each typed block a replace's with of
+	// blocks rewrote in place under its own id that the guard did not name, with the token the
+	// edit read it at (docs.EditOutcome.UnguardedBlocks): the guard did not name them, and a named
+	// block that holds one may still cover it; naming them in it refuses the edit when one
+	// changed. It is absent where there is none. A block the edit would remove that the guard does
+	// not cover refuses it instead (editPreconditionError.UnguardedBlocks).
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1905,6 +2171,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if !ok {
 		return
 	}
+	personScoped := s.personScoped(r, actor)
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1915,8 +2182,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if artifact.Retired {
+		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
+		return
+	}
 	// release ends the conditional edit gate once: right after the commit, which is all a later
-	// conditional edit of this document waits on, so the checks of this edit's new decision blocks
+	// conditional edit of this document waits on, so the checks of this edit's new ask blocks
 	// never hold it; on every earlier return, here.
 	release := func() {}
 	if input.Precondition != nil {
@@ -1927,12 +2198,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		}
 		release = sync.OnceFunc(acquired)
 		defer release()
-	}
-	// Read before the transaction opens (specWriterOf), for the check below, and only for a document
-	// the check holds: the check passes every other document without reading the writer.
-	writer := specWriter{actor: actor}
-	if _, held := specWriterDocumentName(artifact); held {
-		writer = s.specWriterOf(r, actor)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1946,14 +2211,18 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The check of who writes an issue's spec or Verification document, under the owner's lock and
-	// before ApplyOps, so an edit that would change nothing is refused too.
-	if err := refuseSpecWriterOfDocument(r.Context(), tx, writer, artifact); err != nil {
+	// The test of artifact.Retired above ran before this lock, and the decisions step's retirement
+	// takes it too (docs.RetireDocument): one committed since is read here, under the lock this
+	// edit's version write holds to its commit, and refused as that test refuses it.
+	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	if personScoped {
+		documentCtx = docs.WithPersonScope(documentCtx)
+	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1964,7 +2233,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// A batch that left the document as it was names no version, however deliberate its summary,
 	// so edits that change nothing never pile up byte-identical versions.
 	if edit.Changed {
-		summary := strings.TrimSpace(input.Summary)
+		// Stored with line feeds alone, as a named version's summary is (nameVersion).
+		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {
@@ -2044,20 +2314,24 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		unchanged = []int{}
 	}
 	responsePayload := editArtifactResponse{
-		Applied:      edit.Applied,
-		Changed:      edit.Changed,
-		LostOps:      lostOps(ledger, artifact.ID),
-		Token:        edit.Token,
-		UnchangedOps: unchanged,
-		Version:      version,
-		Written:      edit.Written,
+		Applied:         edit.Applied,
+		Changed:         edit.Changed,
+		LostOps:         lostOps(ledger, artifact.ID),
+		Token:           edit.Token,
+		UnchangedOps:    unchanged,
+		Version:         version,
+		Written:         edit.Written,
+		UnguardedBlocks: edit.UnguardedBlocks,
 	}
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
 	// code and containers, which a caller's own reading of that markdown would only approximate.
+	// Resolve the live caller inside the checks' shared allowance. callerViewer preserves the
+	// access-log identity and returns the original caller-resolution error.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, wantsDisplayTrees(r)),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+			func(ctx context.Context) (model.Viewer, error) { return s.callerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
@@ -2101,16 +2375,36 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 }
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
-// reader of the issue shows them; collectArtifacts reads its rows. The issue read queues it in
-// a batch with its other reads (getIssue), so the statement and the scan live apart from the
-// sequential loader that every other route calls.
+// reader of the issue shows them, a document its delete marked left out; collectArtifacts reads
+// its rows. The issue read queues it in a batch with its other reads (getIssue), so the statement
+// and the scan live apart from the sequential loader that every other route calls. The mark is
+// the row of artifact_deletions the columns join (docs.ArtifactDeletionJoin), whose deleted_at
+// the list tests too; at a cut it is the one the document held then (the artifact_deletions
+// shadow), so a document deleted after the cut is listed as it stood. A retired document is in no
+// list of its issue's documents (docs.RetireDocument), and its own address and id still read it
+// unless it is also deleted.
 const issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 order by created_at, id
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and artifact_deletions.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
-func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {
-	return listedArtifacts(ctx, q, issueArtifactsStatement, issueKey)
+// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted document
+// listed too, each carrying its mark: the list GET /api/v1/issues/{key}/artifacts?include_deleted=true
+// answers, through which a reader finds a deleted document to restore. Retired documents remain
+// left out.
+const issueArtifactsWithDeletedStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
+	`
+
+// loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
+// them where includeDeleted holds.
+func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
+	statement := issueArtifactsStatement
+	if includeDeleted {
+		statement = issueArtifactsWithDeletedStatement
+	}
+	return listedArtifacts(ctx, q, statement, issueKey)
 }
 
 // listedArtifacts is the artifacts query names, as every list of them is read: the rows scanned
@@ -2237,15 +2531,36 @@ func validateArtifactRequestRef(r *http.Request) error {
 func parseArtifactID(id string) (string, error) {
 	parsed, err := uuid.Parse(id)
 	if err != nil {
-		return "", errorf(apicode.ArtifactNotFound, "artifact not found")
+		return "", artifactNotFound()
 	}
 	return parsed.String(), nil
+}
+
+// artifactNotFound is the 404 every read of an artifact by its id answers for an id no artifact
+// has: one that is no uuid (parseArtifactID), one no row holds (scanArtifactOrNotFound), and one
+// of a document hidden from its request's caller (withinSeenDocument).
+func artifactNotFound() error {
+	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
 
 // loadArtifactForRequest reads the artifact the request's path names: an agent conversation's file
 // by its slug, an issue's or a project's document by its slug or filename, whichever the route's
 // row names as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
+// It is the read of every route that reads or writes the document itself, so it refuses a
+// document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError), by whichever of the
+// three the path names it: a filename finds a deleted document as it finds a live one
+// (loadDocumentReferences), so a read by filename is refused as one by slug is, and not answered
+// 404. The mark is read with the row, so a read at a cut decides on the mark as it stood at the
+// cut (the artifact_deletions shadow). A route that reads what hangs on the document - its events,
+// comments, asks, reviews, check results and references - reads its row through loadArtifact,
+// which answers a deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
+	return liveArtifact(s.loadArtifactOfPath(ctx, q, r))
+}
+
+// loadArtifactOfPath is loadArtifactForRequest's read of the artifact the path names, a deleted
+// document among them.
+func (s *server) loadArtifactOfPath(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r)
 	}
@@ -2272,25 +2587,26 @@ const documentHintLimit = 8
 // the one document whose filename it is.
 func (s *server) loadArtifactByDocumentReference(ctx context.Context, q queryer, target artifactTarget, reference string) (model.Artifact, error) {
 	return resolveDocumentReference(ctx, s, q, target, reference,
-		func(refKey string) (model.Artifact, error) { return s.loadArtifactByRefKey(ctx, q, refKey) },
+		func(slug string) (model.Artifact, error) { return s.loadArtifactAtSlug(ctx, q, target, slug) },
 		func(id string) (model.Artifact, error) { return s.loadArtifact(ctx, q, id) },
 	)
 }
 
 // resolveDocumentReference is the one resolution of an issue's or a project's document reference,
-// shared by the full read and the summary: the artifact at slug reference (byRefKey, given the
-// ref_key), else the one document whose filename it is (byID, given its id). Each reader answers
-// ARTIFACT_NOT_FOUND for no row, and reads only the shape its route serves.
+// shared by the full read and the summary: target's artifact at slug reference (bySlug, which
+// reads it as artifactTarget.atSlug names it), else the one document whose filename it is (byID,
+// given its id). Each reader answers ARTIFACT_NOT_FOUND for no row, and reads only the shape its
+// route serves.
 func resolveDocumentReference[T any](
 	ctx context.Context,
 	s *server,
 	q queryer,
 	target artifactTarget,
 	reference string,
-	byRefKey func(refKey string) (T, error),
+	bySlug func(slug string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
-	found, err := byRefKey(target.refPrefix() + "/" + reference)
+	found, err := bySlug(reference)
 	if err == nil || !isArtifactNotFound(err) {
 		return found, err
 	}
@@ -2320,19 +2636,30 @@ func isArtifactNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.code == apicode.ArtifactNotFound
 }
 
-func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
-	query := `
+// issueDocumentReferencesSQL lists the documents of the issue $1, and projectDocumentReferencesSQL
+// those of the project $1 that no issue owns, oldest first (loadDocumentReferences). Each is named
+// so the static guards read its text where it is sent.
+const (
+	issueDocumentReferencesSQL = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and kind = 'doc' order by created_at, id`
-	value := target.Project
-	if target.IssueKey != nil {
-		value = *target.IssueKey
-	} else {
-		query = `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+)
+
+// loadDocumentReferences lists the documents of target, an issue or a project, in the order
+// their owner's reads show them: the list a document reference by filename is matched in, and the
+// one its refusal hints from. A retired document is in no such list, though its slug still reads
+// it (resolveDocumentReference).
+func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
+	var rows pgx.Rows
+	var err error
+	if target.IssueKey != nil {
+		rows, err = q.Query(ctx, issueDocumentReferencesSQL, *target.IssueKey)
+	} else {
+		rows, err = q.Query(ctx, projectDocumentReferencesSQL, target.Project)
 	}
-	rows, err := q.Query(ctx, query, value)
 	if err != nil {
 		return nil, err
 	}
@@ -2517,14 +2844,15 @@ func (s *server) loadArtifact(ctx context.Context, q queryer, id string) (model.
 	return artifact, nil
 }
 
-func (s *server) loadArtifactByRefKey(ctx context.Context, q queryer, refKey string) (model.Artifact, error) {
+// loadArtifactAtSlug reads target's artifact at slug (artifactTarget.atSlug).
+func (s *server) loadArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.atSlug(slug)
 	return s.loadArtifactRow(ctx, q, q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where ref_key = $1
-	`, refKey))
+		from artifacts`+docs.ArtifactDeletionJoin+` where `+where, args...))
 }
 
-// loadArtifactRow reads one artifact from the row a lookup by ref_key or by any other column
+// loadArtifactRow reads one artifact from the row a lookup by slug or by any other column
 // returns, with the details every artifact read carries - its versions, and its approval when it
 // is a document - in one batch (loadArtifactDetails), so the read costs that lookup and one
 // round trip more.
@@ -2546,7 +2874,7 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
+		return model.Artifact{}, artifactNotFound()
 	}
 	if err != nil {
 		return model.Artifact{}, err
@@ -2559,16 +2887,29 @@ func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
 // under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two.
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
-// there for anything that is no uuid.
+// there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
+// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
+// the id a route's path names starts here, which is how the hidden-document rule holds the
+// handler's answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	parsed, err := parseArtifactID(id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
+	if hidesDocument(ctx, parsed) {
+		return model.Artifact{}, artifactNotFound()
+	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id = $1
+		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed))
+}
+
+// loadLiveArtifactRowByID is loadArtifactRowByID for a route that reads or writes the document
+// itself and takes its row alone: it refuses a document its delete marked, 410 ARTIFACT_DELETED
+// (artifactDeletedError), as loadArtifactForRequest refuses one read with its details.
+func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
+	return liveArtifact(loadArtifactRowByID(ctx, q, id))
 }
 
 // artifactOwnerKey is the owner part of ref_key (artifactTarget.refPrefix), which the 0071
@@ -2579,14 +2920,14 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
 
 // artifactByNameOrSlugSQL and artifactSlugTakenSQL are an upload's two lookups by owner, $1 the
-// owner key and $2 the name or the slug; an agent's conversation runs its own pair
-// (artifactTarget.ownerLookup). An upload's name finds the artifact whose name or slug it is, so a
-// name that is one artifact's slug is that artifact's next version rather than a second artifact
-// the same reference would also name. An owner that already holds two such artifacts (one whose
-// slug and another whose name it is, which uploads stored before this lookup read slugs) gets the
-// one whose slug it is, the one a read by that reference resolves to (resolveDocumentReference).
+// owner key and $2 the name or the slug; an agent's conversation runs its own pair, $1 its session
+// id (agentArtifactByNameOrSlugSQL, agentArtifactSlugTakenSQL). An upload's name finds the artifact
+// whose name or slug it is, so a name that is one artifact's slug is that artifact's next version
+// rather than a second artifact the same reference would also name. An owner that holds two such
+// artifacts (one whose slug and another whose name it is) gets the one whose slug it is, the one a
+// read by that reference resolves to (resolveDocumentReference).
 const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts where ` + artifactOwnerKey +
+	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + artifactOwnerKey +
 		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
 	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + artifactOwnerKey + ` = $1 and slug = $2)`
 )
@@ -2607,8 +2948,10 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 
 // lookupArtifactByNameOrSlug reads the artifact name finds under target's owner, without its versions.
 func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
-	query, owner := target.ownerLookup(artifactByNameOrSlugSQL, agentArtifactByNameOrSlugSQL)
-	return docs.ScanArtifact(q.QueryRow(ctx, query, owner, name))
+	if target.Session != "" {
+		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+	}
+	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.refPrefix(), name))
 }
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
@@ -2762,11 +3105,13 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 // an issue's documents alone - documentRole gives none to any other, and the constraint
 // artifacts_role_is_an_issue_document (migration 20261102110000_artifact_document_roles) holds the
 // column to them - so a project document whose slug is a role's, a project's plan.md, plays no
-// role and is a plain document. It is documentRolePredicate's answer about one row, so every
-// reader — the queries that find a document by its role and the routes that judge the document in
-// hand — agrees about the same row.
+// role and is a plain document. A retired document plays none either: its retirement cleared its
+// role (docs.RetireDocument), and its slug, which stays, gives it none back. It is
+// documentRolePredicate's answer about one row, so every reader — the queries that find a document
+// by its role and the routes that judge the document in hand — agrees about the same row.
 func documentPlays(artifact model.Artifact, role string) bool {
-	return artifact.Role == role || (artifact.Role == "" && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
+	return artifact.Role == role ||
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
 }
 
 // documentRoleOf is the part a document plays: the role of model.RoleDocumentSlugs that
@@ -2797,26 +3142,107 @@ func isSpecDocument(artifact model.Artifact) bool {
 
 // documentRolePredicate holds the artifacts row of the table aliased `alias` to the issue's
 // document of one role: the role itself, or, for an issue's row a rolling deploy left with no
-// role, the slug a document of that name carries. A project document never plays a role
-// (documentPlays), whatever its slug. `alias` is empty where the query names no alias.
+// role, the slug a document of that name carries, unless the document is retired, whose slug
+// plays no role (documentPlays). A project document never plays a role, whatever its slug.
+// `alias` is empty where the query names no alias.
 func documentRolePredicate(alias, role string) string {
+	table := "artifacts"
 	if alias != "" {
+		table = alias
 		alias += "."
 	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and ` + alias + `issue_key is not null and ` +
-		alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
+		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
 }
 
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query
 // that names no alias, since the queries that hold a row to it are written as string literals.
 var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVerification)
 
-// aliasedVerificationRole, aliasedPlanRole and aliasedDecisionsRole are the same predicate for a
-// query whose artifacts table is aliased `a`: the issue read, the coverage read and the check
-// resolver all join it that way.
+// aliasedVerificationRole and aliasedPlanRole are the same predicate for a query whose artifacts
+// table is aliased `a`: the issue read, the coverage read and the check resolver all join it that
+// way.
 var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
 var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
-var aliasedDecisionsRole = documentRolePredicate("a", model.ArtifactRoleDecisions)
+
+// decisionsAreNodes is the 409 refusing an upload or a create named name, on an issue, whose slug
+// is the slug of a decisions document, and any write of new text to an issue's decisions document
+// once it is retired (retiredDocumentRefusal): a decision is a
+// `decision` block of the spec, and a document of that name would be stored where nothing reads
+// it. The refusal stays: a route keeps a thing it stops taking declared and refuses it by name.
+// It reads the name and not the issue, so a document of any other name is taken. An upload that
+// finds an issue's decisions document that still stands is that document's next version, which
+// the decisions step converts, and is never refused.
+func decisionsAreNodes(target artifactTarget, name string) error {
+	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+		return nil
+	}
+	return errorf(apicode.DecisionsAreNodes,
+		"%q names a decisions document, and decisions are nodes now: write each decision as a `decision` block in the `## Decisions` part of the issue's spec (dispatch://%s/spec), with shaped, from_ask and uncertainty as it needs",
+		name, *target.IssueKey)
+}
+
+// retiredDocumentRefusal is the 409 refusing a write of new text to artifact, a retired document
+// (docs.RetireDocument): an upload or a create under name, its name or its slug, an edit by its id
+// or its slug, and a live write the document service refused (docs.RetiredDocumentError), whose
+// name is the document's own. An issue's decisions document - one whose slug, or the name the
+// write gives, is a decisions document's - is refused as a new document of that name is
+// (decisionsAreNodes), since DOCUMENT_RETIRED's advice to write a document of another name would
+// lead its caller to decisions-2.md; any other is DOCUMENT_RETIRED (documentRetiredRefusal),
+// which names the address of the document's latest saved version. latest reads that version's
+// number, and is called only for DOCUMENT_RETIRED.
+func retiredDocumentRefusal(artifact model.Artifact, name string, latest func() (int, error)) error {
+	target := artifactTarget{IssueKey: artifact.IssueKey}
+	for _, held := range []string{name, artifact.Slug} {
+		if refusal := decisionsAreNodes(target, held); refusal != nil {
+			return refusal
+		}
+	}
+	number, err := latest()
+	if err != nil {
+		return err
+	}
+	return documentRetiredRefusal(artifact, number)
+}
+
+// readRetiredDocumentRefusal is retiredDocumentRefusal for artifact, a document its row reads
+// retired, named name by a write of new text, with the number of its latest saved version read in
+// q (settledVersionNumber).
+func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.Artifact, name string) error {
+	return retiredDocumentRefusal(artifact, name, func() (int, error) {
+		return settledVersionNumber(ctx, q, artifact.ID)
+	})
+}
+
+// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
+// write of new text, where its row reads retired in tx, and nil where it does not. tx holds the lock
+// of the document's owner, which docs.RetireDocument takes before it writes artifact_retirements
+// (lockArtifactOwner) and which the write holds to its commit, so a retirement either committed
+// before this read and is read here, or waits for the write to end. A write's first test of the row
+// (model.Artifact.Retired) runs before that lock and spares the work for a document retired before
+// the request came; this read is the one that decides.
+func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
+	var retired bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
+		return fmt.Errorf("read whether the document is retired: %w", err)
+	}
+	if !retired {
+		return nil
+	}
+	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
+}
+
+// documentRetiredRefusal is the 409 refusing a write of new text to artifact, a retired document
+// that is no decisions document (retiredDocumentRefusal). The document is in no list of its
+// issue's or its project's documents, so text written into it would be stored where no reader
+// looks for it. Its versions stay readable, each at GET /api/v1/artifacts/{id}/versions/{number},
+// and the refusal names that address for latest, its latest saved version: a retired document
+// takes no new version, and no read is served at the bare /versions.
+func documentRetiredRefusal(artifact model.Artifact, latest int) error {
+	return errorf(apicode.DocumentRetired,
+		"%s (%s, %s) was retired: it takes no new text and is in no list of its documents, though its versions stay readable, the latest at /api/v1/artifacts/%s/versions/%d; write a document of another name",
+		artifact.Name, artifact.Slug, artifact.ID, artifact.ID, latest)
+}
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
 // artifact, the one the name or slug finds, whose kind is another.
@@ -2852,13 +3278,13 @@ func createRoleNameRefusal(name, slug, role string) error {
 // the documents that play a role there (model.RoleDocumentSlugs): found, the artifact the name or
 // the slug finds, plays one (documentRoleOf), or, where the name finds none, minted, the slug a
 // new artifact takes (nextArtifactSlug), is a role's. Such a document holds Markdown, and a file
-// stored there would read as the issue's plan, Verification document or decisions document to
-// the readers that find it by its slug while holding no text any of them reads. A project's or
-// a session's artifact plays no role (documentPlays), and a slug the owner already holds mints
-// another (plan-md-2), which plays none either, so both answer nil, as a document upload does.
-// The places that refuse an upload ask it, behind the writer check (refuseFileUnderRoleName),
-// before they compare kinds (refuseUploadBeforeItsObject, storeArtifact), so a file under the name
-// of a role document that is already a document reads this refusal and not ARTIFACT_KIND_MISMATCH.
+// stored there would read as the issue's plan or Verification document to the readers that find
+// it by its slug while holding no text either of them reads. A project's or a session's artifact
+// plays no role (documentPlays), and a slug the owner already holds mints another (plan-md-2),
+// which plays none either, so both answer nil, as a document upload does.
+// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
+// storeArtifact), so a file under the name of a role document that is already a document reads
+// this refusal and not ARTIFACT_KIND_MISMATCH.
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil
@@ -2883,28 +3309,6 @@ func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *m
 	return errorf(apicode.ArtifactRoleName,
 		"%q names the issue's %s document (%s), which holds Markdown: upload it as text/markdown (save it as %s and send it with dispatch artifact --name %s --path %s: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name",
 		name, role, slug, document, document, document)
-}
-
-// refuseFileUnderRoleName is fileUnderRoleNameRefusal behind the check of who writes an issue's
-// spec or Verification document (refuseSpecWriterOfDocument): where the rule refuses the file, the
-// check judges first the row the upload would write, found or the new row minted gives it, so a
-// writer the check refuses that document is told who may write it rather than how to send it as
-// Markdown, as it is for the Markdown upload of the same name. Every other upload passes, and the
-// check of the row as the upload leaves it decides it later (storeArtifact). q is the upload's
-// transaction, or the pool before a file's object is written (refuseUploadBeforeItsObject).
-func refuseFileUnderRoleName(ctx context.Context, q queryer, writer specWriter, target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
-	refusal := fileUnderRoleNameRefusal(target, kind, name, found, minted)
-	if refusal == nil {
-		return nil
-	}
-	row := model.Artifact{IssueKey: target.IssueKey, Slug: minted, Name: name, Kind: kind}
-	if found != nil {
-		row = *found
-	}
-	if err := refuseSpecWriterOfDocument(ctx, q, writer, row); err != nil {
-		return err
-	}
-	return refusal
 }
 
 // newArtifactNameRefusal is the 400 refusing a new artifact's name past maxNewArtifactKeyBytes,
@@ -2933,51 +3337,69 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 
 // beginArtifactWrite opens the transaction a write to one artifact runs in: it reads the
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
-// is the preamble the title correction and the removal share (renameArtifactTo, removeArtifact),
-// and each of them holds only its own refusals after it.
+// is the preamble of the title correction (renameArtifactTo), which holds only its own refusals
+// after it, and it refuses a closed issue's artifact and a document an earlier build's delete
+// marked; the removal of a document takes it with neither refusal (beginRemovalWrite). Both are
+// openArtifactWrite.
+func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+	tx, artifact, target, _, ok := s.openArtifactWrite(w, r, false)
+	return tx, artifact, target, ok
+}
+
+// openArtifactWrite is the preamble beginArtifactWrite and beginRemovalWrite share. markWrite is
+// the removal of a document (removeArtifact), which takes a closed issue's document and a deleted
+// one and answers each itself; every other write refuses a closed issue's artifact and a deleted
+// document, 410 ARTIFACT_DELETED (artifactDeletedError). It answers, beside the row, whether the
+// artifact's issue is open as read under its lock, true for an artifact of no issue, which the
+// removal refuses a closed issue's document by.
 //
-// Both writes are mounted on an artifact's id alone, /api/v1/artifacts/{id} (their route files)
-// and /api/v2/artifacts/{id} (route_api_v2_artifacts_{id}+patch.go and
-// route_api_v2_artifacts_{id}+delete.go), so the id the request names is what each read takes, and
-// each takes the row alone (loadArtifactRowByID): the versions and the approval an artifact read
-// carries cost a second round trip, which neither read here needs. The removal reads
-// them nowhere, and the correction reads them once, of the row it wrote, for its answer
-// (loadArtifactDetails in renameArtifactTo).
+// Each write is mounted on an artifact's id alone - the correction at /api/v1/artifacts/{id} and
+// /api/v2/artifacts/{id}, and the removal there too - so the id the request names is what each
+// read takes, and each takes the row alone (loadArtifactRowByID): the versions and the approval an
+// artifact read carries cost a second round trip, which neither read here needs. The correction
+// reads them once, of the row it wrote, for its answer (loadArtifactDetails in renameArtifactTo).
 //
-// The owner's own refusals come first, as every write to an owner takes them: a closed issue is
-// refused once the document's row says which owner it hangs from, and before anything else of
-// the document is read. An agent's conversation takes no lock because it holds no document
-// (uploadArtifactFor), so the handler's own kind refusal is every answer an artifact of a
-// conversation gets.
+// The owner's own refusals come first, as every write to an owner takes them: a closed issue,
+// unless markWrite holds, is refused once the document's row says which owner it hangs from,
+// and before anything else of the document is read. An agent's conversation takes no lock because
+// it holds no document (uploadArtifactFor), so the handler's own kind refusal is every answer an
+// artifact of a conversation gets.
 //
 // The row is read again under that lock, so every refusal of the handler, and the document its
-// event carries, read the row as it is now: the first read ran before the lock and a correction
-// or a removal of the same document may have committed since.
+// event carries, read the row as it is now: the first read ran before the lock, and a correction
+// or a removal of the same document may have committed since. The deleted mark is read with it;
+// no route of this build writes or clears that mark, so a write refused for it is refused for a
+// mark an earlier build left.
 //
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
-func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
 	ctx := r.Context()
 	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false
+		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false
+		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
-	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
 		_ = tx.Rollback(ctx)
 		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false
+		return nil, model.Artifact{}, artifactTarget{}, false, false
 	}
 	var target artifactTarget
+	open := true
 	switch {
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
-		if _, err := s.requireOpenOwnerStatus(ctx, tx, issueOwner(*artifact.IssueKey)); err != nil {
+		_, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx), readsDeleted)
+		if err == nil && !markWrite {
+			err = refuseClosed(open, refusedWhenClosed)
+		}
+		if err != nil {
 			return refused(err)
 		}
 	case artifact.Project != "":
@@ -2999,22 +3421,30 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 		}
 	}
 	locked, err := loadArtifactRowByID(ctx, tx, artifact.ID)
+	if err == nil && !markWrite {
+		err = artifactDeletedError(locked)
+	}
 	if err != nil {
 		return refused(err)
 	}
-	return tx, locked, target, true
+	return tx, locked, target, open, true
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
 	base := model.ArtifactSlug(name)
-	query, owner := target.ownerLookup(artifactSlugTakenSQL, agentArtifactSlugTakenSQL)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
+		var taken pgx.Row
+		if target.Session != "" {
+			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
+		} else {
+			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.refPrefix(), candidate)
+		}
 		var inUse bool
-		if err := q.QueryRow(ctx, query, owner, candidate).Scan(&inUse); err != nil {
+		if err := taken.Scan(&inUse); err != nil {
 			return "", err
 		}
 		if !inUse {

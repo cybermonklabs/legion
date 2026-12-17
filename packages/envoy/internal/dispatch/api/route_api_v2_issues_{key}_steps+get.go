@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/steps", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - " +
 			"the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the " +
 			"order of its first run - and each task's runs in the order they ran: each " + stepRecordText +

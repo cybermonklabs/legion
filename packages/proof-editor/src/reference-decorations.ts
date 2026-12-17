@@ -7,14 +7,11 @@ import {
 } from "@legion/contracts";
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
-import {
-  AddMarkStep,
-  RemoveMarkStep,
-  ReplaceAroundStep,
-  ReplaceStep,
-} from "@milkdown/kit/prose/transform";
+import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { fragmentDiff } from "./fragment-diff";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by
@@ -40,16 +37,20 @@ export interface OfferedReference {
 /** What a candidate resolves to: `href` is the `dispatch://` reference the drawn title carries as
  *  `data-dispatch-href` (the host's click handler and hover card read it), absent for a target
  *  that opens no page - a person, whom no page shows - whose title is drawn as words and no link;
- *  `title` the words the editor draws in place of the stored text, `titleKey` an issue key
- *  `title` starts with, drawn in semibold, and `length` how many of the candidate's characters,
- *  from its start, the title stands for, when that is fewer than all of them: the rest stay
- *  drawn as stored text (a `#q2-` whose question is q2 draws its title for `#q2` and keeps the
- *  `-`, so no character the reference does not name is ever hidden from the author who typed
- *  it). */
+ *  `title` the words the editor draws in place of the stored text; `status` an issue's status,
+ *  whose mark (`EditorReferences.statusMark`) the editor draws before the title; `label` the
+ *  drawn title's accessible name where the words drawn are not all it names - an issue drawn as
+ *  its mark and its key, whose title the host gives here and the editor draws nowhere; and
+ *  `length` how many
+ *  of the candidate's characters, from its start, the title stands for, when that is fewer than
+ *  all of them: the rest stay drawn as stored text (a `#q2-` whose question is q2 draws its
+ *  title for `#q2` and keeps the `-`, so no character the reference does not name is ever hidden
+ *  from the author who typed it). */
 export interface ReferenceTarget {
   readonly href?: string;
   readonly title: string;
-  readonly titleKey?: string;
+  readonly status?: string;
+  readonly label?: string;
   readonly length?: number;
 }
 
@@ -74,6 +75,10 @@ export interface EditorReferences {
    *  key's plain candidate before its mention, whenever that set changes, so the host resolves
    *  exactly what the document holds. */
   onKeys(keys: readonly OfferedReference[]): void;
+  /** The mark of `status`, as an element of `document`, which the editor draws before the title
+   *  or the words of a target that names a status (`ReferenceTarget.status`): the host's, so the
+   *  editor draws the mark every other surface of the host draws. */
+  statusMark(document: Document, status: string): Element;
 }
 
 /** One candidate in the document. Kept as an undrawn inline decoration so mapping carries its
@@ -277,23 +282,6 @@ function allCandidates(doc: ProseMirrorNode, references: EditorReferences): Deco
   return DecorationSet.create(doc, candidatesBetween(doc, 0, doc.content.size, references));
 }
 
-function changedRanges(transaction: Transaction): Array<[number, number]> | undefined {
-  const ranges: Array<[number, number]> = [];
-  for (const [index, step] of transaction.steps.entries()) {
-    if (
-      !(step instanceof ReplaceStep) &&
-      !(step instanceof ReplaceAroundStep) &&
-      !(step instanceof AddMarkStep) &&
-      !(step instanceof RemoveMarkStep)
-    ) {
-      return undefined;
-    }
-    const after = transaction.mapping.slice(index);
-    ranges.push([after.map(step.from, -1), after.map(step.to, 1)]);
-  }
-  return ranges;
-}
-
 function candidateKeys(
   candidates: DecorationSet,
   previous: readonly OfferedReference[]
@@ -332,35 +320,39 @@ function answerFor(
   return (spec.mention ? answers.mentions : answers.targets).get(spec.key);
 }
 
-/** The candidates after `transaction`: the previous ones mapped through it, with each text block
- *  an edit touched read again. */
+/** The candidates after `transaction`: the previous ones mapped past the part of the document it
+ *  changed, with each text block that part touches read again. The part is where the document
+ *  before and the document after differ, not the range each step names: y-prosemirror applies a
+ *  peer's change as one step that replaces the whole document (its sync plugin's
+ *  `_typeChanged`), built from the nodes it keeps for each block the peer left alone, so that
+ *  step's range is every block, and mapping through it drops every candidate. The comparison
+ *  steps over each node the two documents share without reading it and stops in the block the
+ *  peer typed in; it finds the part any other kind of step changed as well. */
 function nextCandidates(
   candidates: DecorationSet,
   transaction: Transaction,
   references: EditorReferences
 ): DecorationSet {
-  const { doc } = transaction;
-  const ranges = changedRanges(transaction);
-  if (ranges === undefined) {
-    return allCandidates(doc, references);
-  }
-  let next = candidates.map(transaction.mapping, doc);
-  for (const [rangeFrom, rangeTo] of ranges) {
-    // One position wider each way, so a block a deletion joined or split is read whole.
-    const from = Math.max(0, Math.min(rangeFrom, rangeTo) - 1);
-    const to = Math.min(doc.content.size, Math.max(rangeFrom, rangeTo) + 1);
-    const blocks: Array<[number, number]> = [];
-    doc.nodesBetween(from, to, (node, pos) => {
-      if (!node.isTextblock) return true;
-      blocks.push([pos, pos + node.nodeSize]);
-      return false;
-    });
-    for (const [blockFrom, blockTo] of blocks) {
-      next = next.remove(next.find(blockFrom, blockTo));
-      next = next.add(doc, candidatesBetween(doc, blockFrom, blockTo, references));
-    }
-  }
-  return next;
+  const { before, doc } = transaction;
+  const diff = fragmentDiff(before.content, doc.content);
+  if (diff === null) return candidates;
+  const { start, endA, endB } = diff;
+  // The one replacement the comparison found, so every candidate outside it keeps its place.
+  const next = candidates.map(new Mapping([new StepMap([start, endA - start, endB - start])]), doc);
+  // The text blocks the changed part overlaps, read again as one run from the first one's start
+  // to the last one's end. A block the change split is read whole, as the part runs from one of
+  // its halves into the other, and so is a block it joined, which holds the whole part. A part
+  // that overlaps no text block, as a whole block deleted, leaves mapping to carry every candidate.
+  let from = -1;
+  let to = -1;
+  doc.nodesBetween(start, endB, (node, pos) => {
+    if (!node.isTextblock) return true;
+    if (from < 0) from = pos;
+    to = pos + node.nodeSize;
+    return false;
+  });
+  if (from < 0) return next;
+  return next.remove(next.find(from, to)).add(doc, candidatesBetween(doc, from, to, references));
 }
 
 /** Where a resolved candidate's title ends: `length` characters into it, and never past its end,
@@ -397,24 +389,28 @@ function revealedRanges(
 }
 
 /** The title drawn over a resolved candidate: a link carrying its target's address, or, for a
- *  target that opens no page, the same words as no link. */
-function titleWidget(target: ReferenceTarget): (view: EditorView) => HTMLElement {
+ *  target that opens no page, the same words as no link; after the mark of the status the target
+ *  names (`statusMark`), on the title's one line, and named by its `label` where it has one. */
+function titleWidget(
+  target: ReferenceTarget,
+  statusMark: EditorReferences["statusMark"]
+): (view: EditorView) => HTMLElement {
   return (view) => {
     const document = view.dom.ownerDocument;
-    const { href, title, titleKey } = target;
+    const { href, label, status, title } = target;
     const drawn = document.createElement(href === undefined ? "span" : "a");
     drawn.className = TITLE_CLASS;
     if (href !== undefined) {
       drawn.setAttribute("role", "link");
       drawn.dataset.dispatchHref = href;
     }
-    if (titleKey !== undefined && titleKey !== "" && title.startsWith(titleKey)) {
-      const key = document.createElement("strong");
-      key.textContent = titleKey;
-      drawn.append(key, title.slice(titleKey.length));
-    } else {
-      drawn.textContent = title;
+    if (label !== undefined) {
+      drawn.setAttribute("aria-label", label);
     }
+    if (status !== undefined) {
+      drawn.append(statusMark(document, status), " ");
+    }
+    drawn.append(title);
     // A press on the title neither moves the caret nor focuses the editor, so the title stays
     // drawn until the click lands and the host follows it.
     drawn.addEventListener("mousedown", (event) => event.preventDefault());
@@ -425,21 +421,23 @@ function titleWidget(target: ReferenceTarget): (view: EditorView) => HTMLElement
 function drawnDecorations(
   doc: ProseMirrorNode,
   candidates: DecorationSet,
-  answers: ReferenceAnswers,
+  references: EditorReferences | null,
   revealed: string
 ): DecorationSet {
-  if (answers.targets.size === 0 && answers.mentions.size === 0) return DecorationSet.empty;
+  if (references === null || (references.targets.size === 0 && references.mentions.size === 0)) {
+    return DecorationSet.empty;
+  }
   const shown = new Set(revealed === "" ? [] : revealed.split(" "));
   const decorations: Decoration[] = [];
   for (const candidate of candidates.find()) {
     const spec = candidate.spec as CandidateSpec;
-    const target = answerFor(answers, spec);
+    const target = answerFor(references, spec);
     if (!target) continue;
     const to = drawnEnd(candidate, target);
     if (to <= candidate.from || shown.has(`${candidate.from}:${to}`)) continue;
     decorations.push(
       Decoration.inline(candidate.from, to, { class: HIDDEN_TEXT_CLASS }),
-      Decoration.widget(candidate.from, titleWidget(target), {
+      Decoration.widget(candidate.from, titleWidget(target, references.statusMark), {
         ignoreSelection: true,
         // Widgets with the same key are interchangeable, so ProseMirror keeps the drawn one.
         key: JSON.stringify([target, spec.marks]),
@@ -465,7 +463,8 @@ function sameTargets(
     } else if (
       target.href !== other.href ||
       target.title !== other.title ||
-      target.titleKey !== other.titleKey ||
+      target.status !== other.status ||
+      target.label !== other.label ||
       target.length !== other.length
     ) {
       return false;
@@ -480,6 +479,7 @@ function sameReferences(left: EditorReferences, right: EditorReferences): boolea
   return (
     left.scan === right.scan &&
     left.onKeys === right.onKeys &&
+    left.statusMark === right.statusMark &&
     sameTargets(left.targets, right.targets) &&
     sameTargets(left.mentions, right.mentions)
   );
@@ -496,10 +496,12 @@ function dispatchReferenceChange(view: EditorView, change: ReferenceChange): voi
  * each candidate's key resolves to, and what each mention draws; both reach the plugin through
  * `setReferences`, as a host's change marks reach `./editor-change-decorations.ts`, because a
  * host class written on editor DOM is read back as an edit. A resolved candidate is drawn as its
- * target's title, a link carrying `data-dispatch-href` (words and no link for a target that
- * opens no page), with its stored text hidden; while the focused editor's selection touches it,
- * the stored text shows instead, so an author edits what is stored. An edit re-reads only the
- * text blocks it touched; mapping carries the other candidates.
+ * target's title, after the host's mark of the status the target names, a link carrying
+ * `data-dispatch-href` (words and no link for a target that opens no page), with its stored text
+ * hidden; while the focused editor's selection touches it,
+ * the stored text shows instead, so an author edits what is stored. An edit, the author's or a
+ * peer's, re-reads the text blocks from the first place it touched to the last; mapping carries
+ * the other candidates.
  */
 export const referenceDecorationsPlugin = $prose(
   () =>
@@ -537,7 +539,7 @@ export const referenceDecorationsPlugin = $prose(
           }
           return {
             candidates,
-            decorations: drawnDecorations(state.doc, candidates, answers, revealed),
+            decorations: drawnDecorations(state.doc, candidates, references, revealed),
             focused,
             keys:
               candidates === value.candidates ? value.keys : candidateKeys(candidates, value.keys),
@@ -577,8 +579,8 @@ export const referenceDecorationsPlugin = $prose(
  *  before; `null` draws none. A value saying what the current one says changes nothing. */
 export function setReferences(view: EditorView, references: EditorReferences | null): void {
   // A host writes its references from an effect, and an effect of a child runs after the effect
-  // of the parent that tore this editor down (INFRA-2409), so the write can arrive here after
-  // the view is gone; `dispatchReferenceChange` reads the same flag.
+  // of the parent that tore this editor down, so the write can arrive here after the view is
+  // gone; `dispatchReferenceChange` reads the same flag.
   if (view.isDestroyed) return;
   const current = referencesKey.getState(view.state);
   if (current === undefined || current.references === references) return;
@@ -589,5 +591,15 @@ export function setReferences(view: EditorView, references: EditorReferences | n
   ) {
     return;
   }
+  // The host's answer for a title arrives whenever its read does, which can be after a key moved
+  // the caret and before ProseMirror read the move, and the redraw of the titles has ProseMirror
+  // write the selection it holds over the page's. So ProseMirror reads the page first, where
+  // `canReadTheCaret` says it may, and the redraw writes the caret the page already shows. The read
+  // is here and not in `dispatchReferenceChange`, which the plugin's own `focus` and `blur` DOM
+  // handlers call too: prosemirror-view runs a plugin's `handleDOMEvents` before its own focus
+  // handler sets `view.input.lastFocus`, which `DOMObserver.flush` reads to tell the browser's
+  // reset of the caret to the document's start on a focus from the reader's own caret, so a read in
+  // the plugin's `focus` handler could take that reset as the reader's caret.
+  if (canReadTheCaret(view)) readThePage(view);
   dispatchReferenceChange(view, { kind: "references", references });
 }

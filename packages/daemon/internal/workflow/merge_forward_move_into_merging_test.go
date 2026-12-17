@@ -83,10 +83,12 @@ func mergerTold(t *testing.T, pool *pgxpool.Pool, when string, launch uint64) {
 // mergerAskedInMerging is LEGION-208 on the default steps in merging, its merger's claim held at
 // launch 1 in state (mergerClaimAt; no claims row where state is ""), and the conflict two reads
 // confirm with a check the base requires not green: the merger is asked, its ask's row is queued,
-// and the record's ask is told no launch yet.
+// and the record's ask is told no launch yet. Dispatch holds an empty set of checks at the head,
+// so no CI holds a move into retro (retroHold).
 func mergerAskedInMerging(t *testing.T, state supervise.ClaimState) *pgxpool.Pool {
 	t.Helper()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+	noChecksAt(t, pool, "LEGION-208", "sjawhar/legion", conflictHead)
 	if state != "" {
 		mergerClaimAt(t, pool, 1, state)
 	}
@@ -143,7 +145,7 @@ func movesIntoMerging(t *testing.T, pool *pgxpool.Pool, want []record.MergeForwa
 	}
 	before := mergeForwardMessages(t, pool)
 	applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 	}

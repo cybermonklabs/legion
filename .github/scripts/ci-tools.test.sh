@@ -28,8 +28,8 @@
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
-# a ghcr-mirror row with a primary, a ghcr-mirror row without one (jj's shape, where mise fetches
-# the primary bytes), an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
+# a ghcr-mirror row with a primary, a ghcr-mirror row without one, whose primary bytes a third
+# party fetches, an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
@@ -67,7 +67,7 @@
 # in that case and in every other, is the real mktemp.
 #
 # Run from anywhere: .github/scripts/ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:ci_tools_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Each digest and each payload below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a value that failed to build would be written
@@ -153,8 +153,6 @@ exec "$real_mktemp" "\$@"
 SH
 chmod 0755 "$work/bin/mktemp"
 
-# The three payloads, one per source kind, and a copy of each with one byte changed. Nothing is
-# pulled: each digest below is read off the bytes this file just wrote.
 printf 'the bytes a release asset would hold\n' > "$work/payloads/tarred"
 printf 'jj, the binary inside a release tarball\n' > "$work/payloads/jjlike"
 printf 'the bun binary an install puts on PATH\n' > "$work/payloads/packaged"
@@ -170,7 +168,6 @@ corrupt "$work/payloads/tarred" "$work/payloads/tarred.changed"
 corrupt "$work/payloads/jjlike" "$work/payloads/jjlike.changed"
 corrupt "$work/payloads/packaged" "$work/payloads/packaged.changed"
 
-# digest_of <file>: the sha256 the manifest writes bare.
 digest_of() { sha256sum -- "$1" | awk '{ print $1 }'; }
 
 TARRED=$(digest_of "$work/payloads/tarred")
@@ -180,9 +177,6 @@ TARRED_CHANGED=$(digest_of "$work/payloads/tarred.changed")
 JJLIKE_CHANGED=$(digest_of "$work/payloads/jjlike.changed")
 PACKAGED_CHANGED=$(digest_of "$work/payloads/packaged.changed")
 
-# The npm package's tarball, which holds the binary at the member the row names, one whose
-# member is the changed copy, and one healthy tarball that holds no such member at all, which
-# is the tar arm's other outcome.
 mkdir -p "$work/npm-build/package/bin" "$work/npm-build/package/doc"
 cp "$work/payloads/packaged" "$work/npm-build/package/bin/packaged"
 tar -czf "$work/payloads/packaged.tgz" -C "$work/npm-build" package/bin/packaged
@@ -202,8 +196,6 @@ cp "$work/payloads/wheeled" "$work/wheel-build/wheeled-7.0.0/wheeled"
 cp "$work/payloads/wheeled" "$work/wheel-build/wheeled-7.0.0.data/scripts/wheeled"
 printf 'Name: wheeled\n' > "$work/wheel-build/wheeled-7.0.0.dist-info/METADATA"
 tar -czf "$work/payloads/wheeled.tar.gz" -C "$work/wheel-build" wheeled-7.0.0/wheeled
-# Another archive holding that same member: the bytes the row pins are inside it and it is not
-# the archive `primary_digest` names, which is what a case holds the archive's own digest to.
 printf 'a release note the pinned tarball does not hold\n' > "$work/wheel-build/wheeled-7.0.0/NOTES"
 tar -czf "$work/payloads/wheeled.other.tar.gz" -C "$work/wheel-build" \
   wheeled-7.0.0/wheeled wheeled-7.0.0/NOTES
@@ -292,8 +284,6 @@ patch(flagged, 8, struct.unpack_from("<H", body, header_of(body) + 8)[0] | 0x000
 patch(methoded, 10, 99)
 PY
 
-# The plugin tarball a second source serves whole, and a tarball whose member is the row's bytes,
-# which is the member rule on an archive that is no wheel.
 mkdir -p "$work/plugin-build" "$work/tarmember-build"
 printf 'the provider plugin binary, archive and all\n' > "$work/plugin-build/pulumi-resource-plugin"
 tar -czf "$work/payloads/plugin.tar.gz" -C "$work/plugin-build" pulumi-resource-plugin
@@ -320,13 +310,8 @@ PY
 # stderr to say why.
 TAR_WHY='(tar exit 2); what tar printed on stderr above says why'
 
-# The sentence a write error of this run is refused in, written once because that is what the
-# four cases below claim: the stand-in mktemp hands one fetch the file the sentence names, curl
-# cannot write it, and the refusal names this run and that file and no service at all.
 WRITE_WHY="this run could not write $mktemp_answer (curl exit 23), which says nothing about any source or the bytes it serves — refusing"
 
-# The CLI tarball: one archive two services serve, which is the row whose primary is a service
-# of its own and whose second source is the release asset.
 mkdir -p "$work/cli-build"
 printf 'the CLI two services serve the same bytes of\n' > "$work/cli-build/clitool"
 tar -czf "$work/payloads/clitool.tar.gz" -C "$work/cli-build" clitool
@@ -476,7 +461,7 @@ tools:
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
-  # an archive that is no wheel. A third party fetches its primary bytes, as jj's does.
+  # an archive that is no wheel. A third party fetches its primary bytes, as Bun's does.
   - name: tarmembered
     version: 9.0.0
     digest: $JJLIKE
@@ -625,9 +610,6 @@ run() {
   set -e
 }
 
-# run_with_mktemp <row> <target> <function> <argument…>: that same run with the stand-in mktemp
-# answering that row's temporary file with a symlink to <target>. The control file is written for
-# this call and removed after it, so every other case runs with the real mktemp.
 run_with_mktemp() {
   printf '%s %s\n' "$1" "$2" > "$mktemp_control"
   run "${@:3}"
@@ -644,14 +626,10 @@ run_real() {
   set -e
 }
 
-# asked_for <log> <prefix>: true when the origin was asked for a path under that prefix.
 asked_for() { grep -q "^$2" "$1" && echo true || echo false; }
 
-# nothing_at <path>: true when nothing is there, which is what every refusal leaves at the
-# destination.
 nothing_at() { [ -e "$1" ] && echo false || echo true; }
 
-# temporary_files: what the helper left under RUNNER_TEMP, which is nothing on every path.
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
 # What `recorded_ladder` writes in place of the tenth argument, which is the file this run's own
@@ -993,9 +971,6 @@ check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: github-release — ci_tools_fetch_primary cannot write the file this run gave it"
-# The fetch that reads the primary alone has a write error arm of its own, and this is what
-# drives it: the same symlink, the same exit 23, and a refusal that names this run and leaves
-# the archive the primary serves at no destination.
 origin primary-only-write-error
 dest="$work/dest/primary-only-write-error"
 run_with_mktemp tarred "$work/dest" ci_tools_fetch_primary tarred "$dest"
@@ -1062,8 +1037,8 @@ check "and no write error of this run was claimed" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a row whose primary bytes a third party fetches"
-# jj's shape: mise fetches the primary bytes, so there is no primary here to try. Either entry
-# goes straight to the copy, and neither reads a release asset.
+# A third party fetches the primary bytes, so there is no primary here to try. Either entry goes
+# straight to the copy, and neither reads a release asset.
 origin third-party-primary
 dest="$work/dest/third-party-primary"
 run ci_tools_fetch_fallback jjlike "$dest"
@@ -1114,7 +1089,6 @@ check "nothing is at the destination" "$(nothing_at "$dest")"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: npm — the registry refuses"
-# The row has no primary, so the refusal names the one source this row has.
 origin npm-refuses
 rm -- "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
 dest="$work/dest/npm-refuses"
@@ -1171,9 +1145,9 @@ check "and the blob the digest names was" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ci_tools_source_name"
-# The one reader of a source word: .github/actions/install-jj and .github/actions/setup-bun take
-# both of theirs from here, so a row that moved to another second source cannot leave an action
-# naming a service that served no byte of what it installed.
+# The one reader of a source word: .github/actions/setup-bun takes both of its words from here, so
+# a row that moved to another second source cannot leave that action naming a service that served
+# no byte of what it installed.
 # These cases read the manifest and no source, so the base is a port nothing listens on.
 base="http://127.0.0.1:1"
 run ci_tools_source_name tarred primary
@@ -1188,9 +1162,6 @@ run ci_tools_source_name oddsource second
 check "a word no second source is read from fails" "$(is "$status" 1)"
 check "naming the row, the word and the six" \
   "$(contains "$out" "^::error::ci-tools: oddsource: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases$")"
-# Each side is the row's own word and neither is the other's default: this row's primary is a
-# service of its own, and `github-release` is its second source, which is a word a row may now
-# write on either side.
 run ci_tools_source_name clitool primary
 check "a primary that is no release asset is the row's own word" "$(is "$out" "pulumi-releases")"
 run ci_tools_source_name clitool second
@@ -1287,7 +1258,6 @@ check "read the wheel" "$(is "$(asked_for "$log" "/$WHEEL_PATH")" true)"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
 
 echo "case: pulumi-releases — the member of a .tar.gz is the row's bytes"
-# The same member rule on an archive that is no wheel, which tar reads as the npm fetch does.
 origin url-tar-member
 dest="$work/dest/url-tar-member"
 run ci_tools_fetch tarmembered "$dest"
@@ -1471,8 +1441,6 @@ for damage in flagged:RuntimeError method:NotImplementedError; do
 done
 
 echo "case: ci_tools_fetch_primary places the archive the primary served"
-# What .github/scripts/ci-tools-proof.sh needs: a row whose `digest` is of a member is staged as
-# the archive that URL serves, held to the row's `primary_digest`.
 origin fetch-primary
 dest="$work/dest/fetch-primary"
 run ci_tools_fetch_primary wheeled "$dest"

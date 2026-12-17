@@ -19,10 +19,10 @@ import (
 // gateOpened), never in silence: one log line for each version passed over, naming the issue, the
 // generation, the version, its document, its giver and the plan the first step runs; one
 // plan-not-taken notice to the issue's architect that names the same; and no row of the old plan
-// left in the three plan tables, so its walk never reads it, also where it stood at the issue's
-// own generation: the first step stores the project's default steps in their place. The owner is
-// any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan for an
-// issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
+// left in issue_plans, plan_tasks and plan_steps, so its walk never reads it, also where it stood at
+// the issue's own generation: the first step stores the project's default steps in their place. The
+// owner is any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan
+// for an issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
 // control); each is carried to the issue's generation and its first step starts, and nobody is
 // told or logged. The twin: an issue given no plan starts planning on the default steps, with no
 // notice and no log line.
@@ -284,5 +284,41 @@ func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 	}
 	if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
 		t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want the default steps alone: both versions of the earlier owner deleted", got)
+	}
+}
+
+// Passing over a plan can delete every task of the current generation. Both first-step
+// replacement and a new owner's registration must transfer its settled choice with the value.
+func TestPassingOverAnEarlierOwnerKeepsTheRunsFixChoice(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		for _, register := range []bool{false, true} {
+			t.Run(fmt.Sprintf("enabled=%t/register=%t", enabled, register), func(t *testing.T) {
+				t.Parallel()
+				pool := migratedPool(t)
+				engine := engineRunningByDefault(t, "implementer", "reviewer")
+				engine.cfg.FixesCI = new(enabled)
+				const key = "LEGION-209"
+				recordedAt(t, pool, key, "LEGION-208")
+				mustTake(t, "the earlier owner's plan", applyFacts(t, pool, engine)(planID(key, 1, 1),
+					ownersPlan(t, key, 1, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+				firstPlan(t, pool, engine, key)
+				recordedAt(t, pool, key, key)
+				engine = withFixesCI(engine, !enabled)
+				if register {
+					next := ownersPlan(t, key, 1, 2, givenTask(t, "Build the gadget.", "implementer", "reviewer"))
+					next.GivenBy = subArchitect(t, key)
+					mustTake(t, "the new owner's replacement", applyFacts(t, pool, engine)(planID(key, 1, 2), next))
+					if stored := planStandingOf(t, pool, engine, key, 1).plan; stored.FixChoice() != (record.FixChoice{Enabled: enabled, Settled: true}) {
+						t.Fatalf("the new owner's replacement choice = %+v, want settled fixes_ci %t", stored.FixChoice(), enabled)
+					}
+				}
+				firstStep(t, pool, engine, key)
+				stored := planStandingOf(t, pool, engine, key, 1).plan
+				if len(stored.Tasks) != 1 || stored.Tasks[0].FixesCI != enabled || !stored.Tasks[0].FixesSettled {
+					t.Fatalf("the plan after passing over the earlier owner = %+v, want one task with settled fixes_ci %t", stored, enabled)
+				}
+			})
+		}
 	}
 }

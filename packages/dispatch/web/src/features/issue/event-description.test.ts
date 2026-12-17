@@ -4,11 +4,11 @@ import {
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
 } from "@legion/contracts";
-
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
 import { activityDescription } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -112,6 +112,102 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
+const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
+  actor: { id: "pull-request-close", kind: "system" },
+  created_at: "2026-09-19T00:00:00Z",
+  id: 91,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  },
+  seq: 4,
+  type: "issue.pull_request_closed",
+};
+
+test("both event views name the closed pull request and why Dispatch closed it", () => {
+  const { since } = closedPullRequest.payload;
+  const link = {
+    prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
+    source: undefined,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
+  for (const [rule, status, reason] of [
+    ["done", "done", `its issue had been done since ${since}`],
+    ["backlog", "backlog", `its issue had been in backlog since ${since}`],
+    ["idle", "in_progress", "nobody changed it for 7 days"],
+  ] as const) {
+    const closed = {
+      ...closedPullRequest,
+      payload: { ...closedPullRequest.payload, rule, status },
+    };
+    expect(eventDescription(closed)).toEqual(["Closed pull request ", link, `: ${reason}`]);
+    expect(activityDescription(closed)).toEqual(["closed pull request ", link, `: ${reason}`]);
+  }
+});
+
+test("both event views explain attribution moves and keep retained events readable", () => {
+  for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
+    for (const endpoints of [
+      { from: "CORE-1", to: "CORE-2" },
+      { from: null, to: "CORE-2" },
+      { from: "CORE-1", to: null },
+    ]) {
+      const moved: Extract<DispatchEvent, { type: "issue.pull_request_attribution_changed" }> = {
+        ...closedPullRequest,
+        actor: { kind: "system", id: "delivery-attribution" },
+        type: "issue.pull_request_attribution_changed",
+        payload: {
+          repo: "acme/widgets",
+          number: 42,
+          url: "https://github.com/acme/widgets/pull/42",
+          ...endpoints,
+          source: "title_body",
+          ...(reason === undefined ? {} : { reason }),
+        },
+      };
+      const movement = `from ${endpoints.from ?? "no issue"} to ${endpoints.to ?? "no issue"}, decided by title_body${reason === undefined ? "" : `: ${reason}`}`;
+      expect(eventDescription(moved)).toEqual([`Pull request acme/widgets#42 moved ${movement}`]);
+      expect(activityDescription(moved)).toEqual([
+        `moved pull request acme/widgets#42 ${movement}`,
+      ]);
+    }
+  }
+});
+
+test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
+  const closed = {
+    ...closedPullRequest,
+    payload: { ...closedPullRequest.payload, repo: "acme/[a](b)\\c" },
+  };
+  expect(activityDescription(closed)).toEqual([
+    "closed pull request ",
+    {
+      prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
+      source: undefined,
+      taskComments: WHOLE_TEXT,
+      tree: undefined,
+    },
+    ": its issue had been done since 2026-09-10T12:00:00Z",
+  ]);
+  for (const url of [
+    "https://github.com.example.com/acme/widgets/pull/42",
+    "https://github.com/acme/widgets/pull/42) [other](https://example.com",
+  ]) {
+    expect(activityDescription({ ...closed, payload: { ...closed.payload, url } })).toEqual([
+      "closed pull request acme/[a](b)\\c#42: its issue had been done since 2026-09-10T12:00:00Z",
+    ]);
+  }
+});
+
 // A result's role is the one the recording session holds on the issue it recorded on, and empty
 // where it holds none there. The line names that issue in place of a role named "", and a
 // person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
@@ -153,7 +249,7 @@ test("eventDescription labels an edited ask with its new question", () => {
   // never carries the question's source.
   expect(eventDescription(editedAskEvent())).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree: undefined },
   ]);
 });
 
@@ -161,7 +257,7 @@ test("eventDescription hands an ask's question the tree its event carries", () =
   const tree = { content: [], type: "doc" };
   expect(eventDescription({ ...editedAskEvent(), trees: { "payload.question": tree } })).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree },
   ]);
 });
 
@@ -216,6 +312,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
     {
       prose: "Ship it on Friday.",
       source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
   ]);
@@ -258,7 +355,12 @@ function answeredAskEvent(
 }
 
 test("eventDescription says an answer changed when it replaced an earlier one", () => {
-  const question = { prose: "Publish?", source: ASK_SOURCE, tree: undefined };
+  const question = {
+    prose: "Publish?",
+    source: ASK_SOURCE,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
   expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: ", question]);
   expect(
     eventDescription(
@@ -804,6 +906,7 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {
@@ -829,5 +932,27 @@ test.each([
   };
   expect(eventDescription(event), "issue activity line for the inherited-priority change").toEqual([
     line,
+  ]);
+});
+
+// The issue's history reads its events with no check of the type, so an event a later build of
+// Dispatch added reaches its line too. It reads as its type, as the server wrote it, in parts a
+// pinned event spreads after its actor (`IssuePins`).
+test("an event of a type this build does not know reads as its type", () => {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-11-02T09:15:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+    project: "CORE",
+    seq: 12,
+    type: "artifact.archived",
+  } as unknown as DispatchEvent;
+  expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
+    { actor: event.actor },
+    " ",
+    "Event recorded: artifact.archived",
   ]);
 });

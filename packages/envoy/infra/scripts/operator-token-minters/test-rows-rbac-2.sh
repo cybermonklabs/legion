@@ -28,7 +28,6 @@
 #        controller and is one too; and legion/worker allowed, by name in kube-system, a patch of one
 #        Deployment, an exec of one pod or an ephemeral container of it is one naming the chain (N3).
 
-# --- (aj) Anyone unauthenticated, on every cluster. ---
 if row aj; then
   base_world
   add_cluster other-cluster us-east1
@@ -40,7 +39,6 @@ if row aj; then
   passed "(aj) the Group system:unauthenticated bound to create namespaces on another cluster is a finding"
 fi
 
-# --- (ak) Custom resources in a guarded namespace, from the API server's discovery. ---
 if row ak; then
   base_world
   echo sandboxes.agents.x-k8s.io >"$world/clusters/operator-cluster/api-resources"
@@ -51,8 +49,6 @@ if row ak; then
     "legion/worker with create on sandboxes in envoy-operator"
   passed "(ak) create on a custom resource in a guarded namespace is a finding"
 
-  # P3-6: update of one, and a custom resource whose CRD group ends in k8s.io without being one of
-  # Kubernetes' own groups.
   base_world
   echo sandboxes.agents.x-k8s.io >"$world/clusters/operator-cluster/api-resources"
   subject_grant operator-cluster "$(sa_subject legion worker)" update agents.x-k8s.io sandboxes "" envoy-operator ""
@@ -84,7 +80,6 @@ if row ak; then
   passed "(ak) a discovery that cannot be read whole reads UNKNOWN"
 fi
 
-# --- (am) Each --agent-namespace pattern matches something, or reads UNKNOWN. ---
 if row am; then
   base_world
   mapfile -t args < <(args_without --agent-namespace)

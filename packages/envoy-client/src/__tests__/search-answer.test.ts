@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -51,6 +53,68 @@ describe("searchAnswer: degraded wording", () => {
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
     expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
+  });
+
+  test("labels keyword results after the meaning statement times out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain("Searched by keyword only: meaning search timed out.");
+    expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels results read around a search index still being built", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_INDEXES_BUILDING };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
+    );
+    expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+  });
+
+  test("a busy search's answer prints the keyword-only warning that released clients print", () => {
+    // A search that found every meaning-search slot held answers its keyword hits alone, marked
+    // with the value Dispatch answers it with (packages/envoy's
+    // TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly). Clients already released look
+    // `degraded` up in a map of two values, the one below and meaning_timeout, with the words
+    // below, and drop any other value from both their text and their details, so a value of its
+    // own would reach them as no warning at all. This formatter keeps that map and that lookup
+    // unchanged, so what it prints here is what they print.
+    const busy = "embedder_unavailable";
+    const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text.split("\n").slice(0, 2)).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search was unavailable for this request.",
+    ]);
+    expect(details.degraded).toBe(busy);
+    // The constant Dispatch's Go value is generated from is that released string.
+    expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
+  });
+
+  test("labels keyword results at a cut after the meaning statement times out", () => {
+    // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
+    // statement ran out answers its keyword hits at the cut marked as one of the present does.
+    // A hit at a cut can leave out its snippet (`Dispatch-As-Of-Absent`), and its line then names
+    // the cut in the snippet's place, under the same notice.
+    const cut = "2026-11-15T16:30:00Z";
+    const { snippet: _snippet, ...leftOut } = hit;
+    const search = {
+      ...fakeSearchResponse([leftOut as SearchResult], { took_ms: 9 }),
+      degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
+    };
+    const { text, details } = searchAnswer(
+      search,
+      "astrolabe",
+      undefined,
+      "http://dispatch.test",
+      cut
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search timed out.",
+      `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
+    ]);
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
   test("names the degraded reason even when the fallback finds nothing", () => {
@@ -250,7 +314,7 @@ describe("searchAnswer: where an ask hit stands", () => {
   test("a closing reason's later lines are indented under the hit, as an answer's are", () => {
     const resolution = {
       kind: "resolved" as const,
-      reason: "Settled in the spec.\r\nSee the decision block.\n\nNo further work.",
+      reason: "Settled in the spec.\r\nSee the ask block.\n\nNo further work.",
       actor: { kind: "user" as const, id: "ada@example.com" },
       at: "t3",
     };
@@ -259,7 +323,7 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHeader,
       askLine,
       "  Closed with no answer: resolved by user ada@example.com at t3: Settled in the spec.",
-      "    See the decision block.",
+      "    See the ask block.",
       "    ",
       "    No further work.",
     ]);
@@ -275,7 +339,7 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHeader,
       askLine,
       "  Closed after an answer: resolved by user ada@example.com at t3: Settled in the spec.",
-      "    See the decision block.",
+      "    See the ask block.",
       "    ",
       "    No further work.",
       "  Last answer by ada@example.com at t1 · options chosen: none",
@@ -376,5 +440,55 @@ describe("searchAnswer: an edited post's hit", () => {
       askHeader,
       "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
     ]);
+  });
+});
+
+describe("searchAnswer: the id of the search's record", () => {
+  // Dispatch answers a search with the id of its record (search_id), which the command
+  // bar reports an opened hit under. This client reads the members it knows by name and names no
+  // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
+  // a Dispatch built before the record does.
+  test("an answer that carries search_id reads as one without it", () => {
+    const without = fakeSearchResponse([hit], { took_ms: 9 });
+    const carrying: SearchResponse & { readonly search_id: string } = {
+      ...without,
+      search_id: "0b7f3c1e-5d2a-4c8e-9f61-2a4b6c8d0e1f",
+    };
+
+    expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
+      searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
+    );
+  });
+});
+
+describe("searchAnswer: a count that stopped at its cap", () => {
+  // Dispatch counts matches up to its cap and sets total_capped where more match, so the text
+  // shows the count as the cap and more, and the details carry the flag beside the total.
+  const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
+
+  test("shows the count as 1000+ and carries total_capped in the details", () => {
+    const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
+      "Each kind lists only its best 100 matches, so 300 of the 1000+ can be paged to; narrow the query or name a project to reach the rest.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details).toMatchObject({ total: 1000, total_capped: true, reachable: 300 });
+  });
+
+  test("an exact count of the same size shows no + and its details carry no total_capped", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], page),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")[0]).toBe('1 result for "astrolabe" (showing 1-1 of 1000, 9 ms)');
+    expect(text).not.toContain("1000+");
+    expect(details).not.toHaveProperty("total_capped");
   });
 });

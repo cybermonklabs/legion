@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree is the reviewer's probe of
@@ -475,14 +476,14 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA"); err == nil {
+	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA", now); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 
 	board, timeline := newFakeLiveConn(), newFakeLiveConn()
 	rig.hub.Subscribe(board, subscribeFrame("board", legionView("INFRA")))
 	rig.hub.Subscribe(timeline, subscribeFrame("timeline", presetView(deliveryLiveTimeline, 7, "")))
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		rig.hub.Close(board)
 		rig.hub.Close(timeline)
 	})

@@ -1,8 +1,9 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-import { inputMethodKey } from "../../lib/input-method-key";
+import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
+import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -44,9 +45,10 @@ import { decisionBehind, nextQuestion, rowKeyOf } from "./tree-keys";
  * Every block of the focused row's words whose content runs past its box - a code block, a
  * table, a diagram's preview - keeps a tab stop of its own, so a reader on the keyboard can
  * scroll it; one whose content fits has nowhere to scroll and keeps none (`RowText.tsx`'s
- * `useOutOfTabOrder`). On that block, or inside it, the keys the browser scrolls by are the
- * browser's: the tree moves, folds and says nothing for them (`scrollsABlock`), and Escape gives
- * the row back, as it does from any control inside a row.
+ * `useOutOfTabOrder`). So does the box a row's read-only document scrolls in
+ * (`StagedDocument.tsx`'s `EditorBox`). On a block that keeps its stop, or inside one, the keys
+ * the browser scrolls by are the browser's: the tree moves, folds and says nothing for them
+ * (`scrollsABlock`), and Escape gives the row back, as it does from any control inside a row.
  */
 export interface TreeKeyboard {
   /** The element the rows are drawn in, which is the tree itself. */
@@ -111,11 +113,11 @@ const NODE_ROW = "[data-node-row]";
 /** How far a tree reaches when a key steps to its end. */
 const END = Number.MAX_SAFE_INTEGER;
 
-/** A block of a row's words that scrolls its own content and keeps a tab stop of its own while
- *  its row holds the focus: each code block, table and diagram's preview. It is known by the mark
- *  `RowText.tsx`'s `useOutOfTabOrder` puts on each scroller `keepScrollers` keeps,
- *  `data-kept-scroller`, and takes off wherever it leaves the tab order or the hook lets it go. */
-const KEPT_SCROLLER = `${NODE_ROW} [data-kept-scroller]`;
+/** A block that scrolls its own content and keeps a tab stop of its own: each code block, table
+ *  and diagram's preview of the focused row's words, and the box a row's read-only document
+ *  scrolls in while the document runs past it. It is known by the mark `KEPT_SCROLLER`, which
+ *  whoever keeps the stop puts on the block and takes off wherever the stop goes. */
+const KEPT_SCROLLER_SELECTOR = `[${KEPT_SCROLLER}]`;
 
 /** The keys of this keymap the browser also scrolls by: the arrows, Home and End. It scrolls the
  *  box the focus is in where that box scrolls the key's way - Right a wide code block - and the
@@ -170,6 +172,7 @@ export function treeEnterKey({
   readonly moveTo: (index: number) => void;
 }): KeyBinding {
   return {
+    effect: "moves the reader",
     id: "tree-enter",
     keys: ["Tab", "Shift+Tab"],
     label: "Move into the tree",
@@ -210,9 +213,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     return () => window.removeEventListener("keydown", note, true);
   }, []);
   /** Whether the key being pressed now is one the browser scrolls by, pressed on a block that
-   *  keeps its tab stop or inside one (`KEPT_SCROLLER`): the browser scrolls the block, or the
-   *  page, so the tree takes none of it, and the keymap prevents nothing. A key the event has
-   *  finished with is pressed no longer, so while `?` reads the bindings this is false. */
+   *  keeps its tab stop or inside one (`KEPT_SCROLLER_SELECTOR`): the browser scrolls the block,
+   *  or the page, so the tree takes none of it, and the keymap prevents nothing. A key the event
+   *  has finished with is pressed no longer, so while `?` reads the bindings this is false. */
   const scrollsABlock = (): boolean => {
     const event = pressing.current;
     return (
@@ -220,7 +223,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       event.eventPhase !== Event.NONE &&
       SCROLL_KEYS[event.key] === true &&
       event.target instanceof Element &&
-      event.target.closest(KEPT_SCROLLER) !== null
+      event.target.closest(KEPT_SCROLLER_SELECTOR) !== null
     );
   };
 
@@ -303,6 +306,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     // The tree is one tab stop, which Tab from the page itself enters (`treeEnterKey`).
     treeEnterKey({ moveTo, rows: () => drawn().elements }),
     {
+      effect: "moves the reader",
       id: "tree-next",
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
@@ -315,6 +319,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => reading() && !scrollsABlock() && drawn().elements.length > 0,
     },
     {
+      effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
@@ -329,6 +334,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     {
       // Home and End are the page's own scroll keys everywhere else, so they move through the
       // tree only while the reader is standing in it.
+      effect: "moves the reader",
       id: "tree-first",
       keys: "Home",
       label: "Move to the first row",
@@ -337,6 +343,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => inTheTree() && !scrollsABlock(),
     },
     {
+      effect: "moves the reader",
       id: "tree-last",
       keys: "End",
       label: "Move to the last row",
@@ -347,6 +354,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     {
       // Right unfolds what is closed and then steps into it, which is the WAI-ARIA tree
       // pattern's rule for the key.
+      // Into a child, into a zoom, or the focused row's branch opened: each moves the reader.
+      effect: "moves the reader",
       id: "tree-unfold",
       keys: "ArrowRight",
       label: "Unfold the focused row, or move into it",
@@ -382,6 +391,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
     },
     {
+      // To the parent, into a zoom, or the focused row's branch folded: each moves the reader.
+      effect: "moves the reader",
       id: "tree-fold",
       keys: "ArrowLeft",
       label: "Fold the focused row, or move to its parent",
@@ -434,6 +445,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => !scrollsABlock() && at(drawn().elements) !== -1,
     },
     {
+      // The pin is a toggle: the focused row's body is open already, and the focus stays on it.
+      effect: "moves nothing",
       id: "tree-pin",
       keys: "o",
       label: "Keep the focused row's body open",
@@ -452,6 +465,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // control of the row they are standing on (WCAG 2.1.1). The key presses the control the
       // row draws, which is what a pointer does, and is offered exactly while that control is
       // drawn and would take a click.
+      // Keep writes the decision, and its control keeps the focus on the row (`keepFocusOnRow`).
+      effect: "moves nothing",
       id: "tree-keep",
       keys: "Shift+K",
       label: `${CONTROL_LABELS.keep_decision} the focused decision`,
@@ -464,6 +479,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => rowAction("keep") !== null,
     },
     {
+      // Change opens a form whose field takes the caret (below), which moves the reader.
+      effect: "moves the reader",
       id: "tree-change",
       keys: "Shift+C",
       label: `${CONTROL_LABELS.change_decision} the focused decision`,
@@ -485,6 +502,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // presses - and the last comes back to the first, so a row that points at several things
       // is read through them all; Enter on the one the key left the focus on is the browser's
       // own, and follows the link or presses the control (`tree-edit` leaves it Enter).
+      effect: "moves the reader",
       id: "tree-link",
       keys: "f",
       label: "Move to the next link or control on the focused row",
@@ -499,6 +517,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => rowStops().length > 0,
     },
     {
+      effect: "moves the reader",
       id: "tree-zoom-in",
       keys: ".",
       label: "Zoom into the focused row",
@@ -519,6 +538,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: () => at(drawn().elements) !== -1,
     },
     {
+      effect: "moves the reader",
       id: "tree-zoom-out",
       keys: ",",
       label: "Zoom back out one level",
@@ -540,6 +560,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       when: reading,
     },
     {
+      // Words the reader selected in a text they may quote - a card in Details - make `q` the
+      // selection bar's, which quotes them in a reply (`useIssueKeymap.ts`): this one stands
+      // down while they are selected, so one press fires one binding.
+      effect: "moves the reader",
       id: "tree-question",
       keys: "q",
       label: "Move to the next open question",
@@ -551,9 +575,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         }
         goTo(question.id);
       },
-      when: reading,
+      when: () => reading() && quotableSelection() === null,
     },
     {
+      effect: "moves the reader",
       id: "tree-decision",
       keys: "w",
       label: "Move into the decision behind the focused row",
@@ -571,7 +596,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     {
       // Reply to the focused row: a comment, a message or an ask whatever its state sets
       // the line at the outline's foot to reply to it, as the row's own Reply does; the caret
-      // goes to the line.
+      // goes to the line, which moves the reader.
+      effect: "moves the reader",
       id: "tree-reply",
       keys: "r",
       label: `${CONTROL_LABELS.reply} to the focused row`,
@@ -589,6 +615,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     },
     {
       // The focused open question's Answer: sets the writer's answer (`OutlineWriter.answer`).
+      // It puts no caret in the line (`answerNode`) and the focus stays on the row, so it moves
+      // nothing.
+      effect: "moves nothing",
       id: "tree-answer",
       keys: "a",
       label: `${CONTROL_LABELS.answer} the focused question`,
@@ -604,6 +633,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       },
     },
     {
+      // It moves no focus, but draws rows above the focused row and scrolls that row back on
+      // screen (`IssueTree`'s `cycleDrawn`), which moves the reader.
+      effect: "moves the reader",
       id: "tree-cycle",
       keys: "z",
       label: "Cycle how much of the tree is drawn",
@@ -618,6 +650,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // stands for and draws no row of, so the chord that reaches them is the tree's: it puts
       // the focus on the group's first row and opens their own address, `/children`
       // (`IssueTree`'s `onChildren`).
+      effect: "moves the reader",
       id: "tree-children",
       keys: "t h",
       label: "Move to the issue's children",
@@ -637,6 +670,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // stopped on is followed by it, a button is pressed by it - and a key that took Enter
       // from them would leave a reader who reached them with no way to press them at all
       // (WCAG 2.1.1).
+      effect: "moves the reader",
       id: "tree-edit",
       keys: "Enter",
       label: "Put the caret in the focused row",
@@ -656,16 +690,17 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // (below). It extends the Escape the page already binds for its header controls, which
       // answers for a focused select and never for these two. The Escape that ends an input
       // method's composition is the input method's and leaves nothing (`inputMethodKey`): the
-      // keymap passes over one marked `isComposing`, and Safari's comes unmarked. It is offered
-      // from an editable inside the tree alone, while a row is edited: an editor elsewhere on the
-      // page has keys of its own, and no row's caret to leave.
+      // keymap passes over it, one marked `isComposing` and Safari's unmarked one at keyCode 229
+      // alike. It is offered from an editable inside the tree alone, while a row is edited: an
+      // editor elsewhere on the page has keys of its own, and no row's caret to leave.
+      // Leaving the caret gives the row the focus back, which moves the reader.
+      effect: "moves the reader",
       id: "tree-leave-caret",
       inEditable: true,
       keys: "Escape",
       label: "Leave the row's text",
       palette: false,
-      run: (event) => {
-        if (inputMethodKey(event)) return;
+      run: () => {
         (document.activeElement as HTMLElement | null)?.blur();
         // The editing's end gives the row the caret came from the focus back (`useNodeEditing`).
         tree.onEditEnd();
@@ -683,6 +718,8 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       // the row is where the keys that move through the tree are; from the row itself it leaves
       // the tree, once the page has cleared its filter by words and turned its filter off, which
       // come first in the key table's order.
+      // Either way the focus moves, to the row or off the tree, which moves the reader.
+      effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",
       label: "Leave the control, then the tree",

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -40,12 +41,12 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
-	put := []CheckState{
+	put := []HeldCheckState{
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k1", State: "yes", Roles: []string{"implementer", "tester"}, Seq: 3},
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k2", State: "yes", Roles: []string{"ci"}, CICase: "success", Seq: 4},
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k3", State: "no", Reason: "no_result", Roles: []string{}, CICase: "not_completed", Seq: 5},
 	}
-	want := HeadStates{Checks: []string{"k1", "k2", "k3"}, States: map[string]CheckState{}}
+	want := HeadStates{Checks: []string{"k1", "k2", "k3"}, States: map[string]HeldCheckState{}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, state := range put {
 			_, err := records.PutCheckState(ctx, tx, state)
@@ -69,11 +70,11 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
-	k1 := func(issue, head, state, reason string, seq int64) CheckState {
-		return CheckState{Issue: issue, Repo: checkStatesRepo, Head: head, Check: "k1", State: state, Reason: reason,
+	k1 := func(issue, head, state, reason string, seq int64) HeldCheckState {
+		return HeldCheckState{Issue: issue, Repo: checkStatesRepo, Head: head, Check: "k1", State: state, Reason: reason,
 			Roles: []string{"tester"}, CICase: "", Seq: seq}
 	}
-	put := func(state CheckState) bool {
+	put := func(state HeldCheckState) bool {
 		t.Helper()
 		var changed bool
 		inTx(t, st, func(tx pgx.Tx) {
@@ -93,7 +94,7 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 		})
 		return changed
 	}
-	stateAt := func(issue, head string) CheckState {
+	stateAt := func(issue, head string) HeldCheckState {
 		t.Helper()
 		held := headStatesOf(t, st, issue, head)
 		if len(held.States) != 1 {
@@ -154,7 +155,7 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; !reflect.DeepEqual(got, []string{"k1", "k2"}) {
 		t.Fatalf("the set of H1 after the late sequence 5 = %#v, want sequence 7's [k1 k2]", got)
 	}
-	if !putSet("ACME-1", checkStatesH1, nil, 9) {
+	if !putSet("ACME-1", checkStatesH1, []string{}, 9) {
 		t.Fatal("the set of no checks at sequence 9 changed nothing, want it to replace sequence 7's")
 	}
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got == nil || len(got) != 0 {
@@ -162,6 +163,45 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	}
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH3).Checks; got != nil {
 		t.Fatalf("the set of H3 = %#v, want none: no set of H3 was put", got)
+	}
+}
+
+// A nil set is a set the event did not tell (intake.DispatchCheckState.Checks), and PutCheckSet
+// writes nothing for it, whatever its sequence: a head with no set held still reads as none, not
+// as a head with no check, and a held set, empty or not, stays as it was.
+func TestANilSetIsNoSetOfTheHead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	putSet := func(head string, checks []string, seq int64) bool {
+		t.Helper()
+		var changed bool
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			changed, err = records.PutCheckSet(ctx, tx, "ACME-1", checkStatesRepo, head, checks, seq)
+			must(t, err)
+		})
+		return changed
+	}
+
+	if putSet(checkStatesH1, nil, 5) {
+		t.Fatal("a nil set of H1 at sequence 5 changed the row, want nothing written")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got != nil {
+		t.Fatalf("the set of H1 after a nil set = %#v, want none held", got)
+	}
+	if !putSet(checkStatesH1, []string{}, 7) || putSet(checkStatesH1, nil, 9) {
+		t.Fatal("the empty set of H1 at sequence 7 changed nothing, or a nil set at sequence 9 changed it")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got == nil || len(got) != 0 {
+		t.Fatalf("the set of H1 after a nil set over sequence 7's empty one = %#v, want the empty set kept", got)
+	}
+	if !putSet(checkStatesH3, []string{"k1"}, 3) || putSet(checkStatesH3, nil, 4) {
+		t.Fatal("the set [k1] of H3 at sequence 3 changed nothing, or a nil set at sequence 4 changed it")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH3).Checks; !reflect.DeepEqual(got, []string{"k1"}) {
+		t.Fatalf("the set of H3 after a nil set over sequence 3's [k1] = %#v, want [k1] kept", got)
 	}
 }
 
@@ -189,7 +229,7 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		}
 		return seq
 	}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issue, issue.Phase) })
 	if got := cursor(); got != 0 {
 		t.Fatalf("the cursor of an issue never read = %d, want 0", got)
 	}
@@ -214,13 +254,58 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	}
 }
 
+// The cursor of the boot's catch-up of check states of an issue the store records no row of is
+// kept all the same (check_state_cursors): a raise of it is answered by the read, a raise to a lower
+// sequence leaves it where it stands, and once the store records the issue the read still answers
+// the cursor raised before the issue's row, which a lower raise of the row does not lower either.
+// Control: with SetCheckStatesSeq writing nothing for a key with no issue row, the first read
+// answers 0.
+func TestTheCheckStatesCursorOfAnIssueWithNoRowIsKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	issue := issueFixture("LEGION-287")
+	cursor := func() int64 {
+		t.Helper()
+		var cursors map[string]int64
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			cursors, err = records.CheckStatesSeqs(ctx, tx, []string{issue.Key})
+			must(t, err)
+		})
+		return cursors[issue.Key]
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 30)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of an issue with no row raised to 30 = %d, want 30", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 12)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of an issue with no row after a raise to 12 = %d, want 30: it is never lowered", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor once the store records the issue = %d, want 30, the one raised before its row", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 20)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of the recorded issue after a raise to 20 = %d, want 30: it is never lowered", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 31)) })
+	if got := cursor(); got != 31 {
+		t.Fatalf("the cursor of the recorded issue after a raise to 31 = %d, want 31", got)
+	}
+}
+
 // The fence of a tester's handoff at serial S passes only where the daemon holds every state event
-// of the issue from the lowest serial it holds through S: with 3, 4 and 6 held, the fence of 4
-// passes and the fence of 6 waits for 5. A serial below the lowest held is an event published
-// before the daemon held any, so its fence passes, and a fence of 0 is a handoff that carries no
-// serial, which passes at once. A daemon that holds no serial of the issue waits for any fence
-// above 0, and another issue's serials count for nothing. A serial is held once however often it
-// is put, and a serial below 1 is refused.
+// of the issue from serial 1 through S. With 3 and 4 held, no fence above 0 passes, the fence of 4
+// among them: 1 and 2 are missing, as they are for an issue whose first events the daemon never
+// applied. With 1, 2, 3, 4 and 6 held, the fence of 4 passes and the fence of 6 waits for 5. A
+// fence of 0 is a handoff written while the issue had no state event, which passes at once. A
+// daemon that holds no serial of the issue waits for any fence above 0, and another issue's
+// serials count for nothing. A serial is held once however often it is put, and a serial below 1
+// is refused.
 func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -249,13 +334,22 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	if !reached("ACME-1", 0) || reached("ACME-1", 1) {
 		t.Fatal("with no serial of ACME-1 held, the fence of 0 must pass and the fence of 1 must wait, whatever ACME-2 holds")
 	}
-	hold("ACME-1", 3, 4, 6, 4)
+	hold("ACME-1", 3, 4, 4)
 	for _, tc := range []struct {
 		serial int64
 		passes bool
-	}{{0, true}, {2, true}, {3, true}, {4, true}, {5, false}, {6, false}, {7, false}} {
+	}{{0, true}, {1, false}, {2, false}, {3, false}, {4, false}, {5, false}} {
 		if got := reached("ACME-1", tc.serial); got != tc.passes {
-			t.Errorf("with 3, 4 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+			t.Errorf("with 3 and 4 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+		}
+	}
+	hold("ACME-1", 1, 2, 6)
+	for _, tc := range []struct {
+		serial int64
+		passes bool
+	}{{1, true}, {2, true}, {3, true}, {4, true}, {5, false}, {6, false}, {7, false}} {
+		if got := reached("ACME-1", tc.serial); got != tc.passes {
+			t.Errorf("with 1, 2, 3, 4 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
 		}
 	}
 	hold("ACME-1", 5)
@@ -264,7 +358,7 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 		passes bool
 	}{{5, true}, {6, true}, {7, false}} {
 		if got := reached("ACME-1", tc.serial); got != tc.passes {
-			t.Errorf("with 3, 4, 5 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+			t.Errorf("with 1 to 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
 		}
 	}
 
@@ -272,5 +366,52 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 		return records.PutCheckStateSerial(ctx, tx, "ACME-1", 0)
 	}); err == nil || !strings.Contains(err.Error(), "serial 0") {
 		t.Fatalf("putting serial 0 answered %v, want an error naming it: a serial counts from 1", err)
+	}
+}
+
+// A tester's verdict reads back only from a row that holds no check states serial, the completion
+// whose test record named none and which its verdict decides (phaseColumns). The same row with a
+// serial, 0 included, reads no verdict, since the check states decide it; a deployment role's
+// verdict reads back whatever its serial. Control: with phaseColumns masking every tester's
+// verdict, the first read answers "" (the fault the nil-serial fallback met).
+func TestATestersVerdictReadsBackOnlyFromARowWithNoSerial(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	issue := issueFixture("LEGION-288")
+	inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
+	verdictOf := func(role claim.Role, serial *int64, verdict string) string {
+		t.Helper()
+		var read string
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: role, Claim: claim.Token("legion-288-" + string(role)),
+				HandoffCommit: checkStatesH1, StatesSerial: serial, Verdict: verdict, Summary: "done"}))
+			rows, err := records.Phases(ctx, tx, issue.Key)
+			must(t, err)
+			for _, row := range rows {
+				if row.Role == role {
+					read = row.Verdict
+				}
+			}
+		})
+		return read
+	}
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		serial  *int64
+		verdict string
+		want    string
+	}{
+		{"a tester's row with no serial", claim.RoleTester, nil, "pass", "pass"},
+		{"the tester's row with serial 3", claim.RoleTester, new(int64(3)), "pass", ""},
+		{"the tester's row with serial 0", claim.RoleTester, new(int64(0)), "fail", ""},
+		{"the tester's row with no serial again", claim.RoleTester, nil, "fail", "fail"},
+		{"a deployment role's row with a serial", "checker", new(int64(3)), "fail", "fail"},
+	} {
+		if got := verdictOf(tc.role, tc.serial, tc.verdict); got != tc.want {
+			t.Errorf("%s written with verdict %q reads %q, want %q", tc.name, tc.verdict, got, tc.want)
+		}
 	}
 }

@@ -85,7 +85,7 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 			t.Errorf("Parse(%q) = %v, want it read", markdown, err)
 			continue
 		}
-		if got := doc.Children[0].Attrs["language"]; got != language {
+		if got := attrsOf[CodeBlockAttrs](doc.Children[0].Attrs.Core).Language.Value(); got != language {
 			t.Errorf("Parse(%q) language = %v, want %q", markdown, got, language)
 		}
 	}
@@ -182,7 +182,7 @@ func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
 			read := false
 			for _, node := range nodes {
 				written := node.Text
-				if value, ok := node.Attrs["value"].(string); ok {
+				if value, ok := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get(); ok {
 					written = value
 				}
 				read = read || node.Type == test.kind && strings.Contains(written, test.written)

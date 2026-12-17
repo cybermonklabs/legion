@@ -1,8 +1,6 @@
 package api
 
 import (
-	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -10,18 +8,19 @@ import (
 )
 
 // readWrites is what one GET row of the table writes when it serves a request: whether it is a
-// read, which a read-only token may call, or a GET that writes, which no read-only token may
-// call. A read-only token is any credential that holds read: a token the secrets broker minted
-// from a read entry or narrowed on request, and a personal token minted with read.
+// read, which a read-only token may call, or a GET that writes, which the limited-token gate
+// refuses to that token unless marked for caller introspection. A read-only token is any
+// credential that holds read: a token the secrets broker minted from a read entry or narrowed on
+// request, and a personal token minted with read.
 type readWrites int
 
 const (
 	// readWritesUnset is the zero value: an entry that decides nothing. It is never a class, so
 	// an entry that leaves Writes unset is a row nobody has read yet.
 	readWritesUnset readWrites = iota
-	// readWritesNothing is a read: a route a read-only credential may call. Wherever its writes
-	// run, on the request's own context or on the server's context in work the request starts or
-	// waits on, such a route writes nothing but these eight:
+	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
+	// the server's context in work the request starts or waits on, such a route writes nothing
+	// but these caches and proofs:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -31,11 +30,21 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
-	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed.
+	//   - GitHub snippet bytes, ref resolutions, visibility decisions, reader proofs and read claims,
+	//     in github_snippet_files, github_snippet_refs, github_repository_visibility,
+	//     github_reader_proofs, github_repository_generations and github_read_claims;
+	//   - the refresh of a linked GitHub account's expired access token, in github_connections
+	//     (store.GitHubConnections.Refresh): its claim of the connection, and then the rotated
+	//     sealed token pair, reconnect_required with both tokens removed, or the claim's release
+	//     where GitHub spent nothing. Only a verified browser person's read reaches it
+	//     (snippetReader), never a read-only token's;
+	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
+	//   - a search's record, the insert into search_records each search the search routes serve
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
-	// other GET route is a GET that writes (readWritesState), which no read-only credential may
-	// call.
+	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
+	// admits a read-only credential on such a route.
 	readWritesNothing
 	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.
@@ -57,8 +66,9 @@ const (
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
 	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
-	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded), and refuses a read-only
-	// token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken).
+	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
+	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
+	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
 	asOfNoHistory
 	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
 	// (asOfCallerRows): each describes the caller now, the cut its token carries included, and
@@ -67,6 +77,12 @@ const (
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	// so the row would answer that token with the present.
 	asOfCaller
+	// asOfMemberReads is a row that runs other rows' single reads (asOfMemberReadsRows). It
+	// keeps no history of its own and answers no as_of. The limited-token gate lets a read-only
+	// token that carries a cut reach it, and the as_of gate runs it with no cut on its context.
+	// Each single read then answers that token through its own layers: at its cut where that
+	// route answers as_of, otherwise 403 AS_OF_TOKEN_NOT_SERVED in that member's body.
+	asOfMemberReads
 )
 
 // asOfCallerRow is the /api/v1 row of kind asOfCaller.
@@ -82,18 +98,44 @@ func asOfCallerRows(name string) bool {
 	return name == asOfCallerRow || name == asOfCallerV2Row
 }
 
+// asOfMemberReadsRow and asOfMemberReadsV2Row are the two mounts of the read of several records.
+const asOfMemberReadsRow = "GET /api/v1/reference-reads"
+const asOfMemberReadsV2Row = "GET /api/v2/reference-reads"
+
+// asOfMemberReadsRows reports whether name, "<method> <pattern>", may run other rows' single
+// reads under their own layers, leaving each to answer a read-only token's cut.
+func asOfMemberReadsRows(name string) bool {
+	return name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
+}
+
+// callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
+// state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
+// credential may do, which every credential class must reach. They are the OpenAPI document,
+// the capability checks and the invocation read; a route of the three that is not mounted yet
+// is no fault.
+func callerIntrospectionRoutes(name string) bool {
+	switch name {
+	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":
+		return true
+	}
+	return false
+}
+
 // readEntry is the read class of one GET row of the table: what the row writes, the note that
 // says so where the class alone does not, how the row answers a read at a past time, and, for a
 // row that answers one, what it answers at a cut.
 type readEntry struct {
 	// Writes is the row's class: readWritesNothing or readWritesState, never readWritesUnset.
 	Writes readWrites
+	// RefuseReadOnly preserves the live socket's credential boundary for conversation reads.
+	RefuseReadOnly bool
 	// WriteNote names what the row writes, and the statement or the function that writes it. A
 	// readWritesState row always carries one. A readWritesNothing row carries one when its
 	// handler makes the server write on its own context, or when its class differs from what a
 	// first reading of its handler suggests, and then it says why.
 	WriteNote string
-	// AsOf is the row's as_of kind: asOfAnswers, asOfNoHistory or asOfCaller, never asOfUnset.
+	// AsOf is the row's as_of kind: asOfAnswers, asOfNoHistory, asOfCaller or asOfMemberReads,
+	// never asOfUnset.
 	AsOf asOfKind
 	// AtACut is what a row of kind answers (asOfAnswers) answers at a past time, the cut. routes()
 	// puts it in the row's description before the sentences that every such row shares
@@ -107,14 +149,16 @@ type readEntry struct {
 // TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-// asOfDescription is the paragraph that routes() adds to the description of each GET row, from
-// the row's read class (routeDecl.Read): how the row answers as_of and a read-only token that
-// carries a cut. It is written once here for every row of a kind, so the route index, the OpenAPI
-// document and each client generated from it say the same of each such row. The members that the
-// answer of a row can leave out at a cut are read from asof.AbsentFields, the table that the
-// answer's Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name
-// another list. What a row of kind answers answers at a cut is the row's own sentence
-// (readEntry.AtACut).
+// asOfDescription is the paragraph that routes() adds to the description of each GET row whose
+// query the as_of gate reads (one that is not apiRoute.decoded), from the row's read class
+// (routeDecl.Read): how the row answers as_of and a read-only token that carries a cut. It is
+// written once here for every row of a kind, so the route index, the OpenAPI document and each
+// client generated from it say the same of each such row. The members that the answer of a row
+// can leave out at a cut are read from asof.AbsentFields, the table that the answer's
+// Dispatch-As-Of-Absent is held to (asof.WriteHeaders), so the description cannot name another
+// list. What a row of kind answers answers at a cut is the row's own sentence (readEntry.AtACut).
+// No row of kind asOfMemberReads reaches it: both mounts of the read of several records decode
+// their query, and their row's own description carries asOfMemberReadsDescription.
 func asOfDescription(name string, entry readEntry) string {
 	switch entry.AsOf {
 	case asOfAnswers:
@@ -163,13 +207,23 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// asOfCallerDescription is what GET /api/v1/whoami (asOfCaller) says of as_of and of a read-only
-// token that carries a cut (asOfGate, refuseLimitedToken).
+// asOfCallerDescription is what the two reads of kind asOfCaller say of as_of and of a
+// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
 	"A route that answers as_of answers such a token as of its cut. " +
-	"Every other read of the read class, and GET /ws/live, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
+	"The reads of several records pass that token to each single read named. " +
+	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
+	"GET /ws/live also returns that refusal."
+
+// asOfMemberReadsDescription is what the reads of several records say of as_of and of a
+// read-only token that carries a cut. Both mounts decode the query, so both refuse as_of as an
+// undeclared key (apiRoute.decoded).
+const asOfMemberReadsDescription = "This route keeps no history of its own and answers no as_of; it refuses as_of with 400 QUERY_KEY_UNKNOWN. " +
+	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
+	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
 // asOfNoHistoryDescription is what a read (readWritesNothing) that holds no history
 // (asOfNoHistory) says of as_of and of a read-only token that carries a cut (asOfGate,
@@ -189,7 +243,7 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"and the document leg reads each document's newest version at the cut. " +
 	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
-	"A search at a cut does not broaden a query that matches nothing. " +
+	"Its keyword legs match what websearch_to_tsquery matches, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
 	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
 
@@ -208,19 +262,32 @@ const (
 )
 
 // asOfRemovedDocumentAtACut is what a read of one document or file answers at a cut for one that
-// did not exist then.
-const asOfRemovedDocumentAtACut = "A document made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal keeps no row of the document."
+// did not exist then, or stood deleted then: the mark is read as of the cut (the artifacts
+// shadow), so a document deleted after the cut reads as it stood.
+const asOfRemovedDocumentAtACut = "A document made after the cut is 404 ARTIFACT_NOT_FOUND, and so is one that an earlier build removed, which kept no row of it; " +
+	"a document deleted at the cut is 410 ARTIFACT_DELETED, naming who deleted it and when, and one deleted after the cut, or restored by then, reads as it stood."
 
-// asOfRemovedDocumentNotListed is what a list of documents answers at a cut for one removed after
-// the cut.
-const asOfRemovedDocumentNotListed = "A document removed after the cut is not listed: a removal keeps no row of the document."
+// asOfRemovedDocumentNotListed is what a list of documents answers at a cut for one deleted then,
+// or removed by an earlier build.
+const asOfRemovedDocumentNotListed = "A document deleted at the cut is not listed, and one deleted after the cut, or restored by then, is listed as it stood; " +
+	"a document that an earlier build removed kept no row and is not listed."
 
 // asOfDocumentAtACut is what a read of one document answers at a cut.
-const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. " +
-	asOfRemovedDocumentAtACut
+const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then, its approval at the cut, and " +
+	contracts.DispatchDocumentRetiredHeader + " only where it was retired by then. " + asOfRemovedDocumentAtACut
+
+// documentRetiredText is what a read of one document answers for a retired one (getArtifact), on
+// each route that reads one document.
+const documentRetiredText = "A retired document answers as any other, with " + contracts.DispatchDocumentRetiredHeader + ": " +
+	contracts.DispatchDocumentRetiredValue + " beside the same body, read from its retirement record: no list of its owner's documents names it, " +
+	"it takes no new text, and each version it saved stays readable. Any other answer carries no such header."
+
+// asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
+const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
 
 // asOfBlocksAtACut is what both block routes answer at a cut.
-const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut."
+const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut. " + asOfTypelessVersionAtACut
 
 // asOfPostHistoryAtACut is what the history route of a post of kind post ("comment" or
 // "message") answers at a cut.
@@ -241,128 +308,28 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 
 // read_classes.go holds what a read class is: the two classes, what each means, and the note a
 // class carries, and the as_of kinds, with what each says in a GET route's description
-// (asOfDescription). Which class and which kind a route has is the route's own declaration
-// (routeDecl.Read, one file per route), or a routeRow's entry of v2ReadClasses, which routes()
-// answers as apiRoute.Read and the read-only gate and the as_of gate read (refuseLimitedToken,
+// (asOfDescription). Which class and which kind a route has is the route's own declaration: a
+// route file's routeDecl.Read, which v1Route copies into the routeRow it builds, or a GET routeRow's
+// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 // asOfGate). The routes of the plan's table "Routes and their kinds" (INFRA-4620) answer as_of
 // (asOfAnswers), GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me describe the caller
-// now (asOfCaller), and every other GET route holds no history (asOfNoHistory); each route of kind
+// now (asOfCaller), the reads of several records run each single read's own layers
+// (asOfMemberReads), and every other GET route holds no history (asOfNoHistory). Each route of kind
 // answers also says what it answers at a cut (AtACut). register refuses to mount a table whose GET
 // routes are not all classed with a kind, or whose write states a class (readClassRefusals,
 // routes_table.go), so a GET route added later is served to no read-only credential and answers
 // no as_of until someone has read its handler and classed it.
 
-// v2ReadClasses is the read class of every GET routeRow, keyed "GET /api/v2<pattern>", for each
-// version the row is served in: a routeRow states no class of its own, and one served in both
-// versions has one class at both paths (stampV2ReadClasses). It records each mounted GET
-// explicitly, so a new GET needs a review even when it resembles an existing read.
-// No row answers
-// as_of (asOfAnswers): /api/v2 stands at main's freeze commit 67bcd7c7, which answered no read at a
-// past time (dispatch://INFRA-4071/spec R2), so every row holds no history but GET /api/v2/me,
-// which describes the caller now as GET /api/v1/whoami does (asOfCaller). The INFRA-979 rows hold
-// no history at both paths, as their /api/v1 route files said on main before they became rows.
-func v2ReadClasses() map[string]readEntry {
-	read := readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
-	withNote := func(note string) readEntry {
-		return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
-	}
-	return map[string]readEntry{
-		"GET /api/v2":        declaredRead("GET /api/v1"),
-		"GET /api/v2/agents": declaredRead("GET /api/v1/agents"),
-		"GET /api/v2/agents/{session_id}/answers":                  declaredRead("GET /api/v1/agents/{session_id}/answers"),
-		"GET /api/v2/agents/{session_id}/artifacts":                read, // Reads the conversation's artifact rows and stored versions.
-		"GET /api/v2/agents/{session_id}/messages":                 declaredRead("GET /api/v1/agents/{session_id}/messages"),
-		"GET /api/v2/artifacts/{id}":                               withNote("include=text or blocks reads live document text or blocks. " + docsCompactionNote),
-		"GET /api/v2/artifacts/{id}/asks":                          declaredRead("GET /api/v1/artifacts/{id}/asks"),
-		"GET /api/v2/artifacts/{id}/blocks/{block_id}":             declaredRead("GET /api/v1/artifacts/{id}/blocks/{block_id}"),
-		"GET /api/v2/artifacts/{id}/changes":                       declaredRead("GET /api/v1/artifacts/{id}/changes"),
-		"GET /api/v2/artifacts/{id}/comments":                      declaredRead("GET /api/v1/artifacts/{id}/comments"),
-		"GET /api/v2/artifacts/{id}/events":                        declaredRead("GET /api/v1/artifacts/{id}/events"),
-		"GET /api/v2/artifacts/{id}/references":                    declaredRead("GET /api/v1/artifacts/{id}/references"),
-		"GET /api/v2/artifacts/{id}/reviews":                       declaredRead("GET /api/v1/artifacts/{id}/reviews"),
-		"GET /api/v2/artifacts/{id}/subscribers":                   declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
-		"GET /api/v2/artifacts/{id}/versions":                      read, // Reads the artifact's stored version rows.
-		"GET /api/v2/artifacts/{id}/versions/{number}":             declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
-		"GET /api/v2/asks":                                         read, // Reads ask rows, optional source mapping and caller marks.
-		"GET /api/v2/asks/{id}":                                    declaredRead("GET /api/v1/asks/{id}"),
-		"GET /api/v2/block-links":                                  declaredRead("GET /api/v1/block-links"),
-		"GET /api/v2/block-schema":                                 declaredRead("GET /api/v1/schema/blocks"),
-		"GET /api/v2/broadcasts":                                   declaredRead("GET /api/v1/broadcasts"),
-		"GET /api/v2/broadcasts/{id}":                              declaredRead("GET /api/v1/broadcasts/{id}"),
-		"GET /api/v2/ci-reconcile-passes":                          declaredRead("GET /api/v1/ci-reconcile/passes"),
-		"GET /api/v2/comments/{id}":                                declaredRead("GET /api/v1/comments/{id}"),
-		"GET /api/v2/comments/{id}/corrections":                    declaredRead("GET /api/v1/comments/{id}/history"),
-		"GET /api/v2/credential-grants":                            declaredRead("GET /api/v1/credential-grants"),
-		"GET /api/v2/credential-requests":                          declaredRead("GET /api/v1/credential-requests"),
-		"GET /api/v2/dashboard-builds":                             declaredRead("GET /api/v1/dashboard/builds"),
-		"GET /api/v2/delivery/measures":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "As the timeline's: an insert into delivery_run_warnings for a deploy run with no matching production job or apply step, on the request's context, once per process for each run and configuration (firstToWarn)."},
-		"GET /api/v2/delivery/pipeline":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "As the timeline's, for the deploy runs on main since the first day it shows: an insert into delivery_run_warnings for a run with no matching production job or apply step, on the request's context, once per process for each run and configuration (firstToWarn)."},
-		"GET /api/v2/delivery/timeline":                            {Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "When a deploy run has no configured production job, or its production job has no configured apply step, the read inserts a delivery_run_warnings row on the request's context (firstToWarn, on conflict doing nothing), once per process for each run and configuration."},
-		"GET /api/v2/deploy-runs/{id}":                             declaredRead("GET /api/v1/delivery/runs/{id}"),
-		"GET /api/v2/deploys":                                      declaredRead("GET /api/v1/deploys"),
-		"GET /api/v2/events":                                       declaredRead("GET /api/v1/events/log"),
-		"GET /api/v2/going-actions":                                declaredRead("GET " + goingCataloguePath),
-		"GET /api/v2/going-requests/{id}/stream":                   declaredRead("GET /api/v1/going/requests/{id}/stream"),
-		"GET /api/v2/handoffs/{id}":                                declaredRead("GET /api/v1/handoffs/{id}"),
-		"GET /api/v2/issues":                                       declaredRead("GET /api/v1/issues"),
-		"GET /api/v2/issues/{key}":                                 read, // The includes read issue facts, reach, design gates and sampled Legion state.
-		"GET /api/v2/issues/{key}/artifacts":                       withNote("include=text or blocks reads live document text or blocks. " + docsCompactionNote),
-		"GET /api/v2/issues/{key}/asks":                            declaredRead("GET /api/v1/issues/{key}/asks"),
-		"GET /api/v2/issues/{key}/checks":                          declaredRead("GET /api/v1/issues/{key}/results"),
-		"GET /api/v2/issues/{key}/collaborators":                   declaredRead("GET /api/v1/issues/{key}/collaborators"),
-		"GET /api/v2/issues/{key}/comments":                        declaredRead("GET /api/v1/issues/{key}/comments"),
-		"GET /api/v2/issues/{key}/coverage":                        declaredRead("GET /api/v1/issues/{key}/coverage"),
-		"GET /api/v2/issues/{key}/decisions":                       declaredRead("GET /api/v1/issues/{key}/decisions"),
-		"GET /api/v2/issues/{key}/events":                          declaredRead("GET /api/v1/issues/{key}/events"),
-		"GET /api/v2/issues/{key}/handoffs":                        declaredRead("GET /api/v1/issues/{key}/handoffs"),
-		"GET /api/v2/issues/{key}/messages":                        declaredRead("GET /api/v1/issues/{key}/messages"),
-		"GET /api/v2/issues/{key}/references":                      declaredRead("GET /api/v1/issues/{key}/references"),
-		"GET /api/v2/issues/{key}/role-holder-set":                 declaredRead("GET /api/v1/issues/{key}/role-holders"),
-		"GET /api/v2/issues/{key}/step-tasks":                      declaredRead("GET /api/v1/issues/{key}/steps"),
-		"GET /api/v2/issues/{key}/steps":                           declaredRead("GET /api/v1/issues/{key}/steps"),
-		"GET /api/v2/issues/{key}/subscribers":                     declaredRead("GET /api/v1/issues/{key}/subscribers"),
-		"GET /api/v2/known-sessions":                               declaredRead("GET /api/v1/agents/known"),
-		"GET /api/v2/limit-set":                                    declaredRead("GET /api/v1/limits"),
-		"GET /api/v2/machine-logins":                               declaredRead("GET /api/v1/machine-logins"),
-		"GET /api/v2/me":                                           declaredRead(asOfCallerRow),
-		"GET /api/v2/me/agent-tokens":                              declaredRead("GET /api/v1/me/agent-tokens"),
-		"GET /api/v2/me/answers":                                   declaredRead("GET /api/v1/me/answers"),
-		"GET /api/v2/me/marks":                                     read, // Pages stored issue, agent, document, thread, message and ask marks.
-		"GET /api/v2/me/marks/{kind}/{id}":                         read, // Reads one stored mark without setting it.
-		"GET /api/v2/me/signins":                                   declaredRead("GET /api/v1/signins"),
-		"GET /api/v2/me/threads":                                   declaredRead("GET /api/v1/me/replies"),
-		"GET /api/v2/messages/{id}":                                declaredRead("GET /api/v1/messages/{id}"),
-		"GET /api/v2/messages/{id}/corrections":                    declaredRead("GET /api/v1/messages/{id}/history"),
-		"GET /api/v2/near-copy-checks/{id}":                        declaredRead("GET /api/v1/near-copy-checks/{id}"),
-		"GET /api/v2/nodes":                                        declaredRead("GET /api/v1/people/{login}/nodes"),
-		"GET /api/v2/priorities":                                   declaredRead("GET /api/v1/priorities"),
-		"GET /api/v2/priorities/{id}/acts":                         declaredRead("GET /api/v1/priorities/{id}/history"),
-		"GET /api/v2/projects":                                     read, // The optional default assignee comes from stored project settings.
-		"GET /api/v2/projects/{key}/architecture":                  declaredRead("GET /api/v1/projects/{key}/architecture"),
-		"GET /api/v2/projects/{key}/architecture-sources":          declaredRead("GET /api/v1/projects/{key}/architecture-sources"),
-		"GET /api/v2/projects/{key}/artifacts":                     withNote("include=text or blocks reads live document text or blocks. " + docsCompactionNote),
-		"GET /api/v2/projects/{key}/issues":                        declaredRead("GET /api/v1/issues"),
-		"GET /api/v2/projects/{key}/legion/board":                  read,
-		"GET /api/v2/projects/{key}/legion/daemon":                 read,
-		"GET /api/v2/projects/{key}/near-copy-checks":              declaredRead("GET /api/v1/near-copy-checks"),
-		"GET /api/v2/projects/{key}/plans":                         declaredRead("GET /api/v1/projects/{key}/plans"),
-		"GET /api/v2/reference-targets":                            declaredRead("GET /api/v1/reference-targets"),
-		"GET /api/v2/references":                                   withNote("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
-		"GET /api/v2/related-check-stats":                          declaredRead("GET /api/v1/related-checks"),
-		"GET /api/v2/repositories":                                 declaredRead("GET /api/v1/settings/repo-projects"),
-		"GET /api/v2/repositories/{owner}/{repo}/app-installation": declaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
-		"GET /api/v2/search-coverage":                              declaredRead("GET /api/v1/search/coverage"),
-		"GET /api/v2/search-results":                               declaredRead("GET /api/v1/search/results"),
-		"GET /api/v2/settings/credential-broker":                   declaredRead("GET /api/v1/credentials/capabilities"),
-		"GET /api/v2/settings/delivery":                            read,
-		"GET /api/v2/settings/new-issue":                           declaredRead("GET /api/v1/settings/new-issue"),
-		"GET /api/v2/settings/text-model":                          declaredRead("GET /api/v1/going/capability"),
-		"GET /api/v2/users":                                        declaredRead("GET /api/v1/users"),
-	}
+// readNoHistory is the read class of a GET row that writes nothing and holds no history, and
+// readNoHistoryNoted that class with the note that says what its read touches.
+var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
+
+func readNoHistoryNoted(note string) readEntry {
+	return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
 }
 
 // declaredRead is the read class the route file of name declares, by "<method> <pattern>", as a
-// routeRow that shares that route's core takes it (v2ReadClasses): the route's class and note,
+// routeRow that shares that route's core takes it (routeRow.Read): the route's class and note,
 // and the as_of kind of a /api/v2 row (v2AsOf). It is the zero entry, which classes nothing, where
 // no route file declares name: a routeRow that names a route nobody declares is then a GET with no
 // class, which register refuses (readClassRefusals).
@@ -376,55 +343,20 @@ func declaredRead(name string) readEntry {
 
 // v2AsOf is entry, a /api/v1 route's read class, with the as_of kind the /api/v2 row that shares
 // its core takes. A route that describes the caller now (asOfCaller, GET /api/v1/whoami) keeps it:
-// its successor GET /api/v2/me names the cut a token carries as whoami does. Every other kind
-// holds no history at /api/v2 (asOfNoHistory), and says nothing of a cut. /api/v2 stands at the
-// freeze, which answered no read at a past time (v2ReadClasses), and a past-time answer names the
+// its successor GET /api/v2/me names the cut a token carries as whoami does. A row that runs other
+// rows' single reads (asOfMemberReads) also keeps its kind, so each single read answers the token
+// as its own route does. Every other kind holds no history at /api/v2 (asOfNoHistory), and says
+// nothing of a cut. /api/v2 stands at the
+// freeze, which answered no read at a past time, and a past-time answer names the
 // members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
-// hold. So a /api/v2 row refuses a read-only token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED
-// (refuseLimitedToken) and an as_of 400 QUERY_KEY_UNKNOWN (asOfGate), and never answers either
-// with the present.
+// hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
+// 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
+// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
+// a route whose query it reads (asOfGate). Neither refusal answers with the present.
 func v2AsOf(entry readEntry) readEntry {
-	if entry.AsOf != asOfCaller {
+	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""
 	}
 	return entry
-}
-
-// stampV2ReadClasses stamps each GET routeRow's class from v2ReadClasses onto its mounts, at
-// /api/v2 and, for a row served in both versions, at /api/v1. A route file's declaration carries
-// its own class (v1Route).
-func stampV2ReadClasses(routes []apiRoute) {
-	classes := v2ReadClasses()
-	for index, route := range routes {
-		if route.columns && route.Method == http.MethodGet {
-			routes[index].Read = classes[v2ReadClassKey(route)]
-		}
-	}
-}
-
-// v2ReadClassKey is the key v2ReadClasses holds a routeRow mount's class under: GET and the row's
-// /api/v2 pattern, whichever version the mount serves.
-func v2ReadClassKey(route apiRoute) string {
-	return route.Method + " /api/v2" + strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))
-}
-
-// v2ReadClassesUnmounted names, sorted, each entry of v2ReadClasses that classes no GET routeRow
-// of routes: a row renamed or deleted and its entry left behind reads as though it classed a
-// route that is not there (readClassRefusals).
-func v2ReadClassesUnmounted(routes []apiRoute) []string {
-	mounted := map[string]bool{}
-	for _, route := range routes {
-		if route.columns && route.Method == http.MethodGet {
-			mounted[v2ReadClassKey(route)] = true
-		}
-	}
-	var unmounted []string
-	for name := range v2ReadClasses() {
-		if !mounted[name] {
-			unmounted = append(unmounted, name+": v2ReadClasses names it, and it is no GET routeRow the table mounts")
-		}
-	}
-	sort.Strings(unmounted)
-	return unmounted
 }

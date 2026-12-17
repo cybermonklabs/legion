@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -63,7 +65,7 @@ github_apps:
     private_key: review-test-key
 nats_urls: [nats://127.0.0.1:4222]
 gates:
-  design: [decisions, criteria]
+  design: [criteria, spec]
 `
 
 const gatesEmptyListFile = `project: DEMO
@@ -268,11 +270,16 @@ func defaultsFor(port int) Config {
 }
 
 func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
+	path := writeConfigFile(t, minimalFile)
+	cfg, err := Load(path, noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if want := defaultsFor(13370); !reflect.DeepEqual(cfg, want) {
+	want := defaultsFor(13370)
+	// The file holds postgres_dsn and both App keys, so the file itself is one of the keys the
+	// daemon reads, and the loader records where it is (DaemonKeyFiles).
+	want.ConfigFile = path
+	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
@@ -367,6 +374,9 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 
 	want := defaultsFor(14000)
+	// The file holds postgres_dsn and both App keys, so the loader records where it is
+	// (DaemonKeyFiles).
+	want.ConfigFile = path
 	want.DaemonURL = "http://127.0.0.1:14000"
 	want.OmpInvocation = "mise x github:acme/omp@1 -- omp"
 	want.OmpLaunchPrefix = []string{"env", "OMP_PROFILE=legion", "--", "env", "OMP_PROFILE=legion", "--"}
@@ -564,7 +574,9 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 // words it took before the list as the lists they mean. A key that names nothing, written as
 // `design:` or as the empty string, is the unset key the loader read before the list, the single
 // step spec. A value it does not take, and a list naming one step twice, are refused by a
-// message naming what the key takes.
+// message naming what the key takes. The `decisions` step an earlier release gated is refused by
+// a message of its own, which says the step is gone, that decisions are nodes of the spec, and to
+// gate `spec`, and still names the steps the key takes.
 func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -572,7 +584,7 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 		want    []record.DesignStep
 		refusal string
 	}{
-		{name: "a list", body: gatesListFile, want: []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria}},
+		{name: "a list", body: gatesListFile, want: []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}},
 		{name: "the empty list", body: gatesEmptyListFile, want: []record.DesignStep{}},
 		{name: "no gates key", body: gatesAbsentFile, want: []record.DesignStep{record.DesignStepSpec}},
 		{name: "the word root-issues", body: minimalFile, want: []record.DesignStep{record.DesignStepSpec}},
@@ -582,13 +594,16 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 		{
 			name:    "a word the key does not take",
 			body:    gatesUnknownWordFile,
-			refusal: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
+			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
 		},
 		{name: "a step named twice", body: gatesRepeatedStepFile, refusal: "gates.design names 'spec' twice"},
 		{name: "a step the key does not take", body: strings.Replace(minimalFile, "design: root-issues", "design: [spec, later]", 1),
-			refusal: "gates.design[1] must be 'decisions', 'criteria' or 'spec'"},
+			refusal: "gates.design[1] must be 'criteria' or 'spec'"},
+		{name: "the decisions step, which is gone", body: strings.Replace(minimalFile, "design: root-issues", "design: [decisions]", 1),
+			refusal: "gates.design[0] names the 'decisions' step, which is gone: decisions are nodes of the spec, " +
+				"so gate 'spec' to have a person approve them; gates.design[0] must be 'criteria' or 'spec'"},
 		{name: "a value that is neither a string nor a list", body: strings.Replace(minimalFile, "design: root-issues", "design: {step: spec}", 1),
-			refusal: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step"},
+			refusal: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
@@ -1212,15 +1227,18 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	}
 	// A token's run is found in the text, never in the command's words: one the command wrote
 	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
-	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
-	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
-	// refusal nor the live line, in any case. A URL the program prints keeps its password out of
-	// both too, whether its user holds a run, is a word of the command, or neither: the URL rule
+	// case that the command never wrote whole, a run of 16 letters that holds no digit, which only
+	// the rule's run of 16 finds, and a key of fewer than 10 characters pasted in the command's
+	// place, which holds no run of 10 for the rule above to find, are each in neither the refusal
+	// nor the live line, in any case. A URL the program prints keeps its password out of both too,
+	// whether its user holds a run, is a word of the command, or neither: the URL rule
 	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
 	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
 	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
 	// from short pieces, so no word of the command holds it whole.
 	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
+	// The run of 16 letters is joined at run time, as the command prints it, so no line holds it.
+	letters := "Qwerty" + "Asdfgh" + "Zxcv"
 	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
 	scheme := "https:" + "//"
 	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
@@ -1230,6 +1248,8 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
 		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
 			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a run of 16 letters with no digit the command never wrote whole", command: `echo "token $(printf %s Qwerty Asdfgh Zxcv) refused" >&2; exit 3`,
+			stderr: "token " + letters + " refused", want: "token [a token's run] refused", run: letters},
 		{name: "a short key pasted in the command's place", command: hex,
 			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
 		{name: "a URL whose user holds a run, its password after it", command: `printf 'fetch ` + scheme + `%s%s:%s%s@vault.%s%s/v1 refused\n' dead beef hunt er-two exam ple.com >&2; exit 3`,
@@ -1357,7 +1377,7 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 		{
 			name: "gates design is invalid",
 			body: minimalFile + "gates: {design: later}\n",
-			want: "gates.design must be a list of 'decisions', 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
+			want: "gates.design must be a list of 'criteria' or 'spec', or 'root-issues' for the single step 'spec', or 'off' for no step",
 		},
 		{
 			name: "gates has an unknown setting",
@@ -1400,6 +1420,11 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
+			name: "github_apps one_app_for_both_roles is not a boolean",
+			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
+			want: "github_apps.one_app_for_both_roles must be true or false",
+		},
+		{
 			name: "linger_hours exceeds the timer bound",
 			body: minimalFile + "linger_hours: 597\n",
 			want: "linger_hours must be at most 596",
@@ -1427,6 +1452,112 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 	}
 }
 
+// Under `github_apps.one_app_for_both_roles` the review role is the implement App, whole, so a
+// review block that differs from implement is refused: by another app_id, naming both Apps, or by
+// another credential or other installations, naming the credential. Each refusal names the three
+// keys the reader must reconcile.
+func TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp(t *testing.T) {
+	keys := []string{"github_apps.one_app_for_both_roles", "github_apps.review", "github_apps.implement"}
+	for _, tc := range []struct {
+		name, review string
+		reason       []string
+	}{
+		{name: "another App", review: `{app_id: "2", private_key: key}`, reason: []string{"App 2", "App 1"}},
+		{name: "another credential", review: `{app_id: "1", private_key_command: "printf key"}`, reason: []string{"credential"}},
+		{name: "other installations", review: `{app_id: "1", private_key: key, installations: {acme: "7"}}`, reason: []string{"installations"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := minimalFile + `github_apps: {implement: {app_id: "1", private_key: key}, review: ` + tc.review + ", one_app_for_both_roles: true}\n"
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatal("Load succeeded, want the review block refused")
+			}
+			for _, want := range append(slices.Clone(keys), tc.reason...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load error = %q, which does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// `github_apps.one_app_for_both_roles`, a project's switch to one App, is read through Load so the
+// resolved Apps carry it (ResolveGitHubApps): true where the review role names the implement App,
+// its id compared trimmed as the loader reads an id, and off where the file leaves it out or sets
+// it false, the two Apps then read as they always were.
+func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T) {
+	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
+	if !strings.Contains(minimalFile, reviewApp) {
+		t.Fatalf("minimalFile names no review App %q to replace", reviewApp)
+	}
+	setting := func(body, value string) string {
+		return strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: "+value+"\n", 1)
+	}
+	oneApp := func(id string) string {
+		return strings.Replace(minimalFile, reviewApp, "  review:\n    app_id: \""+id+"\"\n    private_key: implement-test-key\n", 1)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"true, both roles naming App 1":                  {setting(oneApp("1"), "true"), true},
+		"true, the review App's id written with a space": {setting(oneApp(" 1 "), "true"), true},
+		"true, the review role left out":                 {setting(strings.Replace(minimalFile, reviewApp, "", 1), "true"), true},
+		"absent, two Apps":                               {minimalFile, false},
+		"false, two Apps":                                {setting(minimalFile, "false"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			apps := cfg.GitHubApps
+			if apps.OneAppForBothRoles != tc.want {
+				t.Errorf("OneAppForBothRoles = %t, want %t", apps.OneAppForBothRoles, tc.want)
+			}
+			if want := map[bool]string{true: "1", false: "2"}[tc.want]; apps.Review.AppID != want {
+				t.Errorf("the review role's App = %q, want App %s", apps.Review.AppID, want)
+			}
+		})
+	}
+}
+
+// Under `github_apps.one_app_for_both_roles` a file may leave the review role out, and the review
+// role then works as the implement App: Load gives it that App's id and its resolved key, running
+// the App's private_key_command once for both roles, and `legion config check`'s loader takes the
+// same file. Without the setting the file is refused (TestLoadRefusesEveryStage3Key, "github_apps
+// review is absent").
+func TestOneAppForBothRolesTakesAFileThatLeavesTheReviewRoleOut(t *testing.T) {
+	runs := filepath.Join(t.TempDir(), "runs")
+	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
+	if !strings.Contains(minimalFile, reviewApp) {
+		t.Fatalf("minimalFile names no review App %q to leave out", reviewApp)
+	}
+	body := strings.Replace(minimalFile, reviewApp, "", 1)
+	body = strings.Replace(body, "github_apps:\n", "github_apps:\n  one_app_for_both_roles: true\n", 1)
+	body = strings.Replace(body, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", "echo run >> "+runs+"; printf one-app-key"), 1)
+	path := writeConfigFile(t, body)
+	cfg, err := Load(path, noEnv)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	apps := cfg.GitHubApps
+	if !apps.OneAppForBothRoles || apps.Review.AppID != "1" || apps.Review.PrivateKey != "one-app-key" || apps.Implement.PrivateKey != "one-app-key" {
+		t.Errorf("github_apps = one App %t, implement App %q with key %q, review App %q with key %q; want one App, both roles App 1 with its key",
+			apps.OneAppForBothRoles, apps.Implement.AppID, apps.Implement.PrivateKey, apps.Review.AppID, apps.Review.PrivateKey)
+	}
+	ran, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatalf("read the key command's runs: %v", err)
+	}
+	if got := strings.Count(string(ran), "run\n"); got != 1 {
+		t.Errorf("the one App's private_key_command ran %d times, want once for both roles", got)
+	}
+	if _, err := LoadForValidation(path, noEnv); err != nil {
+		t.Errorf("LoadForValidation: %v, want the file that leaves the review role out under the setting taken", err)
+	}
+}
+
 func TestLoadResolvesPrivateKeySecretWithDaemonEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
@@ -1440,7 +1571,7 @@ case "$3" in
 esac
 `, calls, status, strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "="))
 	secretsPath := filepath.Join(dir, "secrets")
-	if err := os.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(secretsPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1466,7 +1597,7 @@ esac
 func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s' '{\"key\":\"AGENT_APP_KEY\",\"tier\":\"agent\"}'\n"
-	if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake secrets: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1499,7 +1630,7 @@ func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.script != "" {
-				if err := os.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
+				if err := testexec.WriteFile(filepath.Join(dir, "secrets"), []byte(tc.script), 0o755); err != nil {
 					t.Fatalf("write fake secrets: %v", err)
 				}
 			}
@@ -2014,17 +2145,17 @@ func TestLoadRefuses(t *testing.T) {
 			want: "nats_nkey_seed_file must not be empty",
 		},
 		{
-			// `secrets` in a pane reads its config and sops's age identity from the pane's own XDG
-			// home, which is the daemon's isolated one: it cannot decrypt there, and handing it the
-			// age identity would hand every pane every agent-tier secret on the box.
+			// A pane runs `secrets` with no terminal and no session token, which is what secretsd
+			// scopes a request by: it decrypts nothing there. A provider key reaches OMP through
+			// provider_keys instead.
 			name: "omp_launch_prefix running secrets",
 			body: minimalFile + "omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			name: "omp_launch_prefix running secrets by its path",
 			body: minimalFile + "omp_launch_prefix: [/home/legion/.local/bin/secrets, ANTHROPIC_API_KEY, --]\n",
-			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (its XDG home is isolated); name the keys in provider_keys instead`,
+			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
 			// A deployment names each secret per environment (GEMINI_API_KEY_TESTS) while OMP reads
@@ -2210,12 +2341,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `runtime.tmux.pane_env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// The runtime composes every pane's PATH: the daemon's own behind its launcher directory.
-			name: "runtime.tmux.pane_env naming PATH",
-			body: minimalFile + "runtime: {tmux: {pane_env: {PATH: /usr/bin}}}\n",
-			want: "runtime.tmux.pane_env names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)",
-		},
-		{
 			// A value on tmux's command line is visible to every process on the host; a secret
 			// reaches a pane as a file.
 			name: "runtime.tmux.pane_env naming a credential",
@@ -2345,9 +2470,9 @@ func TestLoadRefuses(t *testing.T) {
 			want: "hooks[0].roles names no role: the hook puts its words in front of the roles it names",
 		},
 		{
-			name: "a hook naming a role that is not a Legion role",
+			name: "a hook naming a role no hook takes",
 			body: aHook("{name: stuck, on: work_back, every: 1, roles: [reviewr], prompt: Words.}"),
-			want: `hooks[0].roles names "reviewr", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger)`,
+			want: `hooks[0].roles names "reviewr", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`,
 		},
 		{
 			name: "a hook naming the architect",
@@ -2372,7 +2497,7 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			name: "a hook naming a move the daemon does not count",
 			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two different workflow phases`,
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2413,6 +2538,21 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
+// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
+// the architect, read as values rather than as the words of its sentence.
+func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
+	t.Parallel()
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
+	var refused *hookRoleRefusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("Load error = %v, want a hookRoleRefusal", err)
+	}
+	if refused.field != "hooks[0].roles" || refused.role != claim.RoleArchitect {
+		t.Errorf("Load refused field %q and role %q, want hooks[0].roles and %s", refused.field, refused.role, claim.RoleArchitect)
 	}
 }
 
@@ -2566,7 +2706,9 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		key   string
 		line  string
 		class string
-		want  string
+		// want is the refusal, or a warned key's warning; a warned row with none holds only the
+		// one warning that names its key.
+		want string
 		// wantPrefix, where set, replaces want: the refusal must start with it, and the reason that
 		// follows is the message's own wording.
 		wantPrefix string
@@ -2582,6 +2724,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{key: "daemon_url", line: "daemon_url: http://127.0.0.1:13370", class: modelled},
 		{key: "instructions", line: "instructions: /etc/legion/instructions.md", class: modelled},
+		{key: "plan_guidance", line: "plan_guidance: /etc/legion/plan-guidance.md", class: modelled},
 		{key: "omp_invocation", line: "omp_invocation: mise x github:acme/omp@1 -- omp", class: modelled},
 		{key: "omp_launch_prefix", line: "omp_launch_prefix: [env, OMP_PROFILE=legion]", class: modelled},
 		{key: "worker_stream_port", line: "worker_stream_port: 13371", class: modelled},
@@ -2598,6 +2741,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "nats_daemon_service_token_file", line: "nats_daemon_service_token_file: /var/run/secrets/legion/nats-token", class: modelled},
 		{key: "nats_urls", line: "nats_urls: [nats://127.0.0.1:4222]", class: modelled},
 		{key: "operator_token_file", line: "operator_token_file: /var/run/legion/OPERATOR_TOKEN", class: modelled},
+		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
 		{key: "worker_wake_burst", line: "worker_wake_burst: 1", class: modelled},
 		{key: "controller_turn_bound_minutes", line: "controller_turn_bound_minutes: 90", class: modelled},
@@ -2607,6 +2751,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "dispatch_token_file", line: "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN", class: modelled},
 		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: kubernetesOnly, want: "dispatch_token_broker is not used when runtime is tmux: a tmux daemon has no pod identity to trade at the secrets broker; remove dispatch_token_broker"},
 		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
+		{key: "controller_only_exchange", line: "controller_only_exchange: true", class: kubernetesOnly, want: "controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
@@ -2616,10 +2761,8 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "review_round_cap", line: "review_round_cap: 3", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
-		{
-			key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned,
-			want: "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
-		},
+		// The row holds the one warning for the key; its words are warnedKeys' own.
+		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -2627,6 +2770,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
 			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+		},
+		{
+			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
+			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
@@ -2678,7 +2825,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 				if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], tc.key) {
 					t.Fatalf("Load warned %+v, want the one warning for %s", cfg.Warnings, tc.key)
 				}
-				if line := cfg.Warnings[0]; line != tc.want {
+				if line := cfg.Warnings[0]; tc.want != "" && line != tc.want {
 					t.Errorf("the warning reads %q, want %q", line, tc.want)
 				}
 			default:
@@ -2729,11 +2876,11 @@ func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 
 // advertise_host is the host of every pod's `--connect tcp://<host>:<port>`, which the shim reads as
 // a URL (shim.ParseAddress, internal/shim/config.go) and refuses with anything beyond a host and a
-// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon.go). So the loader
-// refuses, by its exact message, every value that is not an IP address or a DNS name: under
-// runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can stand in
-// for this one, rather than `legion config check` passing a file no pod boots on. The refusal
-// quotes no value: a URL with a made-up user name and password pasted there is a row.
+// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon_supervision.go).
+// So the loader refuses, by its exact message, every value that is not an IP address or a DNS name:
+// under runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can
+// stand in for this one, rather than `legion config check` passing a file no pod boots on. The
+// refusal quotes no value: a URL with a made-up user name and password pasted there is a row.
 func TestAdvertiseHostMustBeABareHost(t *testing.T) {
 	const refused = "advertise_host must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself"
 	for _, tc := range []struct{ name, yaml, want string }{

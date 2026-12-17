@@ -1,4 +1,5 @@
-/** the rows write `pull_request_heads` rows into the database and read the issue the server
+/** @stack real
+ *  the rows write `pull_request_heads` rows into the database and read the issue the server
  *  builds from them, and time the header on a copy the server's block index has taken in */
 
 /*
@@ -359,10 +360,27 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
             .filter((entry) => (entry as PerformanceMeasure).detail !== "check").length,
         HEADER_LABELS_MEASURE
       );
-    // The first second after the load, in which the reading and its one re-reading are taken; a
-    // line that has not settled by then keeps reading in every frame, which the next second sees.
-    await page.waitForTimeout(1_000);
-    const readings = await countReadings();
+    // The reading and its one re-reading are taken once the box is drawn and the typeface is in:
+    // the count of readings is read until two reads agree with the labels' box drawn and the
+    // typeface loaded. A line that has not settled by then keeps reading in every frame, which the
+    // next second sees.
+    let readings = -1;
+    await expect
+      .poll(
+        async () => {
+          const drawn = await page.evaluate(
+            () =>
+              document.fonts.status === "loaded" &&
+              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
+          );
+          const now = await countReadings();
+          const agreed = drawn && now === readings;
+          readings = now;
+          return agreed;
+        },
+        { message: "the labels' readings did not hold still with the box drawn and its face in" }
+      )
+      .toBe(true);
     const samples = await page.evaluate(() => {
       const line: {
         chips: string[];
@@ -399,7 +417,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     });
     expect(
       await countReadings(),
-      "the labels should take no more readings after the first second"
+      "the labels took another reading in the second after their readings held still"
     ).toBe(readings);
     const first = JSON.stringify(samples[0]);
     const changed = samples.find((sample) => JSON.stringify(sample) !== first);
@@ -477,10 +495,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
  *  approval request waiting on the reader or with none: part P's limit while a request waits, 9
  *  lines and 280 px (decision 17 of dispatch://INFRA-1196/artifact/part-decisions-md, `headerLimit`
  *  of `e2e/issue-page-p.ts`, which gives 8 lines and 250 px while none waits), applied to both
- *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines:
- *  the owner's answer to the root's ask, "Long titles excepted"
- *  (dispatch://INFRA-1196/ask/7c644731-f514-498b-b57a-4e76136ce1a3), which the architect of
- *  INFRA-3940 applied to N's measurement (dispatch://INFRA-3940/comment/a5dd812e-6287-4be1-823a-220f3c1fa097).
+ *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines.
  *  This title takes four lines, and with no pull request link the header takes 9 lines and
  *  265.0 px there with a request waiting, 8 lines and 235.0 px with none. A ruling that sets
  *  another limit changes this one line. */
@@ -569,7 +584,9 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     /** The line's parts in the order it draws them: the assignee, the link, the count. */
     const lineParts = () =>
       lineOrder(page, [
-        { name: "assignee", selector: `select[aria-label="${assigneeControlName(seeded.key)}"]` },
+        // The assignee is the shared list's single pick, whose trigger stands right after the
+        // hidden element that names it (`MultiSelect`), as `shortControls` finds it.
+        { name: "assignee", selector: "span[hidden]", words: assigneeControlName(seeded.key) },
         { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
         { name: "count", selector: '[data-testid="issue-whose-turn"]' },
       ]);

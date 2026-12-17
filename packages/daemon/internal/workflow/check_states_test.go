@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,10 +34,7 @@ func applyStates(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, repo, 
 // engine.
 func testedAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, head string, passes bool) {
 	t.Helper()
-	fact, id := testedFact(t, pool, issue, head, passes)
-	if result, err := intake.ApplyFact(context.Background(), pool, "dispatch", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the state event %s: %+v, %v", id, result.Refusal, err)
-	}
+	checkstatetest.ApplyTested(t, pool, issue, statesRepo, head, passes, engine, admissionStub{})
 }
 
 // testedFact is the state event that decides a tester's completion of issue's testing, decoded,
@@ -72,26 +68,84 @@ func inCI(state intake.DispatchCheckState, ciCase string) intake.DispatchCheckSt
 	return state
 }
 
-// statesRig is LEGION-208 at a phase, with its pull request #42 open at headOne and the tester's
-// claim on its row, and the engine every fact of the test applies through, which logs as JSON into
-// logged (lines).
+// statesRig is the rig's issue at a phase (seedAt), with its pull request #42 open at headOne
+// and the tester's claim on its row, the claim of the tester's step (wakeTokenOf), and the engine
+// every fact of the test applies through, which logs as JSON into logged (lines).
 type statesRig struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
 	engine *Engine
 	logged *bytes.Buffer
+	tester claim.Token
 }
 
+// newStatesRig is the rig on today's default plan (seedAt), which walks today's line and takes no
+// fix, since only the mark the run's first step writes makes a run take one (takeFirstPlan,
+// record.Store.RunFixesCI): its testing move reads every check of the tested head's set, the ones
+// a CI job runs among them (judgeStates).
 func newStatesRig(t *testing.T, at phase.Phase) *statesRig {
 	t.Helper()
+	return statesRigAt(t, at, false)
+}
+
+// newMarkedStatesRig is the rig on a run that takes a fix: the plan rows of today's own steps,
+// so the walk is today's line step for step, with its one task running where the issue stands
+// (seedAt), and the plan its first step walks settled as that step settles it (firstPlan), which
+// marks the run as one that takes a fix. Its testing move leaves out each check a CI job runs
+// (decideTesting), which the end of its task waits for instead (retroHold).
+func newMarkedStatesRig(t *testing.T, at phase.Phase) *statesRig {
+	t.Helper()
+	return statesRigAt(t, at, true)
+}
+
+// statesRigAt is the rig with LEGION-208 standing at at, on a run that takes a fix where marked.
+func statesRigAt(t *testing.T, at phase.Phase, marked bool) *statesRig {
+	t.Helper()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
-		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
+	logged := &bytes.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	engine.cfg.FixesCI = new(marked)
+	issue := record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}
+	if marked {
+		// The plan is written once the issue is recorded, its one task waiting at no act as the first
+		// step finds it, and settled there (firstPlan); seedAt then stands the task where the issue
+		// stands, with its runs.
+		seedIssue(t, pool, issue)
+		seedPlanTask(t, pool, record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2,
+			BlockText: "Build the widget.", State: record.TaskWaiting}, todaysPlanSteps("LEGION-208", 1))
+		firstPlan(t, pool, engine, "LEGION-208")
+	}
+	seedAt(t, pool, issue, at)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	logged := &bytes.Buffer{}
-	return &statesRig{t: t, pool: pool, engine: testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged: logged}
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
+	return &statesRig{t: t, pool: pool, engine: engine, logged: logged, tester: tester}
+}
+
+// todaysPlanSteps is today's own steps (record.TodaysSteps) as the plan rows of task a of key's
+// run generation, so a plan written from them walks today's line, phase.Order, step for step.
+func todaysPlanSteps(key string, generation uint64) []record.PlanStep {
+	steps := make([]record.PlanStep, len(record.TodaysSteps))
+	for i, step := range record.TodaysSteps {
+		step.Issue, step.Generation, step.Task = key, generation, "a"
+		steps[i] = step
+	}
+	return steps
+}
+
+// seedPlanTask writes the plan its issue's owner gave for the run of task, as seedStepsPlan does
+// for a task that waits: version 2 of the generation task names, whose one task is task and
+// whose steps are steps. The task stands as the caller gives it; a caller that stands it where
+// the issue stands seeds the issue over the plan after it (seedAt, newMarkedStatesRig).
+func seedPlanTask(t *testing.T, pool *pgxpool.Pool, task record.PlanTask, steps []record.PlanStep) {
+	t.Helper()
+	v := record.PlanVersion{Issue: task.Issue, Generation: task.Generation, Version: 2, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, task.Issue, claim.RoleArchitect)), GivenAt: stepClock}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
 }
 
 // lines is each line of the engine's log whose message is msg, in the order written, with its
@@ -138,7 +192,7 @@ func checkIDs(failing []record.FailingCheck) []string {
 	return ids
 }
 
-// states applies states of LEGION-208 at head from serial on (applyStates).
+// states applies states of the issue at head from serial on (applyStates).
 func (r *statesRig) states(head string, serial int64, states ...intake.DispatchCheckState) {
 	r.t.Helper()
 	applyStates(r.t, r.pool, r.engine, "LEGION-208", statesRepo, head, serial, states...)
@@ -149,15 +203,23 @@ func (r *statesRig) states(head string, serial int64, states ...intake.DispatchC
 func (r *statesRig) complete(head string, serial int64) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("test-%s-%d", head, serial), intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: serial,
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, Summary: "Every check passes.",
+		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(serial),
 	}, r.engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
 	}
 }
 
-// held is what the store holds of LEGION-208's checks at head.
+// serialText is serial as a failure names it: its value, or none.
+func serialText(serial *int64) string {
+	if serial == nil {
+		return "none"
+	}
+	return fmt.Sprint(*serial)
+}
+
+// held is what the store holds of the issue's checks at head.
 func (r *statesRig) held(head string) record.HeadStates {
 	r.t.Helper()
 	var held record.HeadStates
@@ -169,67 +231,12 @@ func (r *statesRig) held(head string) record.HeadStates {
 	return held
 }
 
-// finished is every phase-finished notice of LEGION-208, in the order written, each as its
-// stored payload.
-func (r *statesRig) finished() []map[string]any {
-	r.t.Helper()
-	var notices []map[string]any
-	for _, row := range issueOutboxOf(r.t, r.pool, "LEGION-208", "notice") {
-		var notice map[string]any
-		if err := json.Unmarshal(row.payload, &notice); err != nil {
-			r.t.Fatalf("decode notice %s: %v", row.payload, err)
-		}
-		if notice["kind"] == "phase-finished" {
-			notices = append(notices, notice)
-		}
-	}
-	return notices
-}
-
-// finishedNotices is every phase-finished notice of LEGION-208, in the order written, each as the
-// architect receives it: its stored payload decoded as a notice.
-func (r *statesRig) finishedNotices() []record.Notice {
-	r.t.Helper()
-	var notices []record.Notice
-	for _, row := range issueOutboxOf(r.t, r.pool, "LEGION-208", "notice") {
-		var notice record.Notice
-		if err := json.Unmarshal(row.payload, &notice); err != nil {
-			r.t.Fatalf("decode notice %s: %v", row.payload, err)
-		}
-		if notice.Kind == "phase-finished" {
-			notices = append(notices, notice)
-		}
-	}
-	return notices
-}
-
 // failingOf is check not passing at the tested head, in state for reason, as the move judges it.
 func failingOf(check, state, reason string) record.FailingCheck {
 	return record.FailingCheck{Check: check, State: state, Reason: reason}
 }
 
-// starts is the number of worker starts LEGION-208's outbox holds.
-func (r *statesRig) starts() int {
-	r.t.Helper()
-	var starts int
-	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'`).Scan(&starts); err != nil {
-		r.t.Fatalf("count the starts: %v", err)
-	}
-	return starts
-}
-
-// roleStarts is the number of starts of role the outbox holds.
-func roleStarts(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
-	t.Helper()
-	var starts int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = $1`, string(role)).Scan(&starts); err != nil {
-		t.Fatalf("count the starts of the %s: %v", role, err)
-	}
-	return starts
-}
-
-// waitsFor fails unless LEGION-208 is still in testing, with no worker started and one
+// waitsFor fails unless the issue is still in testing, with no worker started and one
 // phase-finished notice of the tester, as the architect receives it: the tester's summary, the
 // tested head head, what the move waits for (waitsFor) and the checks it waits for (checks), and
 // no failing check. It reads no reason: the notice carries the wait as fields. The engine's log
@@ -238,10 +245,10 @@ func roleStarts(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
 func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 	r.t.Helper()
 	assertPhase(r.t, r.pool, phase.Testing)
-	if starts := r.starts(); starts != 0 {
+	if starts := len(superviseRowsOf(r.t, r.pool, "LEGION-208", "start")); starts != 0 {
 		r.t.Fatalf("the waiting move started %d workers, want none", starts)
 	}
-	notices := r.finishedNotices()
+	notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
 	if len(notices) != 1 || notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing || notices[0].Summary != "Every check passes." ||
 		notices[0].Head != head || notices[0].WaitsFor != waitsFor || !slices.Equal(notices[0].Waiting, checks) || len(notices[0].Failing) != 0 {
 		r.t.Fatalf("phase-finished notices = %+v, want one of the tester's testing, with its summary, the head %q, waits_for %q and waiting %v", notices, head, waitsFor, checks)
@@ -258,7 +265,7 @@ func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 	}
 }
 
-// movedBackFailing fails unless LEGION-208 went back to implementing with one start of the
+// movedBackFailing fails unless the issue went back to implementing with one start of the
 // implementer, and the tester's one phase-finished notice of the move back, the last notice
 // written, carries the tested head head and failing, compared whole: each check that does not
 // pass there, with its state and reason. The implementer's task must carry the reason that notice
@@ -268,10 +275,10 @@ func (r *statesRig) waitsFor(head, waitsFor string, checks ...string) {
 func (r *statesRig) movedBackFailing(head string, failing ...record.FailingCheck) {
 	r.t.Helper()
 	assertPhase(r.t, r.pool, phase.Implementing)
-	if starts := roleStarts(r.t, r.pool, claim.RoleImplementer); starts != 1 {
+	if starts := len(roleStartsOf(r.t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 1 {
 		r.t.Fatalf("the move back started the implementer %d times, want once", starts)
 	}
-	notices := r.finishedNotices()
+	notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished")
 	var back []record.Notice
 	for _, notice := range notices {
 		if notice.WaitsFor == "" {
@@ -305,15 +312,52 @@ func (r *statesRig) movedBackFailing(head string, failing ...record.FailingCheck
 func (r *statesRig) taskNames(named []string, unnamed ...string) {
 	r.t.Helper()
 	task := startTask(r.t, r.pool, claim.RoleImplementer)
-	words := strings.FieldsFunc(task, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })
 	for _, check := range named {
-		if !slices.Contains(words, check) {
+		if !carriesWord(task, check) {
 			r.t.Fatalf("the implementer's task %q does not name %s", task, check)
 		}
 	}
 	for _, check := range unnamed {
-		if slices.Contains(words, check) {
+		if carriesWord(task, check) {
 			r.t.Fatalf("the implementer's task %q names %s, want it not named", task, check)
 		}
+	}
+}
+
+// waitsForItsFix fails unless LEGION-208 stands held from testing for the one fix that the
+// failure of check at headOne opened (fixRule), with no implementer started and no
+// phase-finished notice of the tester: a move of a task beside its fix waits for the fix's way
+// (besideFix), so the move the tester's completion decided is not made here.
+func (r *statesRig) waitsForItsFix(check string) {
+	r.t.Helper()
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	want := record.Hold{From: phase.Testing, Reason: record.HoldForFix}
+	if issue.Phase != phase.Held || !holdIs(issue.Hold, want.From, want.Reason, r.engine.now()) {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from testing for its fix", issue.Phase, issue.Hold)
+	}
+	var fixes []string
+	rows, err := r.pool.Query(r.t.Context(), `select fix || ' ' || state || ' ' || check_id || '@' || head
+		from task_fixes where issue = 'LEGION-208' order by fix`)
+	if err != nil {
+		r.t.Fatalf("read the task's fixes: %v", err)
+	}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			r.t.Fatalf("read a fix of the task: %v", err)
+		}
+		fixes = append(fixes, line)
+	}
+	if rows.Err() != nil {
+		r.t.Fatalf("read the task's fixes: %v", rows.Err())
+	}
+	if want := []string{"1 reading " + check + "@" + headOne}; !slices.Equal(fixes, want) {
+		r.t.Fatalf("the task's fixes = %q, want %q", fixes, want)
+	}
+	if starts := len(roleStartsOf(r.t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 0 {
+		r.t.Fatalf("the move the fix took started the implementer %d times, want none", starts)
+	}
+	if notices := noticesOf(r.t, r.pool, "LEGION-208", "phase-finished"); len(notices) != 0 {
+		r.t.Fatalf("the move the fix took wrote the phase-finished notices %+v, want none", notices)
 	}
 }

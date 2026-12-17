@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -35,9 +34,15 @@ const prioritiesReadPlanRatio float64 = planBuffersRatio
 // its time on both plans, their ratio, and both plans. Buffers are what a plan reads, not how
 // fast the machine reads them, so the bound holds on any machine.
 func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts of its own statements to a ratio, and the
-	// shared buffers and their caching are the whole Postgres server's, which the package's
-	// parallel tests use at the same time, as TestPrioritiesReadKeepsItsPlans says.
+	// Not parallel: its margin is no more than the three shared buffers that a catalog lookup
+	// alone added to a node's count, the case TestThePrioritiesReadWalksIssuesOnceOnTheCorpus
+	// records. On the corpus (PostgreSQL 18.6, 2026-12-14), the live priorities statement read 3
+	// shared buffers on each plan, in the full read and in the summary with PRDA named, against its
+	// bound of at most 2 times: a margin of 3 buffers. Its full statements read 2428 against 2489
+	// and its summary statements 397 against 1012. A test beside it would change the catalog the
+	// server shares: the package's parallel tests create and drop databases on the same Postgres
+	// server all the time, and one catalog lookup in a node's count takes the live priorities
+	// statement to its bound.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -92,15 +97,19 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 }
 
 // TestThePrioritiesReadWalksIssuesOnceOnTheCorpus holds the walk over the members that the full
-// read's statement (priorityReadQuery) takes, main's walk (mainNewestEventWalk) seeded from the
-// relations the statement reads itself, on the corpus of production's counts
-// (seedPrioritiesReadCorpus), with no project named and with project PRDW named (the corpus's
-// readCorpusAdvancesProject), under the generic plan a prepared statement settles on and under the
+// read's walking statement (priorityReadWalkQuery) takes, which the read sends until the fill of
+// priority_members has recorded itself done and at a cut: main's walk with its step taken through
+// the children term (priorityMemberWalk) seeded from the relations the statement reads itself,
+// on the corpus of production's counts (seedPrioritiesReadCorpus), with no project named and with
+// the largest project named, under the generic plan a prepared statement settles on and under the
 // plan made for its values, each run at the planner's default settings:
 //
-//   - one read of issues in the walk, which runs once (requireWalkReadsIssuesOnce);
+//   - one read of issues for the walk, which runs once (requireWalkReadsIssuesOnce): the walk
+//     steps through the children term (priorityMemberChildrenCTE), which is where it reads
+//     issues, so the hold reads the walk's own scans of issues and that term's together;
 //   - no more shared buffers in the walk, the read of the relations it counts aside
-//     (newestEventWalkRelationsBuffers), than main's walk reads under the same plan over the same
+//     (newestEventWalkRelationsBuffers) and the children term's own counted in
+//     (newestEventWalkChildrenBuffers), than main's walk reads under the same plan over the same
 //     scope (mainPriorityNewestEventQuery, over the same relations as two arrays, which its walk
 //     reads by their subscripts and so reads no relation);
 //   - one read of issues in member_issue, the issues row of each member issue that every part of
@@ -109,14 +118,15 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 //     corpus's fill leaves it: no read of events in the newest event (requireNewestEventProbes).
 //
 // These holds read the corpus of production's counts because the planner sizes the statement's
-// walk from the relations it reads: over a corpus of a few relations it scans issues at each step
-// of the walk, where over a deployment's relations it hashes issues once. Each must fail a control
-// under each plan over each scope, and the test fails where a control passes
+// walk from the relations it reads: over a corpus of a few relations it reads the children term
+// at each step of the walk, where over a deployment's relations it hashes it once. Each must fail
+// a control under each plan over each scope, and the test fails where a control passes
 // (explaintest.RequireControlFails): the walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) fails both walk holds; a copy of the statement whose
-// member_issue probes issues_pkey for each member issue (priorityMemberIssueProbedQuery) fails the
-// read of issues in member_issue; and the statement itself, whose walk reads issues in a Seq Scan,
-// fails the index condition on every scan (requireEveryScanKeyed) that
+// (priorityNewestEventKeyedWalkQuery), which reads issues in the walk itself and carries no
+// children term, fails both walk holds; a copy of the statement whose member_issue probes
+// issues_pkey for each member issue (priorityMemberIssueProbedQuery) fails the read of issues in
+// member_issue; and the statement itself, whose children term reads issues in a Seq Scan, fails
+// the index condition on every scan (requireEveryScanKeyed) that
 // TestPriorityNewestEventReadsOneEventOfEachMember holds the walk keyed to.
 //
 // Both plans of each text run on one connection, the plan for its values right after the generic
@@ -128,13 +138,13 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // connection (PostgreSQL 18.6, 2026-11-25). Those three were neither the relations' read nor the
 // walk's, and the hold counted them as the walk's.
 func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts, as the two other corpus tests that hold them
-	// (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
-	// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed) are not; the merge base's comparison
-	// holds none and runs in parallel.
-	if !strings.Contains(priorityReadQuery, mainNewestEventWalk) {
-		t.Fatalf("the priorities read's statement does not carry main's walk as mainNewestEventWalk freezes it, so the walk holds hold no text the read runs")
-	}
+	// Not parallel: its margin is under the three shared buffers that a catalog lookup alone
+	// added to a node's count, the case the comment above records. On the corpus (PostgreSQL 18.6,
+	// 2026-12-14), the walk read 3962 shared buffers against main's walk's 3962 under each plan,
+	// with no project named and with PRDA named: a margin of 0 buffers. A test beside it would
+	// change the catalog the server shares: the package's parallel tests create and drop databases
+	// on the same Postgres server all the time, and with a margin of 0 buffers one catalog lookup in
+	// a node's count fails the test.
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)
 	corpus.census.hold(t)
@@ -148,6 +158,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	}
 	defer connection.Release()
 
+	project := readCorpusLargestProjects(t, corpus.database, 1)[0]
 	probedQuery := priorityMemberIssueProbedQuery(t)
 	const mains, statement, keyed, probed = 0, 1, 2, 3
 	for scopeNumber, scope := range []struct {
@@ -155,7 +166,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 		projects []string
 	}{
 		{"no project named", []string{}},
-		{"project " + readCorpusAdvancesProject + " named", []string{readCorpusAdvancesProject}},
+		{"project " + project + " named", []string{project}},
 	} {
 		seeded := []any{seedKeys, seedIDs, scope.projects}
 		texts := []struct {
@@ -163,9 +174,9 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 			arguments       []any
 		}{
 			mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
-			statement: {"the priorities read's statement", priorityReadQuery, []any{ids, scope.projects}},
+			statement: {"the priorities read's walking statement", priorityReadWalkQuery, []any{ids, scope.projects}},
 			keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
-			probed:    {"the statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
+			probed:    {"the walking statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
 		}
 		plans := []struct {
 			name  string
@@ -229,64 +240,105 @@ func newestEventWalkBuffers(t testing.TB, plan json.RawMessage, subject string) 
 	return top.SharedHitBlocks + top.SharedReadBlocks
 }
 
-// requireWalkReadsIssuesOnce holds the walk over the members in plan (newestEventWalk) to one
-// read of issues: one scan of the table, which runs once. Main's walk hashes issues from that one
-// read and joins each step's members to the hash; a walk that probes issues for each member row
-// runs its scan once for each.
+// requireWalkReadsIssuesOnce holds the walk over the members in plan to one read of issues: one
+// scan of the table, which runs once. The read's walk reads issues in the children term it steps
+// through (priorityMemberChildrenCTE) and main's in the walk itself, so the scans held are those
+// of both (walkIssueScans); the planner hashes issues from that one read and joins each step's
+// members to the hash, where a walk that probes issues for each member row runs its scan once
+// for each.
 func requireWalkReadsIssuesOnce(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	var reads []explaintest.Scan
-	for _, scan := range explaintest.Scans(t, newestEventWalk(t, plan, subject)) {
-		if scan.Relation == "issues" {
-			reads = append(reads, scan)
-		}
-	}
+	reads := walkIssueScans(t, plan, subject)
 	if len(reads) != 1 {
-		t.Errorf("%s scans issues %d times in its walk over the members (%s), want one scan:\n%s",
-			subject, len(reads), newestEventWalkCTE, plan)
+		t.Errorf("%s scans issues %d times for its walk over the members (%s, %s), want one scan:\n%s",
+			subject, len(reads), newestEventWalkCTE, priorityMemberChildrenCTE, plan)
 		return
 	}
 	if reads[0].Loops != 1 {
-		t.Errorf("%s runs its scan of issues in its walk over the members (%s) %v times, want once:\n%s",
-			subject, newestEventWalkCTE, reads[0].Loops, plan)
+		t.Errorf("%s runs its scan of issues for its walk over the members (%s, %s) %v times, want once:\n%s",
+			subject, newestEventWalkCTE, priorityMemberChildrenCTE, reads[0].Loops, plan)
 	}
+}
+
+// walkIssueScans is every scan of issues the walk over the members in plan makes: those of the
+// walk itself (newestEventWalk) and those of the children term it steps through, which the plan
+// holds as a subplan of its own beside the walk (priorityMemberChildrenCTE). A text that carries
+// no children term, main's walk and the keyed walk, reads issues in the walk alone, and the
+// scans are the walk's own.
+func walkIssueScans(t testing.TB, plan json.RawMessage, subject string) []explaintest.Scan {
+	t.Helper()
+	var reads []explaintest.Scan
+	read := func(of json.RawMessage) {
+		for _, scan := range explaintest.Scans(t, of) {
+			if scan.Relation == "issues" {
+				reads = append(reads, scan)
+			}
+		}
+	}
+	read(newestEventWalk(t, plan, subject))
+	for _, children := range planSubplans(t, plan, priorityMemberChildrenCTE, subject) {
+		read(children)
+	}
+	return reads
 }
 
 // requireWalkWithinMains holds the walk over the members in plan (newestEventWalk) to reading no
 // more shared buffers, hit plus read, than mainsWalk, those main's walk reads under the same plan
 // over the same scope, beside the read of the relations the walk counts in its own
 // (newestEventWalkRelationsBuffers): main's walk reads its relations by the subscripts of two
-// arrays and so reads no relation.
+// arrays and so reads no relation. The children term the read's walk steps through is the walk's
+// own read of issues, so whatever of it the walk's nodes did not count is counted in
+// (newestEventWalkChildrenBuffers), and the two sides are the same walk over the same rows.
 func requireWalkWithinMains(t testing.TB, plan json.RawMessage, subject string, mainsWalk float64) {
 	t.Helper()
 	relations := newestEventWalkRelationsBuffers(t, plan, subject)
-	walk := newestEventWalkBuffers(t, plan, subject) - relations
-	t.Logf("%s reads %v shared buffers in its walk over the members beside %v in its read of the relations, and main's walk %v",
-		subject, walk, relations, mainsWalk)
+	children := newestEventWalkChildrenBuffers(t, plan, subject)
+	walk := newestEventWalkBuffers(t, plan, subject) - relations + children
+	t.Logf("%s reads %v shared buffers in its walk over the members beside %v in its read of the relations, %v of them in the children term the walk's own nodes did not count, and main's walk %v",
+		subject, walk, relations, children, mainsWalk)
 	if walk > mainsWalk {
-		t.Errorf("%s reads %v shared buffers in its walk over the members (%s) beside its read of the relations, more than the %v of main's walk under the same plan, want at most main's:\n%s",
-			subject, walk, newestEventWalkCTE, mainsWalk, plan)
+		t.Errorf("%s reads %v shared buffers in its walk over the members (%s, %s) beside its read of the relations, more than the %v of main's walk under the same plan, want at most main's:\n%s",
+			subject, walk, newestEventWalkCTE, priorityMemberChildrenCTE, mainsWalk, plan)
 	}
 }
 
-// newestEventWalkRelationsBuffers is the shared buffers, hit plus read, that the walk over the
-// members in plan counts in its own (newestEventWalk) for the read of the relations it is seeded
-// from. A node's buffers count every read made while it runs, so where the walk's scan of
-// members_seed runs that CTE first, it counts the CTE's own buffers; a scan of the CTE that
-// another node ran first counts none of them, so the walk's scan counts at most the CTE's own
-// buffers.
-func newestEventWalkRelationsBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
+// walkCTEBuffers is what the CTE named term cost in plan and what the walk over the members
+// counted of it: own, the shared buffers, hit plus read, of the term's own top node, which count
+// every node below it; and counted, what the walk's scans of that term counted in theirs. A
+// node's buffers count every read made while it runs, and a materialized CTE runs inside the
+// node that reads it first, so a scan that ran the term counts the term's buffers and a scan
+// that found it run already counts none of them. A plan that carries no such term answers 0 and
+// 0.
+func walkCTEBuffers(t testing.TB, plan json.RawMessage, subject, term string) (own, counted float64) {
 	t.Helper()
-	seed := 0.0
-	if seeds := planSubplans(t, plan, "CTE members_seed", subject); len(seeds) == 1 {
-		top := explaintest.Nodes(t, seeds[0])[0]
-		seed = top.SharedHitBlocks + top.SharedReadBlocks
+	for _, subplan := range planSubplans(t, plan, "CTE "+term, subject) {
+		top := explaintest.Nodes(t, subplan)[0]
+		own += top.SharedHitBlocks + top.SharedReadBlocks
 	}
-	relations := 0.0
 	for _, node := range explaintest.Nodes(t, newestEventWalk(t, plan, subject)) {
-		if node.Type == "CTE Scan" && node.CTE == "members_seed" {
-			relations += min(node.SharedHitBlocks+node.SharedReadBlocks, seed)
+		if node.Type == "CTE Scan" && node.CTE == term {
+			counted += node.SharedHitBlocks + node.SharedReadBlocks
 		}
 	}
-	return relations
+	return own, counted
+}
+
+// newestEventWalkChildrenBuffers is the shared buffers of the children term the walk over the
+// members in plan steps through that the walk's own nodes did not count: the term's own, less
+// what the walk's scans of it counted. Where the walk's scan of the term ran it first, the walk
+// has counted them already and nothing is owed; where another node ran it first, the walk
+// counted none of them, and the read of issues they hold is the walk's all the same.
+func newestEventWalkChildrenBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
+	t.Helper()
+	own, counted := walkCTEBuffers(t, plan, subject, priorityMemberChildrenTerm)
+	return own - min(counted, own)
+}
+
+// newestEventWalkRelationsBuffers is the shared buffers that the walk over the members in plan
+// counts in its own nodes (newestEventWalk) for the read of the relations it is seeded from:
+// what its scans of members_seed counted, which is at most that term's own buffers.
+func newestEventWalkRelationsBuffers(t testing.TB, plan json.RawMessage, subject string) float64 {
+	t.Helper()
+	own, counted := walkCTEBuffers(t, plan, subject, "members_seed")
+	return min(counted, own)
 }

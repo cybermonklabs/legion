@@ -6,7 +6,8 @@ import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import { pageFailedText, pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
@@ -18,7 +19,6 @@ import { ROW_LINK } from "./row-references";
 /** The block's words (`page-words.ts`). */
 const LEGION = CONTROL_LABELS.legion;
 
-/** What stands between two parts of one line of the block. */
 const BETWEEN = " · ";
 
 /** One part of the block's place and wait, in its words; each number, key and member of the wait

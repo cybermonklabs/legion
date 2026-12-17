@@ -39,6 +39,7 @@ type googleCallers struct {
 	*testServer
 	issuer *oidctest.Issuer
 	key    *oidctest.Key
+	keys   *oidc.Keys
 }
 
 // newGoogleCallerServer wires that broker. Google's issuer is one of its own, distinct from the
@@ -47,15 +48,15 @@ func newGoogleCallerServer(t *testing.T) *googleCallers {
 	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
-	verifier, err := oidc.New(context.Background(), google.URL(), machineAudience)
+	keys, err := oidc.NewKeys(context.Background(), google.URL())
 	if err != nil {
-		t.Fatalf("oidc.New for Google: %v", err)
+		t.Fatalf("oidc.NewKeys for Google: %v", err)
 	}
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.GoogleAPIAccounts = map[string]api.Account{listenerGoogleAccount: ciphertest.Caller(t, "listener")}
-		d.GoogleAccountTokens = api.GoogleTokens{Verifier: verifier}
+		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")
+		d.Callers = append(d.Callers, googleCaller(t, google.URL(), keys, machineAudience))
 	})
-	return &googleCallers{testServer: ts, issuer: google, key: key}
+	return &googleCallers{testServer: ts, issuer: google, key: key, keys: keys}
 }
 
 // token is a Google identity token as a machine's metadata server hands one out: the account in
@@ -214,8 +215,7 @@ func TestEveryGoogleCallerRefusalKeepsItsMeaning(t *testing.T) {
 func TestWithNoIssuerAtAllEveryAccountCallerIsOff(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.AccountTokens = nil
-		d.GoogleAccountTokens = nil
+		d.Callers = nil
 	})
 	status, body := ts.raw(t, http.MethodPost, "/v1/oauth/introspect",
 		map[string]string{"Authorization": "Bearer anything", "Content-Type": "application/x-www-form-urlencoded"},

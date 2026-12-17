@@ -25,9 +25,16 @@ import (
 // guard's 85% mark at 8Gi (6,963 MiB) less the median of the guard's hourly reading_high in
 // INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that
 // bound. Over the 24 hours to 2026-11-27T08:17Z the median was 3,616 MiB, so the bound is
-// 3,347 MiB and the cap 3,328 MiB, 19% above the larger peak. So a build at the cap on a pod whose
-// roles hold their median leaves the pod under the mark (INFRA-5717 R1). It is a variable so that
-// a test can lower it.
+// 3,347 MiB and the cap 3,328 MiB, 19% above the larger peak (INFRA-5717 R1). At an issue pod's
+// mark of 75%, 6,144 MiB at 8Gi, the same median gives a bound of 2,528 MiB, below the cap and
+// below the larger peak itself: a build near its peak beside roles at their median can take the pod
+// past the mark, and a build is a process group the guard may end, so the guard can end it with
+// SIGKILL before the host's kill point and no role's turn ends. The cap stays above that bound,
+// since a cap at the rule's bound at the 75% mark, 2,304 MiB, would end every build of
+// cybermonklabs/legion. The warm-up records such a build as ended by a signal (warmOutcomeKilled),
+// which holds every later warm-up of that workspace under the same CodeGraph and cap
+// (warmBuild.holds), so the workspace has no warm-up index until one of the two changes or the
+// workspace is made again. It is a variable so that a test can lower it.
 var codegraphMemoryCap uint64 = 3328 << 20
 
 // codegraphMemoryPoll is how often runCodegraph reads its build's group against the cap: a build

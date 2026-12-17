@@ -3,66 +3,38 @@ package api
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The walks of the list of terms of a root (R50) do work in proportion to what they read, measured
-// as the CPU time of the thread that walks (cputest.OnThread), of n units and of 4n, the two sizes
-// in turn, the least of the samples of each; the form's own table
-// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText) counts the statements of each rule's
-// judgment instead. The work of the larger grows less than levelTwoWorkGrowth times. A walk that
-// reads the record in memory works on maps, whose cost for each entry grows once they no longer
-// fit the cache of a core, so the sizes of such a row keep both maps within it, and a window runs
-// the walk as many times as it takes to last.
+// These rows compare the statements executed at n and 4n, not processor time.
+// Count slices, sort and maps as well as the API: a scan inside slices.Contains
+// costs one comparison per element, not one per call. The race build still runs
+// the same inputs and checks the answers; the plain CI job measures the work.
 
-// walkSamples is how many times each size is timed. A walk of the record in memory takes less than
-// a millisecond, and the other thread of its core, busy on a loaded machine, can double the CPU
-// time of one window, so the least of seven samples is its work.
-const walkSamples = 7
-
-// leastWork is the CPU time of one call of each of calls, each window timed on its thread
-// (cputest.MeasureThread), the least of walkSamples samples, the calls in turn, so that a change
-// of the machine's load reaches each.
-func leastWork(calls ...func()) []time.Duration {
-	least := make([]time.Duration, len(calls))
-	for sample := range walkSamples {
-		for index, call := range calls {
-			runtime.GC()
-			took := cputest.MeasureThread(func(runs int) func() {
-				return func() {
-					for range runs {
-						call()
-					}
-				}
-			})
-			if sample == 0 || took < least[index] {
-				least[index] = took
-			}
-		}
-	}
-	return least
-}
-
-// requireLinearWork fails t when the work of the larger of two sizes grows levelTwoWorkGrowth
-// times or more over the work of the smaller.
-func requireLinearWork(t *testing.T, sizes []int, least []time.Duration) {
+// requireLinearCount fails t when the count of the work of the larger of two sizes grows
+// levelTwoWorkGrowth times or more over the count of the smaller. A count of none at the smaller
+// size fails, since a growth from nothing says nothing and a counter that sees nothing of the walk
+// passes any growth, and so does a larger count below the smaller, which is a counter that wrapped.
+func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
 	t.Helper()
-	grows := float64(least[1]) / float64(least[0])
-	t.Logf("%d units: %v; %d units: %v; %.1f times", sizes[0], least[0], sizes[1], least[1], grows)
+	if counts[0] == 0 || counts[1] < counts[0] {
+		t.Fatalf("the walk of %d units counted %d statements and the walk of %d counted %d, so their growth says nothing",
+			sizes[0], counts[0], sizes[1], counts[1])
+	}
+	grows := float64(counts[1]) / float64(counts[0])
+	t.Logf("%d units: %d statements; %d units: %d statements; %.2f times", sizes[0], counts[0], sizes[1], counts[1], grows)
 	if grows >= levelTwoWorkGrowth {
-		t.Errorf("the work grew %.1f times, from %v for %d units to %v for %d, want less than %d times",
-			grows, least[0], sizes[0], least[1], sizes[1], levelTwoWorkGrowth)
+		t.Errorf("the work grew %.2f times, from %d statements for %d units to %d for %d, want less than %d times",
+			grows, counts[0], sizes[0], counts[1], sizes[1], levelTwoWorkGrowth)
 	}
 }
 
@@ -86,25 +58,25 @@ func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
 func (emptyRows) Next() bool                    { return false }
 func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 
-// Each walk of the list that reads the record in memory, row by row: the unread list of a
-// judgment, which each refusal and each answer gives each version of once; the documents of many
-// definitions of one term, whose join order reads the moves of their issues; the parents of many
-// issues, which the next step up of the history reads; and one issue that moved many times inside
-// the root, whose arrival walks back each move. Each walk answers what it found, and a row whose
-// walk finds nothing at either size reads nothing, so it fails.
-func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
-	// Not parallel: it holds each walk's CPU time to a growth ratio (cputest.MeasureThread in
-	// leastWork, under levelTwoWorkGrowth), which the package's parallel tests' load on the cores,
-	// their caches and their clock frequency moves, and leastWork collects the whole process's heap
-	// (runtime.GC) before each window.
+// termListWalk is one walk of the list that reads the record in memory: its name, the n of its
+// smaller size, and walk, which builds its input of n units and returns the walk, which answers
+// what it found.
+type termListWalk struct {
+	name string
+	n    int
+	walk func(t *testing.T, n int) func() int
+}
+
+// termListWalks are the walks of the list that read the record in memory, row by row: the unread
+// list of a judgment, which each refusal and each answer gives each version of once; the documents
+// of many definitions of one term, whose join order reads the moves of their issues; the parents
+// of many issues, which the next step up of the history reads; and one issue that moved many times
+// inside the root, whose arrival walks back each move. Each walk answers what it found.
+func termListWalks() []termListWalk {
 	const root = "ACME-1"
 	roots := []string{root}
-	for _, row := range []struct {
-		name string
-		n    int
-		walk func(n int) func() int
-	}{
-		{"the unread list of a judgment", 1_000, func(n int) func() int {
+	return []termListWalk{
+		{"the unread list of a judgment", 1_000, func(t *testing.T, n int) func() int {
 			issue, rooted := "ACME-2", root
 			document := specFormDocument{
 				artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, version: 1,
@@ -120,14 +92,14 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				})
 			}
 			result := specFormResult{documents: []specFormDocument{document}}
-			// The refusal holds the line of each version (its notes); the walk that the row times is
+			// The refusal holds the line of each version (its notes); the walk that the row counts is
 			// the one that gives each version once, which the refusal and each answer share.
 			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
 				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
 			}
 			return func() int { return len(result.summary("judged").Unread) }
 		}},
-		{"the documents of many definitions of one term", 1_000, func(n int) func() int {
+		{"the documents of many definitions of one term", 1_000, func(t *testing.T, n int) func() int {
 			documents := make([]approvedSpecDocument, n)
 			contested := map[int][]string{}
 			for index := range documents {
@@ -145,7 +117,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				return len(joins)
 			}
 		}},
-		{"the parents of many issues", 1_000, func(n int) func() int {
+		{"the parents of many issues", 1_000, func(_ *testing.T, n int) func() int {
 			history := parentHistory{}
 			keys := make([]string, n)
 			for index := range keys {
@@ -154,7 +126,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 			}
 			return func() int { return len(history.above(keys)) }
 		}},
-		{"one issue that moved many times inside the root", 4_000, func(n int) func() int {
+		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
 			// ACME-2 stands outside the root; ACME-4 and ACME-5 stand under it. ACME-3 was made under
 			// ACME-2, came under the root at event 11, and then moved between ACME-4 and ACME-5.
 			history := parentHistory{
@@ -173,38 +145,47 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 				return 0
 			}
 		}},
-	} {
+	}
+}
+
+// Each walk of the list that reads the record in memory (termListWalks), at its n and at 4n, does
+// work in proportion to what it reads. A row whose walk finds nothing at either size reads
+// nothing, so it fails.
+func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
+	t.Parallel()
+	var binary string
+	if !raceEnabled {
+		binary = countedWalkBinary(t)
+	}
+	for _, row := range termListWalks() {
 		t.Run(row.name, func(t *testing.T) {
 			sizes := []int{row.n, 4 * row.n}
-			walks := []func() int{row.walk(sizes[0]), row.walk(sizes[1])}
-			found := make([]int, len(walks))
-			least := leastWork(func() { found[0] = walks[0]() }, func() { found[1] = walks[1]() })
+			found := []int{row.walk(t, sizes[0])(), row.walk(t, sizes[1])()}
 			if found[0] == 0 || found[1] == 0 {
 				t.Fatalf("the walk found %v at %v units, so this row reads nothing", found, sizes)
 			}
-			requireLinearWork(t, sizes, least)
+			if raceEnabled {
+				t.Logf("the walk found %v at %v units; the race build counts no work, the plain run does", found, sizes)
+				return
+			}
+			requireLinearCount(t, sizes, []uint64{
+				countedWalk(t, binary, row.name, sizes[0], found[0]),
+				countedWalk(t, binary, row.name, sizes[1], found[1]),
+			})
 		})
 	}
 }
 
-// The list of a root that two documents make, each defining the same terms, is made in work in
-// proportion to its terms: the read of the approved documents, the definitions of each term, the
-// order in which each definition joined the list (definitionJoins) and the join order of the
-// definitions of each term (orderDefinitions). Each size has a root of its own, outside the roots
-// of the server's setting, so its approvals are not judged, and the walk reads that root alone.
-func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
-	// Not parallel: it holds the read's CPU time to a growth ratio (cputest.MeasureThread in
-	// leastWork, under levelTwoWorkGrowth), which the package's parallel tests' load on the cores,
-	// their caches and their clock frequency moves, and leastWork collects the whole process's heap
-	// (runtime.GC) before each window.
+// seedTwoDocumentLists creates a root per input size and approves both documents
+// through the real server. Counted children read this test's private database;
+// migrations, uploads, settlement and approval are not part of the list read.
+func seedTwoDocumentLists(t *testing.T, sizes []int) (*store.Store, []string) {
+	t.Helper()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	sizes := []int{250, 4 * 250}
-	form := tree.deps.SpecForm
-	form.roots = []string{tree.root}
-	reads := make([]func() int, len(sizes))
-	for index, size := range sizes {
+	roots := []string{tree.root}
+	for _, size := range sizes {
 		root := createFormIssue(t, tree.handler, "", fmt.Sprintf("A root of %d terms", size), "# The Spec\n\nThe design of the written account.\n")
-		form.roots = append(form.roots, root.Key)
+		roots = append(roots, root.Key)
 		var spec strings.Builder
 		spec.WriteString("# Spec\n\n## Terms\n\n")
 		for term := range size {
@@ -215,18 +196,43 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 			awaitSettled(t, tree.database, document.PrimaryArtifactID)
 			approveFormDocument(t, tree.handler, document.PrimaryArtifactID)
 		}
-		reads[index] = func() int {
-			approved, err := form.approvedSpecTexts(context.Background(), tree.database.Pool, root.Key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return len(approved.definitions)
-		}
 	}
-	listed := make([]int, len(reads))
-	least := leastWork(func() { listed[0] = reads[0]() }, func() { listed[1] = reads[1]() })
+	return tree.database, roots
+}
+
+func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root string) int {
+	t.Helper()
+	form := SpecForm{roots: roots}
+	approved, err := form.approvedSpecTexts(t.Context(), db.Pool, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(approved.definitions)
+}
+
+// The list of a root that two documents make, each defining the same terms, is made in work in
+// proportion to its terms: the read of the approved documents, the definitions of each term, the
+// order in which each definition joined the list (definitionJoins) and the join order of the
+// definitions of each term (orderDefinitions), each read of a root of its own.
+// The parse of each document is specform's, whose own table counts it.
+func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
+	t.Parallel()
+	sizes := []int{250, 4 * 250}
+	db, roots := seedTwoDocumentLists(t, sizes)
+	listed := []int{readTwoDocumentList(t, db, roots, roots[1]), readTwoDocumentList(t, db, roots, roots[2])}
 	if listed[0] != sizes[0] || listed[1] != sizes[1] {
 		t.Fatalf("the lists hold %v terms, want %v", listed, sizes)
 	}
-	requireLinearWork(t, sizes, least)
+	if raceEnabled {
+		t.Logf("the lists hold %v terms; the race build counts no work, the plain run does", listed)
+		return
+	}
+	binary := countedWalkBinary(t)
+	counts := make([]uint64, len(sizes))
+	rootList := strings.Join(roots, ",")
+	for i, n := range sizes {
+		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, listed[i],
+			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
+	}
+	requireLinearCount(t, sizes, counts)
 }

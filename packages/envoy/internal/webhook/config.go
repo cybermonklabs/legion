@@ -2,17 +2,22 @@ package webhook
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
 // BodyBudgetEnvVar sets the listener's webhook body budget (WebhookConfig.BodyBudget).
 const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
+
+// MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
+const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
@@ -29,10 +34,21 @@ type WebhookConfig struct {
 type GitHubWebhook struct {
 	Secret         string
 	MentionTrigger string
-	ReviewerAppID  string
-	// VerdictAppID is ENVOY_VERDICT_APP_ID, trimmed: the App whose own check suites the listener
-	// leaves out of the CI record. It is optional; empty leaves no suite out.
+	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
+	// unset or blank, its former name ENVOY_REVIEWER_APP_ID (envconf.Renamed): a `tester` or
+	// `architect` run counts only from that App (contracts.ReviewerVerdictDecision), and its own
+	// check suites are left out of the CI record. It is never empty: the github provider refuses a
+	// start that sets neither.
 	VerdictAppID string
+	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
+	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
+	// the listener writes it first, is marked the merge window's own in the CI record
+	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
+	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
+	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
+	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
+	// A value that is not a GitHub App id refuses the start.
+	MergeWindowAppID string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
 	// under the former name, so a session that subscribed before the rename keeps hearing about
@@ -47,7 +63,8 @@ type SlackWebhook struct {
 }
 
 // Provider is one webhook provider ENVOY_WEBHOOKS can name: its name, the variables a start that
-// names it must set, each to a value that is not blank, and how its configuration is read.
+// names it must set, each to a value that is not blank, and how its configuration is read. A
+// requirement one of two variables meets is its load's own (loadGitHub's verdict App).
 type Provider struct {
 	Name     string
 	Required []string
@@ -57,7 +74,7 @@ type Provider struct {
 // providers is every webhook provider ENVOY_WEBHOOKS takes. LoadWebhookConfig refuses any other
 // name, so a provider is an entry here and nowhere else.
 var providers = []Provider{
-	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_REVIEWER_APP_ID"}, load: loadGitHub},
+	{Name: "github", Required: []string{"ENVOY_GITHUB_WEBHOOK_SECRET"}, load: loadGitHub},
 	{Name: "slack", Required: []string{"ENVOY_SLACK_SIGNING_SECRET"}, load: loadSlack},
 }
 
@@ -111,17 +128,34 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return fmt.Errorf("ENVOY_GITHUB_REPOSITORY_RENAMES: %w", err)
 	}
-	// A verdict App id that is not a GitHub App's would match no suite and leave the filter off
-	// without a word, so it refuses the start; unset or blank is no verdict App.
-	verdictAppID := strings.TrimSpace(os.Getenv("ENVOY_VERDICT_APP_ID"))
-	if verdictAppID != "" && !contracts.IsGithubAppID(verdictAppID) {
-		return fmt.Errorf("ENVOY_VERDICT_APP_ID %q is not a GitHub App id: a whole number above 0, with no leading zero; leave it unset for no verdict App", verdictAppID)
+	// The verdict App's id, from ENVOY_VERDICT_APP_ID or, while that is unset or blank, its former
+	// name ENVOY_REVIEWER_APP_ID. A value of ENVOY_VERDICT_APP_ID that is not a GitHub App's id
+	// would match no App, so no verdict would be recorded and no suite left out without a word: it
+	// refuses the start. A value of ENVOY_REVIEWER_APP_ID that is no App id is named at WARN and
+	// matches no App: a running deployment may hold a value under that name that is no App id, and
+	// refusing it would stop that listener at the upgrade.
+	name := envconf.Renamed(os.LookupEnv, "ENVOY_VERDICT_APP_ID", "ENVOY_REVIEWER_APP_ID")
+	verdictAppID := strings.TrimSpace(os.Getenv(name))
+	if verdictAppID == "" {
+		return fmt.Errorf("ENVOY_VERDICT_APP_ID required when github enabled (ENVOY_REVIEWER_APP_ID is read while it is unset)")
+	}
+	if !contracts.IsGithubAppID(verdictAppID) {
+		if name == "ENVOY_VERDICT_APP_ID" {
+			return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", name, verdictAppID)
+		}
+		log.Printf("WARN %s %q is not a GitHub App id: it matches no App, so the listener records no verdict check run and leaves no App's check suites out; set ENVOY_VERDICT_APP_ID to the verdict App's id", name, verdictAppID)
+	}
+	// The merge window's App id. A value that is not a GitHub App's id would match no App, so
+	// every merge-window run would take a waiting claim away without a word: it refuses the start.
+	mergeWindowAppID := strings.TrimSpace(os.Getenv(MergeWindowAppEnvVar))
+	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
+		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
 	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
-		ReviewerAppID:     strings.TrimSpace(os.Getenv("ENVOY_REVIEWER_APP_ID")),
 		VerdictAppID:      verdictAppID,
+		MergeWindowAppID:  mergeWindowAppID,
 		RepositoryRenames: renames,
 	}
 	return nil

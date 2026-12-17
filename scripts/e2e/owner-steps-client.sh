@@ -9,18 +9,16 @@
 #     commit of main's first-parent line whose daemon API contract, as scripts/daemon-contract.sh
 #     prints it for that commit, is below this checkout's, walked on refs/remotes/origin/main as
 #     this script fetched it (below), taken with `git archive` into the run's own directory and
-#     given its own `bun install --frozen-lockfile`;
+#     given its own `bun install --frozen-lockfile --ignore-scripts`;
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
 #   - client-phase-worker-refused: planRegister and taskStop with the implementer's grant throw
 #     LegionDaemonApiError 403 ARCHITECT_REQUIRED; the architect's answer fails the same check;
-#   - client-return-to: on the plan planner implementer tester, with the check state at the tested
-#     head a fail, the phase op handoff_complete {verdict fail, return_to 1} of a tester
-#     (executePhaseOp), which names the head it tested, is taken and returns task a to its step 1,
-#     the planner, where a fail naming no step would return it to the implementer;
-#   - control-client-return-to-refused: return_to 3, the tester's own place, throws 409
-#     RETURN_REFUSED and moves nothing; the tester's pass after it, on a passing check, is taken;
+#   - client-return-to: the phase op handoff_complete {verdict fail, return_to 1} of a tester
+#     (executePhaseOp) is taken and returns task a to its step 1;
+#   - control-client-return-to-refused: return_to 2, the tester's own place, throws 409
+#     RETURN_REFUSED and moves nothing; the tester's pass after it is taken;
 #   - older-client-reads: a tester's claim whose recorded contract is set to the release before's
 #     while no daemon runs (a pane registered under that release that outlives the upgrade, within
 #     its turn; this daemon refuses a new registration at any other contract and relaunches such a

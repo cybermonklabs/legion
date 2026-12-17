@@ -1276,6 +1276,7 @@ describe("reading pictures", () => {
             route: null,
             repo: null,
             resolved_repo: null,
+            due_date: null,
             open_asks: [],
             last_seq: events.length,
             external_links: [],

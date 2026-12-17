@@ -1,20 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import * as Y from "yjs";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  type ConnectionState,
-  colorForLogin,
-  connectionLabel,
-  type DocumentConnection,
-  isSchemaReadOnly,
-  loadDocumentTransport,
-  pendingNotice,
-  wsUrl,
-} from "./connection";
+import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
+import { newFormKey } from "@legion/proof-editor/pending-store";
 import {
   artifactId,
   authenticatedFrame,
@@ -33,9 +19,27 @@ import {
   syncStep2Frame,
   typeInto,
   typeParagraph,
-} from "./pending-fixture";
-import * as pendingSyncModule from "./pending-sync";
-import { type PendingState, startPendingSync } from "./pending-sync";
+  Y,
+} from "@legion/proof-editor/testing";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import * as transport from "@legion/proof-editor/transport";
+import { render, waitFor } from "@testing-library/react";
+import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+import { createElement } from "react";
+
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { ConnectionDot } from "./ConnectionDot";
+import {
+  type ConnectionState,
+  colorForLogin,
+  connectionLabel,
+  loadDocumentTransport,
+  pendingNotice,
+  wsUrl,
+} from "./connection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -60,21 +64,36 @@ test("colorForLogin assigns each login a stable, valid CSS presence color", () =
   }
 });
 
-test("a read-only Hocuspocus admission signals a schema reload", () => {
-  expect(isSchemaReadOnly("readonly")).toBe(true);
-  expect(isSchemaReadOnly("read-write")).toBe(false);
-  expect(isSchemaReadOnly(undefined)).toBe(false);
+// A peer accepts only a 6-digit hex (`collab-cursors.ts`'s `normalizeColor`), so each of the six
+// presence slots reads its `--color-presence-*` token as exactly its `#rrggbb` value.
+// One login per slot, in slot order, by `colorForLogin`'s hash: `(hash * 31 + code) | 0` over
+// the login's characters, slot `Math.abs(hash) % 6`.
+test("colorForLogin maps each of the six slots to its exact base #rrggbb hex from --color-presence-* tokens", () => {
+  const slots: [login: string, hex: string][] = [
+    ["alice", "#0284c7"],
+    ["bob", "#7c3aed"],
+    ["dave", "#c2410c"],
+    ["walter", "#047857"],
+    ["erin", "#be123c"],
+    ["heidi", "#4338ca"],
+  ];
+  const drawn = slots.map(([login]) => [login, colorForLogin(login)]);
+  expect(drawn).toEqual(slots);
+  for (const [, color] of drawn) expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
 });
 
-test("pending document labels describe retained, read-only, rebuilt, and unretained edits", () => {
+// The notice speaks of the edits the page can send. Rows it keeps and cannot send - ones that
+// park, ones stamped below the document's count of deletes - have a link of their own
+// (`KeptEditsLink`), so `kept` changes no notice and no rebuilt line is shown for them.
+test("pending document labels describe retained, read-only and unretained edits, and leave kept rows to their own link", () => {
   const retained = {
     count: 2,
+    kept: 0,
     readOnly: false,
-    rebuiltAt: undefined,
     stored: true,
   };
   expect(connectionLabel("offline", pendingNotice("offline", retained))).toBe(
-    "offline · 2 edits saved in this browser, not sent yet."
+    "offline · 2 edits saved in this browser, not confirmed by Dispatch yet."
   );
   expect(pendingNotice("connected", { ...retained, readOnly: true })).toBe(
     "2 edits saved in this browser can't be sent: this document is read-only."
@@ -82,13 +101,11 @@ test("pending document labels describe retained, read-only, rebuilt, and unretai
   expect(pendingNotice("connecting", { ...retained, stored: false })).toBe(
     "Edits typed now will not survive a reload."
   );
-  expect(pendingNotice("connected", { ...retained, rebuiltAt: 0 })).toBe(
-    `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`
-  );
+  expect(pendingNotice("connected", { ...retained, count: 0, kept: 3 })).toBeUndefined();
   expect(pendingNotice("connected", retained)).toBeUndefined();
   expect(connectionLabel("connected", pendingNotice("connected", retained))).toBe("connected");
   expect(pendingNotice("offline", { ...retained, count: 1 })).toBe(
-    "1 edit saved in this browser, not sent yet."
+    "1 edit saved in this browser, not confirmed by Dispatch yet."
   );
 });
 
@@ -117,7 +134,12 @@ class OpenSocket extends EventTarget {
 
   /** The server closes the socket, as a dropped connection does; the provider reconnects. */
   drop(): void {
-    this.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+    this.closeWith(1006);
+  }
+
+  /** The server closes the socket with `code`, as the document socket does with its own. */
+  closeWith(code: number): void {
+    this.dispatchEvent(new CloseEvent("close", { code }));
   }
 }
 
@@ -141,8 +163,12 @@ interface ProviderHarness {
   admissions: boolean[];
   /** Each pending state the host was told of, in order. */
   pending: PendingState[];
+  /** Each connection status the host was told of, in order. */
+  statuses: ConnectionState[];
   /** Whether the host was told that the first admission's restore finished. */
   synced(): boolean;
+  /** How many times the host was told that the document was deleted after this connection's read. */
+  deletedSinceOpened(): number;
   /** The `index`th socket the provider opened, once the provider has written to it. */
   socket(index: number): Promise<OpenSocket>;
   /** Sets the share of the reconnect spread (`Math.random()`) each socket draws when it opens. */
@@ -154,13 +180,15 @@ interface ProviderHarness {
  * sockets the test answers as the server, runs `body` with what the host is told, and then
  * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
  * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
- * reconnect after a dropped socket opens at once.
+ * reconnect after a dropped socket opens at once. `deleteCount` is the count of deletes the read
+ * that opened the connection answered.
  */
 async function withProvider(
   artifact: string,
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
-  socketClass: typeof OpenSocket = OpenSocket
+  socketClass: typeof OpenSocket = OpenSocket,
+  deleteCount: number | undefined = undefined
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -170,22 +198,30 @@ async function withProvider(
   try {
     const connect = await loadDocumentTransport();
     let synced = false;
+    let deleted = 0;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
+    const statuses: ConnectionState[] = [];
     connection = connect(artifact, {
+      deleteCount,
       onAdmission: (readOnly) => admissions.push(readOnly),
+      onDeletedSinceOpened() {
+        deleted += 1;
+      },
       onOutsideSchema() {},
       onPending: (state) => pending.push(state),
-      onStatus() {},
+      onStatus: (status) => statuses.push(status),
       onSynced: () => {
         synced = true;
       },
       schemaCreatable: 1,
       schemaVersion: 1,
+      writer: { document: undefined, login: "alice" },
     });
     await body({
       admissions,
       connection,
+      deletedSinceOpened: () => deleted,
       draw: (next) => random.mockReturnValue(next),
       pending,
       async socket(index) {
@@ -193,6 +229,7 @@ async function withProvider(
         return OpenSocket.opened[index] as OpenSocket;
       },
       synced: () => synced,
+      statuses,
     });
   } finally {
     connection?.destroy();
@@ -288,8 +325,105 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
     socket.receive(syncStatusFrame(true, artifact));
 
     const clientId = connection.doc.clientID;
-    await waitFor(async () => expect(await rowsOf(artifact)).toEqual([[artifact, clientId, 2]]));
+    await waitFor(async () =>
+      expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 2)])
+    );
   });
+});
+
+const ONE_EDIT_NOT_CONFIRMED = "1 edit saved in this browser, not confirmed by Dispatch yet.";
+
+test("unknown outcome: an edit typed while the socket is down is named at once", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, pending, socket: opened, statuses, synced }) => {
+        const socket = await opened(0);
+        serveInYgoOrder(socket, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+
+        await onFakeClock(async () => {
+          socket.drop();
+          expect(statuses).toContain("offline");
+          typeInto(connection.doc, "typed while offline");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          expect(OpenSocket.opened).toHaveLength(1);
+
+          const dot = render(
+            createElement(ConnectionDot, {
+              artifactId: artifact,
+              connection: "offline",
+              pending: pending.at(-1),
+            })
+          );
+          try {
+            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+            dot.rerender(
+              createElement(ConnectionDot, {
+                artifactId: artifact,
+                connection: "connecting",
+                pending: pending.at(-1),
+              })
+            );
+            expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+          } finally {
+            dot.unmount();
+          }
+        });
+      },
+      0.999
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("unknown outcome: a connected edit is named at the deadline and cleared by its acknowledgement", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(artifact, async (harness) => {
+      const { connection, pending, statuses, synced } = harness;
+      const socket = await harness.socket(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
+
+      await onFakeClock(async () => {
+        const indicator = () =>
+          createElement(ConnectionDot, {
+            artifactId: artifact,
+            connection: "connected",
+            pending: pending.at(-1),
+          });
+        const dot = render(indicator());
+        try {
+          typeInto(connection.doc, "sent without acknowledgement");
+          expect(syncPayloads(socket, artifact, 2)).toHaveLength(1);
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the sent edit is kept");
+          dot.rerender(indicator());
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+
+          // Each jump includes a final 1 ms turn, so these stop just before and then at the deadline.
+          await jump(SEND_DEADLINE_MS - 2);
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+          await jump(0);
+          expect(dot.getByText(ONE_EDIT_NOT_CONFIRMED)).toBeVisible();
+
+          answerUpdates(socket, server, artifact);
+          await onRealTurns(() => pending.at(-1)?.count === 0, "the acknowledged edit clears");
+          dot.rerender(indicator());
+          expect(dot.getByRole("status")).toHaveTextContent(/^connected$/u);
+        } finally {
+          dot.unmount();
+        }
+      });
+    });
+  } finally {
+    server.destroy();
+  }
 });
 
 test("a reconnect's writable admission restores another tab's row only once that reconnect's sync has applied", async () => {
@@ -311,9 +445,10 @@ test("a reconnect's writable admission restores another tab's row only once that
   const reconnectRestores: boolean[] = [];
   const running: Promise<void>[] = [];
   let syncDelivered = false;
-  // The transport imports the pending sync itself, so its sync is wrapped where it is started.
-  const realStart = startPendingSync;
-  const started = spyOn(pendingSyncModule, "startPendingSync").mockImplementation((options) => {
+  // The transport starts the pending sync itself, so its sync is wrapped where it is started: a
+  // spy on the transport entry's binding, which is the pending-sync module's own.
+  const realStart = transport.startPendingSync;
+  const started = spyOn(transport, "startPendingSync").mockImplementation((options) => {
     const sync = realStart(options);
     return {
       ...sync,
@@ -348,9 +483,9 @@ test("a reconnect's writable admission restores another tab's row only once that
       await waitFor(() => expect(paragraphText(doc).toString()).toBe("shared added typed"));
       await Promise.all(running);
       await waitFor(async () =>
-        expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
       );
-      expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+      expect(pending.every((state) => state.kept === 0)).toBe(true);
       expect(reconnectRestores).toEqual([true]);
     });
   } finally {
@@ -396,12 +531,14 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
       expect(doc.getXmlFragment("prosemirror").toString()).toContain("Typed. More.")
     );
     await waitFor(async () =>
-      expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
+      expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
     );
 
     typeAfterHeading(doc, " Mine.");
     await waitFor(async () =>
-      expect(await rowsOf(artifact)).toEqual([1, 2].map((seq) => [artifact, doc.clientID, seq]))
+      expect(await rowsOf(artifact)).toEqual(
+        [1, 2].map((seq) => newFormKey(artifact, doc.clientID, seq))
+      )
     );
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 2, readOnly: false }));
 
@@ -410,7 +547,7 @@ test("a reopened issue's read-only load stores nothing, and its writable reconne
     await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
     await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, readOnly: false }));
     expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed. More. Mine.");
-    expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+    expect(pending.every((state) => state.kept === 0)).toBe(true);
   });
 });
 
@@ -564,7 +701,7 @@ test("a readmission that turns writable restores the rows the read-only admissio
       await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared saved"));
       await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 1, readOnly: false }));
       await waitFor(async () =>
-        expect(await rowsOf(artifact)).toEqual([[artifact, connection.doc.clientID, 1]])
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, connection.doc.clientID, 1)])
       );
 
       // The room applies and acknowledges the restored row: the browser keeps nothing unsent.
@@ -575,6 +712,103 @@ test("a readmission that turns writable restores the rows the read-only admissio
     },
     0,
     ClosingSocket
+  );
+});
+
+// The browser kept a row of this document at one count of the document's deletes, and this load's
+// read answered another. A row written at a lower count was typed before the document's last
+// delete: the connection neither restores nor sends it, and keeps it, for the person to copy or
+// discard (`KeptEditsPanel`), counted as kept. A row written at the count the read answered is
+// restored and sent as ever, and so is one an earlier build wrote, which names no count, where
+// the document was never deleted (count 0).
+test.each([
+  ["a row written at the count the read answered is restored and sent", 3, 3, true],
+  ["a row written at a lower count than the read answered is not sent, and is kept", 3, 4, false],
+  ["a row an earlier build wrote is restored where the read answered 0", undefined, 0, true],
+  [
+    "a row an earlier build wrote is not sent, and is kept, where the read answered 1",
+    undefined,
+    1,
+    false,
+  ],
+  ["a row is restored when the read answered no count", 3, undefined, true],
+] as const)("%s", async (_name, written, answered, restored) => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await savedEdit(artifact, server, " saved", written);
+  await withProvider(
+    artifact,
+    async ({ connection, pending, socket, synced }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      if (restored) {
+        await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared saved"));
+        answerUpdates(first, server, artifact);
+        await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+      } else {
+        expect(paragraphText(connection.doc).toString()).toBe("shared");
+        expect(syncPayloads(first, artifact, 2)).toEqual([]);
+        expect(await rowsOf(artifact)).toHaveLength(1);
+        await waitFor(() => expect(pending.at(-1)).toMatchObject({ count: 0, kept: 1 }));
+      }
+    },
+    0,
+    OpenSocket,
+    answered
+  );
+});
+
+// The rows a writable admission replays are read when it syncs, and are every other tab's. A tab
+// that is still open at a lower count, offline, records a row after the connection opened; the
+// restore leaves that row out and keeps it, rather than replaying it on a socket that carries the
+// row's count. A row another tab records at the connection's own count is replayed. A row a tab
+// records at a higher count, having read the document after a restore this page has not heard of,
+// is that tab's to send: it is neither replayed nor deleted.
+test.each([
+  [
+    "a row another tab records at a lower count after the connection opened is not replayed, and is kept",
+    2,
+    false,
+    1,
+  ],
+  [
+    "a row another tab records at the connection's own count after the connection opened is replayed",
+    3,
+    true,
+    0,
+  ],
+  [
+    "a row another tab records at a higher count after the connection opened is neither replayed nor deleted",
+    4,
+    false,
+    1,
+  ],
+] as const)("%s", async (_name, recordedAt, restored, remaining) => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await withProvider(
+    artifact,
+    async ({ connection, pending, socket, synced }) => {
+      const first = await socket(0);
+      // The store has opened once the host has been told of the browser's edits for the first
+      // time.
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      await savedEdit(artifact, server, " late", recordedAt);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      if (restored) {
+        await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared late"));
+        answerUpdates(first, server, artifact);
+      } else {
+        expect(paragraphText(connection.doc).toString()).toBe("shared");
+        expect(syncPayloads(first, artifact, 2)).toEqual([]);
+      }
+      await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(remaining));
+    },
+    0,
+    OpenSocket,
+    3
   );
 });
 
@@ -731,7 +965,9 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     stampHeadingId(doc);
     typeParagraph(doc);
     await waitFor(async () =>
-      expect(await rowsOf(artifact)).toEqual([1, 2].map((seq) => [artifact, doc.clientID, seq]))
+      expect(await rowsOf(artifact)).toEqual(
+        [1, 2].map((seq) => newFormKey(artifact, doc.clientID, seq))
+      )
     );
   });
 
@@ -740,7 +976,7 @@ test("a writable page stores the stamp it made offline ahead of what its person 
     serveInYgoOrder(await socket(0), server, "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
     expect(connection.doc.getXmlFragment("prosemirror").toString()).toContain("Typed.");
-    expect(pending.every((state) => state.rebuiltAt === undefined)).toBe(true);
+    expect(pending.every((state) => state.kept === 0)).toBe(true);
   });
 });
 
@@ -763,7 +999,7 @@ test("a writable page's stamp the server acknowledges is never counted or stored
       // the room acknowledges the typing too, no row is left.
       typeParagraph(doc);
       await waitFor(async () =>
-        expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]])
+        expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)])
       );
       const typing = syncPayloads(first, artifact, 2).at(-1);
       if (typing === undefined) {
@@ -781,20 +1017,36 @@ test("a writable page's stamp the server acknowledges is never counted or stored
   }
 });
 
-test("a document whose browser keeps no edits says so, and still connects", async () => {
+test("unknown outcome: a connected document says when IndexedDB refuses to keep edits", async () => {
   const realStorage = globalThis.indexedDB;
+  const artifact = artifactId();
+  const server = new Y.Doc();
   const logged = quietConsoleError();
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
   try {
-    await withProvider(artifactId(), async ({ pending }) => {
-      await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
+    await withProvider(artifact, async ({ pending, socket: opened, statuses, synced }) => {
+      const socket = await opened(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
       await waitFor(() =>
-        expect(pending).toEqual([
-          { count: 0, readOnly: false, rebuiltAt: undefined, stored: false },
-        ])
+        expect(pending).toEqual([{ count: 0, kept: 0, readOnly: false, stored: false }])
       );
+      const dot = render(
+        createElement(ConnectionDot, {
+          artifactId: artifact,
+          connection: "connected",
+          pending: pending.at(-1),
+        })
+      );
+      try {
+        expect(dot.getByText("Edits typed now will not survive a reload.")).toBeVisible();
+      } finally {
+        dot.unmount();
+      }
     });
   } finally {
+    server.destroy();
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: realStorage });
     logged.mockRestore();
   }
@@ -848,5 +1100,150 @@ test("a document's first connect opens at once, and each reconnect after a serve
     );
   } finally {
     jest.useRealTimers();
+  }
+});
+
+// The server holds a page's socket to the document's count of deletes (`delete_count`), so the
+// page sends the count its admission's read answered, with every socket it opens; a read that
+// answered none sends none, rather than the word "undefined", which the server would refuse.
+test.each([
+  [0, "0"],
+  [3, "3"],
+  [undefined, null],
+] as const)(
+  "the socket's URL carries the count of deletes %p as delete_count %p",
+  async (count, sent) => {
+    await withProvider(
+      artifactId(),
+      async () => {
+        await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
+        const query = new URL((OpenSocket.opened[0] as OpenSocket).url).searchParams;
+        expect(query.get("delete_count")).toBe(sent);
+        expect(query.get("schema_version")).toBe("1");
+      },
+      0,
+      OpenSocket,
+      count
+    );
+  }
+);
+
+// The close the server sends a page whose count is below the document's is the server's decision,
+// not a dropped connection: the provider would reconnect with the same count, and be refused
+// again, so it stops, and the host, told once, reads the document again.
+test("a close with the deleted code stops the provider's reconnect and tells the host once", async () => {
+  const artifact = artifactId();
+  try {
+    await withProvider(
+      artifact,
+      async ({ deletedSinceOpened }) => {
+        jest.useFakeTimers();
+        await settle();
+        const first = OpenSocket.opened[0] as OpenSocket;
+        first.receive(authenticatedFrame("read-write", artifact));
+        first.closeWith(DOCUMENT_DELETED_CLOSE_CODE);
+        await settle();
+        expect(deletedSinceOpened()).toBe(1);
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(OpenSocket.opened).toHaveLength(1);
+        expect(deletedSinceOpened()).toBe(1);
+      },
+      0.999
+    );
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+// The control of the row above: any other close is a dropped connection, which the provider
+// answers by reconnecting and which the host is not told of.
+test("a close with another code reconnects and tells the host nothing", async () => {
+  const artifact = artifactId();
+  try {
+    await withProvider(
+      artifact,
+      async ({ deletedSinceOpened }) => {
+        jest.useFakeTimers();
+        await settle();
+        const first = OpenSocket.opened[0] as OpenSocket;
+        first.receive(authenticatedFrame("read-write", artifact));
+        first.closeWith(DOCUMENT_DELETED_CLOSE_CODE + 1);
+        await settle();
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(OpenSocket.opened).toHaveLength(2);
+        expect(deletedSinceOpened()).toBe(0);
+      },
+      0.999
+    );
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("unknown outcome: a connected document whose every edit is acknowledged within half a second names no unconfirmed edit through 35 s of typing", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(artifact, async (harness) => {
+      const { connection, pending, statuses, synced } = harness;
+      const socket = await harness.socket(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
+
+      await onFakeClock(async () => {
+        // The host draws the indicator again at each pending state it is told of, as the
+        // document page does.
+        const seen: string[] = [];
+        const indicator = () =>
+          createElement(ConnectionDot, {
+            artifactId: artifact,
+            connection: "connected",
+            pending: pending.at(-1),
+          });
+        const dot = render(indicator());
+        const drawn = (at: number) => {
+          dot.rerender(indicator());
+          const text = dot.getByRole("status").textContent ?? "";
+          if (text !== "connected") seen.push(`${at} ms: ${text}`);
+        };
+        try {
+          // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
+          // no edit goes unacknowledged for more than half a second, though one always is.
+          let answered = 0;
+          for (let step = 0; step < 175; step += 1) {
+            const at = step * 201;
+            typeInto(connection.doc, "x");
+            const updates = syncPayloads(socket, artifact, 2);
+            expect(updates).toHaveLength(step + 1);
+            await onRealTurns(
+              () => pending.at(-1)?.count === updates.length - answered,
+              "the keystroke is kept"
+            );
+            drawn(at);
+            if (answered < updates.length - 2) {
+              Y.applyUpdate(server, updates[answered] as Uint8Array);
+              socket.receive(syncStatusFrame(true, artifact));
+              answered += 1;
+              await onRealTurns(
+                () => pending.at(-1)?.count === updates.length - answered,
+                "the acknowledged keystroke clears"
+              );
+              drawn(at);
+            }
+            await jump(200);
+          }
+          answerUpdates(socket, server, artifact);
+          await onRealTurns(() => pending.at(-1)?.count === 0, "every edit is acknowledged");
+          expect(seen).toEqual([]);
+        } finally {
+          dot.unmount();
+        }
+      });
+    });
+  } finally {
+    server.destroy();
   }
 });

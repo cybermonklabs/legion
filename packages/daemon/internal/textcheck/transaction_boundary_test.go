@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -76,6 +77,15 @@ var allowances = []allowance{
 	{"internal/store", "(*Store).apply", "R1", 1},
 	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
 	{"internal/store", "releaseMigrationConn", "R3", 2},
+	// The merge read's slot: a session advisory lock, which lives on its connection outside any
+	// transaction, taken with pg_try_advisory_lock and given back with pg_advisory_unlock.
+	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
+	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
+	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
+	// only outside a transaction, on the build's own connection. Its other statements run in
+	// read-only TransactWiths on that connection.
+	{"internal/store", "concurrently", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
@@ -370,11 +380,18 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context. It
-// takes a context first and answers, as its first result, that context with the settlers added,
-// so the context it answers is still in the body's commit scope. A derivation no body uses is not
-// admitted: the body that first needs one names it here.
-var contextDerivations = []string{modulePath + "/internal/intake.OpenSettlers"}
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
+// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
+// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
+// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
+// context with its hooks or its value added, so the context it answers is still in the body's
+// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
+// here.
+var contextDerivations = []string{
+	modulePath + "/internal/intake.OpenSettlers",
+	modulePath + "/internal/intake.beforeNextFact",
+	modulePath + "/internal/intake.withRecording",
+}
 
 // bodyContexts is what R4 admits as a context argument in one transaction body: the body's own
 // context parameter; a call of a contextDerivations function on an admitted context; and a
@@ -574,14 +591,11 @@ func relativePath(dir, file string) string {
 	return file
 }
 
-// moduleDir is the module this test belongs to, two directories above it.
+// moduleDir is the module this test belongs to, two directories above it (the checkout's copy
+// under Bazel, where runfiles are links and go refuses to embed an irregular file).
 func moduleDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
 // plantedTransaction is a file of package daemon that no build sees, which the guard loads in an

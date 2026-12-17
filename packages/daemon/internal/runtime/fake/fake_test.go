@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func spec(token claim.Token) runtime.SpawnSpec {
@@ -57,7 +58,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := fake.AdoptWorkingCopy(ctx, locator, identity); err != nil {
+	if _, err := fake.AdoptWorkingCopy(ctx, locator, identity, runtime.Adoption{Branch: "legion/LEGION-208.d"}); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 
@@ -94,12 +95,85 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		calls[6].Known[1].Claim != suspended || calls[6].Known[1].Locator != nil {
 		t.Errorf("reconcile recorded known %+v", calls[6].Known)
 	}
-	if calls[7].Identity != identity {
-		t.Errorf("adopt recorded identity %+v, want %+v", calls[7].Identity, identity)
+	if calls[7].Identity != identity || calls[7].Branch != "legion/LEGION-208.d" {
+		t.Errorf("adopt recorded identity %+v and branch %q, want %+v and legion/LEGION-208.d", calls[7].Identity, calls[7].Branch, identity)
 	}
 	if of := fake.CallsOf("Release"); len(of) != 2 || of[1].Released.Claim != suspended {
 		t.Errorf("CallsOf(Release): %+v", of)
 	}
+}
+
+// An adoption names a fix's commit, the fix's own branch and the task's move beside the identity,
+// and the fake records each member with the call. It answers as the shim of this release does,
+// echoing each commit it was asked: the fix's working copy (FixDir) for a fix's commit, which the
+// fix's own branch only rides with, so a branch alone is echoed nothing, and the commit it moved to
+// for a move. The runtime, told to answer as a shim built before those members, answers ok with
+// neither echo, which is what the daemon reads as a pod its update round must replace; a
+// connection answers as the shim of this release alone.
+func TestAnAdoptionRecordsItsFixAndMoveAndEchoesThem(t *testing.T) {
+	ctx := context.Background()
+	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
+	const fixFrom, moveTo = "c0de000000000000000000000000000000000001", "c0de000000000000000000000000000000000002"
+	const fixBranch = "legion-beside/LEGION-208/1/default/fix-1/implementer"
+	for _, tc := range []struct {
+		name     string
+		older    bool
+		adoption runtime.Adoption
+		want     runtime.Adopted
+	}{
+		{name: "a fix's commit and a move", adoption: runtime.Adoption{FixFrom: fixFrom, MoveTo: moveTo},
+			want: runtime.Adopted{FixDir: FixDir, MovedTo: moveTo}},
+		{name: "a move alone", adoption: runtime.Adoption{MoveTo: moveTo}, want: runtime.Adopted{MovedTo: moveTo}},
+		{name: "neither", adoption: runtime.Adoption{}},
+		{name: "a fix's commit and a move to an older shim", older: true, adoption: runtime.Adoption{FixFrom: fixFrom, MoveTo: moveTo}},
+		{name: "a fix's commit and its own branch", adoption: runtime.Adoption{FixFrom: fixFrom, FixBranch: fixBranch},
+			want: runtime.Adopted{FixDir: FixDir}},
+		{name: "a fix's commit and its own branch to an older shim", older: true, adoption: runtime.Adoption{FixFrom: fixFrom, FixBranch: fixBranch}},
+		{name: "a fix's branch alone", adoption: runtime.Adoption{FixBranch: fixBranch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := NewRuntime()
+			locator, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-implementer"))
+			if err != nil {
+				t.Fatalf("spawn: %v", err)
+			}
+			fake.AnswerAdoptionsAsAnOlderShim(tc.older)
+			adopted, err := fake.AdoptWorkingCopy(ctx, locator, identity, tc.adoption)
+			if err != nil || adopted != tc.want {
+				t.Fatalf("AdoptWorkingCopy = %+v, %v; want %+v", adopted, err, tc.want)
+			}
+			calls := fake.CallsOf("AdoptWorkingCopy")
+			if len(calls) != 1 || calls[0].Adoption != tc.adoption || calls[0].Identity != identity || calls[0].Locator != locator {
+				t.Fatalf("AdoptWorkingCopy recorded %+v, want one call of %+v under %v at %+v", calls, tc.adoption, identity, locator)
+			}
+
+			if tc.older {
+				return
+			}
+			conn := NewConn()
+			adopted, err = conn.AdoptWorkingCopy(ctx, identity, tc.adoption, time.Minute)
+			if err != nil || adopted != tc.want {
+				t.Fatalf("the connection's AdoptWorkingCopy = %+v, %v; want %+v", adopted, err, tc.want)
+			}
+			want := Adoption{Identity: identity, Timeout: time.Minute, FixFrom: tc.adoption.FixFrom, MoveTo: tc.adoption.MoveTo, FixBranch: tc.adoption.FixBranch}
+			if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0] != want {
+				t.Fatalf("the connection recorded %+v, want %+v", adoptions, want)
+			}
+		})
+	}
+
+	t.Run("a scripted failure answers no echo", func(t *testing.T) {
+		fake := NewRuntime()
+		locator, err := fake.Spawn(ctx, spec("legion-omp-LEGION-208-implementer"))
+		if err != nil {
+			t.Fatalf("spawn: %v", err)
+		}
+		refused := errors.New("the shim refused")
+		fake.FailAdoptWorkingCopy(refused)
+		if adopted, err := fake.AdoptWorkingCopy(ctx, locator, identity, runtime.Adoption{FixFrom: fixFrom}); !errors.Is(err, refused) || adopted != (runtime.Adopted{}) {
+			t.Fatalf("AdoptWorkingCopy = %+v, %v; want no echo and the scripted failure", adopted, err)
+		}
+	})
 }
 
 // A locator the fake mints is a locator the daemon could have stored: the supervisor validates
@@ -504,7 +578,7 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := conn.AdoptWorkingCopy(ctx, identity, 30*time.Second); err != nil {
+	if _, err := conn.AdoptWorkingCopy(ctx, identity, runtime.Adoption{}, 30*time.Second); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	adoptions := conn.Adoptions()
@@ -604,3 +678,56 @@ func TestReleaseResumeAndTheSweepRefuseALocatorOfAnotherClaim(t *testing.T) {
 // replacement is due, so the runtime goes on. The parameter is required, since a replacement is
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
+
+// Conn.StartAtBranch holds the start to the rule the wire holds the frame the daemon would send to
+// (shimwire.StartAtBranch.Validate): a malformed start — an empty merged head or one that is no
+// commit id — is a bug the fake names rather than a start it records.
+func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	conn := NewConn()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	conn.SetStartAtBranch(answer)
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := conn.StartAtBranch(context.Background(), good, runtime.StartAtBranchTimeout); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if asked := conn.StartAts(); len(asked) != 1 || asked[0].StartAt != good {
+		t.Fatalf("starts recorded %+v, want only the valid one", asked)
+	}
+}
+
+// Runtime.StartAtBranch holds the start to the same rule (shimwire.StartAtBranch.Validate): a
+// malformed start — an empty merged head or one that is no commit id — answers ErrMalformedFrame and
+// is not recorded, as the wire would answer it.
+func TestRuntimeStartAtBranchValidatesLikeTheWire(t *testing.T) {
+	rt := NewRuntime()
+	answer := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40)}
+	rt.ScriptStartAtBranch(answer)
+	loc := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: "legion-omp-LEGION-208-tester", Incarnation: "pod/1"}
+
+	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	if started, err := rt.StartAtBranch(context.Background(), loc, good); err != nil || started != answer {
+		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
+	}
+
+	for _, bad := range []runtime.StartAt{
+		{Bookmark: "legion/ACME-1", Base: "main"},
+		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
+	} {
+		if _, err := rt.StartAtBranch(context.Background(), loc, bad); !errors.Is(err, shimwire.ErrMalformedFrame) {
+			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
+		}
+	}
+	if methods := rt.Methods(); !slices.Equal(methods, []string{"StartAtBranch"}) {
+		t.Fatalf("methods recorded %v, want only the valid start", methods)
+	}
+}

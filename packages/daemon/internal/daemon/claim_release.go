@@ -96,7 +96,7 @@ func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, release
 	if r.dispatch == nil {
 		return errors.New("claim release executor has no Dispatch client")
 	}
-	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before its claim release: %w", row.Issue, err)
 	}

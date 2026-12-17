@@ -13,8 +13,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"runtime"
 	"runtime/debug"
@@ -22,6 +22,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -35,10 +38,11 @@ import (
 // type= (the secret's type), slot= (which of the name's values: a GitHub account's slot, or
 // "value"), what the release minted it from where it knows it (mintedFrom): app= (the GitHub
 // App's id) and account= (the GitHub account of the slot, or the service account the token was
-// minted as), the repositories= of that account and the permissions= the mint asked for, and
-// sha256=, the hex SHA-256 of the credential. No field holds the credential or any part of it: the
-// hash is what a scan of a pod's files compares against, to tell a minted token that reached the
-// pod.
+// minted as), the repositories= of that account and the permissions= the mint asked for (none of
+// the three for a name whose github.value is app, whose JSON Web Token has no account, repository
+// or permission), and sha256=, the hex SHA-256 of the credential. No field holds the credential
+// or any part of it: the hash is what a scan of a pod's files compares against, to tell a minted
+// token that reached the pod.
 const MintMessage = "broker: a token was minted for a call"
 
 // mintedFrom is what a release minted a value from, as its MintMessage lines name it: the GitHub
@@ -47,7 +51,9 @@ const MintMessage = "broker: a token was minted for a call"
 // value's service_account, which its minter mints for only where it is the deployment's binding of
 // the secret), or the one GitHub account a scope of one account mints for; and the repositories and
 // permissions of the GitHub scope the mint asked for (gitHubScope), the request's target's where it
-// named one. None of it is a credential: the stored value's key and every token stay out of it.
+// named one. A scope whose value is githubname.ValueApp gives no account, repository or permission:
+// the App's JSON Web Token has none, whatever the profile names. None of it is a credential: the
+// stored value's key and every token stay out of it.
 type mintedFrom struct {
 	app, account string
 	repositories []string
@@ -57,10 +63,12 @@ type mintedFrom struct {
 // mintedFromOf is what a release of secretType minted from value, the stored value its minter was
 // given, under scope, the GitHub scope it asked for (nil for a type of no GitHub scope). The value
 // is read for its two fields that name no credential and no other: the minter has decoded it
-// whole already, so a field it lacks names nothing.
+// whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
+// leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
+// none.
 func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
-	if scope != nil {
+	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
 		if len(scope.Accounts) == 1 {
 			from.account = scope.Accounts[0]
@@ -87,7 +95,7 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with what the release minted it from: a GitHub account's slot names that account, and the
 // repositories of it alone, since each account's token names its own repositories.
-func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
+func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
@@ -122,7 +130,7 @@ func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 		if permissions != "" {
 			fields = append(fields, "permissions", permissions)
 		}
-		slog.Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
+		m.logger().Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
 	}
 }
 
@@ -232,10 +240,9 @@ type releasedName struct {
 	// what it mints again before, the second what says how to spend them.
 	expires    time.Time
 	secretType string
-	// gitHubValue is the github.value of the GitHub profile the name is served as
-	// (githubname.ValueInstallations or githubname.ValueToken), "" for any other name: with the
-	// type, what says how the value takes apart into slots (airlockSplitOf), and what the value
-	// is to a give-back (GiveBack).
+	// gitHubValue is the GitHub profile's value form (installations, token or app), empty for
+	// any other name. It tells the airlock how to split and spend the value and GiveBack
+	// whether there are installation tokens to revoke.
 	gitHubValue string
 	// leftOut is, for a github-app profile, each entry the cut of its permissions to what an
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
@@ -310,7 +317,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
-			logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
+			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
 	}
 	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
@@ -319,8 +326,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 	return read, nil
 }
 
-// gitHubValueOf is the github.value of the GitHub profile served is, "" for a name that is no
-// GitHub profile.
+// gitHubValueOf is the served profile's github.value, including app, or empty for a name
+// with no GitHub profile.
 func gitHubValueOf(served policy.Secret) string {
 	if served.Profile == nil || served.Profile.GitHub == nil {
 		return ""
@@ -336,7 +343,7 @@ func gitHubValueOf(served policy.Secret) string {
 // ctx, and the release answers at once: nothing the release answers depends on it, and a
 // give-back that waited on GitHub, up to its bound for each installation of each value, could
 // hold a session's release past the time its client gives the call. Each GiveBack bounds its own
-// revokes; one a stopping broker cuts short leaves its token to lapse, as before the give-back.
+// revokes; one a stopping broker cuts short leaves its token to lapse.
 // A GiveBack that panics leaves its value to lapse too, logged (recoverGiveBack), and the
 // give-back goes on to the next value: net/http recovers a panic only on a handler's own
 // goroutine, so one here would end the broker.
@@ -360,7 +367,7 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 		defer m.givingBack.Done()
 		for _, each := range back {
 			func() {
-				defer recoverGiveBack(each.name)
+				defer m.recoverGiveBack(each.name)
 				each.giveBack(detached, each.name, each.value, each.form)
 			}()
 		}
@@ -375,9 +382,9 @@ const giveBackPanickedMessage = "broker: a give-back of a minted value panicked;
 
 // recoverGiveBack, deferred directly around one value's GiveBack (giveBack), logs a panic there
 // (giveBackPanickedMessage) and lets the give-back go on to the next value.
-func recoverGiveBack(name string) {
+func (m *Machine) recoverGiveBack(name string) {
 	if p := recover(); p != nil {
-		slog.Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
+		m.logger().Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
 	}
 }
 
@@ -417,8 +424,25 @@ func releasedNames(read []releasedName) []string {
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
 // (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded; the line follows the
-// row, so a release whose row failed logs nothing.
+// last, once everything that release hands over is minted and recorded.
+//
+// checkRelease found the grant live before the reads, which can take seconds and may not hold a
+// database transaction, so the grant can end while they run. The row is written in a short READ
+// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
+// or moves the grant waits on before it commits: a revoke and an adoption update the row, and
+// every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
+// statement of its own read that the grant is unrevoked, unexpired and still held by the
+// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
+// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
+// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
+// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
+// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
+// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
+// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
+// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
+// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
+// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
+// The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
@@ -428,10 +452,32 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ('grant.used',$1,$2,$3,$4,$5)`,
-		checked.enrollmentID, checked.requestID, grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
+	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
 		return err
 	}
-	slog.Info(ReleasedMessage, attrs...)
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -131,11 +132,11 @@ type fleetRig struct {
 type fleetWiring func(sup *supervisor)
 
 // adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
-// for the working copy an issue's roles share (daemon.go): an App identity per role, under which a
-// phase task's send adopts that working copy first (supervise's adopts), and the daemon's own
-// answer to which claim of an issue is in a turn (claimInTurn), which holds such a send while
-// another role works there. The identity stands in for the one adoptIdentity mints, named for the
-// role's App, as newIssueRig's is.
+// for the working copy an issue's roles share (daemon_supervision.go): an App identity per role,
+// under which a phase task's send adopts that working copy first (supervise's adopts), and the
+// daemon's own answer to which claim of an issue is in a turn (claimInTurn), which holds such a
+// send while another role works there. The identity stands in for the one adoptIdentity mints,
+// named for the role's App, as newIssueRig's is.
 //
 // It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
 // no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
@@ -148,10 +149,11 @@ func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.IssueInTurn = sup.claimInTurn
 }
 
-// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
-// and the background read (claimBackgroundWork) over each launch's report in the store the
-// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
-// reads the store of the supervisor that restart builds.
+// adoptingAsTheDaemonDoes wires all three as daemon_supervision.go does:
+// adoptingWithNoBackgroundRead's two, and the background read (claimBackgroundWork) over each
+// launch's report in the store the supervisor was built over (Deps.ClaimActivity,
+// store.Store.ClaimActivity). A restart's wiring reads the store of the supervisor that restart
+// builds.
 func adoptingAsTheDaemonDoes(sup *supervisor) {
 	adoptingWithNoBackgroundRead(sup)
 	sup.deps.ClaimActivity = sup.store.ClaimActivity
@@ -210,7 +212,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, st, podUpdateProject, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -218,16 +220,16 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). A restart copies these Deps
-		// onto a supervisor built on the rig's own mark (restart), where a machine without it would
-		// share that mark (Machine.worker) and collide with the rig's own reads.
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
+		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
+		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
 		Worker: store.ForConcurrentWorker,
 	}
 	if wire != nil {
 		wire(sup)
 	}
 	t.Cleanup(sup.stop)
-	stored, err := sup.Claims(ctx)
+	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatalf("read the seeded claims: %v", err)
 	}
@@ -284,7 +286,7 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 // letGo).
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.Claims(r.ctx)
+	claims, err := r.sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -376,7 +378,7 @@ func (r *fleetRig) restart() *fleetRig {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
 	// The copy carries the first supervisor's wiring, whose answers read that supervisor's
@@ -385,7 +387,7 @@ func (r *fleetRig) restart() *fleetRig {
 		r.wire(sup)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
@@ -510,17 +512,26 @@ type fleetHandoffs struct {
 	noArtifacts
 	mu       sync.Mutex
 	handoffs map[string]dispatch.Handoff
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 // write is one worker writing version 1 of its phase's handoff under its own session, and
 // answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
+// record, as a worker that completes twice names the one record it wrote. A test record carries
+// the check states serial Dispatch stores on every test record it takes, 0 here, as for an issue
+// with no state event yet.
 func (d *fleetHandoffs) write(issue, word, session string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
+	handoff := dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
 		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
+	if word == "test" {
+		handoff.CheckStatesSerial = new(int64(0))
+	}
+	d.handoffs[id] = handoff
 	return id
 }
 
@@ -537,24 +548,33 @@ func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff,
 func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *fleetHandoffs) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *fleetHandoffs) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *fleetHandoffs) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
+func (d *fleetHandoffs) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
-func (d *fleetHandoffs) PostMessage(context.Context, string, string) error         { return nil }
+func (d *fleetHandoffs) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {
@@ -577,6 +597,12 @@ func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) (
 }
 func (d *fleetHandoffs) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *fleetHandoffs) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", key, id)
+}
+func (d *fleetHandoffs) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", project, id)
 }
 func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

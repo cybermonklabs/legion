@@ -1,11 +1,12 @@
-import {
-  type BlockInvalidEventPayload,
-  type CheckStateChangedEventPayload,
-  type CommentDeliveryEventPayload,
-  DELETED_POST_DELIVERY_ERROR,
-  type IssueEventPayload,
-  type MessageDeliveryEventPayload,
+import type {
+  BlockInvalidEventPayload,
+  CheckStateChangedEventPayload,
+  CommentDeliveryEventPayload,
+  IssueEventPayload,
+  IssuePullRequestClosedEventPayload,
+  MessageDeliveryEventPayload,
 } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
@@ -16,6 +17,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
@@ -127,6 +129,28 @@ export function checkStateSentence(payload: CheckStateChangedEventPayload): stri
   return `check ${payload.check} reads ${payload.state}${reason} at ${head}`;
 }
 
+/** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
+export function pullRequestCloseLine(
+  { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
+  verb: "Closed" | "closed"
+): SentencePart[] {
+  const pullRequest = `${repo}#${number}`;
+  const reason =
+    rule === "idle"
+      ? "nobody changed it for 7 days"
+      : `its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
+  // Only a GitHub pull request URL can become a Markdown link destination.
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url)) {
+    return [`${verb} pull request ${pullRequest}: ${reason}`];
+  }
+  const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
+  return [
+    `${verb} pull request `,
+    { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
+    `: ${reason}`,
+  ];
+}
+
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
  *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
  *  whether the session holds no role there or its credential did not prove it on a project that
@@ -159,6 +183,14 @@ function deliveryReceipt(
 }
 
 function describe(event: DispatchEvent): string | SentencePart[] {
+  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
+  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
+  // reads as its type, as the server wrote it; the switch below answers every type this build
+  // knows, and `never` holds it to the union.
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `Event recorded: ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `Project created: ${event.payload.name}`;
@@ -176,6 +208,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Default assignee updated: ${event.payload.project} → ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced": {
@@ -196,16 +230,35 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Thread read";
     case "decision.kept":
       return "Kept a decision";
+    case "github_repository.invalidated":
+      return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
+    case "references.published":
+      return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":
       return [
         event.payload.previous_answer === undefined ? "Ask answered: " : "Answer changed: ",
         askQuestionProse(event),
+      ];
+    case "ask.rewriting":
+    case "ask.rewrite_failed":
+      // The question as the agent wrote it, which the rewrite keeps as its original: a text of
+      // the record, drawn by the one reader of an event's line (`SentenceParts`).
+      return [
+        event.type === "ask.rewriting" ? "Ask rewrite started: " : "Ask rewrite failed: ",
+        eventProse(
+          event,
+          "payload.rewrite.original.body",
+          event.payload.rewrite.original.body,
+          textSourceOf("ask", event.payload.id, event.issue_key)
+        ),
       ];
     case "ask.edited":
       return ["Ask edited: ", askQuestionProse(event)];
@@ -248,6 +301,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return deliveryReceipt("Message", event.payload);
     case "message.accepted":
       return "Message taken as the session's own turn";
+    case "message.withdrawn":
+      return "Message withdrawn from the session's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -301,6 +356,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "artifact.restored":
+      return `Restored ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `Retired ${event.payload.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":
@@ -358,8 +417,14 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
     }
-    case "issue.pull_request_attribution_changed":
-      return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      // The reason is drawn as characters: the reading list's
+      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
+    case "issue.pull_request_closed":
+      return pullRequestCloseLine(event.payload, "Closed");
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no
     // session: each keep of the copy ended its hour untaken, or Envoy no longer held the copy to
     // keep it again.

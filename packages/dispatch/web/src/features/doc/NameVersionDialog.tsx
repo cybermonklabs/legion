@@ -1,19 +1,18 @@
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
 import {
-  backdrop40,
   card,
   dangerText,
   inputClasses,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
@@ -57,10 +56,7 @@ export function NameVersionDialog({
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    // The Enter that ends an input method's composition takes the word composed, and is no
-    // Enter of the reader's: it saves nothing. Safari sends it after its compositionend, with
-    // `isComposing` false and keyCode 229 (`inputMethodKey`).
-    if (event.key !== "Enter" || inputMethodKey(event.nativeEvent)) {
+    if (event.key !== "Enter" || inputMethodKey(event)) {
       return;
     }
     event.preventDefault();

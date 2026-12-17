@@ -9,6 +9,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,8 +32,9 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 	), []string{"-js"}, false)
 
-	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts.
-	admin, err := testnats.ConnectSeed(t, uri, adminSeed)
+	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts. Each
+	// connect tries until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
+	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
 	if err != nil {
 		t.Fatalf("connect as Dispatch's user: %v", err)
 	}
@@ -44,12 +47,12 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 		t.Fatalf("Dispatch's user makes the CI bucket: %v", err)
 	}
 
-	conn, err := testnats.ConnectSeed(t, uri, storeSeed)
+	conn, err := testnats.AwaitConnectSeed(t, uri, storeSeed)
 	if err != nil {
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour))
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}

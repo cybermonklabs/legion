@@ -41,22 +41,26 @@ type Server struct {
 	// cmd/cipher-helper sets leasetime.HelperMinRenew, the wait the broker's lease bound
 	// counts this renewer by, and a test sets a shorter one to drive the loop in real time.
 	MinRenew time.Duration
-	// BrokerCallBound bounds each broker-call op (login, enroll-session-key,
-	// unenroll-session-key) as a whole: the op's context ends at the bound, and the helper
-	// answers at the bound plus DefaultBrokerCallSlack whatever the op is doing (brokerCall).
-	// Zero, which is what cmd/cipher-helper leaves it, means DefaultBrokerCallBound; a row that
-	// reads the bound sets one short enough to be quick.
-	BrokerCallBound time.Duration
 	// Clock is the time this server's own timers run on: a register's wait, the backoff of every
 	// retry (retryUntilStop) and the enroll retry's held ladder, the first confirming renew's
 	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
-	// answers it (brokerCall), and each connection's deadline (connDeadline). Nil is clock.Real,
-	// and production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
-	// still until something moves it, the 5 s read deadline and the first confirming renew's bound
-	// among them, which then never end a stuck read or a broker that does not answer. A test hands
-	// it a clocktest.Fake and moves it rather than waiting a cadence out. The Broker's own timers
-	// take the clock the Broker is given.
+	// answers it (brokerCall), and each connection's deadline (connDeadline). A dormant session is
+	// measured on it too: the moment it is parked (dormantRecord, Recover), the cutoff
+	// SweepDormant reads that moment against, and the tick of SweepLoop. Nil is clock.Real, and
+	// production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
+	// still until something moves it, the exchange bound (ExchangeBound) and the first confirming
+	// renew's bound among them, which then never end a stuck read or a broker that does not
+	// answer. A test hands it a clocktest.Fake and moves it rather than waiting a cadence out.
+	// The Broker's own timers take the clock the Broker is given.
 	Clock clock.Clock
+	// ExchangeBound replaces DefaultExchangeBound for each connection's exchange (see
+	// DefaultExchangeBound for what it covers); zero, which cmd/cipher-helper leaves it, means
+	// DefaultExchangeBound (5 s). A broker-call op's connection takes the deadline brokerCall
+	// sets once its request is read, whatever this field is. A wall-clock test rig sets it to
+	// the shared test give-up span before serving, so a client held between connect and write
+	// does not lose its call. A rig on a fake leaves it zero, since no stall of the host moves
+	// the fake.
+	ExchangeBound time.Duration
 	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
 	// pending is the same count as a number, for the "connections" attribute of the line Serve
 	// logs while it waits on calls: each connection counts from its accept until its handler has
@@ -66,7 +70,7 @@ type Server struct {
 	// dormantGraceNS is DefaultDormantGrace unless SetDormantGrace names another: how long a
 	// named session's identity is kept for it to come back to before SweepDormant revokes it.
 	// Atomic, because a test sets it while the Server's own goroutines (retire, Recover's log
-	// line) read it — a plain field there is a data race, and `go test -race` caught it.
+	// line) read it; a plain field there would be a data race.
 	dormantGraceNS atomic.Int64
 	// drainBoundNS is DefaultDrainBound unless SetDrainBound names another: how long a drain
 	// holds before the helper ends it by itself (drain). Atomic for the reason dormantGraceNS is.
@@ -81,9 +85,10 @@ type Server struct {
 	// which a test knows that this Server's own register call is waiting, and no other Server's.
 	// No production caller sets it. Atomic, since a test sets it while the Server serves.
 	testRegisterWaiting atomic.Pointer[func()]
-	// revokesInFlight counts every revoke fired off (goRevoke) until it has returned, and
-	// revokesIdle is closed each time that count falls to zero, so a test that must see a revoke
-	// land waits for it (the tests' waitRevokes) rather than polling a fixed span for its effect.
+	// revokesInFlight counts every revoke fired off (goRevoke, and the dormant sweep's through
+	// goCounted) until it has returned, and revokesIdle is closed each time that count falls to
+	// zero, so a test that must see a revoke land waits for it (the tests' waitRevokes) rather than
+	// polling a fixed span for its effect.
 	// It is not a sync.WaitGroup: a session's own goroutine can fire a revoke off while a test
 	// waits with none in flight, and a WaitGroup forbids an Add from zero concurrent with a Wait.
 	// Both under revokesMu.
@@ -100,6 +105,13 @@ func (s *Server) clock() clock.Clock {
 	return s.Clock
 }
 
+func (s *Server) exchangeBound() time.Duration {
+	if s.ExchangeBound > 0 {
+		return s.ExchangeBound
+	}
+	return DefaultExchangeBound
+}
+
 // Serve accepts until ctx ends. Each connection carries one request.
 //
 // It returns only once every broker-call op it accepted has written its answer, so a helper that
@@ -110,8 +122,8 @@ func (s *Server) clock() clock.Clock {
 // an Add that moves a WaitGroup's count up from zero must come before the Wait it would hold, and
 // the handler gives the count back as soon as it has read a request that is not a broker call: no
 // other op holds the stop, whatever it waits on (a register's wait_seconds does not watch ctx). A
-// connection whose request is still being read holds it for at most that read's 5 s deadline, on
-// the server's clock (connDeadline).
+// connection whose request is still being read holds it for at most the Server's exchange bound
+// (ExchangeBound, DefaultExchangeBound's 5 s in a deployment), on the server's clock (connDeadline).
 //
 // It then waits for the revokes it fired off (awaitRevokes), the one piece of work that outlives
 // the answer it belongs to (retire). A helper whose process exits when Serve returns would
@@ -142,15 +154,15 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 // logs at WARN how many it waits for when there are any.
 func (s *Server) awaitCalls() {
 	if n := s.pending.Load(); n > 0 {
-		s.Log.Warn("the helper is stopping; it waits for the connections that may still owe a broker call's answer", "connections", n, "bound", s.brokerCallBound())
+		s.Log.Warn("the helper is stopping; it waits for the connections that may still owe a broker call's answer", "connections", n, "bound", DefaultBrokerCallBound)
 	}
 	s.calls.Wait()
 }
 
-// awaitRevokes waits for the revokes the helper fired off (goRevoke) to return. Each runs under
-// Serve's ctx, so on a stop each ends at its next step rather than running its retry schedule
-// out. It reads the count again after every wait, since a session's own goroutine (watchExit)
-// can fire one off while this waits.
+// awaitRevokes waits for the revokes the helper fired off (goRevoke, goCounted) to return. Each
+// runs under Serve's ctx, so on a stop each ends at its next step rather than running its retry
+// schedule out. It reads the count again after every wait, since a session's own goroutine
+// (watchExit) can fire one off while this waits.
 func (s *Server) awaitRevokes() {
 	for {
 		s.revokesMu.Lock()
@@ -186,7 +198,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	defer conn.Close()
 	deadline := &connDeadline{clock: s.clock(), conn: conn}
 	defer deadline.stop()
-	deadline.set(5 * time.Second)
+	deadline.set(s.exchangeBound())
 	line, err := bufio.NewReaderSize(conn, maxLine).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return
@@ -218,7 +230,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		// A new session keeps its pidfd; every other path closes it before returning.
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
-			deadline.set(wait + 5*time.Second)
+			deadline.set(wait + s.exchangeBound())
 		}
 		sessionID := ""
 		if req.SessionID != nil {
@@ -361,25 +373,15 @@ func (c *connDeadline) stop() {
 // revoke goes on after the answer (retire). No other op calls the broker before it answers.
 var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
 
-// brokerCallBound is this Server's bound on one broker-call op: BrokerCallBound when it is set,
-// DefaultBrokerCallBound otherwise.
-func (s *Server) brokerCallBound() time.Duration {
-	if s.BrokerCallBound > 0 {
-		return s.BrokerCallBound
-	}
-	return DefaultBrokerCallBound
-}
-
 // brokerCallConnSpare is how long past brokerCall's timer (the bound plus DefaultBrokerCallSlack)
-// the connection of a broker-call op stays open: with the slack, the 5 s every op has for its read
-// and its write past the bound, so a late answer is still written before the connection's deadline
-// (connDeadline) ends it.
-const brokerCallConnSpare = 4 * time.Second
+// the connection of a broker-call op stays open, so that with the slack the connection outlives
+// the bound by DefaultExchangeBound and a late answer is still written before connDeadline ends it.
+const brokerCallConnSpare = DefaultExchangeBound - DefaultBrokerCallSlack
 
-// brokerCall runs call, the broker-call op named op, under the bound B (brokerCallBound), and
-// answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
-// sets the connection's deadline at B + S + brokerCallConnSpare, which is B + 5 s, the 5 s every
-// op has for its read and its write, so the connection stays open past the latest answer. call
+// brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),
+// and answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
+// sets the connection's deadline at B + S + brokerCallConnSpare, which is B + DefaultExchangeBound,
+// so the connection stays open past the latest answer. call
 // runs on a goroutine of its own, under ctx (Serve's) ended at B, and the answer is the first of
 // its result and a timer at B + S. The bound, the timer and the connection's deadline all run on
 // the server's clock (Clock, connDeadline), so a test moves its fake past them and the host's own
@@ -426,7 +428,7 @@ const brokerCallConnSpare = 4 * time.Second
 // The timer's answer is unknown and not failed because the timer cannot see which requests the
 // op has made.
 func (s *Server) brokerCall(ctx context.Context, deadline *connDeadline, op string, call func(context.Context) Response) Response {
-	bound, slack := s.brokerCallBound(), DefaultBrokerCallSlack
+	bound, slack := DefaultBrokerCallBound, DefaultBrokerCallSlack
 	deadline.set(bound + slack + brokerCallConnSpare)
 	callCtx, cancel := s.clock().WithTimeout(ctx, bound)
 	result := make(chan Response, 1)
@@ -652,7 +654,7 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 		if cur.SessionID == "" {
 			return Record{}, false
 		}
-		gone := time.Now()
+		gone := s.clock().Now()
 		rec, err := s.Registry.record(sess, cur)
 		if err != nil {
 			s.Log.Error("this session is parked without its signing key, so coming back under its name gets it a new identity, not the requests and grants of the one it had",
@@ -674,7 +676,9 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 // their key is unreadable — and the live one sits under the very runtime id the fresh key is
 // about to enrol, which the broker refuses outright (409 ALREADY_ENROLLED, its conflict being
 // keyed on (launcher credential, runtime id)). Both go to Revoke, that one first, so the
-// session revokes it before enrolling rather than retrying until its lease lapses.
+// session revokes it before enrolling rather than retrying until its lease lapses. A record the
+// sweep has taken holds no key (Registry.ExpiredDormant) and is read the same way: its identity
+// has ended, and what it still names is a revoke the sweep has not yet seen succeed.
 //
 // It takes the record rather than reading it, so the registry decides under ONE lock whether the
 // record is consumed and whether the session that consumes it is admitted (Registry.AdmitRoot,
@@ -1243,7 +1247,7 @@ const heldRetryCap = 5 * time.Minute
 // credential the attempt it refused signed with: a person's address for a sign-in's
 // credential and for the approver of this machine's login alike, and none for the credential
 // this machine's identity traded for, which the broker keys on its fleet account
-// (enroll.carryPrincipal). Broker.enrollUnder wraps the refusal as it answers it, because the
+// (enroll.Service.carryPrincipal). Broker.enrollUnder wraps the refusal as it answers it, because the
 // refusal is of the principal THAT attempt enrolled under: choosing the principal again
 // afterwards reads SignIns, which can trade with the broker, so a sign-in landing between the
 // POST and that read would name a principal the broker never refused.
@@ -1847,8 +1851,17 @@ func (s *Server) revokeOnce(ctx context.Context, id string) error {
 	return err
 }
 
+// watchExit waits for the session's process to exit, and retires the session when it does. It is
+// the one goroutine that waits on the session's peer (adopt starts it once), so it owns the peer:
+// it closes it once WaitExit has returned, as Peer.Close requires. retire closes nothing:
+// Registry.Retire closes sess.stop, which ends this wait, and the pidfd must stay open until the
+// poll on it has returned.
 func (s *Server) watchExit(ctx context.Context, sess *Session) {
-	if sess.peer == nil || !sess.peer.WaitExit(sess.stop) {
+	if sess.peer == nil {
+		return
+	}
+	defer sess.peer.Close()
+	if !sess.peer.WaitExit(sess.stop) {
 		return
 	}
 	s.retire(ctx, sess, "process exited")
@@ -1865,18 +1878,17 @@ func (s *Server) watchExit(ctx context.Context, sess *Session) {
 // (enroll.Revoke): a named enrolment still holding a grant or a pending request is not
 // cancelled but marked dormant, and the session enrolling again under the same name and the
 // same principal within BROKER_SESSION_CARRY_SECONDS adopts them into a NEW row
-// (enroll.adopt). So the grace is not what stands between a person's grant and its loss — the
+// (enroll.Service.adopt). So the grace is not what stands between a person's grant and its loss — the
 // broker's carry is, and enroll.Service.EndCarried is what finally ends them — and what the
 // grace saves is the second row, the moved grants and depending on that window at all. An
 // enrolment holding nothing is ended outright, and a session with no omp session id is revoked
 // the moment its process goes, exactly as before, since nothing could claim it.
 //
 // Three minutes is well under the broker's own 15-minute lease, so a session that never comes
-// back has its enrollment ended here rather than left to lapse (dispatch://INFRA-1167).
+// back has its enrollment ended here rather than left to lapse.
 //
 // It belongs to the Server, not to a package variable, so a test can choose it without writing
-// a global that the Server's own goroutines read — which is a data race, and was one: `go test
-// -race` caught it in TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked.
+// a global that the Server's own goroutines read, which would be a data race.
 const DefaultDormantGrace = 3 * time.Minute
 
 // SetDormantGrace chooses this Server's grace; zero restores DefaultDormantGrace. Safe to call
@@ -1920,7 +1932,7 @@ func (s *Server) setDrainTimer(arm func(bound time.Duration, end func())) {
 // own as every sibling path fires it (SweepDormant), so an unregister answers at once with what
 // it decides, the session retired, and the revoke goes on and logs its own failure. A named one
 // is parked instead, for DormantGrace, so the same session coming back takes its identity — and
-// its pending requests and grants — rather than a new one; sweepDormant revokes it if it does
+// its pending requests and grants — rather than a new one; SweepDormant revokes it if it does
 // not.
 // Idempotent: an unregister followed by the exit watch firing retires once.
 //
@@ -1939,9 +1951,6 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	if !retired {
 		return
 	}
-	if sess.peer != nil {
-		sess.peer.Close()
-	}
 	s.save()
 	if cur.SessionID != "" {
 		s.Log.Info("session retired; its identity is kept for it to come back to", "runtime_id", cur.RuntimeID, "why", why, "for", s.dormantGrace())
@@ -1955,39 +1964,75 @@ func (s *Server) retire(ctx context.Context, sess *Session, why string) {
 	s.Log.Info("session retired", "runtime_id", cur.RuntimeID, "why", why)
 }
 
-// SweepDormant revokes the enrollments of every session that went dormant more than
-// DormantGrace ago and did not come back, and forgets it: the one its key holds and any it was
-// still to revoke. The helper runs it on a ticker (SweepLoop); a test calls it directly.
+// SweepDormant ends the identity of every session that went dormant more than DormantGrace ago
+// and did not come back: it revokes each enrollment the record names, the one its key holds and
+// any it was still to revoke, and forgets the record once the broker has taken each of those
+// revokes. A record with a revoke that failed is kept, without its key (Registry.ExpiredDormant),
+// until a later sweep, or a helper started again, has it revoked, however long that takes: the
+// broker answers a revoke of an enrollment that has ended since with 204 (or 404), which counts as
+// done, so keeping the record costs one DELETE a minute and never leaves a live enrollment
+// unrevoked. The helper runs it on a ticker (SweepLoop); a test calls it directly.
 func (s *Server) SweepDormant(ctx context.Context) {
-	expired := s.Registry.ExpiredDormant(time.Now().Add(-s.dormantGrace()))
-	if len(expired) == 0 {
+	taken := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
+	if len(taken) == 0 {
 		return
 	}
-	for _, rec := range expired {
-		ids := rec.enrollments()
-		s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", ids)
-		for _, id := range ids {
-			// Fired off, never waited for here: this runs on the one goroutine SweepLoop owns,
-			// and a revoke that fails costs about four seconds of bounded retries on top of its
-			// own HTTP timeouts, with nothing to interrupt it. A reboot parks every recorded
-			// session, so one batch of twenty records — up to two ids each — is potentially
-			// eighty seconds in which this loop sweeps nothing, the ticker drops its ticks and
-			// the save below does not run. revoke returns nothing, logs its own failure, and
-			// touches no registry state. ctx bounds these goroutines exactly as it bounded the
-			// calls made inline, and every sibling path in this file fires the same call off
-			// the same way (goRevoke, nine sites: register, adoptSessionID, enrollLoop,
-			// revokeLapsed, retire, this one, and Recover's three), each counted in
-			// s.revokesInFlight for a test to wait on.
-			s.goRevoke(ctx, id)
+	// A retry of a record taken before changes nothing the records file holds; the take that
+	// removes a key does.
+	changed := false
+	for _, t := range taken {
+		rec := t.Record
+		if t.HadKey {
+			s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
+			changed = true
 		}
+		// Fired off, never waited for here: this runs on the one goroutine SweepLoop owns, and a
+		// revoke that fails costs about four seconds of bounded retries on top of its own HTTP
+		// timeouts. A reboot parks every recorded session, so one batch of twenty records would
+		// hold this loop, and its save below, for over a minute.
+		s.goCounted(func() { s.endDormant(ctx, rec, t.HadKey) })
 	}
-	s.save()
+	if changed {
+		s.save()
+	}
 }
 
-// goRevoke fires off revoke(ctx, id), counted in s.revokesInFlight until it returns, so a test of a
-// path that revokes waits for the revoke to land (the tests' waitRevokes) instead of polling for
-// its effect.
+// endDormant revokes each enrollment rec names and then takes those the broker took off the
+// record (Registry.EndedDormant), saving the records if that changed them. The take that removed
+// the record's key (first) gives each the bounded revoke's tries and logs a failure. A later
+// sweep's retry, which comes each minute, gives each one try and logs nothing until a try
+// succeeds, since the take's lines already said the session did not come back and its revoke
+// failed; it logs that success once, which ends the run of failures as the broker's sweeper does.
+func (s *Server) endDormant(ctx context.Context, rec Record, first bool) {
+	var revoked []string
+	for _, id := range rec.enrollments() {
+		var ok bool
+		if first {
+			ok = s.tryRevoke(ctx, id, "revoke failed; the next dormant sweep tries again")
+		} else {
+			ok = s.revokeOnce(ctx, id) == nil
+			if ok {
+				s.Log.Info("a dormant sweep's retry revoked an enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_id", id)
+			}
+		}
+		if ok {
+			revoked = append(revoked, id)
+		}
+	}
+	if s.Registry.EndedDormant(rec.SessionID, revoked) {
+		s.save()
+	}
+}
+
+// goRevoke fires off revoke(ctx, id) (goCounted).
 func (s *Server) goRevoke(ctx context.Context, id string) {
+	s.goCounted(func() { s.revoke(ctx, id) })
+}
+
+// goCounted runs work on a goroutine of its own, counted in s.revokesInFlight until it returns,
+// so Serve waits for a revoke it fired off (awaitRevokes) and a test of a path that revokes waits
+// for the revoke to land (the tests' waitRevokes) instead of polling for its effect.
+func (s *Server) goCounted(work func()) {
 	s.revokesMu.Lock()
 	if s.revokesInFlight == 0 {
 		s.revokesIdle = make(chan struct{})
@@ -2002,21 +2047,29 @@ func (s *Server) goRevoke(ctx context.Context, id string) {
 			}
 			s.revokesMu.Unlock()
 		}()
-		s.revoke(ctx, id)
+		work()
 	}()
 }
 
-// SweepLoop runs SweepDormant until ctx ends. every is the tick; cmd/cipher-helper passes
-// a minute.
+// SweepLoop runs SweepDormant until ctx ends. every is the tick, on the server's clock (Clock);
+// cmd/cipher-helper passes a minute.
 func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
+	ticks := clock.NewTicker(s.clock(), every, false)
+	defer ticks.Stop()
 	for {
 		select {
-		case <-t.C:
-			s.SweepDormant(ctx)
 		case <-ctx.Done():
 			return
+		case <-ticks.C():
+			// select chooses at random among ready cases, and Next hands a tick that fell due
+			// during a slow sweep at once, so that tick can win over a stop that came during the
+			// sweep, whose revokes would then run under a context that has ended.
+			if ctx.Err() != nil {
+				return
+			}
+			ticks.Took()
+			s.SweepDormant(ctx)
+			ticks.Next()
 		}
 	}
 }
@@ -2024,9 +2077,15 @@ func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
 // revoke is the bounded revoke: three tries, 2 s apart, then the lease is the fallback. It uses
 // revokeOnce, so an enrollment of another operator counts as done here too.
 func (s *Server) revoke(ctx context.Context, id string) {
-	retryUntilStop(ctx, s.clock(), nil, nil, nil, 3, 2*time.Second, 2*time.Second, func(attempt int, err error, delay time.Duration, retrying bool) {
+	s.tryRevoke(ctx, id, "revoke failed; the lease lapses on its own")
+}
+
+// tryRevoke is the bounded revoke's three tries of revokeOnce, 2 s apart, and reports whether one
+// succeeded. gaveUp is the line it logs at WARN when its last try fails.
+func (s *Server) tryRevoke(ctx context.Context, id, gaveUp string) bool {
+	return retryUntilStop(ctx, s.clock(), nil, nil, nil, 3, 2*time.Second, 2*time.Second, func(attempt int, err error, delay time.Duration, retrying bool) {
 		if !retrying {
-			s.Log.Warn("revoke failed; the lease lapses on its own", "enrollment_id", id, "error", err)
+			s.Log.Warn(gaveUp, "enrollment_id", id, "error", err)
 		}
 	}, func() error { return s.revokeOnce(ctx, id) })
 }
@@ -2099,7 +2158,7 @@ func (s *Server) Recover(ctx context.Context) {
 			if peer != nil {
 				peer.Close()
 			}
-			gone := time.Now()
+			gone := s.clock().Now()
 			rec.GoneAt = &gone
 			// A named record is parked whether or not it has an enrollment yet, exactly as
 			// retire parks one: a session saved before its first enroll landed — the helper

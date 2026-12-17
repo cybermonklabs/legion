@@ -33,7 +33,6 @@ const refreshTokenKeyInfo = "dispatch people.refresh_token v1"
 // text to an earlier build booting during a roll or a rollback, whose RetirePlainRefreshTokens
 // would revoke every such token at the issuer.
 type refreshTokenSeal struct {
-	// aeads holds one AEAD per signing key, the current key's first.
 	aeads []cipher.AEAD
 }
 
@@ -56,8 +55,6 @@ func newRefreshTokenSeal(keys auth.SigningKeys) refreshTokenSeal {
 	return seal
 }
 
-// seal returns token sealed for email under the current signing key: the version prefix, then the
-// random nonce, ciphertext and tag, base64url without padding.
 func (s refreshTokenSeal) seal(email, token string) string {
 	return sealedRefreshTokenPrefix + base64.RawURLEncoding.EncodeToString(s.aeads[0].Seal(nil, nil, []byte(token), []byte(email)))
 }

@@ -1,0 +1,11 @@
+{
+  "event_id": "dceedbfe8f92dabad0ce08913501b84e",
+  "source": "agent",
+  "source_event_id": "fc0b3995479db556e9ad693b366f81f9",
+  "topic": "notifications.role.legion-t9d62c6b71-t9d62c6b71-1-implementer",
+  "dedupe_key": "envoy.role.forward.rig-smoke-RIG-SMOKE-90AB5D2E33B9",
+  "issued_at": 1796115571682,
+  "payload_summary": "rig smoke RIG-SMOKE-90AB5D2E33B9",
+  "payload": "{\"claim\":\"legion-t9d62c6b71-t9d62c6b71-1-implementer\",\"kind\":\"rig-smoke\",\"reason\":\"RIG-SMOKE-90AB5D2E33B9\"}",
+  "trace_id": "9d7d16579c08fa5f89897140d29eba4a"
+}

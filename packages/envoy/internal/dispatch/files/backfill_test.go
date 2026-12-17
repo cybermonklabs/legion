@@ -365,6 +365,8 @@ func TestASecondPassIsRefusedWhileOneHoldsTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection: %v", err)
 	}
+	// Return the connection even if an assertion fails, so the database cleanup can close the pool.
+	defer holder.Release()
 	var held bool
 	if err := holder.QueryRow(ctx, `select pg_try_advisory_lock(x'4c4547494f4e3532'::bigint)`).Scan(&held); err != nil || !held {
 		t.Fatalf("hold the lock: %v (%t)", err, held)

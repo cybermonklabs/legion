@@ -2,11 +2,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { answerIssueComments } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
@@ -17,22 +18,21 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
-import {
-  pageFocusedRow,
-  pageInkText,
-  pageOwnWordsRule,
-  pageStateText,
-} from "../../../theme/classes";
+import { abortOnReaderAct } from "../../../components/reader-acts";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
+import { focusPageMain } from "../../shell/roving";
 import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { NO_FAILED_READS } from "../outline-reads";
+import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -49,25 +49,29 @@ import {
 } from "../page-words";
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
+import { useFollowingReaderActs } from "../reader-acts";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
 import { decisionBehind, nodesInOrder } from "../tree-keys";
+import { NO_FAILED_READS } from "../tree-read-state";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
 import { DecisionsFilterBody } from "./DecisionsFilterBody";
 import {
+  AGENT,
   answeredAsk,
   ask,
   closing,
-  DECISIONS_DOCUMENT,
   decisionNode,
   decisionsRead,
   issueDetails,
   issueTree,
   node,
   openAsk,
+  personDecision,
   READER,
   READER_ACTOR,
+  SPEC_DOCUMENT,
   shaped,
   specRef,
   statement,
@@ -97,12 +101,22 @@ const FOOT_CONTROL = { name: (name: string) => name.endsWith(DECISIONS_WORDS.age
 const STORED = "Keep the rail.\n\n  It is 56 px wide -  no wider.\n";
 
 const KEPT: DecisionKeep = {
-  artifact_id: DECISIONS_DOCUMENT.id,
+  artifact_id: SPEC_DOCUMENT.id,
   block_id: "kept",
   changed_version: 1,
   kept_at: "2026-11-15T09:00:00Z",
   kept_by: READER,
 };
+
+/** The agent's write-up of the person's answer: a `reading` block of the spec, which the tree
+ *  draws under the answered ask it reads (`tree-drafts.ts`'s `addReadingParents`). */
+const READING = node({
+  author: AGENT,
+  id: `${SPEC_DOCUMENT.slug}#b-reading`,
+  reference: specRef("reading"),
+  text: "The reader wants the rail kept.",
+  type: "reading",
+});
 
 /** One issue that holds an entry of every part: an open question, two decisions a statement
  *  rests on that wait, one the reader kept, an answered ask with the agent's write-up of it
@@ -132,7 +146,7 @@ function wholeIssue(): {
         "a-answered",
         { at: "2026-11-14T09:00:00Z", selected: ["Changes needed"], text: STORED },
         {
-          children: [decisionNode("reading", { text: "The reader wants the rail kept." })],
+          children: [READING],
           options: [{ label: "Works" }, { label: "Changes needed" }],
           text: "Does the built page work for you?",
         }
@@ -145,7 +159,8 @@ function wholeIssue(): {
       decisionNode("replaced"),
     ],
     made: [
-      decision("reading", { asks: ["a-answered"], kind: "person", waiting_review: false }),
+      // The person's decision is the answered ask itself, which shaped no statement.
+      personDecision("a-answered"),
       decision("first", {
         changed_at: "2026-11-10T12:00:00Z",
         links: [shaped(specRef("s1"))],
@@ -186,7 +201,7 @@ function Where(): ReactNode {
 function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    main.current?.focus();
+    focusPageMain(main.current);
   }, []);
   return (
     <main ref={main} tabIndex={-1}>
@@ -197,11 +212,14 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 
 interface Drawn extends RenderResult {
   readonly client: QueryClient;
-  /** Draws the body again with other props, as the page does when its address moves. */
+  /** Draws the body again with other component props, without following a new router address. */
   readonly again: (props: BodyProps) => void;
 }
 
 interface BodyProps {
+  /** The reader's acts since the address was followed, overriding the following's shared watch
+   *  in page and stage cases; standalone cases use no shared watch unless one is given. */
+  readonly addressActs?: RefObject<AbortController | undefined>;
   /** The issue's nodes as a later read leaves them, where the tree grew since the body was
    *  first drawn (`useIssueTree.ts` builds it read by read); the body is drawn over that tree,
    *  with the view the slot hands it, unless `view` says otherwise. */
@@ -220,11 +238,11 @@ interface BodyProps {
 }
 
 /** A Change a person sent on a decision: a comment of the issue anchored to the decision's own
- *  words in the decisions document (`DecisionActions.tsx`). */
+ *  words in the spec its `decision` block stands in (`DecisionActions.tsx`). */
 function changeOf(block: string, at: string, body: string): Comment {
   return {
     anchor: {
-      artifact_id: DECISIONS_DOCUMENT.id,
+      artifact_id: SPEC_DOCUMENT.id,
       block_id: null,
       mark_id: `mark-${block}`,
       orphaned: false,
@@ -239,18 +257,16 @@ function changeOf(block: string, at: string, body: string): Comment {
   } as Comment;
 }
 
-/** The decisions document the decisions read of `made` stands for: its title, then each
- *  decision's heading and words as `made` orders them, the replaced ones after the rest and a
- *  level down under `## Replaced`, which is where the server's section rule finds each
- *  (`decision-review.ts`'s `decisionHeadings`). A Change's send reads it to say which place of
- *  its quote is the decision's own (`DecisionActions.tsx`, decision 92). */
+/** The spec the decisions read of `made` stands for: its title, then its `## Decisions` part
+ *  holding each agent's decision as its `decision` block, in the order `made` holds them, as
+ *  the decisions read answers each one's text (`decision-review.ts`'s `decisionContent`). A
+ *  Change's send reads it to say which place of its quote is the decision's own
+ *  (`DecisionActions.tsx`, decision 92). */
 function decisionsText(made: readonly Decision[]): string {
-  const section = (level: string) => (row: Decision) => `${level} ${row.heading}\n\n${row.text}`;
-  const replaced = made.filter((row) => row.replaced);
   return [
-    `# Decisions of ${KEY}`,
-    ...made.filter((row) => !row.replaced).map(section("##")),
-    ...(replaced.length === 0 ? [] : ["## Replaced", ...replaced.map(section("###"))]),
+    `# Spec of ${KEY}`,
+    "## Decisions",
+    ...made.filter((row) => row.kind === "agent").map((row) => row.text.trimEnd()),
   ].join("\n\n");
 }
 
@@ -273,11 +289,27 @@ function publishedStatements(root: TreeNode): PublishedReferences {
   };
 }
 
+function FollowingBody({
+  inPage,
+  staged,
+  ...props
+}: ComponentProps<typeof DecisionsFilterBody> & {
+  readonly inPage: boolean;
+  readonly staged: boolean;
+}): ReactNode {
+  const following = useFollowingReaderActs();
+  const addressActs = props.addressActs ?? following;
+  const body = <DecisionsFilterBody {...props} {...(inPage ? { addressActs } : {})} />;
+  return staged ? <ViewStage acts={addressActs}>{body}</ViewStage> : body;
+}
+
 /** The body over the issue whose tree holds `children`, with `asks`, `comments` and the
  *  decisions read of `made` as the cache holds them. `made` or `asks` null leaves that read out
  *  of the cache, as before it answers. It is drawn under the names store, with what the page
  *  publishes for the tree's statements published to it and handed to the body
- *  (`publishedStatements`), where a case gives nothing else, and with no names line. */
+ *  (`publishedStatements`), where a case gives nothing else, and with no names line.
+ *  The app-main and stage variants use the actual following's ref unless a case gives a watch;
+ *  the default body is standalone. */
 function renderBody(
   {
     asks = [],
@@ -327,9 +359,9 @@ function renderBody(
   if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
   client.setQueryData(["comments", KEY], comments, answered);
-  // The decisions document's blocks (`issueDetails` names it by its role): none, so a Change is
+  // The spec's blocks, the one document of the issue its decisions stand in: none, so a Change is
   // placed by its quote alone, and no case makes a request for them.
-  client.setQueryData(["artifact", DECISIONS_DOCUMENT.id, "blocks"], [], answered);
+  client.setQueryData(["artifact", SPEC_DOCUMENT.id, "blocks"], [], answered);
   // Who is reading, as the page's first read of it left it, where the reads are dated: the page
   // read it as it loaded, before any view was opened.
   if (answered !== undefined) {
@@ -346,6 +378,7 @@ function renderBody(
   // (`slots/view-decisions.tsx`).
   const decisionsView = presetView(root, "decisions", "", new Set()).root;
   const body = ({
+    addressActs,
     children: grown,
     drawn = true,
     isClosed = false,
@@ -360,10 +393,12 @@ function renderBody(
       view ??
       (grown === undefined ? decisionsView : presetView(tree, "decisions", "", new Set()).root);
     const list = drawn ? (
-      <DecisionsFilterBody
+      <FollowingBody
+        {...(addressActs === undefined ? {} : { addressActs })}
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
         holdsEscape={false}
+        inPage={main || stage}
         isClosed={isClosed}
         issue={issue}
         namesLine={NO_FAILED_READS}
@@ -372,11 +407,11 @@ function renderBody(
         {...(request === undefined ? {} : { request })}
         {...(reveal === undefined ? {} : { reveal })}
         root={tree}
+        staged={stage}
         view={shown}
       />
     ) : null;
-    const staged = stage ? <ViewStage>{list}</ViewStage> : list;
-    const held = main ? <PageChangeMain>{staged}</PageChangeMain> : staged;
+    const held = main ? <PageChangeMain>{list}</PageChangeMain> : list;
     return (
       <MemoryRouter>
         <AppProviders client={client}>
@@ -409,10 +444,10 @@ function words(element: Element | null | undefined): string | null {
 }
 
 /** What the body says of each read that stands refused, in the page's words, by which a reader
- *  tells the two reads' lines apart. */
+ *  tells the two reads' lines apart, each by the seam's word for its read. */
 const REFUSED_READ_WORDS = {
   asks: STATE_LINES.asks_unreadable,
-  decisions: STATE_LINES.issue_decisions_unreadable,
+  "issue-decisions": STATE_LINES.issue_decisions_unreadable,
 } as const;
 
 /** The page's line for a failed read that the body draws for `read`, found by what it says, as
@@ -727,20 +762,20 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
   );
   try {
     const failed = renderBody({ children: [statement("s1")], made: null }, {}, { stage: true });
-    await waitFor(() => expect(failedLine(failed, "decisions")).not.toBeNull());
-    expect(words(retryOf(failed, "decisions"))).toBe("Retry");
+    await waitFor(() => expect(failedLine(failed, "issue-decisions")).not.toBeNull());
+    expect(words(retryOf(failed, "issue-decisions"))).toBe("Retry");
     expect(failedLine(failed, "asks")).toBeNull();
     expect(failed.container.querySelectorAll("[data-decisions-part]").length).toBe(0);
     expect(failed.queryByText(EMPTY_LINE)).toBeNull();
     const tree = failed.getByRole("tree", { name: CONTROL_LABELS.tree });
-    expect(tree.contains(retryOf(failed, "decisions"))).toBe(false);
+    expect(tree.contains(retryOf(failed, "issue-decisions"))).toBe(false);
     await act(async () => chordFocus(tree));
-    expect(document.activeElement).toBe(retryOf(failed, "decisions"));
+    expect(document.activeElement).toBe(retryOf(failed, "issue-decisions"));
 
-    await retryRefusedAgain(failed, "decisions", (run) => refused.mockReturnValue(run), user);
+    await retryRefusedAgain(failed, "issue-decisions", (run) => refused.mockReturnValue(run), user);
     refused.mockResolvedValue(decisionsRead(made));
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(failedLine(failed, "decisions")).toBeNull());
+    await waitFor(() => expect(failedLine(failed, "issue-decisions")).toBeNull());
     expect(failed.client.getQueryData(["decisions", KEY])).toBeDefined();
     expect(refused).toHaveBeenCalledTimes(3);
     // The line is gone and the tree the page builds from that read does not hold its decision
@@ -761,7 +796,7 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
     const failed = renderBody({ asks: null, children: [statement("s1")] }, {}, { stage: true });
     await waitFor(() => expect(failedLine(failed, "asks")).not.toBeNull());
     expect(words(retryOf(failed, "asks"))).toBe("Retry");
-    expect(failedLine(failed, "decisions")).toBeNull();
+    expect(failedLine(failed, "issue-decisions")).toBeNull();
     expect(failed.container.querySelectorAll("[data-decisions-part]").length).toBe(0);
     expect(failed.queryByText(EMPTY_LINE)).toBeNull();
     await act(async () => chordFocus(failed.getByRole("tree", { name: CONTROL_LABELS.tree })));
@@ -895,9 +930,9 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
       {},
       { stage: true }
     );
-    await waitFor(() => expect(retryOf(both, "decisions")).not.toBeNull());
+    await waitFor(() => expect(retryOf(both, "issue-decisions")).not.toBeNull());
     await waitFor(() => expect(retryOf(both, "asks")).not.toBeNull());
-    const retry = retryOf(both, "decisions");
+    const retry = retryOf(both, "issue-decisions");
     await act(async () => retry?.focus());
     expect(document.activeElement).toBe(retry);
     const decisionsAnswer = Promise.withResolvers<IssueDecisions>();
@@ -906,10 +941,10 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
       void both.client.refetchQueries({ queryKey: ["decisions", KEY] });
     });
     await waitFor(() => expect(retry?.getAttribute("aria-busy")).toBe("true"));
-    expect(retryOf(both, "decisions")).toBe(retry);
+    expect(retryOf(both, "issue-decisions")).toBe(retry);
     expect(document.activeElement).toBe(retry);
     await act(async () => decisionsAnswer.resolve(decisionsRead([])));
-    await waitFor(() => expect(failedLine(both, "decisions")).toBeNull());
+    await waitFor(() => expect(failedLine(both, "issue-decisions")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(retryOf(both, "asks")));
     asksRefused.mockResolvedValue([]);
     await act(async () => {
@@ -931,15 +966,15 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
 // comes back a second or so later. Where the list draws no row, the focus the tree holds then
 // goes to that read's Retry once its line is drawn, for each of the two reads.
 test("a read refused after the tree took the focus gives that focus to its Retry", async () => {
-  for (const read of ["decisions", "asks"] as const) {
+  for (const read of ["issue-decisions", "asks"] as const) {
     const answer = Promise.withResolvers<never>();
     const spy =
-      read === "decisions"
+      read === "issue-decisions"
         ? spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise)
         : spyOn(api, "listIssueAsks").mockReturnValue(answer.promise);
     try {
       const view =
-        read === "decisions"
+        read === "issue-decisions"
           ? renderBody({ children: [statement("s1")], made: null }, {}, { stage: true })
           : renderBody({ asks: null, children: [statement("s1")] }, {}, { stage: true });
       const tree = view.getByRole("tree", { name: CONTROL_LABELS.tree });
@@ -954,7 +989,7 @@ test("a read refused after the tree took the focus gives that focus to its Retry
       // Where the focus is, by name: a Retry by the read its line is for.
       const focusIs = () => {
         const active = document.activeElement;
-        const line = (["decisions", "asks"] as const).find(
+        const line = (["issue-decisions", "asks"] as const).find(
           (each) => active !== null && active === retryOf(view, each)
         );
         if (line !== undefined) return `the ${line} Retry`;
@@ -977,14 +1012,14 @@ test("a read refused after the tree took the focus gives that focus to its Retry
 // refused after that draws a new alert. So for each of the two reads.
 test("a refused read's run that ends with no new refusal draws no new alert, and one refused again does", async () => {
   const user = userEvent.setup();
-  for (const read of ["decisions", "asks"] as const) {
+  for (const read of ["issue-decisions", "asks"] as const) {
     const spy =
-      read === "decisions"
+      read === "issue-decisions"
         ? spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("refused"))
         : spyOn(api, "listIssueAsks").mockRejectedValue(new Error("refused"));
     try {
       const view =
-        read === "decisions"
+        read === "issue-decisions"
           ? renderBody({ children: [statement("s1")], made: null }, {}, { stage: true })
           : renderBody({ asks: null, children: [statement("s1")] }, {}, { stage: true });
       await waitFor(() => expect(retryOf(view, read)).not.toBeNull());
@@ -996,10 +1031,11 @@ test("a refused read's run that ends with no new refusal draws no new alert, and
 
       // Enter on the Retry starts a run, which is held and then cancelled, under the key the
       // page reads the read by.
+      const queryKey = read === "issue-decisions" ? ["decisions", KEY] : ["asks", KEY];
       spy.mockReturnValue(Promise.withResolvers<never>().promise);
       await user.keyboard("{Enter}");
       await waitFor(() => expect(retry?.getAttribute("aria-busy")).toBe("true"));
-      await act(async () => view.client.cancelQueries({ queryKey: [read, KEY] }));
+      await act(async () => view.client.cancelQueries({ queryKey }));
       await waitFor(() => expect(retry?.getAttribute("aria-busy")).toBeNull());
       expect(retryOf(view, read), "the cancelled run drew a new Retry").toBe(retry);
       expect(
@@ -1141,11 +1177,7 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
     await user.click(keep);
     await waitFor(() => expect(kept).toHaveBeenCalled());
     // The Keep is of the words this row drew: the block and the sum of its text.
-    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([
-      DECISIONS_DOCUMENT.id,
-      "second",
-      "sha256:second",
-    ]);
+    expect(kept.mock.calls[0]?.slice(0, 3)).toEqual([SPEC_DOCUMENT.id, "second", "sha256:second"]);
 
     await waitFor(() => expect(rowsOfPart(view, "review")).toEqual([D("first")]));
     expect(rowsOfPart(view, "yours")).toEqual([D("second"), D("kept"), "a-answered", "a-declined"]);
@@ -1495,7 +1527,7 @@ test("an answered ask draws the person's answer as stored, and no reading", asyn
   );
 
   // The agent's write-up of the answer is drawn nowhere in the filter.
-  expect(view.container.querySelector(`[data-node-id="${D("reading")}"]`)).toBeNull();
+  expect(view.container.querySelector(`[data-node-id="${READING.id}"]`)).toBeNull();
   expect(view.queryByText("The reader wants the rail kept.")).toBeNull();
 });
 
@@ -1882,6 +1914,50 @@ test("the page's ask and the address put the focus on an entry, unfolding the fo
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
 });
 
+// R19 under a reader's act. An address that names an agent's reading waits for the asks read: the
+// tree places the reading under the answered ask it restates, and only with the asks read does
+// the seam tell it is a write-up, which draws no row (R9) and lands on the row of the question it
+// answers. A reader who acts before then - a press in another field, and words typed there - has
+// put the focus where they want it, and the row taking it once the read answers would leave the
+// rest of their keys on the row, where the outline's keys read them. Here the asks read is held
+// until the reader has typed, as a slow server holds it.
+test("a reader who moves to another field before the address's reads answer keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const asksOut = Promise.withResolvers<never[]>();
+  const asksRead = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  document.body.append(elsewhere);
+  // Models `FollowingReaderActsWatch`: the address's watch starts when following starts,
+  // before the reads that draw its destination.
+  const addressActs = { current: abortOnReaderAct() };
+  const view = renderBody({ ...wholeIssue(), asks: null }, { addressActs, reveal: READING.id });
+  try {
+    // No row takes the focus while the asks read is out: the write-up draws none, and the
+    // question it answers is not yet known to be the place it lands.
+    expect(view.container.querySelector(`[data-node-id="${READING.id}"]`)).toBeNull();
+    expect(focusedRow(view)).toBeUndefined();
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => {
+      asksOut.resolve([]);
+      await view.client.getQueryCache().find({ queryKey: ["asks", KEY] })?.promise;
+    });
+    // The read's answer is drawn.
+    await waitInAct(20);
+    expect(view.client.getQueryData<readonly unknown[]>(["asks", KEY])).toEqual([]);
+    expect(document.activeElement, "the address's row took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    addressActs.current.abort();
+    view.unmount();
+    elsewhere.remove();
+    asksRead.mockRestore();
+  }
+});
+
 // R1, R6: an address that names a node that is neither a question nor a decision, a comment
 // here, outranks the view: the comment is drawn first, under no heading and in no part, as the
 // outline draws a row for its context, and the focus goes to it. It is no entry of the list,
@@ -2200,18 +2276,51 @@ test("a list that holds only the foot, opened by a link inside the app with its 
   view.unmount();
 });
 
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a cached foot retake yields after a %s before its frame",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const frames = framesByHand();
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    let view: Drawn | undefined;
+    try {
+      view = renderBody(FOOT_ONLY, {}, { main: true, stage: true });
+      const main = view.getByRole("main");
+      expect(main, "the cached foot fixture did not reach the app's main focus").toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      for (let frame = 0; frame < 3; frame += 1) await frames.run();
+      expect(document.activeElement, "the cached foot retake ignored the expired following").toBe(
+        after === "reader act" ? main : document.body
+      );
+    } finally {
+      view?.unmount();
+      elsewhere.remove();
+      frames.restore();
+    }
+  }
+);
+
 // The tester's F6: a Change sent on a decision is a comment anchored to its words. Once it is
 // in the comments read the decision says a change was asked for, leaves the review list for
 // the reader's own decisions, draws no Keep or Change, and draws what the reader asked under
 // its words with a link to it in the conversation.
 test("a decision the reader sent a Change on says so, leaves the review list and draws the change", async () => {
-  // The send reads the decisions document's text to say which place of the quote in it is the
+  // The send reads the spec's text to say which place of the quote in it is the
   // decision's own, and the reading of that text is the page's engine's, which must be loaded.
   await warmMarkdownRenderer();
   const user = userEvent.setup();
   const whole = wholeIssue();
   const sent = changeOf("second", "2026-11-16T09:00:00Z", "Name the read, please.");
-  const create = spyOn(api, "createComment").mockResolvedValue(sent as never);
+  const create = answerIssueComments().mockResolvedValue(sent as never);
   const list = spyOn(api, "listComments").mockResolvedValue([sent] as never);
   const markdown = decisionsText(whole.made);
   const text = spyOn(api, "getArtifactText").mockImplementation(
@@ -2232,13 +2341,13 @@ test("a decision the reader sent a Change on says so, leaves the review list and
     await user.type(view.getByLabelText(CONTROL_LABELS.your_change), "Name the read, please.");
     await user.click(view.getByRole("button", { name: CONTROL_LABELS.send_change }));
     await waitFor(() => expect(create).toHaveBeenCalled());
-    // The comment is anchored to the decision's own words in the decisions document, at the
-    // first place they stand there: the heading above them ends with no full stop, so the quote
-    // starts nowhere before them.
+    // The comment is anchored to the decision's own words in the spec its block stands in, at
+    // the first place they stand there: the headings above them end with no full stop, so the
+    // quote starts nowhere before them.
     expect(create.mock.calls[0]?.slice(0, 2)).toEqual([
       KEY,
       {
-        anchor: { artifact: DECISIONS_DOCUMENT.id, occurrence: 0, quote: "The decision second." },
+        anchor: { artifact: SPEC_DOCUMENT.id, occurrence: 0, quote: "The decision second." },
         body: "Name the read, please.",
       },
     ]);
@@ -2490,11 +2599,58 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
     await act(async () => rowOf(view, D("first")).focus());
     await waitFor(() =>
       expect(code(D("first")), "the focused row's wide code block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );
     expect(code(D("second"))).toEqual({ label: null, tabIndex: "-1" });
+    view.unmount();
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
+
+// The same for the words of a person's answer, which the row draws through `RowText` too
+// (`AskAnswer`): the row tells that text whether it holds the focus, so a wide code block of the
+// answer is a tab stop named by what it scrolls while its row holds the focus, and out of the tab
+// order while another row does. The answer's words are no `[data-node-words]` of the row, so the
+// rule that makes the block scroll is written here for them.
+test("a focused row's answer keeps its wide code block as a tab stop, and another row's does not", async () => {
+  await warmMarkdownRenderer();
+  const text = `Run it as one line.\n\n\`\`\`\n${"x".repeat(400)}\n\`\`\``;
+  const sheet = document.createElement("style");
+  sheet.textContent = "[data-answer-text] pre { overflow-x: auto; }";
+  document.head.append(sheet);
+  const restore = overflowing("[data-answer-text] pre");
+  try {
+    const view = renderBody({
+      children: [
+        statement("s1"),
+        answeredAsk("a-first", { at: "2026-11-14T09:00:00Z", text }),
+        answeredAsk("a-second", { at: "2026-11-14T09:00:00Z", text }),
+      ],
+    });
+    /** The code block of one row's answer: its name, and its place in the tab order. */
+    const code = (id: string) => {
+      const block = rowOf(view, id).querySelector("[data-answer-text] pre");
+      if (block === null) throw new Error(`the row of ${id} draws no code block in its answer`);
+      return { label: block.getAttribute("aria-label"), tabIndex: block.getAttribute("tabindex") };
+    };
+    await waitFor(() =>
+      expect(
+        code("a-first"),
+        "the unfocused row's answer block is not out of the tab order"
+      ).toEqual({ label: null, tabIndex: "-1" })
+    );
+    await act(async () => rowOf(view, "a-first").focus());
+    await waitFor(() =>
+      expect(code("a-first"), "the focused row's wide answer block keeps no tab stop").toEqual({
+        label: SCROLLER_LABELS.code,
+        tabIndex: "0",
+      })
+    );
+    expect(code("a-second")).toEqual({ label: null, tabIndex: "-1" });
     view.unmount();
   } finally {
     restore();
@@ -2632,3 +2788,90 @@ test("nothing the body draws is hidden at a width", async () => {
   ).toEqual([]);
   expect(view.container.querySelectorAll("[data-decisions-body] [hidden]").length).toBe(0);
 });
+
+test("the opening's foot does not take a Details focus that a live update removed after a question was drawn", async () => {
+  const question = openAsk("q-live", true);
+  const untied = decisionNode("untied");
+  const view = renderBody({ children: [question, untied], made: [decision("untied")] });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    const foot = footControlOf(view);
+    expect(foot).not.toHaveFocus();
+    act(() => {
+      rowOf(view, question.id).focus();
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.again({ children: [untied] }));
+    await act(nextFrame);
+    expect(footControlOf(view)).toBe(foot);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+  }
+});
+
+test("a decision address whose row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  const answer = Promise.withResolvers<IssueDecisions>();
+  const read = spyOn(api, "getIssueDecisions").mockReturnValue(answer.promise);
+  const named = decisionNode("late");
+  const view = renderBody({ children: [], made: null }, { reveal: named.id });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => {
+      answer.resolve(decisionsRead([decision("late")]));
+      view.again({ children: [named], reveal: named.id });
+    });
+    await waitFor(() => expect(rowOf(view, named.id)).toBeDefined());
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    control.remove();
+    read.mockRestore();
+  }
+});
+
+test.each(["reader stays", "reader act"] as const)(
+  "a page request followed by a late Decisions address respects a %s",
+  async (after) => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    let request: OutlineRequest = { focusBranch: false, id: D("minor"), seq: 1 };
+    const view = renderBody(wholeIssue(), {}, { stage: true });
+    try {
+      expect(rowsOfPart(view, "agents")).toEqual([]);
+      view.again({ request });
+      await waitFor(() => expect(focusedRow(view)).toBe(D("minor")));
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+        request = { focusBranch: false, id: "q-open", seq: 2 };
+        view.again({ request });
+        await waitFor(() => expect(focusedRow(view)).toBe("q-open"));
+      }
+      view.again({ request, reveal: D("replaced") });
+      await waitFor(() =>
+        expect(
+          focusedRow(view),
+          "the page request changed its following's address permission"
+        ).toBe(after === "reader stays" ? D("replaced") : "q-open")
+      );
+      expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
+    } finally {
+      view.unmount();
+      view.client.clear();
+    }
+  }
+);

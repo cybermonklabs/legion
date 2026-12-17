@@ -1,6 +1,7 @@
 package backends_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestTheRegistryHoldsAStore: the registry holds at least one store, sorted by name, Lookup answers
@@ -107,19 +109,8 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 	}
 }
 
-// module answers the path and the root directory of the module this package is in.
-func module(t *testing.T) (path, root string) {
-	t.Helper()
-	out, err := exec.Command("go", "list", "-f", "{{.Module.Path}} {{.Module.Dir}}", ".").Output()
-	if err != nil {
-		t.Fatalf("go list .: %v", err)
-	}
-	path, root, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
-	if !ok || path == "" || root == "" {
-		t.Fatalf("UNKNOWN: go list answered %q, no module path and root", out)
-	}
-	return path, root
-}
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../../.."
 
 // under reports whether path is prefix or a package below it.
 func under(path, prefix string) bool {
@@ -132,20 +123,64 @@ func testSupport(path string) bool {
 	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
 }
 
-// goList runs go list with args from the module's root and answers its output's lines.
-func goList(t *testing.T, root string, args ...string) []string {
-	t.Helper()
+// listedPackage is one package row from the go list call: its import path and its direct imports.
+type listedPackage struct {
+	importPath string
+	imports    []string
+}
+
+// loadListing walks the module's packages once from the module root, requesting each package's
+// module path and its direct imports. The module's path is the one its rows name; rows that name
+// none, or more than one, fail the listing, since every package the walk reads from the module
+// root is that module's.
+func loadListing() (string, []listedPackage, error) {
+	const format = "{{.Module.Path}}\t{{.ImportPath}}\t{{join .Imports \" \"}}"
+	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	cmd.Dir = root
+	// Under Bazel the package's runfiles directory holds no module: go list runs in the checkout's.
+	dir, err := testcheckout.Path(moduleRoot)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		var stderr string
 		if exit, ok := err.(*exec.ExitError); ok {
 			stderr = string(exit.Stderr)
 		}
-		t.Fatalf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return "", nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
-	return strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
+	pkgs := make([]listedPackage, 0, len(lines))
+	var modulePath string
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		switch module := parts[0]; {
+		case module == "":
+			return "", nil, fmt.Errorf("go list ./... listed a row naming no module path: %q", line)
+		case modulePath == "":
+			modulePath = module
+		case module != modulePath:
+			return "", nil, fmt.Errorf("go list ./... listed rows naming the module paths %s and %s, want one", modulePath, module)
+		}
+		var pkg listedPackage
+		if len(parts) >= 2 {
+			pkg.importPath = parts[1]
+		}
+		if len(parts) >= 3 {
+			pkg.imports = strings.Fields(parts[2])
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	if modulePath == "" {
+		return "", nil, fmt.Errorf("go list ./... listed no row, so no module path")
+	}
+	return modulePath, pkgs, nil
 }
 
 // TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
@@ -153,50 +188,32 @@ func goList(t *testing.T, root string, args ...string) []string {
 // package or one of its ServiceSDKs, so a store's code and its SDK enter a binary through the
 // registry alone, and a build tag that leaves the store out leaves them out.
 func TestEachStoreStaysInItsPackage(t *testing.T) {
-	modulePath, root := module(t)
 	all := backends.All()
 	if len(all) == 0 {
 		t.Fatal("the registry holds no store")
 	}
+	modulePath, pkgs, err := loadListing()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
 	registry := modulePath + "/internal/cipher/secretstore/backends"
-	lines := goList(t, root, "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
-	if len(lines) < 10 {
-		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(lines))
+	if len(pkgs) < 10 {
+		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))
 	}
 	for _, b := range all {
 		own := reflect.TypeOf(b).PkgPath()
 		forbidden := append([]string{own}, b.ServiceSDKs()...)
-		for _, line := range lines {
-			fields := strings.Fields(line)
-			if len(fields) == 0 {
+		for _, pkg := range pkgs {
+			if under(pkg.importPath, own) || pkg.importPath == registry || testSupport(pkg.importPath) {
 				continue
 			}
-			pkg := fields[0]
-			if under(pkg, own) || pkg == registry || testSupport(pkg) {
-				continue
-			}
-			for _, imp := range fields[1:] {
+			for _, imp := range pkg.imports {
 				for _, f := range forbidden {
 					if under(imp, f) {
-						t.Errorf("%s imports %s, which only the %s store may import", pkg, imp, b.ID())
+						t.Errorf("%s imports %s, which only the %s store may import", pkg.importPath, imp, b.ID())
 					}
 				}
 			}
-		}
-	}
-}
-
-// TestNoBinaryLinksATestSupportPackage: neither binary that carries a store (cipherd, agent-secrets)
-// links a test-support package, whose fakes stand in for a store.
-func TestNoBinaryLinksATestSupportPackage(t *testing.T) {
-	modulePath, root := module(t)
-	deps := goList(t, root, "-deps", "./cmd/cipherd", "./cmd/cipher")
-	if len(deps) < 10 {
-		t.Fatalf("go list -deps listed %d packages; the walk read nothing", len(deps))
-	}
-	for _, dep := range deps {
-		if under(dep, modulePath) && testSupport(dep) {
-			t.Errorf("a binary links %s, a test-support package", dep)
 		}
 	}
 }

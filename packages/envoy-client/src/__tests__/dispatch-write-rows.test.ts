@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
 import { z } from "zod";
+import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -56,6 +57,7 @@ interface WriteRowCase {
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
   deliveryReply: true,
   nameArtifactVersion: true,
+  dryRunStatusChange: true,
 };
 
 const CASES: readonly WriteRowCase[] = [
@@ -109,6 +111,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.changeIssueStatus("ACME-1", { status: "in_progress", actor }),
   },
   {
+    method: "dryRunStatusChange",
+    route: "POST /api/v1/issues/{key}/status-change",
+    call: (client) =>
+      client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
+  },
+  {
     method: "claimIssue",
     route: "POST /api/v1/issues/{key}/claim",
     call: (client) => client.claimIssue("ACME-1", { actor }),
@@ -143,6 +151,12 @@ const CASES: readonly WriteRowCase[] = [
     method: "resolveAsk",
     route: "POST /api/v1/asks/{id}/resolve",
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
+  },
+  {
+    method: "answerAsk",
+    route: "POST /api/v1/asks/{id}/answer",
+    call: (client) =>
+      client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },
   {
     method: "requestApproval",
@@ -292,9 +306,29 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.nameArtifactVersion("doc-1", { summary: "Named", actor }),
   },
   {
+    method: "renameArtifact",
+    route: "PATCH /api/v1/artifacts/{id}",
+    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+  },
+  {
     method: "resolveComment",
     route: "POST /api/v1/comments/{id}/resolve",
     call: (client) => client.resolveComment("comment-1", actor),
+  },
+  {
+    method: "reopenComment",
+    route: "POST /api/v1/comments/{id}/reopen",
+    call: (client) => client.reopenComment("comment-1", actor),
+  },
+  {
+    method: "acceptSuggestion",
+    route: "POST /api/v1/comments/{id}/accept",
+    call: (client) => client.acceptSuggestion("comment-1", actor),
+  },
+  {
+    method: "rejectSuggestion",
+    route: "POST /api/v1/comments/{id}/reject",
+    call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
     method: "editComment",
@@ -331,6 +365,80 @@ const CASES: readonly WriteRowCase[] = [
     method: "artifact",
     route: "POST /api/v1/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
+  },
+  {
+    method: "restoreArtifact",
+    route: "POST /api/v1/artifacts/{id}/restores",
+    call: (client) => client.restoreArtifact("doc-1", actor),
+  },
+  {
+    method: "invokeLens",
+    route: "POST /api/v1/issues/{key}/lenses",
+    call: (client) =>
+      client.invokeLens("ACME-1", { actor, on: "dispatch://ACME-1/spec", kind: "pre-mortem" }),
+  },
+  {
+    method: "addLensFinding",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
+    call: (client) =>
+      client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
+        actor,
+        text: "A finding.",
+      }),
+  },
+  {
+    method: "writeRisk",
+    route: "POST /api/v1/issues/{key}/risks",
+    call: (client) =>
+      client.writeRisk("ACME-1", {
+        actor,
+        lens: "dispatch://lens/00000000-0000-4000-8000-000000000001",
+        heading: "Timeout",
+        early_warning: "Slow responses",
+        prevention: "Bound statements",
+      }),
+  },
+  {
+    method: "writeConstraint",
+    route: "POST /api/v1/issues/{key}/constraints",
+    call: (client) =>
+      client.writeConstraint("ACME-1", {
+        actor,
+        standard: "RFC 9110",
+        reference: "section 15",
+      }),
+  },
+  {
+    method: "writePointer",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
+    call: (client) =>
+      client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
+        actor,
+        kind: "prevented_by",
+        action: "append",
+        to: "dispatch://ACME-1/spec#b-k1",
+      }),
+  },
+  {
+    method: "writeNodeState",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
+    call: (client) =>
+      client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
+  },
+  {
+    method: "settleNode",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
+    call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
+  },
+  {
+    method: "convertPremortem",
+    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    call: (client) =>
+      client.convertPremortem("ACME-1", "premortem", {
+        actor,
+        prevented_by: [],
+        dry_run: true,
+      }),
   },
 ];
 
@@ -469,16 +577,41 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
+test("accept sends optional timing as flat fields on the existing v1 request", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    sent.push(await request.json());
+    return Response.json(
+      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 0,
+  };
+
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   test("the table drives every row of WRITE_ROWS", () => {
     const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();
     expect(driven).toEqual(Object.keys(WRITE_ROWS).sort());
   });
 
-  test("the round trip, related-item check and dry-run result store nothing", () => {
+  test("the round trip, related-item check and both dry runs store nothing", () => {
     const stores = Object.entries(WRITE_ROWS).filter(([, row]) => !rowStores(row));
     expect(stores.map(([method]) => method).sort()).toEqual([
       "dryRunResult",
+      "dryRunStatusChange",
       "fileRoundTrip",
       "markdownRoundTrip",
       "related",
@@ -490,6 +623,40 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("no row refuses a member it does not name, at any depth", () => {
     const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
     expect(strict).toEqual([]);
+  });
+
+  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+    const methods: Partial<Record<WriteRowCase["method"], true>> = {
+      message: true,
+      agentMessage: true,
+      messageReply: true,
+      editMessage: true,
+      acceptMessageDelivery: true,
+    };
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const rows = CASES.filter((row) => methods[row.method]);
+    expect(rows).toHaveLength(Object.keys(methods).length);
+    for (const row of rows) {
+      const [answer] = answersOf(row.route);
+      if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
+      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (row.method === "acceptMessageDelivery") {
+        body = { ...original, withdrawn_at: withdrawnAt };
+      } else {
+        const [delivery] = original.deliveries as Record<string, unknown>[];
+        expect(delivery).toBeDefined();
+        body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
+      }
+      const read = await outcome(
+        row,
+        answer.status,
+        "application/json",
+        JSON.stringify(body),
+        "this"
+      );
+      expect(read.answered, row.method).toEqual(body);
+    }
   });
 
   // The walk above opens every kind a row is built of, and reads a value that holds no member as
@@ -529,6 +696,95 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     });
   });
 
+  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
+  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
+  // review, or to the approval a request's answer carries, reaches the caller, and every member a
+  // row names is still required. Each answer is one Dispatch's own route gave
+  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
+  // version they read, a plan review's approval, an approval request that opened, and one on a
+  // document whose approval stands, which carries that approval and its reviewer.
+  test("review and approval answers retain unknown additive members", async () => {
+    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
+    for (const { method, answer, status } of [
+      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
+      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
+    ] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const body = answers[answer];
+      if (row === undefined || body === undefined) {
+        throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
+      }
+      const approval = body.approval as Record<string, unknown> | undefined;
+      const withAdded = {
+        ...body,
+        ...ADDED,
+        ...(approval === undefined ? {} : { approval: { ...approval, ...ADDED } }),
+      };
+      for (const answered of [body, withAdded]) {
+        const text = JSON.stringify(answered);
+        const read = await outcome(row, status, "application/json", text, "this");
+        const expected =
+          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
+        expect(read.answered, `${method} ${answer}`).toEqual(expected);
+      }
+    }
+  });
+
+  // `issueCommand` reads the create's `due_date` to say a day was not saved, and
+  // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
+  // answers none, and that answer is still the call's: the command says itself what it means. A
+  // due date in a form no Dispatch answers is no answer of the call's.
+  test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
+    for (const method of ["issue", "updateIssue"] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const [answer] = row === undefined ? [] : answersOf(row.route);
+      if (row === undefined || answer === undefined) {
+        throw new Error(`the table drives no ${method}`);
+      }
+      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
+        string,
+        unknown
+      >;
+      const day = "2026-12-03";
+      for (const [reading, body, expected] of [
+        ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
+        ["null", { ...withoutDueDate, due_date: null }, { answered: true, due_date: null }],
+        [
+          "no due_date, as a Dispatch older than due dates answers",
+          withoutDueDate,
+          { answered: true },
+        ],
+        [
+          "a number",
+          { ...withoutDueDate, due_date: 20261203 },
+          { answered: false, landed: DISPATCH_ANSWER_LOST },
+        ],
+      ] as const) {
+        const got = await outcome(
+          row,
+          answer.status,
+          "application/json",
+          JSON.stringify(body),
+          "this"
+        );
+        const answered = got.answered as Record<string, unknown> | undefined;
+        expect(
+          {
+            answered: answered !== undefined,
+            ...(answered !== undefined && "due_date" in answered
+              ? { due_date: answered.due_date }
+              : {}),
+            ...(got.landed === undefined ? {} : { landed: got.landed }),
+            ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
+          },
+          `${method}, answered with ${reading}`
+        ).toEqual(expected);
+      }
+    }
+  });
+
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];
@@ -565,7 +821,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
     const least = instance(first.schema, "least");
-    // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route
+    // Dispatch's keyed layer names the key back on every answer it gives a keyed write
     // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
     // request_keys_test.go), so its own least answer naming no key back came from something in its
     // place: it is no answer of the call's, whatever it holds, and the client compares none of it
@@ -665,87 +921,4 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       }
     }
   }
-});
-
-describe("a stub's answer names only members its route declares (routeAnswer)", () => {
-  test("a member the route does not declare is refused, naming it", () => {
-    expect(() =>
-      routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", artifacts: [] })
-    ).toThrow("names artifacts, which the route does not declare");
-    expect(() =>
-      routeAnswer("POST /api/v1/issues/{key}/artifacts", { artifact: { id: "a", sha: "x" } })
-    ).toThrow("names artifact.sha, which the route does not declare");
-  });
-
-  // A reply route answers the reply it made or the delivery it settled (`oneOf`), so a member of
-  // either branch is the route's, and an answer is one branch: a member no branch declares, or
-  // members of two branches together, is no answer the route gives.
-  test("a member a union's second branch declares is the route's, and a member no branch declares is refused", () => {
-    const reply = "POST /api/v1/messages/{id}/reply";
-    const delivery = routeAnswer(reply, { message_id: "message-1", state: "accepted" }, 200);
-    expect(delivery).toMatchObject({ message_id: "message-1", state: "accepted" });
-    expect(answerErrors(reply, 200, delivery)).toEqual([]);
-    expect(() => routeAnswer(reply, { message_id: "message-1", sent_to: "x" }, 200)).toThrow(
-      "names sent_to, which the route does not declare"
-    );
-    expect(() => routeAnswer(reply, { message_id: "message-1", body: "Shipped." }, 200)).toThrow(
-      "which the route does not declare"
-    );
-  });
-});
-
-describe("the answers the table drives each write against (instance)", () => {
-  // The table drives each branch of an answer's union apart (`answersOf` splits the top), and
-  // `instance` writes one answer, so a union of two branches below the top would leave one branch
-  // untried by every row: it is refused, naming it, and a member that is a value or null is not.
-  test("a union of two branches below an answer's top is refused, and a nullable member is not", () => {
-    const answer = (target: Record<string, unknown>) => ({
-      type: "object",
-      required: ["target"],
-      properties: { target },
-    });
-    expect(() =>
-      instance(answer({ oneOf: [{ type: "string" }, { type: "integer" }] }), "least")
-    ).toThrow("a union of 2 branches below an answer's top");
-    expect(instance(answer({ anyOf: [{ type: "string" }, { type: "null" }] }), "most")).toEqual({
-      target: "x",
-    });
-    expect(instance(answer({ anyOf: [{ type: "string" }, { type: "null" }] }), "least")).toEqual({
-      target: null,
-    });
-  });
-});
-
-describe("a stub's answer to a keyed write is one its route declares (routeAnswer)", () => {
-  const comments = "POST /api/v1/issues/{key}/comments";
-
-  test("the stub's members are laid over the route's least answer, which its row reads", () => {
-    const answer = routeAnswer(comments, { id: "comment-1", body: "Shipped." });
-    expect(answer).toMatchObject({ id: "comment-1", body: "Shipped.", issue_key: null });
-    expect(answerErrors(comments, 201, answer)).toEqual([]);
-    expect(WRITE_ROWS.comment.safeParse(answer).success).toBe(true);
-    const upload = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
-      artifact: { id: "artifact-1", slug: "shot-png" },
-    });
-    expect(upload).toMatchObject({
-      artifact: { id: "artifact-1", slug: "shot-png", name: "x" },
-      version: { number: 1 },
-    });
-  });
-
-  test("a member in a form its route does not answer is refused, naming it", () => {
-    expect(() =>
-      routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", components: [] })
-    ).toThrow("/components must be object");
-    expect(() => routeAnswer(comments, { id: 1 })).toThrow("/id must be string");
-  });
-
-  test("a route that declares two 2xx statuses needs the one served", () => {
-    expect(() => routeAnswer("POST /api/v1/issues", { key: "DSP-1" })).toThrow(
-      "declares the 2xx statuses 200, 201"
-    );
-    expect(routeAnswer("POST /api/v1/issues", { key: "DSP-1" }, 201)).toMatchObject({
-      key: "DSP-1",
-    });
-  });
 });

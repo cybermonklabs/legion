@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,24 +17,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon's own engine reads every check at the testing move, those a CI job runs among them:
-// engineConfig wires TestingLeavesCI false, since with the setting on a task whose steps after
-// testing hold no review and no acceptance would end with no step reading the checks a CI job
-// runs. ACME-1 is in testing on the daemon's engine; k1 and k2 read yes from the tester at its
-// head, and k3, a check a CI job runs, reads no for its job's failure, or no for no result while
-// its job goes on. The tester's completion sends the issue back for the failure, the implementer's
-// task and the tester's notice naming k3 as the one check that does not pass, and waits for the
-// job that goes on, the tester's notice naming k3 as the check whose state the move waits for,
-// with no implementer started. An engine wired to leave those checks out would send ACME-1 to
-// review in both cases, and this test fails then, at its read of the phase.
+// The daemon's own engine reads every check at the testing move on an unmarked run, those a CI
+// job runs among them: the run has no fix or end hold to read those checks, so leaving them out
+// on a task whose steps after testing hold no review and no acceptance would end with no step
+// reading the checks a CI job runs. ACME-1 is in testing on the daemon's engine; k1 and k2 read
+// yes from the tester at its head, and k3, a check a CI job runs, reads no for its job's failure,
+// or no for no result while its job goes on. The tester's completion sends the issue back for the
+// failure, starting the implementer once and the tester's notice naming k3 as the one check that
+// does not pass, and waits for the job that goes on, the tester's notice naming k3 as the check
+// whose state the move waits for, with no implementer started. The words of the move are
+// workflow's own and are held by its tests. An engine wired to leave those checks out would send
+// ACME-1 to review in both cases, and this test fails then, at its read of the phase.
 func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		k3   intake.DispatchCheckState
-		want phase.Phase
 		// failing is each check the move back names as not passing, and waiting each check whose
 		// state the move waits for: what the tester's phase-finished notice carries.
+		name    string
+		k3      intake.DispatchCheckState
+		want    phase.Phase
 		failing []record.FailingCheck
 		waiting []string
 	}{
@@ -53,7 +53,7 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 			engine := workflow.New(record.NewStore(), engineCfg, quietLogger())
 			w.engine, w.handlers = engine, []intake.Handler{engine}
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-				if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+				if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
 					return err
 				}
 				return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
@@ -65,7 +65,6 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 			if got := readIssue(t, pool, "ACME-1").Phase; got != tc.want {
 				t.Fatalf("ACME-1 stands in %s after its tester's completion, want %s: the daemon's testing move reads k3, a check a CI job runs", got, tc.want)
 			}
-
 			var told []record.Notice
 			for _, notice := range noticesOfKind(t, pool, "ACME-1", "phase-finished") {
 				if notice.Role == claim.RoleTester {
@@ -89,9 +88,8 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 				}
 				return
 			}
-			named := "these checks do not pass at " + statesHeadOne + ": k3: no (fail)"
-			if len(tasks) != 1 || !strings.Contains(tasks[0], named) {
-				t.Fatalf("the implementer's starts of ACME-1 carry the tasks %q, want one naming %q", tasks, named)
+			if len(tasks) != 1 {
+				t.Fatalf("the implementer's starts of ACME-1 carry the tasks %q, want one: the move back for k3", tasks)
 			}
 		})
 	}

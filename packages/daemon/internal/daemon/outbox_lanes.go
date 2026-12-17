@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -37,12 +38,16 @@ import (
 // outboxLane is one issue's lane as the registry runs it: the goroutine that drains its due rows
 // (runLane) and the one-slot wake that tells it a row of its kinds was written or came due.
 type outboxLane struct {
-	key  record.LaneKey
-	wake chan struct{}
+	key     record.LaneKey
+	wake    chan struct{}
+	permit  <-chan struct{}
+	waiting bool
 }
 
-// outboxHoldRecheck is how soon a row the test's hold put back (outbox.hold) is due again, and
-// errOutboxRowHeld the last error such a row records. Neither is reached in production, where
+// outboxHoldRecheck is how soon a row the test's hold defers (outbox.hold) is due again, and
+// errOutboxRowHeld the last error such a row records, where no GitHub rate limit stands on the
+// row's kind: a limit that stands (deferral) takes precedence, and the row is due at its end with
+// the deferral behind that limit as its last error. Neither is reached in production, where
 // nothing holds a row.
 const outboxHoldRecheck = 100 * time.Millisecond
 
@@ -65,6 +70,82 @@ func nudge(wake chan struct{}) {
 	}
 }
 
+func laneBound(pool *store.Pool) int {
+	return max(1, int(pool.Config().MaxConns)/2)
+}
+
+// lanePermits queues requests in wake order. A granted channel is closed under
+// mu; cancellation can therefore distinguish a queued request from a grant.
+type lanePermits struct {
+	mu          sync.Mutex
+	bound, held int
+	queue       []chan struct{}
+	observe     func(int)
+}
+
+func newLanePermits(bound int) *lanePermits {
+	return &lanePermits{bound: bound}
+}
+
+func (p *lanePermits) ask() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ch := make(chan struct{})
+	if p.held < p.bound {
+		p.held++
+		if p.observe != nil {
+			p.observe(p.held)
+		}
+		close(ch)
+	} else {
+		p.queue = append(p.queue, ch)
+	}
+	return ch
+}
+
+func (p *lanePermits) cancel(ask <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, ch := range p.queue {
+		if ch == ask {
+			copy(p.queue[i:], p.queue[i+1:])
+			p.queue[len(p.queue)-1] = nil
+			p.queue = p.queue[:len(p.queue)-1]
+			return
+		}
+	}
+	p.releaseLocked()
+}
+
+func (p *lanePermits) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.releaseLocked()
+}
+
+func (p *lanePermits) releaseLocked() {
+	if len(p.queue) == 0 {
+		p.held--
+		if p.observe != nil {
+			p.observe(p.held)
+		}
+		return
+	}
+	next := p.queue[0]
+	p.queue[0] = nil
+	p.queue = p.queue[1:]
+	if p.observe != nil {
+		p.observe(p.held)
+	}
+	close(next)
+}
+
+func (p *lanePermits) running() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
+}
+
 // Run runs the lanes until ctx ends. It opens the registry, sweeps at once — a restart recovers
 // every unfinished row, and the rows written while the outbox was not yet attached, without waiting
 // for a wake — and then sweeps every sweepInterval on the clock. A sweep whose read fails (a Postgres
@@ -79,6 +160,10 @@ func (r *outbox) Run(ctx context.Context) {
 		r.log = slog.Default()
 	}
 	r.mu.Lock()
+	if r.permits == nil {
+		r.permits = newLanePermits(laneBound(r.pool))
+		r.permits.observe = r.laneCount
+	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -170,14 +255,32 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		return
 	}
 	if lane, ok := r.lanes[key]; ok {
-		nudge(lane.wake)
+		r.nudgeLaneLocked(lane)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1)}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
 	go r.runLane(r.laneCtx, lane)
+}
+
+// nudgeLaneLocked reserves a place when an idle lane wakes, before another
+// wake can pass it. A running lane already has a permit; its wake is coalesced.
+func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
+	if lane.waiting {
+		lane.permit = r.permits.ask()
+		lane.waiting = false
+	}
+	nudge(lane.wake)
+}
+
+func (r *outbox) wakeLaneTimer(lane *outboxLane) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running && r.lanes[lane.key] == lane {
+		r.nudgeLaneLocked(lane)
+	}
 }
 
 // runLane is one lane's life: drain the rows due now, arm one timer for the row due next, and
@@ -194,6 +297,13 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	// second connection it asks for while holding one (store.ErrNestedAcquire).
 	ctx = store.ForConcurrentWorker(ctx)
 	kinds := record.LaneKinds(lane.key.Lane)
+	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
+		// A pending publication may survive a return to dispatch_token_file. Keep it queued
+		// for a broker-enabled boot without letting it keep this board lane awake.
+		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
+			return kind == record.OutboxKindProjectControllerPublish
+		})
+	}
 	clock := r.timers()
 	var next supervise.Cancel
 	defer func() {
@@ -202,52 +312,82 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		}
 	}()
 	for {
-		// The wake that brought the lane here is spent before the list, not after: a row committed
-		// after the list sends another, which the lane sees, while one spent after the list would
-		// make a lane whose claim just failed look again at once rather than wait for the sweep.
 		select {
-		case <-lane.wake:
-		default:
+		case <-ctx.Done():
+			r.permits.cancel(lane.permit)
+			return
+		case <-lane.permit:
 		}
-		drained, now := r.drain(ctx, lane.key.Issue, kinds)
-		if ctx.Err() != nil {
+		drained, later, stop := r.runGranted(ctx, lane, kinds, clock, &next)
+		if stop {
 			return
 		}
-		if next != nil {
-			next.Stop()
-			next = nil
-		}
-		later := false
-		if drained {
-			at, ok, err := r.nextDue(ctx, lane.key.Issue, kinds, now)
-			switch {
-			case err != nil:
-				r.log.Error("outbox lane could not read when its issue is next due; it waits for a wake or the sweep",
-					"issue", lane.key.Issue, "lane", lane.key.Lane, "error", err)
-				drained = false
-			case ok:
-				later = true
-				next = clock.AfterFunc(at.Sub(now), func() { nudge(lane.wake) })
-			}
+		r.mu.Lock()
+		select {
+		case <-lane.wake:
+			lane.permit = r.permits.ask()
+			r.mu.Unlock()
+			continue
+		default:
 		}
 		if drained && !later {
-			r.mu.Lock()
-			select {
-			case <-lane.wake:
-				r.mu.Unlock()
-				continue
-			default:
-			}
 			delete(r.lanes, lane.key)
 			r.mu.Unlock()
 			return
 		}
+		lane.waiting = true
+		r.mu.Unlock()
 		select {
 		case <-ctx.Done():
+			r.mu.Lock()
+			if !lane.waiting {
+				r.permits.cancel(lane.permit)
+			}
+			r.mu.Unlock()
 			return
 		case <-lane.wake:
 		}
 	}
+}
+
+// runGranted drains the lane once while it holds its permit. One owner releases that permit: a
+// deferred release that fires on every return, so no path through this body — an added error
+// return included — can leak it (TestRunGrantedReleasesItsPermitOnEveryExit). It reports whether
+// the drain finished and whether a later row is now armed, and whether the lane goroutine must
+// stop because ctx ended; next holds the armed timer across the loop's iterations.
+func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
+	defer r.permits.release()
+	if ctx.Err() != nil {
+		return false, false, true
+	}
+	// The wake that brought the lane here is spent before the list, not after: a row committed
+	// after the list sends another, which the lane sees, while one spent after the list would
+	// make a lane whose claim just failed look again at once rather than wait for the sweep.
+	select {
+	case <-lane.wake:
+	default:
+	}
+	drained, now := r.drain(ctx, lane.key.Issue, kinds)
+	if ctx.Err() != nil {
+		return false, false, true
+	}
+	if *next != nil {
+		(*next).Stop()
+		*next = nil
+	}
+	if drained {
+		at, ok, err := r.nextDue(ctx, lane.key.Issue, kinds, now)
+		switch {
+		case err != nil:
+			r.log.Error("outbox lane could not read when its issue is next due; it waits for a wake or the sweep",
+				"issue", lane.key.Issue, "lane", lane.key.Lane, "error", err)
+			drained = false
+		case ok:
+			later = true
+			*next = clock.AfterFunc(at.Sub(now), func() { r.wakeLaneTimer(lane) })
+		}
+	}
+	return drained, later, false
 }
 
 // drain runs the lane's due rows until a list finds none: a row that ran may have made the next one
@@ -313,13 +453,33 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // outside every transaction with the lease renewed under it, and the finish or retry fences on the
 // lease token. A row queued again during the run (record's queuedAgainMark) is freed by that
 // finish rather than deleted, and the lane's drain lists it again at once. It reports a claim that
-// failed. A claim that returns nothing — another runner's lease, a row finished since the list, or
-// one an older row of its issue since queued ahead of — is no one's failure and is passed over
-// silently. A claimed row whose kind spends a GitHub budget a limit still stands on (deferral) runs
-// nothing and is retried at that limit's end, so it never meets the limit again. The settle runs
-// even once ctx has ended: the effect ran, so what it came to is recorded on a bounded context of
-// its own (outboxSettleTimeout) rather than left to run again at the next boot.
+// failed, and a test hold's deferral it could not record (below). A claim that returns nothing —
+// another runner's lease, a row finished since the list, or one an older row of its issue since
+// queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
+// spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
+// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
+// effect ran, so what it came to is recorded on a bounded context of its own
+// (outboxSettleTimeout) rather than left to run again at the next boot.
+//
+// The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
+// and takes no lease, so a held row that no other runner has leased since the list still waits: a
+// read ask made while it is held finds it (record.Store.OutboxWaiting) and reuses it rather than
+// queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
+// empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
+	if r.hold != nil && r.hold(listed) {
+		now := r.now().UTC()
+		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
+		if limit, ok := r.deferral(listed.Kind, now); ok {
+			nextAt = limit.until
+			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
+		}
+		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
+			return err
+		}
+		return nil
+	}
 	now := r.now().UTC()
 	var row record.OutboxRow
 	var claimed bool
@@ -340,12 +500,6 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		}
-		return nil
-	}
-	if r.hold != nil && r.hold(row) {
-		if err := r.retryAt(ctx, row, r.now().UTC().Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
-			r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return nil
 	}
@@ -501,9 +655,10 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //   - a row whose own effect finishes it inside its run (finishesItsOwnRow: a left pod's close
 //     check) found gone is that finish, at Info;
 //   - a status write or a notice found gone may have been deleted under its claim by a newer write
-//     of its issue (record's DropStatusWrites, DropQueuedChanges, or DropCatchUps for a catch-up
-//     naming no kept decisions — a catch-up naming kept decisions is kept while its claim stands),
-//     as well as finished by another lane after this lease lapsed, at Warn, and the line names both;
+//     of its issue (record's DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows,
+//     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
+//     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
+//     Warn, and the line names both;
 //   - any other row found gone, the idle release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
@@ -533,7 +688,7 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 	case finishesItsOwnRow(row):
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
-		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropQueuedChanges, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}

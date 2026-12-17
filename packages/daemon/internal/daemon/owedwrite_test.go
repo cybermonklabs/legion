@@ -124,8 +124,20 @@ func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	return s.now().PutClaimStep(ctx, token, step)
+}
+
+func (s *switchStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	return s.now().HoldPodReplacement(ctx, token, round, opened, hold)
+}
+
+func (s *switchStore) ReleasePodReplacement(ctx context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	return s.now().ReleasePodReplacement(ctx, token, hold)
 }
 
 func (s *switchStore) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
@@ -178,6 +190,10 @@ func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 
 func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.RetireDelivery(ctx, c, deliveryID) })
+}
+
+func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
@@ -297,7 +313,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 
 // brokenConnection is the server saying the connection under the statement failed: class 08,
 // which is an answer about the connection and not about the statement, and so one the rule owes
-// (supervise.SortClaimWriteFailure). It is what a claim write meets when the database goes away
+// (fault.ClaimWrite). It is what a claim write meets when the database goes away
 // under it.
 func brokenConnection() *pgconn.PgError {
 	return &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
@@ -425,20 +441,20 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 // handles read the newest from here on.
 func (r *owedWriteRig) boot() {
 	r.t.Helper()
-	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject); err != nil {
+	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
 	logs := &syncBuffer{}
 	switcher := &switchStore{target: r.real}
-	sup := newSupervisor(r.ctx, r.st, owedProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
-		// production path: the write bound counted from the connection, the queue's apart.
+		// The daemon's own write bound (daemon_supervision.go's Deps), so INFRA-1132's rows read
+		// the production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     store.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
@@ -447,7 +463,7 @@ func (r *owedWriteRig) boot() {
 		r.extend(&sup.deps)
 	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

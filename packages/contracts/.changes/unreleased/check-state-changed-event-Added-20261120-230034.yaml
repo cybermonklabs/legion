@@ -11,8 +11,10 @@ body: |-
     `ci_case` to `""` and the cases of two new lists, `CHECK_CI_CASES_ENDED` (a conclusion GitHub
     wrote, or `job_recorded`) and `CHECK_CI_CASES_NOT_ENDED` (`not_completed`, `absent`,
     `no_head`, `github_unreadable`, `read_failed`, `not_started`), and refuses any other case;
-    `scripts/gen-go.ts` generates both lists into Go as `contracts.CheckCICasesEnded` and
-    `contracts.CheckCICasesNotEnded`. `fixtures/dispatch-events/check-state-changed.json` holds
+    `scripts/gen-go.ts` generates the first list's `job_recorded` into Go as
+    `contracts.CheckCICaseJobRecorded` and the second list as `contracts.CheckCICasesNotEnded`,
+    and Go reads the first list's conclusions from Envoy's one table of GitHub's conclusions
+    (`cievidence.Conclusion.Ended`). `fixtures/dispatch-events/check-state-changed.json` holds
     both forms as the Go struct writes them, and the schema reads each. `dispatch-openapi.json`
     and `dispatch-openapi-v2.json` document `check_states_serial`, an optional integer on a
     handoff in responses (`Handoff` and `HandoffSummary`, and the second's `HandoffV2`), which the

@@ -145,9 +145,10 @@ type commandRun struct {
 	err           error
 }
 
-// tokenCommandField is the configuration key of role's token_command, the name its failures carry.
-func tokenCommandField(role AppRole) string {
-	return "github_apps." + string(role) + ".token_command"
+// tokenCommandField is the configuration key of the token_command role runs (entryRole), the name
+// its failures carry.
+func (m *Manager) tokenCommandField(role AppRole) string {
+	return "github_apps." + string(m.entryRole(role)) + ".token_command"
 }
 
 // runTokenCommand returns the release of app's token_command for the request's owner ("" for
@@ -179,7 +180,7 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("%s: the token manager is closed", tokenCommandField(role))
+		return nil, fmt.Errorf("%s: the token manager is closed", m.tokenCommandField(role))
 	}
 	run, ok := m.commands[key]
 	if !ok {
@@ -213,7 +214,7 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 		if owner != "" {
 			release = strconv.Quote(owner)
 		}
-		return nil, &TransientError{Err: fmt.Errorf("%s for %s is still running after %w (a grant may wait on a person's approval): %w", tokenCommandField(role), release, ctx.Err(), ErrCommandPending)}
+		return nil, &TransientError{Err: fmt.Errorf("%s for %s is still running after %w (a grant may wait on a person's approval): %w", m.tokenCommandField(role), release, ctx.Err(), ErrCommandPending)}
 	}
 }
 
@@ -258,7 +259,7 @@ func (m *Manager) recordOwners(role AppRole, installations map[string]releasedIn
 // that exited otherwise, printed too much, or printed no release is the configuration's answer.
 // Its stderr reaches the daemon's and the error with every GitHub token redacted.
 func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (map[string]releasedInstallation, error) {
-	field := tokenCommandField(request.role)
+	field := m.tokenCommandField(request.role)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := exec.CommandContext(runCtx, "sh", "-c", app.TokenCommand)
@@ -468,7 +469,7 @@ const brokerNarrowingRefused = "the narrowing cannot be served"
 // act on that reads it the same way in either mode (ErrNarrowingRefused).
 func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (Lease, error) {
 	role, owner := request.role, request.owner
-	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, tokenCommandField(role), owner)
+	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, m.tokenCommandField(role), owner)
 	installations, err := m.runTokenCommand(ctx, app, request)
 	if err != nil {
 		var transient *TransientError
@@ -479,10 +480,10 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
 		case strings.Contains(err.Error(), brokerNarrowingRefused):
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
-				ErrNarrowingRefused, role, tokenCommandField(role), owner, err)
+				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
 		}
 		m.mu.Lock()
-		known, recorded := m.installations[role]
+		known, recorded := m.installations[m.entryRole(role)]
 		_, listed := known[strings.ToLower(owner)]
 		m.mu.Unlock()
 		if recorded && !listed {
@@ -527,7 +528,7 @@ func (m *Manager) anyInstallation(ctx context.Context, role AppRole, app config.
 		return releasedInstallation{}, err
 	}
 	if len(installations) == 0 {
-		return releasedInstallation{}, fmt.Errorf("%s released no installation of the %s App", tokenCommandField(role), role)
+		return releasedInstallation{}, fmt.Errorf("%s released no installation of the %s App", m.tokenCommandField(role), role)
 	}
 	owners := make([]string, 0, len(installations))
 	for owner := range installations {
@@ -592,7 +593,7 @@ func (m *Manager) tokenIdentity(ctx context.Context, role AppRole, appID, token 
 		return GitIdentity{}, err
 	}
 	if identity.Name != login {
-		return GitIdentity{}, fmt.Errorf("the %s App's %s released a token that acts as %s, where the App acted as %s", role, tokenCommandField(role), login, identity.Name)
+		return GitIdentity{}, fmt.Errorf("the %s App's %s released a token that acts as %s, where the App acted as %s", role, m.tokenCommandField(role), login, identity.Name)
 	}
 	return identity, nil
 }
@@ -607,7 +608,7 @@ func (m *Manager) verifyTokenApp(ctx context.Context, role AppRole, appID, token
 	}
 	slug, ok := strings.CutSuffix(login, "[bot]")
 	if !ok || slug == "" {
-		return "", fmt.Errorf("the %s App's %s released a token that acts as %s, not an App's bot", role, tokenCommandField(role), login)
+		return "", fmt.Errorf("the %s App's %s released a token that acts as %s, not an App's bot", role, m.tokenCommandField(role), login)
 	}
 	if err := m.checkAppID(ctx, role, slug, appID, token); err != nil {
 		return "", err
@@ -678,7 +679,7 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 		return fmt.Errorf("read %s: GitHub answered no App id", what)
 	}
 	if id != appID {
-		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, tokenCommandField(role), id, slug, appID)
+		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, m.tokenCommandField(role), id, slug, appID)
 	}
 	return nil
 }

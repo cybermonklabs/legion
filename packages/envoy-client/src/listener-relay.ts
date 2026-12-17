@@ -17,12 +17,14 @@
 // naming its subject and code, logged once, and the socket goes on. A granted `sub` has no
 // answer, so a `sub` is held once no `err` names its sid. It sends `{"op":"unsub","sid":<int>}`,
 // and `{"op":"pub","subject":<s>,"data":<base64>}`, and nothing more, which the listener takes only
-// on the reply of a frame this socket forwarded in the last 10 minutes and otherwise answers
+// on the reply of a frame this socket forwarded in the last 10 minutes, with a reply word, a
+// refusal's class or a refusal summary that parses as its data, and otherwise answers
 // `{"op":"err","code":"publish_not_granted"}`. A frame the listener cannot read (no JSON, an unknown
 // `op`, a `sub` or `unsub` naming no sid, a `sub` of a sid already held) it answers
 // `{"op":"err","code":"bad_frame"}` and closes the socket 1008 with reason `bad_frame`. So a session
-// publishes nothing here but its relay receipts (`RelayReply`), and neither the connection probe
-// nor the agent stream is carried: a host opens no live view over this socket. The listener sends
+// publishes nothing here but its relay receipts (`RelayReply`), refusal classes (`RefusedReply`)
+// and refusal summaries (`RefusalSummary`), and neither the connection probe nor the agent stream
+// is carried: a host opens no live view over this socket. The listener sends
 // `{"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>}`, whose `headers` maps
 // each name as NATS carries it, case kept, to the list of its values in order (Go's `nats.Header`
 // as JSON, `{}` for none), and pings every 20 s.
@@ -59,7 +61,7 @@
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { RequestCredential } from "./bearer";
 import { type BrokerSessionName, sessionName } from "./broker-credential";
-import { deliverSubject, type RelayHeaders } from "./consumer-delivery";
+import { deliverSubject } from "./consumer-delivery";
 import { LoggableError, messageFor } from "./errors";
 import type {
   InboundConnection,
@@ -70,6 +72,7 @@ import type {
 import type { InboundUnavailable } from "./inbound-outage";
 import { NATS_MAX_PINGS_OUT, NATS_PING_INTERVAL_MS } from "./nats-connection";
 import { FOLLOW_DEADLINE_MS, TRADE_DEADLINE_MS } from "./nats-credential";
+import type { RelayHeaders } from "./relay-frame";
 
 /** The subprotocol a relay socket speaks. */
 export const RELAY_SUBPROTOCOL = "envoy-relay.v1";

@@ -1,4 +1,4 @@
-import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
+import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
@@ -8,12 +8,10 @@ import type { HandoffBodies, HandoffBody } from "../../api/types";
  *  `HANDOFF_BODIES_MAX_IDS`, are asked for where the reader has not scrolled (R6). */
 const LEFT_WAIT_MS = 2_000;
 
-/** The query key a handoff's body is held under (`handoffBodyQuery`). */
 export function handoffBodyKey(id: string): readonly ["handoff-body", string] {
   return ["handoff-body", id];
 }
 
-/** A handoff's body as the page holds it: an entry of the bodies answer that holds a body. */
 export type HeldHandoffBody = HandoffBody & { readonly body: string };
 
 /** The query a handoff's body is held under: no read of its own, as only the loader sets its
@@ -27,21 +25,14 @@ export function handoffBodyQuery(id: string) {
   });
 }
 
-/** What an entry reads of the read of its handoff's body. */
 export interface HandoffBodyState {
-  /** How many reads of the body failed since it was last read, 0 while none has: a request
-   *  that failed, or an answer that held `null` for it. */
   readonly failures: number;
-  /** Whether a request that asks for it is out, or is held to go once the one out answers. */
   readonly reading: boolean;
 }
 
 const IDLE: HandoffBodyState = { failures: 0, reading: false };
 
-/** Where an id stands in the loader: to be sent as soon as no request is out, in the request
- *  out, or left to be sent at the reader's next scroll or `LEFT_WAIT_MS` after an answer is
- *  drawn. An id of none of these is held, failed, or not asked for. */
-type Standing = "queued" | "out" | "waiting";
+type Standing = "queued" | "out" | "waiting" | "requeued";
 
 /**
  * The reads of the bodies of the handoffs the issue's history draws (the plan's D13 and its table
@@ -56,9 +47,11 @@ type Standing = "queued" | "out" | "waiting";
  * once, or as the request out answers, with every other that came in meanwhile. The ids past one
  * request's limit, and the ids an answer left to keep within `HANDOFF_BODIES_MAX_BYTES`, are asked
  * for at the reader's next scroll, or `LEFT_WAIT_MS` after an answer is drawn, and only while
- * their entries are still in the band: one that goes out of it is dropped, and asked for at once
- * when it comes back. A failed request fails each id it asked for, and an answer's `null` fails
- * its id; a Retry asks again for every id of that failure still in the band, its own among them.
+ * their entries are still in the observer's band and eligible in the current layout. Layout can
+ * defer a waiting id without removing it from the band; a later scroll checks it again. An entry
+ * the observer reports outside the band is dropped, and asked for at once when it comes back.
+ * A failed request fails each id it asked for, and an answer's `null` fails its id; a Retry asks
+ * again for every id of that failure still in the band, its own among them.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -71,33 +64,33 @@ type Standing = "queued" | "out" | "waiting";
 export class HandoffBodyLoader {
   readonly #issueKey: string;
   readonly #client: QueryClient;
-  /** The handoffs whose entries are in the band, in the order the history draws them. */
+  readonly #eligibleLeft: ((ids: readonly string[]) => readonly string[]) | undefined;
   #band: readonly string[] = [];
   #inBand: ReadonlySet<string> = new Set();
-  /** Whether the band has been told once. */
   #bandTold = false;
-  /** Whether the history has landed. */
   #landed = false;
   #closed = false;
   readonly #standing = new Map<string, Standing>();
-  /** The ids that go first in the next request, whether or not their entries are in the band:
-   *  the id the landing names, then each a Retry asks for again, in the order they came. */
   readonly #first = new Set<string>();
-  /** The ids of each read that failed: how many times, and which failure, so a Retry asks again
-   *  for the others of the same one. */
   readonly #failed = new Map<string, { readonly count: number; readonly failure: number }>();
   #failures = 0;
-  /** Whether a request is out. */
   #out = false;
-  /** Whether an answer has come that no entry has said is drawn yet. */
   #undrawn = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #states = new Map<string, HandoffBodyState>();
   readonly #listeners = new Set<() => void>();
 
-  constructor(issueKey: string, client: QueryClient) {
+  /** `eligibleLeft` is a pure layout filter for previously waiting ids, evaluated only when
+   *  their request can send. It neither changes the observer's band nor starts a read. Ids it
+   *  excludes remain waiting for a later scroll or drawn-answer wait. */
+  constructor(
+    issueKey: string,
+    client: QueryClient,
+    eligibleLeft?: (ids: readonly string[]) => readonly string[]
+  ) {
     this.#issueKey = issueKey;
     this.#client = client;
+    this.#eligibleLeft = eligibleLeft;
   }
 
   /** The handoffs whose entries are within one screen of Details' view, in the order drawn. */
@@ -121,14 +114,10 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  /** The reader scrolled Details: the ids left are asked for where their entries are in the
-   *  band. */
   scrolled(): void {
     this.#askLeft();
   }
 
-  /** An entry drew what an answer brought: the first such after an answer sets the wait after
-   *  which the ids left are asked for. */
   drawn(): void {
     if (!this.#undrawn || this.#closed) return;
     this.#undrawn = false;
@@ -152,9 +141,6 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  /** A Retry of the entry of `id`, whose read failed: asks again for it and for each other id of
-   *  the same failure still in the band, in the order drawn, unless a read of it is out or held
-   *  to go. */
   retry(id: string): void {
     const failed = this.#failed.get(id);
     if (this.#closed || failed === undefined || this.#standing.has(id)) return;
@@ -171,7 +157,6 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  /** Details shut: nothing more is sent, and an answer still out is kept when it comes. */
   close(): void {
     this.#closed = true;
     clearTimeout(this.#timer);
@@ -192,12 +177,11 @@ export class HandoffBodyLoader {
     return this.#client.getQueryData(handoffBodyKey(id)) !== undefined;
   }
 
-  /** Each id left, in the band, is asked for. */
   #askLeft(): void {
     let changed = false;
     for (const [id, standing] of this.#standing) {
       if (standing === "waiting") {
-        this.#standing.set(id, "queued");
+        this.#standing.set(id, "requeued");
         changed = true;
       }
     }
@@ -205,17 +189,22 @@ export class HandoffBodyLoader {
     this.#send();
   }
 
-  /** Sends the next request where none is out: the ids that go first, then the band's new ids
-   *  in the order drawn, at most `HANDOFF_BODIES_MAX_IDS`; the band's ids past that wait. */
   #send(): void {
     if (this.#closed || this.#out || !this.#landed || !this.#bandTold) return;
+    const left = this.#band.filter((id) => this.#standing.get(id) === "requeued");
+    const eligible = new Set(left.length === 0 ? [] : (this.#eligibleLeft?.(left) ?? left));
     const ids: string[] = [];
     for (const id of this.#first) {
       if (ids.length < HANDOFF_BODIES_MAX_IDS) ids.push(id);
     }
     const sent = new Set(ids);
     for (const id of this.#band) {
-      if (this.#standing.get(id) !== "queued" || sent.has(id)) continue;
+      const standing = this.#standing.get(id);
+      if ((standing !== "queued" && standing !== "requeued") || sent.has(id)) continue;
+      if (standing === "requeued" && !eligible.has(id)) {
+        this.#standing.set(id, "waiting");
+        continue;
+      }
       if (ids.length < HANDOFF_BODIES_MAX_IDS) {
         ids.push(id);
         sent.add(id);
@@ -223,7 +212,10 @@ export class HandoffBodyLoader {
         this.#standing.set(id, "waiting");
       }
     }
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      if (left.length > 0) this.#changed();
+      return;
+    }
     for (const id of ids) {
       this.#first.delete(id);
       this.#standing.set(id, "out");
@@ -287,13 +279,13 @@ export class HandoffBodyLoader {
     this.#client.setQueryData(query.queryKey, body);
   }
 
-  /** Each entry's state, made again where it changed, and every listener told. */
   #changed(): void {
     const ids = new Set([...this.#states.keys(), ...this.#standing.keys(), ...this.#failed.keys()]);
     for (const id of ids) {
       const standing = this.#standing.get(id);
       const failures = this.#failed.get(id)?.count ?? 0;
-      const reading = standing === "out" || (standing === "queued" && failures > 0);
+      const reading =
+        standing === "out" || ((standing === "queued" || standing === "requeued") && failures > 0);
       const held = this.#states.get(id) ?? IDLE;
       if (held.failures === failures && held.reading === reading) continue;
       if (failures === 0 && !reading) this.#states.delete(id);

@@ -13,19 +13,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// A deployed launcher is PID 1 in its role's private PID namespace. kill(-1) there includes
-// setsid/daemonized descendants but cannot reach another role. Standalone host invocations keep
-// their existing process-group scope; they must never signal the host's whole process population.
+// A gVisor pod's role-init is PID 1 in its role's private PID namespace. kill(-1) there includes
+// setsid/daemonized descendants but cannot reach another role. A microVM pod's role-init has no
+// PID namespace of its own and signals its descendants one by one instead (signalDescendants).
+// Standalone host invocations keep their existing process-group scope; they must never signal the
+// host's whole process population.
 func signalGeneration(pid int, sig syscall.Signal) error {
 	target := -pid
 	if os.Getpid() == 1 {
 		target = -1
 	}
-	if err := syscall.Kill(target, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal role processes: %w", err)
+	if f := fault.ProcKillError(syscall.Kill(target, sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role processes: %w", f.Err)
 	}
 	return nil
 }
@@ -90,7 +93,7 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 	}
 	parent := make(map[int]int, len(pids))
 	for _, pid := range pids {
-		ppid, pgid, ok := statParentAndGroup(root, pid)
+		_, ppid, pgid, ok := statStateParentAndGroup(root, pid)
 		if !ok {
 			continue
 		}
@@ -115,25 +118,57 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 	return listed, nil
 }
 
-// statParentAndGroup is pid's parent and process group, as /proc/<pid>/stat holds them after the
-// command name, which may itself hold spaces and parentheses, so the fields are read from after
-// its last `)`: state, ppid, pgrp.
-func statParentAndGroup(root string, pid int) (ppid, pgid int, ok bool) {
+// statStateParentAndGroup is pid's state, parent and process group, as /proc/<pid>/stat holds them
+// after the command name, which may itself hold spaces and parentheses, so the fields are read from
+// after its last `)`: state, ppid, pgrp.
+func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
 	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	if end < 0 {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) < 3 {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 	ppid, errParent := strconv.Atoi(fields[1])
 	pgid, errGroup := strconv.Atoi(fields[2])
-	return ppid, pgid, errParent == nil && errGroup == nil
+	return fields[0], ppid, pgid, errParent == nil && errGroup == nil
+}
+
+// exitedState reports whether a /proc stat's state is a task that has exited: a zombie (Z), or
+// one being reaped (X).
+func exitedState(state string) bool { return state == "Z" || state == "X" }
+
+// liveTask is a task of the process at pid, in the /proc mounted at root, that has not exited, 0
+// when none has not: pid itself where its own stat's state, leader, says it runs, and else the
+// first other thread of its thread group whose /proc/<pid>/task/<tid>/stat says it runs. A
+// process lives while any of its threads does, and Linux shows its thread-group leader as a
+// zombie from the leader's own exit until its last thread's, so a leader's state alone would read
+// a process whose other threads still run as gone: a drain would end early, and a kill and a
+// sweep would pass it over.
+func liveTask(root string, pid int, leader string) int {
+	if !exitedState(leader) {
+		return pid
+	}
+	tasks := root + "/" + strconv.Itoa(pid) + "/task"
+	entries, err := os.ReadDir(tasks)
+	if err != nil {
+		return 0
+	}
+	for _, entry := range entries {
+		tid, err := strconv.Atoi(entry.Name())
+		if err != nil || tid == pid {
+			continue
+		}
+		if state, _, _, ok := statStateParentAndGroup(tasks, tid); ok && !exitedState(state) {
+			return tid
+		}
+	}
+	return 0
 }
 
 // pidGuard holds the pids of the launcher's own children that are no generation's, so a reap of
@@ -142,8 +177,11 @@ func statParentAndGroup(root string, pid int) (ppid, pgid int, ok bool) {
 // drain). A pid is recorded as its process starts, under the lock every reap holds for its whole
 // pass, so no pass can read /proc between a child's start and its record. Every child the
 // launcher's process starts and waits for itself, but a generation, starts here: the test
-// database's script (runTestPG), the leak-check install's run of the check (checkInstall) and each
-// cache trimmer sweep's deleter (startContainedRemover).
+// database's script (runTestPG), the leak-check install's run of the check (checkInstall), each
+// cache trimmer sweep's deleter (startContainedRemover), the curl of a TLS handshake timeout's
+// record (tlstimeout.Recorder.Start), the metadata endpoint's and the session proxy's, the
+// workspace read (workspaceReadInNamespace) and each pack's init (gitLockSweep.pack, through
+// procgroup.Run).
 // TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start that process
 // reaches.
 type pidGuard struct {
@@ -175,7 +213,10 @@ func (g *pidGuard) done(pid int) {
 
 // starter is start and done as a procgroup.Starter, for the launcher's own children that run
 // through a package that takes one: the leak-check install's run of the check
-// (leakguard.InstallServed). Its start takes the guard's lock alone, as start does.
+// (leakguard.InstallServed), the curl of a TLS handshake timeout's record
+// (tlstimeout.Recorder.Start: newMetadataServer, sessionproxy.Config.StartCurl), a single-role
+// launcher's workspace read (readWith) and each pack's init (gitLockSweep.pack, through
+// procgroup.Run). Its start takes the guard's lock alone, as start does.
 func (g *pidGuard) starter() procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		pid, err := g.start(cmd)
@@ -243,13 +284,11 @@ func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
 	return signalEach(listed.others, sig, syscall.Kill)
 }
 
-// signalEach sends sig to each of pids with kill, as kill(-1) would: a process that is gone
-// (ESRCH) or that this process may not signal (EPERM) is passed over, since kill(-1) also signals
-// every process it may and leaves the rest, and any other error ends the signals with it.
+// signalEach sends sig to each of pids with kill, using the broadcast policy of kill(-1).
 func signalEach(pids []int, sig syscall.Signal, kill func(int, syscall.Signal) error) error {
 	for _, pid := range pids {
-		if err := kill(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
-			return fmt.Errorf("signal role process %d: %w", pid, err)
+		if f := fault.ProcSignalEachError(kill(pid, sig)); f != nil && f.Class != fault.Gone {
+			return fmt.Errorf("signal role process %d: %w", pid, f.Err)
 		}
 	}
 	return nil
@@ -279,8 +318,8 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 		// Go's os package makes to probe for pidfd support (CLONE_VFORK|CLONE_PIDFD, no exit
 		// signal, waited with WCLONE), is never one this reaps.
 		reaped, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return false, fmt.Errorf("reap role process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return false, fmt.Errorf("reap role process %d: %w", pid, f.Err)
 		}
 		remaining = remaining || (reaped != pid && !uncounted[pid])
 	}
@@ -296,10 +335,12 @@ func reapListed(pids, skip []int, uncounted map[int]bool) (bool, error) {
 // its child's, so the reaper never waits on a process it has not seen yet. In the controller's pod
 // a pass that fails leaves the role's namespace unobservable, so the launcher fails its container
 // loudly. In an issue pod's container the container's /proc still lists every role's processes,
-// since a role's PID namespace is nested in it, but none is the launcher's child except each
-// role's role-init and the launcher's own held children, which the pass skips: the rest are their
-// role-init's to reap, and Wait4 on them answers ECHILD. So a failed pass costs no role anything,
-// and it is logged and the next pass tries again.
+// since a gVisor role's PID namespace is nested in it and a microVM role has none of its own, but
+// none is the launcher's child except each role's role-init and the launcher's own held children,
+// which the pass skips: the rest are their role-init's to reap, and Wait4 on them answers ECHILD,
+// until a microVM role-init ends before its role's processes do, which then come to PID 1 and are
+// reaped here once the launcher's sweep has killed them (sweepUserNamespace). So a failed pass
+// costs no role anything, and it is logged and the next pass tries again.
 func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*manager, guard *pidGuard) {
 	for {
 		select {
@@ -329,11 +370,11 @@ func reapOrphans(ctx context.Context, signals <-chan os.Signal, managers []*mana
 }
 
 // namespaceReapPoll is how often a wait for a role's processes to go asks again: the span between
-// two passes of reapNamespace, here and in role-init's own drain (roleNamespaceDrain,
-// roleinit_linux.go). Ten milliseconds, because what either wait is there for is a git or a jj
-// that leaves on its SIGTERM in milliseconds, and a pass costs one read of /proc and one Wait4
-// per process: short enough that a teardown is not held past what its processes need, cheap
-// enough to run for the whole of a deadline nothing answers inside.
+// two passes of cleanExitedGeneration, of role-init's drain and kill (endRoleProcesses), of
+// killDescendants and of sweepUserNamespace. Ten milliseconds, because what each wait is there for
+// is a git or a jj that leaves on its SIGTERM in milliseconds. A pass is a read of /proc and what
+// it reads of each process, short enough that a teardown is not held past what its processes need,
+// and cheap enough to run for the whole of a deadline nothing answers inside.
 const namespaceReapPoll = 10 * time.Millisecond
 
 // Cleanup finishes before the exit is reported, credentials are removed or a new generation is
@@ -375,22 +416,29 @@ func (m *manager) cleanExitedGeneration() {
 
 // signalChild reaches one generation. In the controller's pod the generation is a process group
 // of the container's own namespace, so the signal goes to the group. In an issue pod the
-// generation is the init of the role's own namespaces: the signal goes to it alone, through its
-// own process handle, which forwards a stop to every process of the role and, killed, takes the
-// whole namespace with it. A generation its wait has already reaped is done: the handle reaches
-// nothing then, where its pid could name another role's role-init by now.
+// generation is role-init, the first process of the role's own namespaces: the signal goes to it
+// alone, through its own process handle, and it forwards a stop to every process of the role. A
+// gVisor pod's role-init, killed, takes the whole PID namespace with it; a microVM pod's has none,
+// and the launcher's kill of a microVM role is its sweep instead (endGeneration). A generation its
+// wait has already reaped is done: the handle reaches nothing then, where its pid could name
+// another role's role-init by now.
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	if !m.namespaced {
 		return signalGeneration(active.pid, sig)
 	}
-	if err := active.process.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal role %s: %w", m.role, err)
+	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
 	}
 	return nil
 }
 
-// endGeneration stops active's child: SIGTERM, then SIGKILL once grace is over. The first stop's
+// endGeneration stops active's child: SIGTERM, then a kill once grace is over. The first stop's
 // end of grace is recorded (child.stopBy), which bounds a Claude Code keeper's last save (wait).
+// The kill is first the sweep of the role's user namespace, role-init included (child.sweep),
+// which is what kills a microVM pod's role, whose role-init has no PID namespace to take the
+// role's processes with it, and does nothing where the launcher holds no namespace to sweep; then
+// SIGKILL to the generation (signalChild). A sweep that fails still has the generation killed and
+// waited for, and its failure is the answer.
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -402,11 +450,16 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	}
 	select {
 	case <-active.done:
+		return nil
 	case <-time.After(grace):
-		if err := m.signalChild(active, syscall.SIGKILL); err != nil {
-			return err
-		}
-		<-active.done
 	}
-	return nil
+	var swept error
+	if err := active.sweep(); err != nil {
+		swept = fmt.Errorf("end role %s: %w", m.role, err)
+	}
+	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
+		return errors.Join(swept, err)
+	}
+	<-active.done
+	return swept
 }

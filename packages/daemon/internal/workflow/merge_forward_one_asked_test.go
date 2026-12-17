@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -30,12 +32,22 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 	left := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 		t.Helper()
 		pr := recordedPR(t, pool, "LEGION-208")
-		return leftMergeForwardAt(storedIssue(t, pool, "LEGION-208"), false, &pr, role, record.MergeForwardAsk, conflictHead)
+		engine := readsAfter(0)
+		var why string
+		onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			why = leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, role, record.MergeForwardAsk, conflictHead, withdrawnAt{})
+			return nil
+		})
+		return why
 	}
 	retroCompletes := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		applyRefusingNothing(t, pool, readsAfter(150*time.Second), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+			Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
 		if got := issuePhase(t, pool); got != phase.Merging {
 			t.Fatalf("after the retro's completion the issue is in %s, want merging", got)
 		}
@@ -49,7 +61,7 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 			t.Fatalf("after the implementer's completion the issue is in %s, want retro", got)
 		}
 		why := record.ConflictCheckNotGreen
-		want := []record.MergeForwardMessage{implementerAsked(phase.Implementing, why), withdrawnIn(phase.Retro, why)}
+		want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Implementing, why), "ci"), withdrawnIn(phase.Retro, why)}
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Errorf("after the move into the retro the merge-forward messages are %+v, want %+v", got, want)
 		}

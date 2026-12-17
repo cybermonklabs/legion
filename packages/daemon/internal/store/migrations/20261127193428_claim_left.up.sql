@@ -27,17 +27,17 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. issues and outbox
--- hold the rows of every project that shares the database. The delete is owed to the release
--- before: it deletes each claim_release row that carries session and keeps every row that carries
--- none, which that release runs as it always did. The claim each deleted row was to release stays
--- in Dispatch, and the controller releases it by hand, as it did before this release. The drop and
--- the delete of this migration's row go together: the release before needs neither, since it never
--- names the column, but the delete is what makes the version the store reports, its highest
--- recorded row (store.SchemaVersionTx), that release's own again. With the column dropped and the
--- row deleted, store.apply finds no row of this version and runs this file again, which adds the
--- column again, null on every row. What the drop costs is the entries: every issue reads no claim
--- left after the roll-forward until a release leaves one again.
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. issues and outbox hold the rows of every project that shares the database. The
+-- delete is owed to the release before: it deletes each claim_release row that carries session and
+-- keeps every row that carries none, which that release runs as it always did. The claim each
+-- deleted row was to release stays in Dispatch, and the controller releases it by hand, as it did
+-- before this release. The drop and the delete of this migration's row go together: the release
+-- before needs neither, since it never names the column, but the delete is what makes the version
+-- the store reports, its highest recorded row (store.SchemaVersionTx), that release's own again.
+-- With the column dropped and the row deleted, store.apply finds no row of this version and runs
+-- this file again, which adds the column again, null on every row. What the drop costs is the
+-- entries: every issue reads no claim left after the roll-forward until a release leaves one again.
 --
 -- begin;
 -- delete from outbox where kind = 'claim_release' and payload ? 'session';

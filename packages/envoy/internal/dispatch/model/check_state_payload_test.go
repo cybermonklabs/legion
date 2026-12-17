@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,14 +127,59 @@ func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	}
 }
 
-// The CI case is a closed list: "" for a check no CI job runs, and each case of
-// contracts.CheckCICasesEnded and contracts.CheckCICasesNotEnded, which @legion/contracts' schema
-// closes `ci_case` to and the Legion daemon reads. The payload's enum tag names exactly that list,
-// in that order, so the struct never names a case the schema or the daemon refuses.
+// contractsIssuesPath is the contracts module that declares CHECK_CI_CASES_ENDED, the list of
+// ended cases the event's schema closes ci_case to.
+var contractsIssuesPath = filepath.Join("..", "..", "..", "..", "contracts", "src", "dispatch-api-issues.ts")
+
+// ciCasesEndedList is the CHECK_CI_CASES_ENDED array literal, and tsStringLiteral one
+// double-quoted element of it.
+var (
+	ciCasesEndedList = regexp.MustCompile(`(?s)export const CHECK_CI_CASES_ENDED = \[(.*?)\] as const;`)
+	tsStringLiteral  = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+)
+
+// The CI case is a closed list: "" for a check no CI job runs, each case of
+// CHECK_CI_CASES_ENDED in packages/contracts, and each case of contracts.CheckCICasesNotEnded,
+// the lists @legion/contracts' schema closes `ci_case` to and the Legion daemon reads. The
+// payload's enum tag names exactly those lists, in their order, so the struct never names a case
+// the schema or the daemon refuses. The cicase package's test holds the ended list to
+// cievidence's table, which Go reads the ended conclusions from.
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
-	want := "," + strings.Join(append(append([]string{}, contracts.CheckCICasesEnded...), contracts.CheckCICasesNotEnded...), ",")
+	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")
 	if got := field.Tag.Get("enum"); got != want {
-		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want contracts' %q", got, want)
+		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: CHECK_CI_CASES_ENDED of %s, then contracts.CheckCICasesNotEnded",
+			got, want, contractsIssuesPath)
 	}
+}
+
+// contractsEndedCases is each word CHECK_CI_CASES_ENDED names, in its order. A list it cannot
+// read, or one with an element that is not a string literal, fails the test at once, since a word
+// it passed over would be a case it never compared.
+func contractsEndedCases(t *testing.T) []string {
+	t.Helper()
+	source, err := os.ReadFile(contractsIssuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := ciCasesEndedList.FindSubmatch(source)
+	if found == nil {
+		t.Fatalf("%s declares no CHECK_CI_CASES_ENDED array literal", contractsIssuesPath)
+	}
+	body := string(found[1])
+	if rest := strings.Trim(tsStringLiteral.ReplaceAllString(body, ""), ", \t\r\n"); rest != "" {
+		t.Fatalf("CHECK_CI_CASES_ENDED in %s holds %q beside its string literals, want string literals alone", contractsIssuesPath, rest)
+	}
+	var words []string
+	for _, literal := range tsStringLiteral.FindAllString(body, -1) {
+		word, err := strconv.Unquote(literal)
+		if err != nil {
+			t.Fatalf("CHECK_CI_CASES_ENDED in %s holds %s, which is no string Go can read: %v", contractsIssuesPath, literal, err)
+		}
+		words = append(words, word)
+	}
+	if len(words) == 0 {
+		t.Fatalf("CHECK_CI_CASES_ENDED in %s names no case", contractsIssuesPath)
+	}
+	return words
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -39,9 +40,8 @@ type ownerStepsRig struct {
 	specs map[string]string
 }
 
-// stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's check that
-// fails at the head it tested or a review that requests changes, which returns the task to its
-// implementer.
+// stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's verdict
+// fail or a review that requests changes, which returns the task to its implementer.
 type stepAnswer string
 
 const (
@@ -54,8 +54,20 @@ const (
 // each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
 // design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
 // tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them.
-func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
+// on the first issue until on moves them. configure runs before boot after all issues are seeded.
+func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
+	t.Helper()
+	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
+	for _, setup := range configure {
+		setup(r)
+	}
+	r.boot()
+	r.registerArchitects()
+	return r
+}
+
+// seededOwnerStepsRig prepares the issues before boot, with the supplied GitHub stand-in.
+func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -70,7 +82,7 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t),
+	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: github,
 		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -95,32 +107,39 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
 	}
-	r.boot()
+	return r
+}
+
+// registerArchitects registers each tree's architect after boot.
+func (r *ownerStepsRig) registerArchitects() {
+	r.t.Helper()
 	for _, issue := range r.issues {
 		r.on(issue.key)
 		r.worker(claim.RoleArchitect)
 	}
 	r.on(r.issues[0].key)
-	return r
 }
 
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
 // handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, no
 // pull request, and its architect's claim a launch a previous daemon began and never recorded,
-// which the boot relaunches.
+// which the boot relaunches. Dispatch holds no check of it at stepRecordsHead, the head its pull
+// request opens at (noChecksAt), so its task's end waits for no CI.
 func (r *ownerStepsRig) seedAdmitted(rank string, seq int64) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{
+		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title(), Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
 		})
+
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
+	noChecksAt(t, r.st.Pool(), r.key, liveRepo, stepRecordsHead)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
 	}
@@ -248,26 +267,61 @@ func stepPhase(t *testing.T, step string) phase.Phase {
 	return ""
 }
 
-// walkSteps walks the task of the walk's issue through steps from its first, the issue standing in
-// the first already, each step's agent answering as answers says in the order the steps run
-// (answerPass where answers names nothing), then its retro and its merge to done. A failed step
-// returns the task to its implementer, as the walk returns it.
+// walkSteps drives each step's report, waiting for all reports of a stored join before a return.
+// With no stored join, including the no-plan-rows fallback, it walks the steps sequentially.
 func (r *ownerStepsRig) walkSteps(steps []string, answers ...stepAnswer) {
 	r.t.Helper()
-	for place, run := 0, 0; place < len(steps); run++ {
-		answer := answerPass
-		if run < len(answers) {
-			answer = answers[run]
+	joined := map[int]bool{}
+	if r.runsTogether() {
+		rows, err := r.st.Pool().Query(context.Background(), `select position from plan_steps s
+			where issue = $1 and generation = (select generation from issues where key = $1)
+			and to_jsonb(s)->>'together' = 'true'`, r.key)
+		if err != nil {
+			r.t.Fatalf("read the joined steps of %s: %v", r.key, err)
 		}
-		step := steps[place]
-		next := phase.Retro
-		if answer == answerFail {
+		for rows.Next() {
+			var position int
+			if err := rows.Scan(&position); err != nil {
+				rows.Close()
+				r.t.Fatal(err)
+			}
+			joined[position] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	for place, run := 0, 0; place < len(steps); {
+		end := place + 1
+		for end < len(steps) && joined[end+1] {
+			end++
+		}
+		failed := false
+		for at := place; at < end; at++ {
+			answer := answerPass
+			if run < len(answers) {
+				answer = answers[run]
+			}
+			run++
+			failed = failed || answer == answerFail
+			next := stepPhase(r.t, steps[place])
+			if at == end-1 {
+				switch {
+				case failed:
+					next = phase.Implementing
+				case end < len(steps):
+					next = stepPhase(r.t, steps[end])
+				default:
+					next = r.lastStepInto()
+				}
+			}
+			r.runStep(steps[at], answer, next)
+		}
+		place = end
+		if failed {
 			place = slices.Index(steps, "implementer")
-			next = phase.Implementing
-		} else if place++; place < len(steps) {
-			next = stepPhase(r.t, steps[place])
 		}
-		r.runStep(step, answer, next)
 	}
 	r.retro()
 	r.merge()
@@ -288,17 +342,7 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		// A tester's completion names the verdict the route holds it to, which moves nothing: the
-		// check state of the head it tested decides its step, a pass for answerPass and a fail for
-		// answerFail, which the store holds before the completion names that head, as Dispatch's
-		// event of the tester's result puts it there (testedAs). finish holds the pass of a round
-		// that moves into reviewing itself.
-		c := r.worker(claim.RoleTester)
-		c.take()
-		if answer != answerPass || next != phase.Reviewing {
-			testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
-		}
-		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
+		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {
@@ -306,7 +350,9 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.review(state, next)
 	case step == "acceptance:owner" && answer == answerPass:
-		r.signOff(r.key)
+		if into := r.signOff(r.key); into != next {
+			t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, next)
+		}
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}
@@ -325,14 +371,45 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	return methods
 }
 
-// stepStarts is each row of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
-// run <run>`, in key order.
+// stepStarts is each run of step_starts of the walk's issue, `<task> <kind> <place> starts <n>
+// run <run>`, in key order: by its place and its count.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
+	return r.stepStartsOf(r.key)
+}
+
+// stepStartsOf reads the persistent step starts of key in key order.
+func (r *ownerStepsRig) stepStartsOf(key string) []string {
+	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place`, r.key)
+		order by task, kind, place, starts`, key)
 	if err != nil {
-		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
+		r.t.Fatalf("read the step starts of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var task, kind, run string
+		var place int
+		var starts int64
+		if err := rows.Scan(&task, &kind, &place, &starts, &run); err != nil {
+			r.t.Fatal(err)
+		}
+		all = append(all, fmt.Sprintf("%s %s %d starts %d run %s", task, kind, place, starts, run))
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return all
+}
+
+// stepStartsOfGeneration reads only the starts of the named generation.
+func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []string {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts
+		where issue = $1 and generation = $2 order by task, kind, place, starts`, key, generation)
+	if err != nil {
+		r.t.Fatalf("read the step starts of %s at generation %d: %v", key, generation, err)
 	}
 	defer rows.Close()
 	var all []string

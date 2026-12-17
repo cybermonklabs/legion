@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -38,15 +39,36 @@ func returnEngine() *Engine {
 }
 
 // seedStepsPlan writes the plan key's owner gave for its run generation: version 2, one task a
-// whose steps are words (stepsPlanRows), waiting at no act.
+// whose steps are words (stepsPlanRows), waiting at no act. A task that stands at a place of its
+// line instead is seeded through seedPlanTask itself (check_states_test.go).
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
+	t.Helper()
+	seedStepsPlanDefining(t, pool, key, generation, nil, words...)
+}
+
+// seedStepsPlanDefining also writes the plan's own role definitions.
+func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, defined map[string]plan.Type, words ...string) {
+	t.Helper()
+	roles := plan.BuiltinRoles()
+	var definedRows []record.PlanRole
+	for name, typ := range defined {
+		roles[name] = plan.RoleDef{Name: name, Type: typ}
+		definedRows = append(definedRows, record.PlanRole{Issue: key, Generation: generation, Role: name, PlanVersion: 2, Type: typ})
+	}
+	seedPlanSteps(t, pool, key, generation, record.NameAgents(nil, nil, nil, planStepRows(key, generation, roles, words...)), definedRows...)
+}
+
+// seedPlanSteps writes one task and its steps, optionally with plan role definitions.
+func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep, definedRows ...record.PlanRole) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
-	steps := stepsPlanRows(key, generation, words...)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		if err := record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, definedRows)
 	})
 }
 
@@ -54,7 +76,12 @@ func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // writes: one step for each of words, each `role` or `role:key`, by place from 1, with the type
 // plan.BuiltinRoles gives its role.
 func stepsPlanRows(key string, generation uint64, words ...string) []record.PlanStep {
-	roles := plan.BuiltinRoles()
+	return planStepRows(key, generation, plan.BuiltinRoles(), words...)
+}
+
+// planStepRows is stepsPlanRows with the type roles gives each step's role, so a plan's own role
+// definitions (seedStepsPlanDefining) type its steps too.
+func planStepRows(key string, generation uint64, roles map[string]plan.RoleDef, words ...string) []record.PlanStep {
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, word := range words {
 		role, agent, _ := strings.Cut(word, ":")
@@ -73,15 +100,19 @@ func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 		if err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
-		reviewer, err := engine.phaseRow(ctx, tx, key, claim.RoleReviewer)
+		reviewer, err := engine.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, *issue, TriggerReviewRejected, "", reviewer, pr, moveWhy{Reason: changesBody})
+		s, err := firstScope(ctx, tx, engine, *issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, reviewer, pr, moveWhy{Reason: changesBody})
 	})
 
 }
@@ -102,6 +133,27 @@ func issueOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) recor
 	return *issue
 }
 
+// workerAt is the role that works key at p as the store holds it now: the role of the open run of
+// its running step there, else of the step its plan names (record.Issue.RunWorkerAt over the
+// issue's open runs).
+func workerAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, p phase.Phase) claim.Role {
+	t.Helper()
+	var role claim.Role
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		runs, err := engine.store.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		role = issue.RunWorkerAt(runs, "", p)
+		return nil
+	})
+	return role
+}
+
 // taskOf is task a of key's plan at its generation as the store holds it now.
 func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.PlanTask {
 	t.Helper()
@@ -119,17 +171,69 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 	return stored.Tasks[0]
 }
 
-// roleRowOf is role's phases row of key as the store holds it now.
+// holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
+// store migration 20261204000100_task_held leaves the running task of an issue held at the upgrade.
+func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
+	t.Helper()
+	issue := issueOf(t, pool, engine, key)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.store.HoldTask(ctx, tx, storedTaskID(t, tx, engine.store, key, issue.Generation, "a"), reason)
+	})
+}
+
+// assertNoHeldStep fails unless key's running steps (record.Issue.Running) number want and none is
+// held: the end of a hold writes its task running again, so no step of a task the hold held reads
+// held after it.
+func assertNoHeldStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want int) {
+	t.Helper()
+	steps := issueOf(t, pool, engine, key).Running
+	if len(steps) != want || slices.ContainsFunc(steps, func(step record.RunningStep) bool { return step.Held }) {
+		t.Fatalf("the running steps of %s = %+v, want %d, none held", key, steps, want)
+	}
+}
+
+// roleRowOf is role's phases row of key as the engine reads it now, where its task stands
+// (Engine.phaseRow).
 func roleRowOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		row, err = engine.phaseRow(ctx, tx, key, role)
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		row, err = engine.phaseRow(ctx, tx, *issue, role)
 		return err
 	})
 
 	return row
+}
+
+// roleEntryOf is the run of role's entry on key as the engine reads it now, where its task stands
+// (Engine.entryRunOn, on the walk Engine.phaseRow reads): a phase worker's entry is its run's, the
+// zero Run where the role stands on none there.
+func roleEntryOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.Run {
+	t.Helper()
+	var run record.Run
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		run, err = engine.entryRunOn(ctx, tx, s.issue, s.walk, role)
+		return err
+	})
+	return run
+}
+
+// roleEntryRowOf combines the step's report with its run-owned entry for review fixtures.
+func roleEntryRowOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.PhaseRow {
+	t.Helper()
+	return reviewRunRow(roleRowOf(t, pool, engine, key, role), roleEntryOf(t, pool, engine, key, role))
 }
 
 // startsOf is every start of role key's outbox holds, oldest first.
@@ -161,10 +265,9 @@ func noticesOf(t *testing.T, pool *pgxpool.Pool, key string, kind record.NoticeK
 	return notices
 }
 
-// carriesNumber says whether s carries n as a number of its own: a run of digits that spells n
-// with no letter or digit beside it, so the 4 of `#42`, of `k4` or of a commit is not n.
-func carriesNumber(s string, n int) bool {
-	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), strconv.Itoa(n))
+// carriesWord reports whether word appears in s with no letter or digit beside it.
+func carriesWord(s, word string) bool {
+	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), word)
 }
 
 // assertWalksAt fails unless key stands in want with task a running at place.
@@ -189,9 +292,9 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		implementerBefore, reviewerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer))
 
 		reviewRequestsChanges(t, pool, engine, root.Key)
@@ -213,22 +316,22 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("the return wrote %d starts of the reviewer, want none: the reviewer keeps its session for the next round", got-reviewerBefore)
 		}
 
-		// The review of the next round approves, and the task walks on to Legion's own retro.
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
-		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		// The review of the next round approves, and the task walks on to Legion's own merge,
+		// with the retro beside it.
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 
 	t.Run("a plan whose one step is the tester is refused: it has no implementer", func(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
 		refusals := plan.Refusals(given, record.BuiltinDeployment)
 		want := []plan.Refusal{
-			{Task: "a", Reason: "task a has no step implementer. This release of Legion does not carry it out yet."},
-			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads. This release of Legion does not carry it out yet."},
+			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read. This release of Legion does not carry it out yet."},
 		}
 		if !reflect.DeepEqual(refusals, want) {
-			t.Fatalf("the plan `tester` is refused with %+v, want the two reasons %+v", refusals, want)
+			t.Fatalf("the plan `tester` is refused with %+v, want the no-work refusal %+v", refusals, want)
 		}
 	})
 
@@ -237,10 +340,10 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		for range 3 {
-			move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 			reviewRequestsChanges(t, pool, engine, root.Key)
 		}
 		if prompts := hookPrompts(t, pool); len(prompts) != 0 {
@@ -268,11 +371,11 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "acceptance:owner")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-		entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+		entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 
 		moveBack := rootsMoveBack(t, pool, engine, root.Key, phase.Testing, "the widget does not render")
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -284,7 +387,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		})
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-		if got := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry; got != entry {
+		if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
 			t.Fatalf("the implementer's entry is %d after the owner's move back to testing, want %d: the implementer is started nothing", got, entry)
 		}
 		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 0 || counts.Pass != 1 || counts.BackwardMoves["accepting-testing"] != 1 {
@@ -300,14 +403,14 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Rounds != 1 || counts.Pass != 1 {
 			t.Fatalf("after the review's request for changes the task counts %+v, want one round and one pass", counts)
 		}
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 		before := taskOf(t, pool, engine, root.Key).Counts
 
@@ -334,12 +437,13 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
-	// The type is forged: no plan of this release writes it. Each failed step a plan can hold comes
-	// after its implementer (plan.Supported), so only a stored type that no plan gives reaches the
-	// stop this test asserts (returnTarget).
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
+	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
+	// gives, or a role of the deployment standing before the implementer, reaches the stop this
+	// test asserts (returnTarget).
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)
 	}
@@ -351,8 +455,8 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if issue.Phase == phase.Implementing {
 		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
 	}
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task", root.Key, issue.Phase, issue.Hold)
+	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 	}
 	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
@@ -383,13 +487,14 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	}
 }
 
-// failedTest is the tester's completion of testing on key, generation 1, at headOne, the head it
+// testerCompletion is the tester's completion of testing on key, generation 1, at headOne, the head it
 // tested, with no verdict, naming step returnTo of the task as the one the task returns to (0
 // names none), with handoff as its handoff record. The check states at headOne decide its step:
 // a test that wants it failed applies the failed state first (testedAs).
-func failedTest(key string, returnTo int, handoff string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim", Summary: "the widget does not render",
-		Commit: headOne, HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo}
+func testerCompletion(t *testing.T, key string, returnTo int, handoff string) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: wakeTokenOf(t, key, claim.RoleTester), Summary: "the widget does not render",
+		Commit: headOne, HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo, StatesSerial: new(int64(0))}
 }
 
 // recordAt is what a refused completion must leave as it found: the issue, its task where it has
@@ -431,8 +536,10 @@ func assertRefusedReturnTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 // here, and the version of the handoff record the tester's row holds, read from that row. A report
 // that names the failed step itself or a later one, or a place no step of the task holds, is
 // refused and changes nothing, so the agent reports again (RETURN_REFUSED), as a backward move
-// that no row serves is refused today. An issue with no plan rows has no step to name: a report
-// naming one is refused, and the same report naming none returns to implementing as today.
+// that no row serves is refused today. An issue at admitted with no plan rows has no step to name:
+// a report naming one is refused. An issue that ran with no plan rows takes the default plan at
+// the upgrade (seedAt), and its tester's report naming no step returns a fail to implementing as
+// today.
 func TestReturnToNamesAnEarlierStep(t *testing.T) {
 	t.Parallel()
 	// planned is LEGION-208 walking the steps planner implementer tester, standing in testing at
@@ -444,13 +551,13 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "tester")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		first := roleStartsOf(t, pool, root.Key, claim.RolePlanner)
 		if len(first) != 1 || first[0].Task == "" {
 			t.Fatalf("the gate's opening wrote the planner's starts %+v, want one carrying its task", first)
 		}
-		move(t, pool, engine, root.Key, TriggerPlannerCompleted, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 		testedAs(t, pool, engine, root.Key, headOne, false)
 		return pool, engine, root, first[0].Task
@@ -462,7 +569,7 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 
 		// The tester's record is version 4 of the issue's test handoff: a number the planner's task
 		// carries only where it names that record, as the check below shows.
-		fail := failedTest(root.Key, 1, "test-1")
+		fail := testerCompletion(t, root.Key, 1, "test-1")
 		fail.HandoffVersion = 4
 		if result := applyFacts(t, pool, engine)("fail-1", fail); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
@@ -499,11 +606,12 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		// anything (planned) and the notice's reason carry no such number, so a task that names no
 		// record of the tester's fails here.
 		tester := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
-		if tester.HandoffRecord == "" || carriesNumber(firstTask, tester.HandoffVersion) || carriesNumber(back[0].Reason, tester.HandoffVersion) {
+		version := strconv.Itoa(tester.HandoffVersion)
+		if tester.HandoffRecord == "" || carriesWord(firstTask, version) || carriesWord(back[0].Reason, version) {
 			t.Fatalf("the tester's row holds the record %q at version %d, which the planner's first task %q or the reason %q carries already: this check proves nothing",
 				tester.HandoffRecord, tester.HandoffVersion, firstTask, back[0].Reason)
 		}
-		if !carriesNumber(start.Task, tester.HandoffVersion) {
+		if !carriesWord(start.Task, version) {
 			t.Fatalf("the planner's task %q does not carry %d, the version of the handoff record %q the tester's row holds", start.Task, tester.HandoffVersion, tester.HandoffRecord)
 		}
 		if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got > implementers {
@@ -536,36 +644,43 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 			before := standingOf(t, pool, engine, root.Key, true)
 			apply := applyFacts(t, pool, engine)
 
-			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", failedTest(root.Key, tc.returnTo, "test-1")), before)
+			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", testerCompletion(t, root.Key, tc.returnTo, "test-1")), before)
 
 			// The refusal moved nothing and left its handoff record unused, so the tester reports
 			// again with the same record, naming no step, which is a new key, and that report
 			// returns to the implementer, the step of the type implementation before it.
-			if result := apply("fail-again", failedTest(root.Key, 0, "test-1")); result.Refusal != nil {
+			if result := apply("fail-again", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
 				t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
 			}
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		})
 	}
 
-	t.Run("an issue with no plan rows has no step to name, and returns as today", func(t *testing.T) {
+	t.Run("an issue at admitted with no plan rows has no step to name", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedAt(t, pool, root, phase.Admitted)
+		before := standingOf(t, pool, engine, root.Key, false)
+
+		assertRefusedReturnTo(t, pool, engine, root.Key, applyFacts(t, pool, engine)("fail-refused", testerCompletion(t, root.Key, 1, "test-1")), before)
+	})
+
+	t.Run("an issue that ran with no plan rows, on the default plan the upgrade gives it, returns as today", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Testing)
+		seedAt(t, pool, root, phase.Testing)
 		testedAs(t, pool, engine, root.Key, headOne, false)
-		before := standingOf(t, pool, engine, root.Key, false)
-		apply := applyFacts(t, pool, engine)
 
-		assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", failedTest(root.Key, 1, "test-1")), before)
-
-		if result := apply("fail-again", failedTest(root.Key, 0, "test-1")); result.Refusal != nil {
-			t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
+		if result := applyFacts(t, pool, engine)("fail", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
+			t.Fatalf("the tester's fail without returnTo was refused: %+v", result.Refusal)
 		}
 		if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.Hold != nil {
 			t.Fatalf("%s stands in %s (hold %+v) after the tester's fail, want implementing as today", root.Key, got.Phase, got.Hold)
 		}
 		if pass := implementerPass(t, pool); pass != 1 {
-			t.Fatalf("the implementer's pass is %d, want 1: an issue with no plan rows counts its returns on the implementer's row as today", pass)
+			t.Fatalf("the implementer's pass is %d, want 1: the fail counts one return", pass)
 		}
 	})
 }
@@ -584,7 +699,7 @@ const returnNotUsed = "workflow: the testing step passed, so the step the tester
 // control of the one naming step 1: the same issue, the same states, and another step.
 func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 	t.Parallel()
-	// waiting is LEGION-208 walking the steps planner implementer tester reviewer, standing in
+	// waiting is the issue walking the steps planner implementer tester reviewer, standing in
 	// testing at step 3, after the tester's completion naming returnTo, which waits: no state is
 	// held at headOne, the head it tested.
 	waiting := func(t *testing.T, returnTo int) (*pgxpool.Pool, *Engine, *bytes.Buffer, record.Issue) {
@@ -593,10 +708,10 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "tester", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerPlannerCompleted, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-		if result := applyFacts(t, pool, engine)("test-1", failedTest(root.Key, returnTo, "test-1")); result.Refusal != nil {
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := applyFacts(t, pool, engine)("test-1", testerCompletion(t, root.Key, returnTo, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's completion naming returnTo %d was refused: %+v", returnTo, result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -637,10 +752,10 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 		// The step named went with that testing step: the task walks to testing again, and the
 		// tester's next completion names none, so the fail the states at headOne still decide
 		// returns the task to the implementer.
-		move(t, pool, engine, root.Key, TriggerPlannerCompleted, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-		if result := applyFacts(t, pool, engine)("test-2", failedTest(root.Key, 0, "test-2")); result.Refusal != nil {
+		if result := applyFacts(t, pool, engine)("test-2", testerCompletion(t, root.Key, 0, "test-2")); result.Refusal != nil {
 			t.Fatalf("the tester's next completion, naming none, was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -688,7 +803,7 @@ func TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail(t *testing.T) {
 // of testing, so each later state event that decides the same pass again and moves nothing again
 // says nothing either. No production path stands an issue in testing on a line with no testing
 // step, since a running task's steps cannot change (versionRefusal, plan_given.go), so the store is
-// written that way here: LEGION-208 in testing, its task's steps `implementer reviewer`, which give
+// written that way here: the issue in testing, its task's steps `implementer reviewer`, which give
 // the testing move no row (TableOf), and its tester's completion at headOne naming returnTo 1.
 // Control: the pass subtest of TestTheStepATestersCompletionNamesIsTakenOnlyOnAFail, whose pass
 // moves the issue and says so once.
@@ -699,14 +814,15 @@ func TestAPassThatMovesNothingSaysNothingOfTheStepNamed(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
-		HandoffRecord: "test-1", HandoffVersion: 1, ReturnTo: 1})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0)), ReturnTo: 1})
+	before := issueOf(t, pool, engine, root.Key).Phase
 
 	for range 2 {
 		testedAs(t, pool, engine, root.Key, headOne, true)
 	}
 
-	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
-		t.Fatalf("%s stands in %s after the passing states, want testing: its line has no testing row to move by", root.Key, got.Phase)
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != before {
+		t.Fatalf("%s stands in %s after the passing states, want %s, where it stood: its line has no testing row to move by", root.Key, got.Phase, before)
 	}
 	if n := strings.Count(logged.String(), returnNotUsed); n != 0 {
 		t.Fatalf("the log says %d times that the step named is not used, want never: no move took the pass:\n%s", n, logged)
@@ -726,8 +842,8 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	// The claim the daemon started the tester under, which is what makes its fail the report of a
 	// run (record.Store.RoleRun).
@@ -749,9 +865,9 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	before := standingOf(t, pool, engine, root.Key, true)
 
-	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", failedTest(root.Key, 1, "test-1")), before)
+	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", testerCompletion(t, root.Key, 1, "test-1")), before)
 
-	if result := apply("late fail again", failedTest(root.Key, 0, "test-1")); result.Refusal != nil {
+	if result := apply("late fail again", testerCompletion(t, root.Key, 0, "test-1")); result.Refusal != nil {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
@@ -760,32 +876,42 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	}
 }
 
-// The walk takes the task a run is on by the store's one rule (record.StoredPlan.Task): the plan's
-// one task. A plan of two tasks, which no plan of this release writes, is no walk, and the error
-// is the rule's own, naming the plan and its count of tasks. The control is the same issue with
-// its plan of one task, which walks it. Each walk is read in a transaction of its own and with no
-// boot pass, which would read the same walk first.
-func TestTheWalkTakesItsTaskByTheStoresOneRule(t *testing.T) {
+// The scope takes the task its read names (Engine.scopeOf), and for a read that names none the
+// plan's one task (firstScope). Read for one task of a plan of two it is that task's walk, whose
+// line holds Legion's retro and merge only where the task is the one that no task needs
+// (Walk.Merges). A read for a task the plan does not hold is no scope. The control is the same
+// issue with its plan of one task, which walks it, retro and merge after its steps. Each scope is
+// read in a transaction of its own and with no boot pass, which would read the same walk first.
+func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	walkOf := func() (Walk, error) {
+	walkOf := func(task string) (Walk, error) {
 		var w Walk
 		var walked error
+		read := root
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			w, walked = engine.walk(t.Context(), tx, root)
+			var s TaskScope
+			if task == "" {
+				s, walked = firstScope(t.Context(), tx, engine, read)
+			} else {
+				s, walked = engine.scopeOf(t.Context(), tx, read, task)
+			}
+			w = s.walk
 			return nil
 		})
 		return w, walked
 	}
-	if w, err := walkOf(); err != nil || !w.Stored || w.Task != "a" {
-		t.Fatalf("the walk of a plan of one task = %+v, %v, want task a", w, err)
+	ownLine := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}
+	if w, err := walkOf(""); err != nil || !w.Stored || w.Task != "a" || !w.Merges || !reflect.DeepEqual(w.Line, ownLine) {
+		t.Fatalf("the walk of a plan of one task = %+v, %v, want task a on %v, the task that merges", w, err, ownLine)
 	}
 
 	first := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
-	second := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "b", PlanVersion: 3, BlockText: "Document the widget.", State: record.TaskWaiting}
+	second := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "b", PlanVersion: 3, BlockText: "Document the widget.", State: record.TaskWaiting,
+		Needs: []string{"a"}}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
@@ -795,9 +921,15 @@ func TestTheWalkTakesItsTaskByTheStoresOneRule(t *testing.T) {
 		}
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{first, second}, steps)
 	})
-	_, err := walkOf()
-	if want := "walk LEGION-208: the plan of LEGION-208 at generation 1 holds 2 tasks, and this release walks one"; err == nil || err.Error() != want {
-		t.Fatalf("the walk of a plan of two tasks = %v, want the error %q", err, want)
+	if w, err := walkOf("a"); err != nil || !w.Stored || w.Task != "a" || w.Merges || !reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing}) {
+		t.Fatalf("the walk of task a, which task b needs = %+v, %v, want task a on its one step, with no retro and no merge", w, err)
+	}
+	if w, err := walkOf("b"); err != nil || !w.Stored || w.Task != "b" || !w.Merges || !reflect.DeepEqual(w.Needs, []string{"a"}) ||
+		!reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing, phase.Retro, phase.Merging}) {
+		t.Fatalf("the walk of task b, which no task needs = %+v, %v, want task b on its step, then the retro and the merge", w, err)
+	}
+	if _, err := walkOf("c"); err == nil || !strings.Contains(err.Error(), "task c") {
+		t.Fatalf("the walk of task c, which the plan does not hold = %v, want it refused, naming c", err)
 	}
 }
 
@@ -812,12 +944,12 @@ func TestATestingStepStartedAgainNamesNoStepAnEarlierCompletionNamed(t *testing.
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
-		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 3, ReturnTo: 1, Summary: "the widget does not render"})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(3)), ReturnTo: 1, Summary: "the widget does not render"})
 
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
 	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	tester := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)

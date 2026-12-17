@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -68,9 +69,7 @@ func StopGraceNow() time.Duration { return programbound.Of(&StopGraceBound) }
 // StopGrace is how long Cancel gives the group between its SIGTERM and its SIGKILL: the time a
 // command that handles SIGTERM has to clean up after itself. git removes its own lock files from
 // its signal handler (its lockfile API), and SIGKILL runs no handler, so a git killed outright can
-// leave an index.lock or a ref lock behind that stops every later git and jj of that repository
-// (dispatch://INFRA-3098, measured in an issue pod on 2026-11-11 with git 2.47.3: SIGTERM removed
-// the lock, SIGKILL left it).
+// leave an index.lock or a ref lock behind that stops every later git and jj of that repository.
 //
 // The grace is spent inside Cancel rather than left to os/exec's own wait delay, because that
 // delay's clock starts only once Cancel returns and its kill reaches the leader alone (watchCtx),
@@ -124,11 +123,23 @@ const stopPoll = 20 * time.Millisecond
 // job's Ctty, for one): it replaces cmd.SysProcAttr whole, and the caller's own fields need to
 // land on the same struct afterward.
 func Configure(cmd *exec.Cmd) (killed func() bool) {
+	return ConfigureOn(cmd, time.Now)
+}
+
+// ConfigureOn is Configure whose grace reads the time from now rather than the wall clock, while
+// its polls of the group stay real sleeps. A test that holds now leaves the grace to end at the
+// group's departure, however long a loaded machine takes to run the command's SIGTERM handler, and
+// ends it for a group that ignores SIGTERM by moving now past StopGrace.
+func ConfigureOn(cmd *exec.Cmd, now func() time.Time) (killed func() bool) {
+	return configure(cmd, now, time.Sleep)
+}
+
+func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		group := -cmd.Process.Pid
 		err := syscall.Kill(group, syscall.SIGTERM)
-		if errors.Is(err, syscall.ESRCH) {
+		if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
 			// The group was already gone by the time the signal reached it — cmd's own process
 			// exited in the race window between ctx firing and this call, and no child of it is
 			// left either. Nothing more is sent. exec's watchCtx goroutine treats any other error
@@ -138,7 +149,7 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 			// finished on its own" — an error equivalent to os.ErrProcessDone.
 			return os.ErrProcessDone
 		}
-		if groupOutlivedGrace(group) {
+		if groupOutlivedGrace(group, now, sleep) {
 			// The SIGKILL's own error is dropped rather than returned: an ESRCH here is the group
 			// having gone between the last question and this signal, and a Cancel that answered it
 			// would read as "nothing was killed", which turns a timed-out clone into a retryable
@@ -159,12 +170,12 @@ func Configure(cmd *exec.Cmd) (killed func() bool) {
 // (EPERM for a member this process may not signal) counts as still there. The window between the
 // last question and the caller's SIGKILL is the one a cancel that kills unconditionally has too,
 // so the poll can only send fewer signals than the kill alone did.
-func groupOutlivedGrace(group int) bool {
-	for deadline := time.Now().Add(StopGraceNow()); ; time.Sleep(stopPoll) {
-		if errors.Is(syscall.Kill(group, 0), syscall.ESRCH) {
+func groupOutlivedGrace(group int, now func() time.Time, sleep func(time.Duration)) bool {
+	for deadline := now().Add(StopGraceNow()); ; sleep(stopPoll) {
+		if f := fault.ProcKillError(syscall.Kill(group, 0)); f != nil && f.Class == fault.Gone {
 			return false
 		}
-		if !time.Now().Before(deadline) {
+		if !now().Before(deadline) {
 			return true
 		}
 	}
@@ -251,6 +262,20 @@ func Ended(err error) Ending {
 		return Ending{Exited: ended}
 	}
 	return Ending{Signal: ended.String()}
+}
+
+// ExitStatus is the status a command ran to, as a shell reads it: its exit code, 128+<signal> for
+// one a signal ended, and -1 for one that never started, whose ProcessState is nil. `legion gh`
+// exits with it for its gh (cmd/legion's runGhChild), and the leak guard hands it to the reader
+// of a gh read's output (leakguard's Guard.run).
+func ExitStatus(state *os.ProcessState) int {
+	if state == nil {
+		return -1
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return state.ExitCode()
 }
 
 // Said is err with output beneath it, on a line of its own, when err is a signal's death (Ended)

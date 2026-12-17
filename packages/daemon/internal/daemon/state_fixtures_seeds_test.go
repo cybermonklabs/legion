@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -51,7 +52,7 @@ func seedStage3(s *seeding) composition {
 			nextAt = time.Date(2126, 9, 22, 17, 32, 0, 0, time.UTC)
 		}
 		s.in("a failed attempt of LEGION-208's status write", func(ctx context.Context, tx pgx.Tx) error {
-			return s.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, "Dispatch unavailable")
+			return s.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, "Dispatch unavailable", nil)
 		})
 	}
 	stage3At := time.Date(2126, 9, 22, 17, 30, 0, 0, time.UTC)
@@ -60,6 +61,8 @@ func seedStage3(s *seeding) composition {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
 	}
+	s.ranked(cfg.Project, stage3At, "LEGION-209", []string{"LEGION-209"}, []record.RankHolder{{Issue: "LEGION-208"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-209"}})
 	return composition{cfg: cfg, now: time.Date(2126, 9, 22, 17, 30, 30, 0, time.UTC), startedAt: stage3At}
 }
 
@@ -81,8 +84,9 @@ func seedOperatorClaim(s *seeding) composition {
 	_, err = s.st.OpenOperatorTreeLifecycle(s.ctx, "ac91849371", "AC91849371-900", func(context.Context, pgx.Tx) error { return nil })
 	s.must("the operator's tree", err)
 	token := s.token(project, "AC91849371-900", claim.RoleArchitect)
+	// Its launch ran the legacy roles, which its claim_launches row names (supervise.Claim.LaunchProfile).
 	s.claimAs(supervise.Claim{Token: token, Project: "ac91849371", Tree: "AC91849371-900", Issue: "AC91849371-900", Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateIdle, Session: "01a0d71d-aace-7448-a0d4-e401d736438f",
+		Generation: 1, State: supervise.StateIdle, Session: "01a0d71d-aace-7448-a0d4-e401d736438f", LaunchProfile: "legacy",
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "1618075:268131172", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	return composition{cfg: cfg, now: spawnedAt.Add(5 * time.Minute), startedAt: spawnedAt}
 }
@@ -130,8 +134,12 @@ func seedLastPause(s *seeding) composition {
 // issue the daemon has never observed and so cannot call finished. LEGION-211 is a root
 // LEGION-200's tree handed over, which waits on LEGION-302 too, but carries a run, so no Dispatch
 // link holds it (blockers.Exempt). The two waiting roots are live trees of their own, so `trees`
-// names three roots while one issue holds a slot. The records move, so the moments are of 2126,
-// after the database's own clock (the populated seed's reason, `at`).
+// names three roots while one issue holds a slot. LEGION-212 and LEGION-213 are roots held before
+// their retro, LEGION-212 while a fix of its task reads its failed job and
+// LEGION-213 until each check a CI job runs passes at the head of its open pull request; their
+// design gates stand open, so the held list reads each under the word its hold gives it. The
+// records move, so the moments are of 2126, after the database's own clock (the populated seed's
+// reason, `at`).
 func seedDaemonController(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
 	admitted := time.Date(2126, 10, 6, 18, 2, 11, 0, time.UTC)
@@ -176,16 +184,67 @@ func seedDaemonController(s *seeding) composition {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: admitted})
 	})
 	s.openTrees("LEGION", "LEGION-208")
+	// The two roots held before their retro, as projection's controllerClaimStore holds them: their
+	// records and Dispatch's readings, their open design gates, LEGION-212's task and the fix of it
+	// that reads its failed job, and LEGION-213's open pull request with the states the daemon holds
+	// of its checks at its head, each at sequence 1, the lowest the store takes.
+	fixHeld := issue("LEGION-212", "LEGION-212", phase.Held, "in_progress", 1, 10)
+	fixHeld.Rank, fixHeld.Hold = "00012", &record.Hold{From: phase.Retro, Reason: record.HoldForFix}
+	ciHeld := issue("LEGION-213", "LEGION-213", phase.Held, "in_progress", 1, 11)
+	ciHeld.Rank, ciHeld.Hold = "00013", &record.Hold{From: phase.Retro, Reason: record.HoldForCI}
+	s.putRecorded(
+		recorded{fixHeld, reading("LEGION-212", "in_progress", 10, "", "00012"), admitted.Add(-60 * time.Minute)},
+		recorded{ciHeld, reading("LEGION-213", "in_progress", 11, "", "00013"), admitted.Add(-70 * time.Minute)},
+	)
+	const heldHead = "c0de0000000000000000000000000000000000ff"
+	s.in("the gates of the held roots, LEGION-212's fix and LEGION-213's checks", func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{"LEGION-212", "LEGION-213"} {
+			if err := s.records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
+				LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 7, At: admitted.Add(-2 * time.Hour)},
+				EverOpened: true}); err != nil {
+				return err
+			}
+		}
+		if err := s.records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-212", Generation: 1, Source: record.PlanSourceDefault,
+			GivenAt: admitted.Add(-3 * time.Hour)}, []record.PlanTask{{Issue: "LEGION-212", Generation: 1, Task: "a", State: record.TaskRunning}}, nil); err != nil {
+			return err
+		}
+		if err := s.records.PutFix(ctx, tx, record.TaskFix{Issue: "LEGION-212", Generation: 1, Task: "a", Fix: 1, State: record.FixReading,
+			Check: "ci / test (ubuntu-24.04)", Head: heldHead, Place: 1}); err != nil {
+			return err
+		}
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-213", Repo: "acme/widgets", Number: 213,
+			Branch: "legion/LEGION-213", HeadSHA: heldHead, Generation: 1, State: record.PullRequestOpen}); err != nil {
+			return err
+		}
+		if _, err := s.records.PutCheckSet(ctx, tx, "LEGION-213", "acme/widgets", heldHead,
+			[]string{"ci / build", "ci / lint", "ci / test (ubuntu-24.04)"}, 1); err != nil {
+			return err
+		}
+		for _, state := range []record.HeldCheckState{
+			{Check: "ci / build", State: "no", Reason: "no_result", CICase: record.CINotCompleted},
+			{Check: "ci / lint", State: "yes", CICase: "success"},
+			{Check: "ci / test (ubuntu-24.04)", State: "no", Reason: "fail", CICase: "failure"},
+		} {
+			state.Issue, state.Repo, state.Head, state.Seq = "LEGION-213", "acme/widgets", heldHead, 1
+			if _, err := s.records.PutCheckState(ctx, tx, state); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	for _, booted := range []time.Time{admitted.Add(-time.Hour), admitted.Add(-time.Minute)} {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
 	}
 	// The architect is ready in its issue's pod, in a `dispatch` call whose start the daemon
-	// received and whose end it has not.
+	// received and whose end it has not. Its launch ran the rebuilt roles, which its
+	// claim_launches row names (supervise.Claim.LaunchProfile).
 	architect := s.token("LEGION", "LEGION-208", claim.RoleArchitect)
 	architectLocator := controllerClaimPodLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", runtime.IssuePodContainer)
 	s.claimAs(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator, PluginContract: api.ServingFloor,
+		LaunchProfile: "rebuilt",
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
 	// The architect's session sent its live rows on a `claims/ready` of its own (LEGION-663,
@@ -203,11 +262,11 @@ func seedDaemonController(s *seeding) composition {
 			{Name: capabilities.GitHub, Detail: "gh api user: HTTP 401: Bad credentials"},
 		},
 	}))
-	// The daemon's controller is ready in its own pod, in a `bash` call. Its claim is on no issue,
-	// so no claim view carries its call (`legion claims list` does).
+	// The daemon's controller is ready in its own pod, in a `bash` call, on the rebuilt roles. Its
+	// claim is on no issue, so no claim view carries its call (`legion claims list` does).
 	controller := claim.ControllerToken("legion")
 	s.claimAs(supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController, Generation: 1,
-		State: supervise.StateReady, Session: "ses_controller",
+		State: supervise.StateReady, Session: "ses_controller", LaunchProfile: "rebuilt",
 		Locator: controllerClaimPodLocator(controller, "legion-legion-controller", "9d2a6f13-7c48-4e0b-b5a9-1f8e3d6c2a57", runtime.ControllerPodContainer),
 		Step: supervise.StepRecord{At: admitted.Add(55 * time.Second), TurnStartedAt: admitted.Add(52 * time.Second), Tool: "bash",
 			CallID: "toolu_ctl_2", ArgsBytes: 40, ArgsHash: "8d30be61f7c2904a", StartedAt: admitted.Add(55 * time.Second)}})
@@ -222,6 +281,9 @@ func seedDaemonController(s *seeding) composition {
 	// durable consumers, which are caught up, and its store holds state events (seeding.published).
 	caughtUp := admitted.Add(50 * time.Second)
 	s.published(cfg.Project, caughtUp)
+	// LEGION-210 waits on an issue, so LEGION-211 alone waits for a slot.
+	s.ranked(cfg.Project, caughtUp, "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{{Issue: "LEGION-208"}},
+		record.RankBand{Band: "none", Starting: []string{"LEGION-210", "LEGION-211"}})
 	return composition{cfg: cfg, now: admitted.Add(time.Minute), startedAt: admitted.Add(-time.Minute),
 		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
@@ -229,6 +291,155 @@ func seedDaemonController(s *seeding) composition {
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-wake", LastHandledAt: caughtUp},
 		}}
+}
+
+// seedTaskState puts a five-task issue and a one-task issue in the daemon's store.
+// The reviewer waits on its own pull request, and one of k's steps waits for k to finish another.
+func seedTaskState(s *seeding) composition {
+	const key, single, repo = "LEGION-208", "LEGION-209", "acme/widgets"
+	const generation = 1
+	now := time.Date(2126, 11, 22, 9, 0, 0, 0, time.UTC)
+	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "minimalSettingsFile"))
+	issue := func(key string, at phase.Phase, status string, seq int64) recorded {
+		return recorded{
+			issue: record.Issue{Key: key, Tree: key, Project: cfg.Project, Title: key, Phase: at,
+				Status: status, DispatchStatus: status, Generation: generation, HandedOver: true,
+				Repo: repo, GitHubRepo: repo, DefaultBranch: "main", LastDispatchSeq: seq},
+			mirror: record.DispatchReading{Key: key, Project: cfg.Project, Seq: seq, Applied: true,
+				Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry([]string{})},
+			moved: now,
+		}
+	}
+	s.putRecorded(issue(key, phase.Admitted, "in_progress", 9), issue(single, phase.Admitted, "todo", 10))
+	s.openTrees(cfg.Project, key)
+	s.in("the tasks and pull requests of "+key, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: generation, Version: 1,
+			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
+			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
+		tasks := []record.PlanTask{
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
+		}
+		steps := make([]record.PlanStep, 0, len(tasks)+1)
+		for i, agent := range []claim.Agent{"implementer", "implementer-b", "k", "k", "implementer-2"} {
+			task := &tasks[i]
+			task.Issue, task.Generation, task.PlanVersion = key, generation, version.Version
+			task.State, task.BlockText = record.TaskWaiting, "Work on task "+task.Task+"."
+			step := record.PlanStep{Issue: key, Generation: generation, Task: task.Task,
+				Position: 1, Role: "implementer", Type: "implementation", Agent: agent}
+			if agent == "k" {
+				step.AgentKey = "k"
+			}
+			steps = append(steps, step)
+		}
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "b",
+			Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"})
+		if err := s.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		var issueBranch, reviewBranch string
+		var stopped record.StepRef
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			return err
+		}
+		for i, task := range tasks {
+			branch, err := s.records.AssignTaskBranch(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task))
+			if err != nil {
+				return err
+			}
+			at := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			switch task.Task {
+			case "a":
+				issueBranch = branch
+			case "b":
+				reviewBranch, at.Position = branch, 2
+			}
+			if err := s.records.MoveTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at, record.TaskRunning); err != nil {
+				return err
+			}
+			wait, since := record.StepWaitNone, (*time.Time)(nil)
+			if task.Task == "c" {
+				wait, since = record.StepWaitAgent, &now
+			}
+			if err := s.records.SetStepWait(ctx, tx, key, generation, task.Task, wait, since); err != nil {
+				return err
+			}
+			if task.Task != "c" {
+				step := steps[i]
+				if task.Task == "b" {
+					step = steps[len(steps)-1]
+				}
+				token, err := claim.AgentToken(project, key, step.Agent)
+				if err != nil {
+					return err
+				}
+				run, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, task.Task), at,
+					record.RunStart{Claim: token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: 1},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, generation, ref.Place(), ref.Starts()), Task: task.Task,
+								Step: at.Position, Kind: at.Kind, Role: step.Role, Agent: string(token), Generation: generation, StartedAt: &version.GivenAt}
+						}})
+				if err != nil {
+					return err
+				}
+				if task.Task == "a" {
+					stopped = run.Ref
+				}
+			}
+		}
+		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
+		// once the stop ends it, as the pull request a's agent opened is.
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
+			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
+			return err
+		}
+		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
+			return err
+		}
+		if _, _, err := s.records.EndRun(ctx, tx, stopped, ""); err != nil {
+			return err
+		}
+		if err := s.records.HoldTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "e"), record.HoldEscalated); err != nil {
+			return err
+		}
+		if err := s.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: version.GivenAt}); err != nil {
+			return err
+		}
+		const reviewHead = "head-b"
+		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1251,
+			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
+			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
+			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
+		}); err != nil {
+			return err
+		}
+		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,
+			StepTask: "b", StepPlace: 2,
+			Decision: &record.ReviewDecision{State: "approved", Head: reviewHead,
+				ToldStuckHead: reviewHead, ToldStuckState: record.MergeStateBehind}}); err != nil {
+			return err
+		}
+		recorded, err := s.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
+	})
+	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
+		task := record.PlanTask{Issue: single, Generation: generation, Task: "default",
+			StepsByDefault: true, BlockText: "The project's default steps.", State: record.TaskWaiting}
+		return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil)
+	})
+	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
+	s.must("the boot", err)
+	// Dispatch's delivery rank decision, which every seed with a waiting line records since main's
+	// delivery rank: single waits first, and key holds its slot.
+	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
+		record.RankBand{Band: "none", Starting: []string{single}})
+	s.published(cfg.Project, now)
+	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }
 
 // controllerClaimPodLocator is one role process at generation 1 in the Sandbox sandbox, whose pod

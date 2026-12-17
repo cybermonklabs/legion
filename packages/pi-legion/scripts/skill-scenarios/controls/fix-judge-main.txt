@@ -1,0 +1,12 @@
+# fix-judge, the control of v-fix-judge in the check's own words (ctl-main): the head with main's
+# role texts, which hold no rule that a fix writes a red down before it runs the failed job once
+# more. Main is 5e2a1c5622fa, the merge base of the head and main when this manifest was written.
+# Each line makes one directory of the tree exactly main's: the role prompts the label's daemon
+# composes (prompts/roles, with roles/core and roles/mechanics, and prompts/go; neither holds a Go
+# file) and the skills the label's profile packs, so red-at-the-head.md is gone. Every other path
+# is the head's: scored-job.sh refuses a tree that changes a path outside the three directories.
+# ctl-main is the control the check names, main's role texts. ctl-red (fix-judge-red.txt) is the
+# second control: it differs from the head only in the rule.
+tree 5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b packages/daemon/internal/prompts/roles
+tree 5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b packages/daemon/internal/prompts/go
+tree 5e2a1c5622fa1cebeab1e38f5fe7780fd3af515b skills

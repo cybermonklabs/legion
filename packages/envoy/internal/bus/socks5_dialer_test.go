@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,6 +29,7 @@ func proxiedLookup(address string) func(string) (string, bool) {
 // never answers the SOCKS5 greeting holds the dial open: the client closes it at the connect's
 // one-second deadline, not at the bus's five-second connect timeout.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the silent proxy: %v", err)
@@ -63,7 +65,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	// row tells from the bus's five-second connect timeout (above).
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
+	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
@@ -76,8 +78,9 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 // Two connects through one dialer at once record their dial errors in the one record and read it
 // back, as a client's background recovery and a publish's replacement dial do: each dial stores on
 // the goroutine nats.go dials from while the other connect loads at the end of its attempts. Run
-// under -race (the envoy-go-race job), a record that is not synchronized fails here. Each connect
-// makes the bus's ten attempts a second apart, so this takes about ten seconds.
+// under -race, as //packages/envoy/internal/bus:bus_test runs it, a record that is not synchronized
+// fails here. Each connect makes the bus's ten attempts a second apart, so this takes about ten
+// seconds.
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
 	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"))
@@ -91,7 +94,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			time.Sleep(time.Duration(i) * 500 * time.Millisecond)
-			conn, err := connectWithContext(context.Background(), slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
+			conn, err := connectWithContext(context.Background(), newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 			if conn != nil {
 				conn.Close()
 			}

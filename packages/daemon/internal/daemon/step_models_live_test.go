@@ -25,11 +25,6 @@ package daemon
 // What the chain reads outside its own package, which no import of this file carries. Each is a
 // program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
 // declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
-//ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
-//ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
-//ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
-//ci:reads scripts/e2e/lib/step-models-check.ts scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, is its wrapper
-//ci:reads scripts/e2e/lib/dispatch-read.sh scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, sources it to run the real dispatch CLI
 
 import (
 	"bufio"
@@ -65,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -141,11 +137,9 @@ func (s servedResponse) main() bool {
 //     ends the step over the daemon's route while the claim sits idle.
 type stepModelsStep struct {
 	ended bool
-	// verdict rides the handoff completion of an ended step, as the route holds a tester's
-	// completion to one. A tester's `fail` is a step whose checks fail at the head it tests: before
-	// the call, the driver gives the daemon the check state of that head as no for a fail
-	// (writeStepRecord), and the testing move sends the issue back for a second step of the same
-	// implementer. That is how one issue gives each harness two steps its agent ended.
+	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
+	// for a second step of the same implementer. That is how one issue gives each harness two steps
+	// its agent ended.
 	verdict string
 }
 
@@ -216,7 +210,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own (late_completion_live_test.go, legionAt).
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -670,9 +664,10 @@ const (
 	stepModelsCaptureServed  = "claude-served-model"
 )
 
-// stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
+// stepModelsEvidenceEnv names the directory the run writes its evidence to. In CI the runner of
+// daemon_step_models_chain_test, step-models-chain-run.sh, sets it to a new directory of the
+// test's undeclared outputs, which the leg keeps whatever the result. Unset, as in a plain go
+// test, the run writes under its own temporary directory, so it leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
@@ -790,7 +785,8 @@ type stepModelsLive struct {
 // TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
 // captures what a real Claude Code session writes. It prints each check between its `== name` and
 // `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
+// which the runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test
+// (step-models-chain-run.sh) requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
@@ -1001,7 +997,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1022,20 +1019,18 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
+// buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
 // checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
 // resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
 // overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 
@@ -1105,10 +1100,9 @@ func (r *stepModelsLive) personsShell() cliShell {
 //
 // Issue A: its implementer ends its first and second steps itself and has its third stopped by the
 // architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each step a tester ends fails
-// at the head it tests and its completion carries the verdict `fail` (stepModelsStep's verdict),
-// which sends the issue back for another step of the same implementer. So one issue gives each
-// harness two steps its agent ended.
+// second, and its tester ends its first and has its second stopped. Each tester's completion
+// carries the verdict `fail`, which sends the issue back for another step of the same implementer.
+// So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
@@ -1221,9 +1215,11 @@ func claudeStandinEnvironment(url string) []string {
 // startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
+// which the driver stands in for. Each issue's panes work where Provision puts the issue's working
+// copy, the one directory the legion tool completes a step from.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
+	r.rt.canonicalWorkspaces(liveRepo)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
@@ -1306,7 +1302,7 @@ type stepModelsPull struct {
 // answer is the pull request as GitHub's REST API answers it.
 func (p stepModelsPull) answer() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","merged":false,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":"clean",`+
-		`"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head)
+		`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head, liveRepo, liveRepo)
 }
 
 // serveGitHub starts the run's GitHub stand-in over each issue's pull request at its head.
@@ -1367,11 +1363,12 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
 			})
+
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
@@ -1409,11 +1406,17 @@ func (r *stepModelsLive) boot() {
 // names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
 // resolves its Claude Code launch from that environment (resolveClaude). That environment is the
 // daemon's alone, not the process's.
+//
+// The boot of a tmux deployment refuses a PATH that does not lead with its launcher directory
+// (readTmux, tmux.CheckLauncherFirst), so the environment ends with tmuxBootEnviron's PATH, which
+// outranks the process's own: a later entry of the same name is the one the daemon reads
+// (envValue).
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
 	return o
 }
 
@@ -1637,11 +1640,7 @@ func (r *stepModelsLive) driveTurns() {
 // writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
 // claim's session. That is the session the pane registered. The record has a body naming the pull
 // request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
-// since a completion that names a record an earlier completion named is refused. For a tester's
-// step that fails, the daemon is then given the check state of that head as no for a fail, through
-// the intake as Dispatch's check.state_changed event of a failed result gives it (testedAs): this
-// run's Dispatch has NATS off (startHandoffDispatch), so no event of it reaches the daemon, and the
-// testing move decides by the states at the head the test record names.
+// since a completion that names a record an earlier completion named is refused.
 func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	held := r.claim(event.token)
@@ -1658,10 +1657,6 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	}
 	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
-	if r.panes[event.token].steps[event.step].verdict == "fail" {
-		testedAs(r.t, r.st.Pool(), issue.key, issue.head, false)
-		r.note("%s's checks fail at %s: the daemon holds the state of its check there as no for a fail", issue.key, issue.head)
-	}
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends

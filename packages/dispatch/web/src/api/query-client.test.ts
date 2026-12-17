@@ -919,7 +919,8 @@ test("an attempt listener that throws fails no read: the read answers, and the o
  *  too busy to take. */
 const searchTimedOut = new ApiError(503, {
   code: "SEARCH_TIMEOUT",
-  error: "the search statement ran past its 15s bound, so nothing was found",
+  error:
+    "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result",
 });
 const databaseBusy = new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
 
@@ -960,13 +961,12 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
   }
 });
 
-// TanStack passes a static query by only while an observer renders it (`Query.isStatic`), so the
-// hold is the client's own test: a search answered `503 SEARCH_TIMEOUT` that nothing renders, as
-// once the palette is closed, is sent by neither `refetchQueries` nor an invalidation of every
-// query, while a search refused for another reason is sent by each.
-test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by neither refetchQueries nor an invalidation of every query", async () => {
+// Neither refetch nor invalidation repeats a timed-out search, including when no observer
+// renders it. Both a 503 SEARCH_TIMEOUT and a marked keyword answer hold the search.
+// A busy error does not hold it.
+test("refetch and invalidation skip searches that timed out even if keyword fallback found hits", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const asked = { busy: 0, timedOut: 0 };
+  const asked = { busy: 0, fallback: 0, timedOut: 0 };
   try {
     await queryClient
       .fetchQuery({
@@ -986,13 +986,20 @@ test("a search answered 503 SEARCH_TIMEOUT that nothing renders is sent again by
         queryKey: ["search", "sextant"],
       })
       .catch(() => undefined);
-    expect(asked).toEqual({ busy: 1, timedOut: 1 });
+    await queryClient.fetchQuery({
+      queryFn: async () => {
+        asked.fallback += 1;
+        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
+      },
+      queryKey: ["search", "navigation"],
+    });
+    expect(asked).toEqual({ busy: 1, fallback: 1, timedOut: 1 });
 
     await queryClient.refetchQueries();
-    expect(asked).toEqual({ busy: 2, timedOut: 1 });
+    expect(asked).toEqual({ busy: 2, fallback: 1, timedOut: 1 });
 
     await queryClient.invalidateQueries({ refetchType: "all" });
-    expect(asked).toEqual({ busy: 3, timedOut: 1 });
+    expect(asked).toEqual({ busy: 3, fallback: 1, timedOut: 1 });
   } finally {
     queryClient.clear();
   }
@@ -1080,6 +1087,44 @@ test("a search the reader asks again after 503 SEARCH_TIMEOUT is asked once more
   } finally {
     unsubscribe();
     queryClient.clear();
+  }
+});
+
+// A local correction cancels a read that started after marked hits. Restart the reader's
+// request once so the answer includes changes that arrived before the correction.
+test("a post correction restarts a manual search that followed marked keyword hits", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["search", "astrolabe"];
+  type Result = { degraded?: string; text: string };
+  const pending: ((data: Result) => void)[] = [];
+  const observer = new QueryObserver(client, {
+    queryFn: () => {
+      const { promise, resolve } = Promise.withResolvers<Result>();
+      pending.push(resolve);
+      return promise;
+    },
+    queryKey,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    await settle();
+    const marked = { degraded: "meaning_timeout", text: "keyword hit" };
+    pending[0]?.(marked);
+    await settle();
+    void observer.refetch();
+    await settle();
+    expect(pending).toHaveLength(2);
+    replaceQueryData(client, queryKey, { ...marked, text: "edited keyword hit" });
+    await settle();
+    expect(pending).toHaveLength(3);
+    pending[1]?.({ text: "old hit" });
+    pending[2]?.({ text: "new hit" });
+    await settle();
+    expect(client.getQueryData<Result>(queryKey)).toEqual({ text: "new hit" });
+    expect(pending).toHaveLength(3);
+  } finally {
+    unsubscribe();
+    client.clear();
   }
 });
 
@@ -1216,13 +1261,22 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and moves in 1 ms steps until `ms` have passed, so each request reads its retry's due time
+ * whether Bun runs the retry inside `jest.advanceTimersByTime` or after it returns, as long as the
+ * request goes out within the turns `settle` gives it before the next step. Which of the two Bun
+ * does depends on whether anything earlier in the file's run awaited a real event-loop task, such
+ * as a real timer, `setImmediate` or file read
+ * (docs/testing/a-dispatch-unit-test-runs-in-random-order.md).
  */
-async function refusedReadStarts(headers: Record<string, string>, ms: number): Promise<number[]> {
+async function refusedReadStarts(
+  headers: Record<string, string>,
+  ms: number,
+  code = "OVERLOADED"
+): Promise<number[]> {
   const starts: number[] = [];
   const client = createApiClient(async () => {
     starts.push(Date.now());
-    return Response.json({ code: "OVERLOADED", error: "busy" }, { headers, status: 503 });
+    return Response.json({ code, error: "busy" }, { headers, status: 503 });
   });
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -1235,11 +1289,14 @@ async function refusedReadStarts(headers: Record<string, string>, ms: number): P
   jest.useFakeTimers();
   try {
     void queryClient
-      .fetchQuery({ queryFn: () => client.whoAmI(), queryKey: ["whoami"] })
+      .fetchQuery({
+        queryFn: () => client.search("navigation"),
+        queryKey: ["search", "navigation"],
+      })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1) {
       await settle();
-      jest.advanceTimersByTime(10);
+      jest.advanceTimersByTime(1);
     }
     await settle();
   } finally {
@@ -1262,10 +1319,20 @@ test("a read refused with Retry-After: 2 is retried no sooner than 2 s later and
   }
 });
 
+test("a busy search honors Retry-After and stops after two retries", async () => {
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    expect(await refusedReadStarts({ "Retry-After": "1" }, 4_100, "SEARCH_BUSY")).toEqual([
+      0, 1_000, 2_000,
+    ]);
+  } finally {
+    random.mockRestore();
+  }
+});
+
 test("a read refused without Retry-After is retried at 500 ms", async () => {
   const starts = await refusedReadStarts({}, 700);
-  expect(starts[1]).toBeGreaterThanOrEqual(500);
-  expect(starts[1]).toBeLessThan(510);
+  expect(starts[1]).toBe(500);
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {

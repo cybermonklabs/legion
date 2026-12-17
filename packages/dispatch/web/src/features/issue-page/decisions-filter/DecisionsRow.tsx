@@ -4,14 +4,12 @@ import { Link } from "react-router-dom";
 import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageMutedText,
   pageOwnWordsRule,
-  pageQuietText,
   pageWordsText,
 } from "../../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
@@ -127,7 +125,8 @@ export function DecisionsRow({
   /** Whether this row draws what its focus adds: it has the focus, the reader pinned it open,
    *  or the cycle key opens every body. */
   body: boolean;
-  /** The decisions document a decision is a block of, which its Keep writes against. */
+  /** The document a decision's `decision` block stands in - the spec, or another document of the
+   *  issue - which its Keep writes against. */
   document?: Artifact;
   entry: DecisionsEntry | NamedEntry;
   focused: boolean;
@@ -161,7 +160,7 @@ export function DecisionsRow({
   const node = entry.node;
   // Each person the row names, by the page's one rule for naming one (`AgentText.author`): a
   // name and a shape, never an id, and whether they are the reader (R9, R22, R34).
-  const agentText = useAgentText();
+  const agentText = useAgentText(entry);
   const person = (actor: Actor | undefined): RowPerson => ({
     kind: authorKind(actor),
     name: agentText.author(actor),
@@ -264,7 +263,12 @@ export function DecisionsRow({
             <NodeOptions body={body} node={node} writer={writer} />
           )}
           {node.answer === undefined ? null : (
-            <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
+            <AskAnswer
+              answerer={agentText.author(node.answer.by)}
+              focused={focused}
+              node={node}
+              own={ownAnswer}
+            />
           )}
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />

@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json newTourContract (the path built runtime-relative ../../../../.., then opened: the committed /api/v2 document the route tour's contract subtest holds every answer to)
-
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route
 // the rules of /api/v2 bind - every route but the rows of the INFRA-979 tree and the test hooks -
 // each a request the route answers with a status the step names, on a server of its own
@@ -36,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -50,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourStep is one call of one /api/v2 route the tour makes: the route, what the call needs made
@@ -62,15 +60,19 @@ type tourStep struct {
 	// Name tells apart two steps of one route; empty for a route's only step.
 	Name string
 	// Setup makes what the request names on the tour's database - an issue, a document, an ask -
-	// tells the tour's fakes what to answer, and answers the request. It runs once for each
-	// subtest that sends the step, so each send has objects of its own to change.
+	// tells the tour's fakes what to answer, and answers the request. The tour runs it once for
+	// each subtest that sends the step, so each send has objects of its own to change;
+	// TestV2RouteTourRefusalsAreListedOnTheirOperations runs it once a step, since its refusals
+	// change nothing.
 	Setup func(t *testing.T, tour *routeTour) tourRequest
 	// Status is the status the request is answered with.
 	Status int
 	// Missing are the path values that name an object Dispatch stores (decision 11), each with a
 	// value no stored object has and the 404 code the route answers it with; empty for a route
 	// whose path names none. Never a {session_id}, the {id} of an agent mark or the
-	// app-installation read's {owner}/{repo}, which keep today's answer (ruling A).
+	// app-installation and forward-merge reads' {owner}/{repo}, which keep today's answer
+	// (ruling A), nor the snippet read's {owner}/{repo}, whose answer tells no reader which
+	// repositories projects name.
 	Missing []tourMissing
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
 	// not the identity layer's NO_IDENTITY; empty where it is.
@@ -99,6 +101,9 @@ type tourRequest struct {
 	// none: a tourRefusal's change sets it to draw a refusal of the keyed layer, which holdRefusal
 	// sends unkeyed (refusalKeyedStatusChange).
 	Key string
+	// Header is the request's own headers beside the ones send sets, such as the If-Match a
+	// conditional write names; nil for none.
+	Header http.Header
 }
 
 // tourUpload is a multipart upload's body: its fields, and its file.
@@ -171,11 +176,9 @@ func tourSteps() []tourStep {
 // and holds each step to what every route answers alike:
 //
 //   - every-route-has-a-step: a mounted route with no step fails, so the tour covers the table.
-//   - steps: each step is answered its status.
-//   - contract: each step's answer holds to the response the committed /api/v2 document declares
-//     for its operation at the status it was answered - every required member present, no member
-//     the schema does not declare, a content type the document names - and a route no step
-//     recorded an answer of fails (R6).
+//   - contract: each step answers with the expected status. The same response must match the
+//     committed /api/v2 document for that operation and status: required members, declared
+//     members and content type. A route with no recorded answer fails (R6).
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -189,18 +192,35 @@ func tourSteps() []tourStep {
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
+//   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
+//     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
+//     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
+//     body to its own tag, and a row that names NoETag carries no ETag.
+//
+// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
+// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
+// counts the whole event log, so a write a subtest beside them made on a shared tour would read
+// as the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
-	steps := tourSteps()
 
 	t.Run("every-route-has-a-step", func(t *testing.T) {
+		t.Parallel()
+		// The route table the tour's server mounts: routes() of a server with its test hooks in, which
+		// needs no store or tour, as the package's other tests of the table read it.
+		routes := map[string]bool{}
+		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+			if route.v2Bound() {
+				routes[route.Method+" "+route.Pattern] = true
+			}
+		}
+		steps := tourSteps()
 		stepped := map[string]bool{}
 		for _, step := range steps {
 			stepped[step.route()] = true
 		}
 		var missing []string
-		for _, route := range slices.Sorted(maps.Keys(tour.routes)) {
+		for _, route := range slices.Sorted(maps.Keys(routes)) {
 			if !stepped[route] {
 				missing = append(missing, route)
 			}
@@ -208,23 +228,14 @@ func TestV2RouteTour(t *testing.T) {
 		if len(missing) > 0 {
 			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
 				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
-				len(missing), len(tour.routes), strings.Join(missing, "\n\t"))
-		}
-	})
-
-	t.Run("steps", func(t *testing.T) {
-		for _, step := range steps {
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
-				if response := tour.send(t, route, request, ""); response.Code != step.Status {
-					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-			})
+				len(missing), len(routes), strings.Join(missing, "\n\t"))
 		}
 	})
 
 	t.Run("contract", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		contract := newTourContract(t)
 		recorded := map[string]bool{}
 		for _, step := range steps {
@@ -252,6 +263,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("unknown-keys", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -281,6 +295,9 @@ func TestV2RouteTour(t *testing.T) {
 	// caller with no credential, so neither makes a subtest below: a skipped subtest reads as a pass
 	// and fails the skip counter (scripts/database-skips.sh).
 	t.Run("undeclared-members", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -307,6 +324,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("missing-objects", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
@@ -332,6 +352,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("unauthenticated", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			if tour.stepRoute(t, step).Auth == authPublic {
 				continue
@@ -350,12 +373,16 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("replays", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
-			if step.Method == http.MethodGet {
+			route := tour.stepRoute(t, step)
+			// A route that does not accept an Idempotency-Key has no replay to check.
+			if !keyedMethod(route) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
@@ -388,6 +415,43 @@ func TestV2RouteTour(t *testing.T) {
 			})
 		}
 	})
+
+	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
+	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
+	t.Run("conditional-reads", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
+		held := 0
+		for _, step := range steps {
+			if step.Method != http.MethodGet || step.Status != http.StatusOK {
+				continue
+			}
+			t.Run(step.name(), func(t *testing.T) {
+				route := tour.stepRoute(t, step)
+				request := step.Setup(t, tour)
+				// A write the setup left running would land between two reads and move the answer
+				// as a write does, which is no fault of the layer's.
+				awaitBackgroundWrites(t, tour.served)
+				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+					sending := tour.request(t, route, request, "")
+					if gzip {
+						sending.Header.Set("Accept-Encoding", "gzip")
+					}
+					if ifNoneMatch != "" {
+						sending.Header.Set("If-None-Match", ifNoneMatch)
+					}
+					return tour.serve(sending)
+				}
+				if requireConditionalReads(t, route, read) {
+					held++
+				}
+			})
+		}
+		if held == 0 {
+			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
+		}
+	})
 }
 
 // stepRoute is the mounted route step calls, looked up as the tests of the tour look one up
@@ -399,8 +463,8 @@ func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
 
 // keepsItsAnswer reports whether param, a wildcard of route that request fills, names no object
 // Dispatch stores, so a value no object has keeps today's answer rather than a 404 (ruling A,
-// tourStep.Missing): a {session_id}, the {id} of an agent mark, and the app-installation read's
-// {owner} and {repo}.
+// tourStep.Missing): a {session_id}, the {id} of an agent mark, the app-installation and
+// forward-merge reads' {owner} and {repo}, and the snippet read's.
 func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
 	switch {
 	case param == "session_id":
@@ -408,7 +472,8 @@ func keepsItsAnswer(route apiRoute, request tourRequest, param string) bool {
 	case param == "id" && route.Pattern == "/api/v2/me/marks/{kind}/{id}":
 		return request.Path["kind"] == "agent"
 	case param == "owner" || param == "repo":
-		return strings.HasSuffix(route.Pattern, "/app-installation")
+		return strings.HasSuffix(route.Pattern, "/app-installation") || strings.HasSuffix(route.Pattern, "/forward-merge") ||
+			strings.HasSuffix(route.Pattern, "/snippet")
 	}
 	return false
 }
@@ -458,6 +523,11 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	sending := httptest.NewRequest(route.Method, target, body)
 	sending.Header.Set("Content-Type", contentType)
+	for name, values := range request.Header {
+		for _, value := range values {
+			sending.Header.Add(name, value)
+		}
+	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
 	}
@@ -527,7 +597,7 @@ func brokerAnswers(method, path string, status int, body map[string]string) func
 		before, answered := secrets.answers[route]
 		secrets.mu.Unlock()
 		secrets.answer(method, called, status, body)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			secrets.mu.Lock()
 			defer secrets.mu.Unlock()
 			if answered {
@@ -733,12 +803,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

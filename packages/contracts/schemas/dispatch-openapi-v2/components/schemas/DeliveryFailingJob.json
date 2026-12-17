@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "failures": {
+      "type": "integer"
+    },
+    "last_failed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "last_run_url": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "results": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "failures",
+    "results",
+    "last_failed_at",
+    "last_run_url"
+  ],
+  "type": "object"
+}

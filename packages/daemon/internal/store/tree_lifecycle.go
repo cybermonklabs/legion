@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -258,7 +259,7 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 // nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
 // still runs is waited on, since it still runs in this tree's resources.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and c.state <> 'retired'
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
 		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
@@ -378,4 +379,50 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 		return "", fmt.Errorf("read the tree issue %s's Sandbox belongs to: %w", issue, err)
 	}
 	return home, nil
+}
+
+// PlanAgents is each usable named slot of the plan in force, with the own role used by its
+// starts and App (pods.AgentRoleSQL). An existing claim keeps its recorded role after plan edits;
+// before a claim exists, the first current planned step supplies the role. A retained name
+// reserved for another configured role gets no named slot: its steps use canonical role slots.
+// A plan-defined role's cross-role or unnamed step also needs its canonical slot, because the
+// runtime's configured roles do not provide one. Owner steps, absent plans and other projects
+// contribute none. Resolve each distinct named agent once before checking reserved identities.
+func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
+	what := fmt.Sprintf("read the agents of the plan of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
+		rows, err := tx.Query(ctx, (`with role_steps as materialized (
+			select s.issue, s.generation, s.role, s.agent, s.agent_key from plan_steps s
+			join issues i on i.key = s.issue and i.generation = s.generation
+			where i.key = $2 and lower(i.project) = $1), `+
+			pods.AgentRolesCTE("role_steps"))+
+			(` select role, agent from agent_roles
+			union
+			select s.role, s.role from role_steps s
+			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
+				pods.AgentRoleJoinSQL("s")+
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+			project, issue)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		defer rows.Close()
+		agents := map[claim.Agent]claim.Role{}
+		for rows.Next() {
+			var role, stored string
+			if err := rows.Scan(&role, &stored); err != nil {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			name := claim.Agent(stored)
+			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
+			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+				continue
+			}
+			agents[name] = claim.Role(role)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return agents, nil
+	})
 }

@@ -1,14 +1,14 @@
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
-
 import type { DisplayTree } from "../../api/types";
-import { pageQuietText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { drawnLine, firstLineOf } from "./first-line";
 import { lineReading, type ParentLine, type TreeNode } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
@@ -52,7 +52,7 @@ export function useNodeLine(
   );
   const markdown = "markdown" in reading ? reading.markdown : undefined;
   // A stored text with no reading is parsed here, once for as long as the line draws it, as the
-  // row's own words are (`RowText.tsx`'s `ParsedText`), and its parse is drawn as a reading is:
+  // row's own words are (`RowText`), and its parse is drawn as a reading is:
   // the projection runs again on every name the page publishes, and handed the text alone it
   // would parse it again each time. The parse keeps soft breaks as line breaks, as the
   // projection's parse of a first line does, and the text goes beside it, so the line names only
@@ -69,7 +69,7 @@ export function useNodeLine(
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,
-    { firstLine: markdown !== undefined, issue: source?.issue, surface }
+    { firstLine: markdown !== undefined, issue: source?.issue, surface, taskComments: EMPTY_CUT }
   );
   const words = "none" in reading ? "" : text?.text;
   const key = "key" in reading ? reading.key : undefined;
@@ -186,7 +186,7 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
  * (deleted-post R3).
  */
 export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(deleted.by);
   return (
     <DeletedBody
       {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}

@@ -246,6 +246,9 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
 		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
 	}
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
 	root, child := readIssue(t, r.pool, pathRoot), readIssue(t, r.pool, pathChild)
 	if root.Generation != 2 || child.Generation != 1 || child.Tree != pathRoot {
@@ -255,7 +258,7 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantUntold("after the root's re-admission, the old run's credit standing", pathChild)
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, r.holderAgent(pathChild), map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	r.wantTold("after the next run read the version its holder stood on, the old run's credit standing", pathChild, record.AudienceHolder, 4, false)
 

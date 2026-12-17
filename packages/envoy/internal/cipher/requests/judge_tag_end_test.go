@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood: the broker's docs say that
@@ -27,13 +26,8 @@ import (
 // load refuses (judge-out-of-range), so the key is served nowhere. The release is refused as a key
 // no longer served, with no broken-chain line and no end, and once the key is served again with a
 // tag that admits the grant, the same grant releases.
-//
-// At 3b501fde both changes only pause the grant: the release is refused as a broken chain
-// (record.MayJudge, ahead of judgeStillDecides), nothing ends it, and once the tag is back at 900
-// the same grant releases again. At ab4e4ca the paused row ends the grant for good instead, with
-// the reason that the key carries no judge tag.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	t.Parallel()
 	deel := func(judge int) memory.Secret {
 		s := policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")
 		if judge == 0 {
@@ -57,8 +51,7 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 			if release, err := m.Values(t.Context(), judged, session, ReleaseCall{}); err != nil || releasedValue(release, "DEEL_API_KEY") == "" {
 				t.Fatalf("Values before the retag = %+v, %v; want DEEL_API_KEY released", release, err)
 			}
-			capture := &logtest.Recorder{}
-			logtest.SetDefault(t, capture)
+			capture := captureRecords(m)
 			retag(t, m, deel(c.judge))
 			release, err := m.Values(t.Context(), judged, session, ReleaseCall{})
 			if c.pauses {

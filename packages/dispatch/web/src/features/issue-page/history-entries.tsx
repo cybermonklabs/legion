@@ -1,20 +1,21 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import {
   pageHairBg,
-  pageInkText,
   pageKindTag,
-  pageLineBorder,
   pageMarkBg,
-  pageMutedText,
-  pageQuietText,
   pageRowAct,
   pageStateText,
   pageStatusProgressText,
 } from "../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
@@ -23,8 +24,10 @@ import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildReferencePath, documentRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
@@ -223,9 +226,11 @@ export function Entry({
         <span className="min-w-40 flex-1 break-words" data-node-words="">
           {head}
           {/* `main`'s line links a document's name in the application's link blue, which
-              Details draws in no line: those two lines are the history's own. So is a line that
-              names a block by its node's words, where `main`'s names it by its id. */}
-          {entry.event.type === "artifact.created" || entry.event.type === "artifact.renamed" ? (
+              Details draws in no line: those three lines are the history's own. So is a line
+              that names a block by its node's words, where `main`'s names it by its id. */}
+          {entry.event.type === "artifact.created" ||
+          entry.event.type === "artifact.renamed" ||
+          entry.event.type === "artifact.restored" ? (
             <DocumentLine artifact={entry.event.payload.artifact} description={entry.description} />
           ) : entry.block === undefined ? (
             <ActivityLine description={entry.description} event={entry.event} issueKey={issueKey} />
@@ -624,6 +629,7 @@ function Turn({
       className={`${ENTRY} flex min-w-0 flex-col ${marked ? `rounded-r-md ${pageMarkBg}` : ""}`}
       data-history-item={turn.id}
       data-history-kind={turn.kind}
+      data-issue-comment-result={turn.kind === "comment" ? turn.id : undefined}
     >
       <p className="min-w-0 break-words">
         <Link
@@ -645,10 +651,12 @@ function Turn({
       <div className={WORDS} data-node-words="">
         {turn.deleted === null ? (
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={turn.body}
             source={textSourceOf(turn.kind, turn.id, issueKey)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
+            wholeText
           />
         ) : (
           <DeletedLine deleted={turn.deleted} />
@@ -662,7 +670,7 @@ function Turn({
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
               // for the reader to write there.
-              if (phone) drawer?.setOpen(false);
+              if (phone) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,
                 id: turn.id,

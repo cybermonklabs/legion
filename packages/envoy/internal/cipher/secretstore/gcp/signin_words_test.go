@@ -1,10 +1,3 @@
-// How the GCP writer names the credential it signed in with (Identity), through the sources
-// gcptest arms: the source and the account each source can name, or that the principal is
-// unknown, learned with no userinfo call. The agent-secrets CLI's tests (cmd/cipher
-// secret_gcp_test.go) check only that a form prints these words, in its using line and in the
-// refusal of a store; these check the words themselves. signin_sources_test.go checks the words of
-// the sources Google's own loaders read.
-
 package gcp_test
 
 import (
@@ -21,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// TestIdentityNamesThePrincipalOfEachSource: Identity names the account each source's credential
-// acts as where the source can name one - the metadata server's email, a service account key
-// file's client_email, a gcloud login's account; the metadata server's identity generically where
-// its email read does not answer; and the principal as unknown for a person's own credentials
-// file, which holds no email. No sign-in makes a userinfo call to learn it, each signs in and makes
-// a store call, and a create the store refuses PermissionDenied says so and reads as access
-// denied.
 func TestIdentityNamesThePrincipalOfEachSource(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseNoGcloud's, gcptest.UseNoADC's and gcptest.UseGcloud's t.Setenv).
 	const (

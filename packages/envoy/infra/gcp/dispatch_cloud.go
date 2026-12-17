@@ -99,8 +99,10 @@ type dispatchDatabase struct {
 	// signing is the signing-key set, one generated key per generation of
 	// signingKeyGenerations and in that order: the first signs every new cookie, every one
 	// verifies.
-	signing       []*random.RandomPassword
-	agentToken    *random.RandomPassword
+	signing []*random.RandomPassword
+	// agentToken is the shared agent token, DISPATCH_AGENT_TOKEN, and "" with sharedAgentToken
+	// false.
+	agentToken    pulumi.StringOutput
 	listenerToken *random.RandomPassword
 	principal     pulumi.StringOutput
 	// poolRoot is the path every principal of the cluster's Workload Identity pool starts with,
@@ -117,8 +119,10 @@ type dispatchDatabase struct {
 	listenerSeedAccessor *secretmanager.SecretIamMember
 	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
 	// chatTokenSecret: each is the per-secret grant that one feature's mounted secret needs.
-	azureKeyAccessor  *secretmanager.SecretIamMember
-	chatTokenAccessor *secretmanager.SecretIamMember
+	// legionStateTokenAccessors are the grants of legionStateTokens' secrets, one each, in its order.
+	azureKeyAccessor          *secretmanager.SecretIamMember
+	chatTokenAccessor         *secretmanager.SecretIamMember
+	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
 func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption) (pulumi.ProviderResource, error) {
@@ -179,8 +183,12 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 			if err != nil {
 				return nil, err
 			}
+			// minPortsPerVm keeps each node at 1,024 ports at least, and dynamic port allocation
+			// doubles a node's ports on demand up to 65,536. Google refuses dynamic port allocation
+			// while endpoint-independent mapping is on, so the NAT turns that off.
 			_, err = compute.NewRouterNat(ctx, s.hostname, &compute.RouterNatArgs{
 				Router: router.Name, Region: pulumi.String(s.region), NatIpAllocateOption: pulumi.String("AUTO_ONLY"), SourceSubnetworkIpRangesToNat: pulumi.String("ALL_SUBNETWORKS_ALL_IP_RANGES"),
+				MinPortsPerVm: pulumi.Int(1024), EnableDynamicPortAllocation: pulumi.Bool(true), MaxPortsPerVm: pulumi.Int(65536), EnableEndpointIndependentMapping: pulumi.Bool(false),
 			}, child)
 			if err != nil {
 				return nil, err
@@ -220,7 +228,7 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 	child := pulumi.Parent(comp)
 	// The cluster's Workload Identity pool; GKE accepts only the project's own, <project id>.svc.id.goog.
 	workloadPool := vpc.project.ProjectId().Elem().ApplyT(func(id string) string { return id + ".svc.id.goog" }).(pulumi.StringOutput)
-	cluster, err := container.NewCluster(ctx, s.hostname, &container.ClusterArgs{
+	clusterArgs := &container.ClusterArgs{
 		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network.ID(), Subnetwork: vpc.subnetwork.ID(),
 		IpAllocationPolicy:   &container.ClusterIpAllocationPolicyArgs{},
 		PrivateClusterConfig: &container.ClusterPrivateClusterConfigArgs{EnablePrivateNodes: pulumi.Bool(true), EnablePrivateEndpoint: pulumi.Bool(false)},
@@ -232,7 +240,11 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 		},
 		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{WorkloadPool: workloadPool},
 		DeletionProtection:     pulumi.Bool(s.deletionProtection),
-	}, child)
+	}
+	if s.rbacSecurityGroup != "" {
+		clusterArgs.AuthenticatorGroupsConfig = &container.ClusterAuthenticatorGroupsConfigArgs{SecurityGroup: pulumi.String(s.rbacSecurityGroup)}
+	}
+	cluster, err := container.NewCluster(ctx, s.hostname, clusterArgs, child)
 	if err != nil {
 		return nil, err
 	}
@@ -437,9 +449,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		}
 		signing = append(signing, key)
 	}
-	agentToken, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
-	if err != nil {
-		return nil, err
+	agentToken := pulumi.String("").ToStringOutput()
+	if s.sharedAgentToken {
+		token, err := random.NewRandomPassword(ctx, s.hostname+"-agent-token", &random.RandomPasswordArgs{Length: pulumi.Int(48), Special: pulumi.Bool(false)}, child)
+		if err != nil {
+			return nil, err
+		}
+		agentToken = token.Result
 	}
 	// The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
 	// bearer, and its credential is its own, never a key of the Secret holding the database URL
@@ -508,11 +524,21 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	// Each Legion state reader token is read by the app at each whole read through the CSI driver,
+	// so the pods' principal needs a per-secret accessor grant on each, named by its project key.
+	var legionStateTokenAccessors []*secretmanager.SecretIamMember
+	for i, key := range s.legionStateTokens {
+		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+		legionStateTokenAccessors = append(legionStateTokenAccessors, accessor)
+	}
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 
@@ -588,6 +614,19 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// google-beta/services/sql/resource_sql_database_instance.go:449-462), so switching between
 	// ZONAL and REGIONAL updates the instance in place: Cloud SQL restarts it once, and the change
 	// cannot be stopped once started.
+	//
+	// DatabaseFlags sets cloudsql.enable_pg_textsearch to on, which makes Cloud SQL load
+	// pg_textsearch in shared_preload_libraries. Dispatch's migrations create that extension
+	// (20261208053027_pg_textsearch.up.sql), and a server that does not preload it refuses the
+	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
+	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
+	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
+	// apply that sets it restarts an instance where it was off, once. The provider
+	// declares settings.database_flags as an optional set that is not computed
+	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
+	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
+	// list of flags: a flag set on the instance outside this program is removed by the next apply
+	// that updates the instance, unless the program declares it.
 	instance, err := sql.NewDatabaseInstance(ctx, s.hostname, &sql.DatabaseInstanceArgs{
 		DatabaseVersion: pulumi.String(s.databaseVersion), Region: pulumi.String(s.region), DeletionProtection: pulumi.Bool(s.deletionProtection),
 		Settings: &sql.DatabaseInstanceSettingsArgs{
@@ -595,6 +634,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
 			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
+			DatabaseFlags:       sql.DatabaseInstanceSettingsDatabaseFlagArray{sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")}},
 		},
 	}, instanceOpts...)
 	if err != nil {

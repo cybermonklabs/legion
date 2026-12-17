@@ -14,8 +14,6 @@ import (
 	"fmt"
 )
 
-// BlockAttribute is one attribute of a typed block: the name the schema declares it under, and
-// what it holds.
 type BlockAttribute struct {
 	Name string
 	BlockAttributeSchema
@@ -25,7 +23,6 @@ type BlockAttribute struct {
 // the order the renderer writes them in a typed block's markdown.
 type BlockAttributes []BlockAttribute
 
-// Lookup is the attribute named name and whether the type declares it.
 func (a BlockAttributes) Lookup(name string) (BlockAttributeSchema, bool) {
 	for _, attribute := range a {
 		if attribute.Name == name {
@@ -35,14 +32,11 @@ func (a BlockAttributes) Lookup(name string) (BlockAttributeSchema, bool) {
 	return BlockAttributeSchema{}, false
 }
 
-// Get is the attribute named name, or the zero schema when the type declares none, for a caller
-// reading one field of an attribute it has already accepted.
 func (a BlockAttributes) Get(name string) BlockAttributeSchema {
 	attribute, _ := a.Lookup(name)
 	return attribute
 }
 
-// Has reports whether the type declares an attribute named name.
 func (a BlockAttributes) Has(name string) bool {
 	_, ok := a.Lookup(name)
 	return ok

@@ -189,12 +189,14 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 		onClaude: claim.RoleReviewer,
 		backends: map[claim.Role]runtime.Backend{},
 	}
-	// The backends map is the one the API server reads through cfg.BackendFor, and it is empty
+	// The backends map is the one the API server reads through the daemon's roleBackends for a
+	// role the plan of the claim's issue does not define, and it is empty
 	// while the daemon boots: boot resolves Claude Code's binary, its bun and its plugin
 	// directory for every backend the configuration names (the daemon's resolveClaude), and this
 	// pod has no Claude Code to resolve. The role is put on that backend once the daemon is up,
-	// because the refusal under test reads that map and nothing else (api's compact, over
-	// Options.Backend, which the daemon fills from config.Config.BackendFor); the alternative
+	// because the refusal under test reads that map and nothing else for such a role (api's
+	// compact, over Options.Backend, which the daemon fills from roleBackends: the plan of the
+	// claim's issue first, then config.Config.BackendFor); the alternative
 	// would put some other binary on a real resolver's path and claim it is Claude Code. The
 	// map is written after the boot that read it because a Config's WorkerBackends is a map and
 	// every copy of the Config shares it, which is how internal/daemon's own pod-update tests
@@ -350,10 +352,9 @@ func (r *claimCompactionLive) overrides() overrides {
 // The root architect's issue stands in accepting rather than in a worker phase, for the same
 // repair: it has an architect's claim and no phase worker's, and the repair would read the
 // planner a planning issue names, find no claim at all and start one. Accepting is the phase
-// whose role is the architect (phase.RoleFor), where no phase worker runs, so the repair
-// passes over it as it passes over every architect. Its slot is the one a daemon would not hold:
-// accepting keeps none (record.KeepsSlot), so admission's release takes it back (admit's
-// releaseSlots).
+// whose role is the architect (the owner's acceptance), where no phase worker runs, so the repair
+// passes over it as it passes over every architect. The issue has no live binding, so
+// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *claimCompactionLive) seed() {
 	t := r.t
 	t.Helper()
@@ -363,11 +364,11 @@ func (r *claimCompactionLive) seed() {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, seeded := range r.seededPanes() {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: seeded.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: seeded.issue,
 				Project: r.cfg.Project, Title: seeded.title, Phase: seeded.at, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, seeded.at); err != nil {
 				return err
 			}
 		}
@@ -798,8 +799,8 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		r.token(r.ladder, r.onClaude), r.ladder, r.onClaude,
 		http.StatusConflict, "CLAIM_NOT_ON_OMP", runtime.Backends[runtime.BackendClaude].Name, compactNamesFreshSession)
 
-	// The project's controller is no role a claim token is built from, so the controller's own
-	// door — the only one that names a role at all — refuses it by name, for both operations.
+	// The controller's own door, the only one that names a role at all, takes only the six
+	// workflow roles, so it refuses the project's controller by name, for both operations.
 	r.refusedByController("compact naming role controller", "/legion/v1/claims/compact",
 		api.ClaimRequest{Issue: r.refusing, Role: string(claim.RoleController)},
 		http.StatusBadRequest, "INVALID_ROLE", "the project's controller is none of them")
@@ -1511,7 +1512,7 @@ func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 		}
 		var entry compactionEntry
 		if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
-			continue // Not an entry of this shape; every line of the transcript is read here.
+			continue
 		}
 		if entry.Type == "compaction" {
 			entries = append(entries, entry)

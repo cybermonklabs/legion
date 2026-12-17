@@ -94,7 +94,8 @@ var (
 	// the machine makes a new key and logs in with it. The record stays pending.
 	ErrKeyBindsReadToken = errors.New("a live read token is bound to this machine login's key, and a key that signs launcher proofs is bound to no read token: make a new key and log in with it")
 	// ErrScopesRequired refuses an approval of a Dispatch sign-in that did not state its approved
-	// scope set, including the empty set. The API answers it 400 SCOPES_REQUIRED.
+	// scope set, including the empty set, or a box-approve decision that grants anything other
+	// than approve alone. The API answers it 400 SCOPES_REQUIRED.
 	ErrScopesRequired = errors.New("a Dispatch sign-in approval requires scopes")
 	// ErrScopeNotAsked refuses the approval of a Dispatch sign-in that names a scope the sign-in
 	// did not ask for. The API answers it 400 SCOPE_NOT_ASKED.
@@ -102,9 +103,9 @@ var (
 	// ErrMachineLoginTakesNoScopes refuses the approval of a machine login that carries scopes,
 	// the empty list included. The API answers it 400 SCOPE_NOT_ASKED, as ErrScopeNotAsked.
 	ErrMachineLoginTakesNoScopes = errors.New("a machine login takes no scopes")
-	// ErrDenialTakesNoScopes refuses a denial that carries scopes, the empty list included, of a
-	// Dispatch sign-in or of a machine login: a denial grants nothing, so it names nothing to
-	// grant, and Dispatch forwards scopes on an approval alone. The API answers it 400
+	// ErrDenialTakesNoScopes refuses a denial that carries scopes, the empty list included. A
+	// denial grants nothing, so it names nothing to grant, and Dispatch forwards scopes on an
+	// approval alone. The API answers it 400
 	// SCOPES_ON_DENIAL. Nothing is decided, and the record stays pending.
 	ErrDenialTakesNoScopes = errors.New("a denial takes no scopes")
 	// ErrNotLive is Refreshed's and Live's refusal for a launcher credential that is revoked or
@@ -124,7 +125,7 @@ var (
 // replacement. Two of its three parts are this tree's:
 //
 //   - the broker's client at Dispatch gives one call 5 s (internal/dispatch/cipher's
-//     defaultTimeout), so an approve reaches the broker within 5 s of that call or not at all;
+//     CallTimeout), so an approve reaches the broker within 5 s of that call or not at all;
 //   - the broker ends every request's context 45 s after it arrives (cmd/cipherd's
 //     requestDeadline, wire.RequestDeadline, which withRequestDeadline puts on the request), so the
 //     approval's transaction, whose now() the window is measured to, begins within 45 s of the
@@ -189,8 +190,11 @@ type Service struct {
 	// device login moves its expiry.
 	CredentialLifetime time.Duration
 	// Clock is what an approval stamps its credential's expiry from, CredentialLifetime past its
-	// present; nil is the wall clock (clock.Real), and a test hands it a clocktest.Fake to read
-	// that expiry exactly.
+	// present, what LoginDevice stamps a login's deadline from, PendingTTL past its present, and
+	// what a deny's member-kind read of Dispatch is bounded on (readServiceDenier,
+	// projectaccess.RelayedReadBound); nil is the wall clock (clock.Real). A test hands it a
+	// clocktest.Fake to read either stamp exactly, and to end that read at its bound by moving the
+	// fake rather than by waiting the bound out.
 	Clock clock.Clock
 
 	// OAuth is the device grant a person's machine logs in through; nil when the broker runs none.
@@ -320,7 +324,7 @@ func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time
 // transaction took and never waits for another, and a refused login leaves no jti behind. The
 // record's code is the user code; the machine polls with its device code. The record also carries
 // the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL after now.
+// the policy version, and an expiry PendingTTL past Clock's present.
 //
 // form's scope (DeviceScope, servedScope) decides what the record is, and the record keeps it in
 // its dispatch_scopes column (migration 0053), which credential_requests' append-only trigger
@@ -340,6 +344,8 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	if scope, err = s.servedScope(scope); err != nil {
 		return err
 	}
+	// The request object is verified at the wall clock's now, against its own iat and exp; the
+	// login's deadline is stamped from Clock, as an approval's credential expiry is.
 	now := time.Now()
 	compact := form.Get("request")
 	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
@@ -360,7 +366,7 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-", Operator: ""},
 		LifetimeSeconds: new(int(s.CredentialLifetime.Seconds())),
 		RulesVersion:    s.Policy.Get().Version,
-		ExpiresAt:       now.Add(s.PendingTTL).UTC().Truncate(time.Second),
+		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
 	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values ($1,$2,'launcher_credential',$3,$4,$5,$6)`,
@@ -607,7 +613,7 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 			}
 		}
 		id, err := s.Enroll.MintLauncherCredentialTx(ctx, tx, login, detail.Identifier, obj.Thumbprint, jwk, recordID,
-			s.credentialClock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
+			s.clock().Now().Add(time.Duration(*body.LifetimeSeconds)*time.Second), account, approvedScopes)
 		if enroll.KeyHeld(err) {
 			return "", "", ErrKeyHoldsLiveCredential
 		}
@@ -660,16 +666,17 @@ type serviceDenier struct {
 // every signed-in person's to deny for no other reason. It asks Dispatch (projectaccess.Restricted,
 // through the enroll service's client) only for a record that is a service's login, so a person's
 // deny of their own machine login asks nothing; a broker with no client of Dispatch asks nothing
-// either. The read runs within projectaccess.RelayedReadBound, since Dispatch relays the deny and
-// waits for its answer no longer than that read could otherwise take. A failure to ask, one the
-// bound cut short included, is the *projectaccess.MemberKindUncheckable it carries, and a failure
-// to read the record is that read's error; the transaction answers either for a service's login
-// alone, after the code and the record's own rule: a check that cannot decide refuses. It reads
-// the record's request object as the transaction does (record.VerifyStoredRequestObject, this
-// broker's by the origin of its address or its edge's), so every record the transaction reads as
-// a service's login, one whose aud spells the broker's address with a trailing slash included, is
-// one it asks about. A record it finds no row for, or cannot parse or verify, asks nothing: the
-// transaction reads it again by the same rule and refuses it.
+// either. The read runs within projectaccess.RelayedReadBound on the Service's clock
+// (Service.Clock), since Dispatch relays the deny and waits for its answer no longer than that read
+// could otherwise take. A failure to ask, one the bound cut short included, is the
+// *projectaccess.MemberKindUncheckable it carries, and a failure to read the record is that read's
+// error; the transaction answers either for a service's login alone, after the code and the
+// record's own rule: a check that cannot decide refuses. It reads the record's request object as
+// the transaction does (record.VerifyStoredRequestObject, this broker's by the origin of its
+// address or its edge's), so every record the transaction reads as a service's login, one whose
+// aud spells the broker's address with a trailing slash included, is one it asks about. A record
+// it finds no row for, or cannot parse or verify, asks nothing: the transaction reads it again by
+// the same rule and refuses it.
 func (s *Service) readServiceDenier(ctx context.Context, recordID, login string) serviceDenier {
 	if s.Enroll == nil || s.Enroll.Projects == nil {
 		return serviceDenier{}
@@ -692,7 +699,7 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 	if err != nil || obj.Service() == "" {
 		return serviceDenier{}
 	}
-	ctx, cancel := context.WithTimeout(ctx, projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
 	restricted, err := projectaccess.Restricted(ctx, s.Enroll.Projects, record.CanonicalLogin(login))
 	return serviceDenier{restricted: restricted, err: err}
@@ -751,8 +758,9 @@ func (s *Service) Refreshed(ctx context.Context, credentialID string) (time.Time
 	return expires, err
 }
 
-// credentialClock is Clock, or the wall clock when it is nil.
-func (s *Service) credentialClock() clock.Clock {
+// clock is Clock, or the wall clock when it is nil: a login's deadline and an approved credential's
+// expiry are stamped from it, and a deny's member-kind read is bounded on it (readServiceDenier).
+func (s *Service) clock() clock.Clock {
 	if s.Clock == nil {
 		return clock.Real()
 	}
@@ -884,6 +892,7 @@ func (s *Service) recordState(ctx context.Context, recordID string) (state, cred
 // (enroll.LiveCredential.DispatchScopes).
 type RecordView struct {
 	RecordID       string
+	Kind           string
 	Host           string
 	Service        string // "" for a personal (non-service) login
 	Approver       string
@@ -892,19 +901,25 @@ type RecordView struct {
 	DispatchScopes *[]string
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
+	// These fields are set only for a box sign-in's request to add approve.
+	MachineAccount string
+	Thumbprint     string
+	DecidedAt      *time.Time
 }
 
 // LookupByCode resolves a pending machine login by its confirmation code, for the operator's own
 // UI: the code its terminal or dashboard shows.
+// It reads a box-approve request only when no machine login or Dispatch sign-in has that code.
 func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, error) {
+	code = oauth.NormalizeUserCode(code)
 	var id, canonical, approver string
 	var createdAt, expiresAt time.Time
 	var asked *[]string
 	err := s.Store.Pool.QueryRow(ctx, `select id, body, approver, created_at, expires_at, dispatch_scopes from credential_requests
-		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, oauth.NormalizeUserCode(code)).
+		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, code).
 		Scan(&id, &canonical, &approver, &createdAt, &expiresAt, &asked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return RecordView{}, ErrNotFound
+		return s.lookupSignInApprove(ctx, code)
 	}
 	if err != nil {
 		return RecordView{}, err
@@ -923,6 +938,7 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 		return RecordView{}, err
 	}
 	return RecordView{
+		Kind:     record.KindLauncherCredential,
 		RecordID: id, Host: detail.Identifier, Service: detail.Service, Approver: approver,
 		State: state, CredentialID: credentialID, DispatchScopes: asked, CreatedAt: createdAt, ExpiresAt: expiresAt,
 	}, nil

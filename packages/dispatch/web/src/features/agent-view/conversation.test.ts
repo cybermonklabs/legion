@@ -1,22 +1,29 @@
 import { describe, expect, test } from "bun:test";
-
+import type {
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamSettings,
+  AgentStreamSettingsReported,
+  AgentStreamTurnFrame,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamSettings,
-  type AgentStreamSettingsReported,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+
+import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
   type AgentStreamContextFrame,
   applyFrame,
   applyFrames,
+  applyRenderableFrame,
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
   isRenderableFrame,
+  mergeHistory,
+  mergeReplay,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
@@ -30,7 +37,7 @@ function message(
   text: string,
   streaming: boolean,
   model?: string
-): AgentStreamFrame {
+): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: {
@@ -47,6 +54,44 @@ function message(
 }
 
 describe("the live conversation", () => {
+  test("a turn frame fills the turn slot by the newest seq", () => {
+    const running = {
+      kind: "turn",
+      running: true,
+      seq: 4,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const idle = {
+      kind: "turn",
+      running: false,
+      seq: 5,
+      stoppable: true,
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    const first = applyRenderableFrame(thread, running);
+    expect(first.turn).toEqual(running);
+    const ended = applyRenderableFrame(first, idle);
+    expect(ended.turn).toEqual(idle);
+    expect(applyRenderableFrame(ended, running)).toBe(ended);
+    expect(ended.messages).toBe(thread.messages);
+  });
+
+  test("each invalid turn frame of fixtures/agent-stream-stop.json is dropped and the thread is unchanged", () => {
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    for (const { name, valid, value } of stop.turnFrames) {
+      if (!valid) expect(applyFrames(thread, [value]), name).toBe(thread);
+    }
+  });
+
   test("a snapshot that lost its race never overwrites a newer one", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(2, "a50", 50, "Hello there", false),
@@ -55,6 +100,60 @@ describe("the live conversation", () => {
     expect(state.messages).toHaveLength(1);
     expect(toThreadMessages(state)[0]?.content).toEqual([{ text: "Hello there", type: "text" }]);
     expect(state.messages[0]?.streaming).toBe(false);
+  });
+
+  test("a replay keeps the last live snapshot and its sequence bound", () => {
+    const live = applyFrame(EMPTY_CONVERSATION, message(10, "a50", 50, "Last live text", false));
+    const replayed = mergeReplay(live, [
+      message(9, "a50", 50, "Stale replay", false),
+      message(11, "a60", 60, "Unseen turn", false),
+    ]);
+    const after = applyFrame(replayed, message(9, "a50", 50, "Late frame", false));
+    expect(toThreadMessages(after).map((item) => item.content)).toEqual([
+      [{ text: "Last live text", type: "text" }],
+      [{ text: "Unseen turn", type: "text" }],
+    ]);
+  });
+
+  test("a duplicate replay reuses the conversation but a rejected snapshot advances its sequence", () => {
+    const final = message(10, "a50", 50, "Final", false);
+    const live = applyFrame(EMPTY_CONVERSATION, final);
+    expect(mergeReplay(live, [final])).toBe(live);
+    const later = mergeReplay(live, [message(12, "a50", 50, "Stale tokens", true)]);
+    expect(later.applied["m:a50"]).toBe(12);
+    expect(later.messages).toBe(live.messages);
+    expect(applyFrame(later, message(11, "a50", 50, "Lower seq", false))).toBe(later);
+  });
+
+  test("equal-time pages follow the history tie above their boundary and sort legacy ties separately", () => {
+    const newest = message(10, "a", 50, "replayed", false);
+    const older = message(1, "z", 50, "paged", false);
+    const legacy = [message(5, "r", 50, "legacy r", false), message(4, "b", 50, "legacy b", false)];
+    const tail = { ...newest, message: { ...newest.message, historyTie: `${"a".repeat(42)}A` } };
+    const head = { ...older, message: { ...older.message, historyTie: `${"Z".repeat(42)}A` } };
+    for (const order of [
+      [tail, ...legacy],
+      [...legacy, tail],
+    ]) {
+      const state = mergeHistory(mergeReplay(EMPTY_CONVERSATION, order), [head]);
+      expect(toThreadMessages(state).map(({ id }) => id)).toEqual(["z", "a", "b", "r"]);
+    }
+  });
+
+  test("an unreadable history tie does not hide a turn or change its sequence and ID fallback", () => {
+    const wrongType = message(10, "b", 50, "Latest text", false);
+    const wrongPadding = message(4, "z", 50, "Different turn", false);
+    const state = mergeReplay(EMPTY_CONVERSATION, [
+      { ...wrongType, message: { ...wrongType.message, historyTie: 42 } },
+      message(9, "b", 50, "Old text", false),
+      { ...wrongPadding, message: { ...wrongPadding.message, historyTie: `${"a".repeat(42)}B` } },
+      message(5, "c", 50, "No tie", false),
+    ]);
+    expect(toThreadMessages(state).map(({ id, content }) => ({ content, id }))).toEqual([
+      { content: [{ text: "Latest text", type: "text" }], id: "b" },
+      { content: [{ text: "No tie", type: "text" }], id: "c" },
+      { content: [{ text: "Different turn", type: "text" }], id: "z" },
+    ]);
   });
 
   test("messages are ordered by the session's own clock, not by arrival", () => {
@@ -426,6 +525,14 @@ describe("the model that produced an assistant turn", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "first", false)]);
     expect(currentModel(state)).toBeUndefined();
   });
+
+  test("a fetched turn keeps its model without setting the live header's model", () => {
+    const state = mergeHistory(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "from the transcript", false, "anthropic/claude-opus-5"),
+    ]);
+    expect(state.messages[0]?.model).toBe("anthropic/claude-opus-5");
+    expect(currentModel(state)).toBeUndefined();
+  });
 });
 
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {
@@ -598,10 +705,9 @@ describe("the session's settings", () => {
       settingsFrame(17, { v: 2 }),
     ];
     const before = settingsFrame(1);
-    let state = applyFrame(EMPTY_CONVERSATION, before);
+    const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
     for (const frame of bad) {
-      state = applyFrame(state, frame);
-      expect(state.settings).toEqual(before);
+      expect(applyFrames(state, [frame])).toBe(state);
     }
   });
 
@@ -615,7 +721,8 @@ describe("the session's settings", () => {
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
-      state = applyFrame(state, frame);
+      expect(isRenderableFrame(frame)).toBe(true);
+      state = applyRenderableFrame(state, frame);
       expect(state.settings).toEqual(frame);
     }
   });
@@ -653,7 +760,7 @@ function contextFrame(seq: number, fields: Record<string, unknown> = {}): AgentS
 }
 
 /** A `context-cleared` frame (INFRA-4325): the session reports no window now. */
-function clearedFrame(seq: number): AgentStreamFrame {
+function clearedFrame(seq: number): Extract<AgentStreamFrame, { kind: "context-cleared" }> {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
@@ -686,7 +793,7 @@ describe("the session's context figures", () => {
       contextFrame(12, { v: 2 }),
     ];
     for (const frame of bad) {
-      expect(applyFrame(EMPTY_CONVERSATION, frame).context).toBeUndefined();
+      expect(applyFrames(EMPTY_CONVERSATION, [frame])).toBe(EMPTY_CONVERSATION);
     }
   });
 
@@ -723,16 +830,18 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame no newer than the reading changes nothing", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
-    expect(applyFrame(read, clearedFrame(4))).toBe(read);
-    expect(applyFrame(read, clearedFrame(5))).toBe(read);
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
+    expect(applyRenderableFrame(read, clearedFrame(4))).toBe(read);
+    expect(applyRenderableFrame(read, clearedFrame(5))).toBe(read);
     expect(read.context).toEqual(contextFrame(5));
   });
 
   test("a reading newer than a clearing frame draws the figures again, and an older one does not", () => {
     const cleared = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
-    expect(applyFrame(cleared, contextFrame(6, { tokens: 4_000 })).context).toBeUndefined();
-    expect(applyFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
+    expect(
+      applyRenderableFrame(cleared, contextFrame(6, { tokens: 4_000 })).context
+    ).toBeUndefined();
+    expect(applyRenderableFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
       contextFrame(7, { tokens: 4_000 })
     );
   });
@@ -749,7 +858,7 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame with no seq, or of another version, is dropped", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
     const bad: unknown[] = [
       { kind: "context-cleared", v: 1 },
       { kind: "context-cleared", seq: "6", v: 1 },
@@ -757,7 +866,7 @@ describe("the session's context figures", () => {
     ];
     for (const frame of bad) {
       expect(isRenderableFrame(frame)).toBe(false);
-      expect(applyFrame(read, frame)).toBe(read);
+      expect(applyFrames(read, [frame])).toBe(read);
     }
     expect(isRenderableFrame(clearedFrame(6))).toBe(true);
   });

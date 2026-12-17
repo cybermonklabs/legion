@@ -17,7 +17,7 @@ import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-int
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { createConsumerDelivery, RelayHeader, type RelayReply } from "../consumer-delivery";
+import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
@@ -27,6 +27,7 @@ import {
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
 import { machineID } from "../machine";
+import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
 import {
@@ -383,6 +384,40 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+    });
+  });
+
+  test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
+    // `notifications.x.y` is under no stream subject this build compiles: only a newer build's
+    // `notifications.x.>` captures it, which the listener reads off the deployed stream and this
+    // client cannot. `notifications.team` is under none in any build. Both bases go: the listener
+    // judges them, keeps both, and warns about each one that no deployed subject captures.
+    const newer = "notifications.x.y.>";
+    const team = "notifications.team.>";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.x.y", newer, "notifications.team", team],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [newer, team],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(await recorded.requests[0]?.json()).toMatchObject({
+      topics: ["notifications.x.y", newer, "notifications.team", team],
     });
   });
 
@@ -1179,6 +1214,329 @@ describe("EnvoyClient", () => {
       session_id: "ses_sender",
       role: "controller",
     });
+  });
+
+  test("a conditional claim retries a lost answer without displacing a new holder", async () => {
+    for (const takeover of [false, true]) {
+      let holder = "";
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as {
+            session_id: string;
+            if_holder_session_id?: string;
+          };
+          const conditional = new URL(request.url).pathname === "/v1/roles/set-if-holder";
+          calls++;
+          if (conditional && holder && holder !== body.if_holder_session_id) {
+            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
+          }
+          holder = body.session_id;
+          if (calls <= 2) {
+            if (takeover) holder = "ses_other";
+            throw new Error("connection reset");
+          }
+          return Response.json({
+            session_id: holder,
+            machine_id: "host",
+            dir: "/work",
+            topics: [],
+          });
+        },
+      });
+      const result = await client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      });
+      expect(calls).toBe(takeover ? 2 : 3);
+      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
+      expect(result.claimed).toBe(!takeover);
+      if (!result.claimed) expect(result.holder).toBe("ses_other");
+    }
+  });
+
+  test("an old listener keeps main's retry behavior for hard and soft claims", async () => {
+    for (const soft of [false, true]) {
+      const paths: string[] = [];
+      const retryState = { conditioned: false, legacy: false };
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          paths.push(path);
+          if (paths.length === 1) throw new Error("connection reset");
+          if (path === "/v1/roles/set-if-holder") return new Response(null, { status: 405 });
+          const body = (await request.json()) as { soft?: boolean };
+          expect(body.soft === true).toBe(soft);
+          if (paths.length <= 4)
+            return Response.json({ error: "service starting" }, { status: 503 });
+          return jsonResponse({
+            session_id: "ses_worker",
+            machine_id: "host",
+            dir: "/work",
+            topics: [],
+          });
+        },
+      });
+      const input = {
+        sessionID: "ses_worker",
+        role: "controller",
+        soft,
+        retryUnansweredConditionally: true,
+        retryState,
+      };
+      await expect(client.setRole(input)).rejects.toBeInstanceOf(EnvoyApiError);
+      expect(retryState.legacy).toBe(true);
+      expect((await client.setRole(input)).claimed).toBe(true);
+      expect(paths).toEqual([
+        "/v1/roles/set",
+        "/v1/roles/set-if-holder",
+        "/v1/roles/set",
+        "/v1/roles/set",
+        "/v1/roles/set",
+      ]);
+    }
+  });
+
+  test("a conditional 503 stays retryable and keeps the condition for the next call", async () => {
+    const paths: string[] = [];
+    const retryState = { conditioned: false, legacy: false };
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        paths.push(new URL(new Request(input, init).url).pathname);
+        if (paths.length === 1) throw new Error("connection reset");
+        if (paths.length === 2) {
+          return Response.json(
+            { error: "service starting", code: "role_claim_not_written" },
+            { status: 503 }
+          );
+        }
+        return Response.json(
+          { error: "held", role: "controller", holder: "ses_other" },
+          { status: 409 }
+        );
+      },
+    });
+    const input = {
+      sessionID: "ses_worker",
+      role: "controller",
+      retryUnansweredConditionally: true,
+      retryState,
+    };
+    const refusal = await client.setRole(input).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(EnvoyApiError);
+    if (!(refusal instanceof EnvoyApiError)) throw new Error("expected a listener refusal");
+    expect(refusal.notSent).toBe(false);
+    expect(retryState.conditioned).toBe(true);
+    expect(await client.setRole(input)).toMatchObject({
+      claimed: false,
+      holder: "ses_other",
+      conditioned: true,
+    });
+    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]);
+  });
+
+  test.each(["ses_predecessor", ""])(
+    "outer 503 retries retain the first predecessor %s",
+    async (first) => {
+      const sent: Array<{ path: string; predecessor: string | undefined }> = [];
+      const retryState = { conditioned: false, legacy: false };
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as { previous_session_id?: string };
+          sent.push({ path: new URL(request.url).pathname, predecessor: body.previous_session_id });
+          if (sent.length === 1) throw new Error("connection reset");
+          if (sent.length === 2)
+            return Response.json({ error: "service starting" }, { status: 503 });
+          return Response.json(
+            { error: "held", role: "controller", holder: "ses_third" },
+            { status: 409 }
+          );
+        },
+      });
+      const input = {
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+        retryState,
+      };
+      await expect(client.setRole({ ...input, previousSessionID: first })).rejects.toBeInstanceOf(
+        EnvoyApiError
+      );
+      expect(await client.setRole({ ...input, previousSessionID: "ses_third" })).toMatchObject({
+        claimed: false,
+        holder: "ses_third",
+        conditioned: true,
+      });
+      const predecessor = first || undefined;
+      expect(sent).toEqual([
+        { path: "/v1/roles/set", predecessor },
+        { path: "/v1/roles/set-if-holder", predecessor },
+        { path: "/v1/roles/set-if-holder", predecessor },
+      ]);
+    }
+  );
+
+  test("unanswered claims stop at the thirty-second retry budget", async () => {
+    let calls = 0;
+    const started = performance.now();
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async () => {
+        calls++;
+        throw new Error("connection reset");
+      },
+    });
+    await expect(
+      client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      })
+    ).rejects.toThrow();
+    expect(calls).toBeGreaterThan(4);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(30_000);
+    expect(elapsed).toBeLessThan(40_000);
+  }, 45_000);
+
+  test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
+    for (const takeover of [false, true]) {
+      let holder = "ses_predecessor";
+      const paths: string[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const body = (await request.json()) as {
+            session_id: string;
+            previous_session_id?: string;
+          };
+          paths.push(new URL(request.url).pathname);
+          if (paths.length === 1) {
+            expect(body.previous_session_id).toBe("ses_predecessor");
+            holder = takeover ? "ses_other" : body.session_id;
+            throw new Error("connection reset");
+          }
+          if (holder !== body.session_id) {
+            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
+          }
+          return Response.json({
+            session_id: holder,
+            machine_id: "host",
+            dir: "/work",
+            topics: [],
+          });
+        },
+      });
+      const result = await client.setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        soft: true,
+        previousSessionID: "ses_predecessor",
+        retryUnansweredConditionally: true,
+      });
+      expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+      expect(result.claimed).toBe(!takeover);
+      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
+    }
+  });
+
+  test("an older listener gets a soft legacy retry after an unanswered soft claim", async () => {
+    const paths: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        const path = new URL(request.url).pathname;
+        paths.push(path);
+        if (paths.length === 1) throw new Error("connection reset");
+        if (path === "/v1/roles/set-if-holder") return new Response(null, { status: 405 });
+        expect(await request.json()).toMatchObject({ soft: true });
+        return jsonResponse({
+          session_id: "ses_worker",
+          machine_id: "host",
+          dir: "/work",
+          topics: [],
+        });
+      },
+    });
+    const result = await client.setRole({
+      sessionID: "ses_worker",
+      role: "controller",
+      soft: true,
+      retryUnansweredConditionally: true,
+    });
+    expect(result.claimed).toBe(true);
+    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
+  });
+
+  test("a lost claim survives a listener refusing connections for three seconds", async () => {
+    const paths: string[] = [];
+    const started = Date.now();
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        paths.push(new URL(new Request(input, init).url).pathname);
+        if (paths.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        if (Date.now() - started < 3_000) {
+          throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+        }
+        return jsonResponse({
+          session_id: "ses_worker",
+          machine_id: "host",
+          dir: "/work",
+          topics: [],
+        });
+      },
+    });
+    const result = await client.setRole({
+      sessionID: "ses_worker",
+      role: "controller",
+      retryUnansweredConditionally: true,
+    });
+    expect(result.claimed).toBe(true);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
+    expect(paths[0]).toBe("/v1/roles/set");
+    expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
+  }, 10_000);
+
+  test("an unrecorded takeover retries the original soft claim of a predecessor", async () => {
+    const paths: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (input, init) => {
+        paths.push(new URL(new Request(input, init).url).pathname);
+        if (paths.length === 1) {
+          return Response.json(
+            { error: "takeover record did not store", code: "role_claim_not_written" },
+            { status: 503 }
+          );
+        }
+        return jsonResponse({
+          session_id: "ses_worker",
+          machine_id: "host",
+          dir: "/work",
+          topics: [],
+        });
+      },
+    });
+    const result = await client.setRole({
+      sessionID: "ses_worker",
+      role: "controller",
+      soft: true,
+      previousSessionID: "ses_predecessor",
+      retryUnansweredConditionally: true,
+    });
+    expect(result.claimed).toBe(true);
+    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set"]);
   });
 
   test("a granted claim answers the listener's warnings beside the interest, never inside it", async () => {
@@ -2582,7 +2940,7 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener's 429 for a sender past its limit (`senderRateLimitedAnswer`,
+  // The listener's 429 for a sender past its limit (`listenerwire.SenderRateLimited`, built in
   // packages/envoy/cmd/listener/sender_limit.go): its sentence is what the agent reads, and its
   // wait is what a caller times a resend by.
   const RATE_LIMITED_SENTENCE =
@@ -2994,6 +3352,98 @@ describe("EnvoyClient", () => {
     }
   );
 
+  test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
+    jest.useFakeTimers();
+    let seed = 0x8474;
+    const retryDraw = () => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+    const sessions = Array.from({ length: 1_000 }, (_, index) => {
+      const attempts: number[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        retryDraw,
+        fetch: async () => {
+          attempts.push(Date.now());
+          return new Response(attempts.length === 1 ? "down" : "ok", {
+            status: attempts.length === 1 ? 503 : 200,
+          });
+        },
+      });
+      return {
+        attempts,
+        call: client.unsubscribe({ sessionID: `ses_${index}`, topics: [] }),
+      };
+    });
+    await turn();
+    expect(new Set(sessions.map(({ attempts }) => attempts[0])).size).toBe(1);
+    expect(sessions.every(({ attempts }) => attempts.length === 1)).toBe(true);
+
+    // Promise continuations run between milliseconds, so each retry records its own start,
+    // not the end of one advance over the whole window.
+    for (let elapsed = 0; elapsed < LISTENER_CALL_RETRY_DELAY_MS; elapsed += 1) {
+      jest.advanceTimersByTime(1);
+      await turn();
+    }
+    const milliseconds = new Map<number, number>();
+    for (const { attempts } of sessions) {
+      expect(attempts).toHaveLength(2);
+      const [first, second] = attempts;
+      if (first === undefined || second === undefined) throw new Error("both attempts must start");
+      const delay = second - first;
+      expect(delay).toBeGreaterThanOrEqual(125);
+      expect(delay).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      milliseconds.set(delay, (milliseconds.get(delay) ?? 0) + 1);
+    }
+    expect(milliseconds.size).toBeGreaterThanOrEqual(100);
+    expect(Math.max(...milliseconds.values())).toBeLessThanOrEqual(20);
+    await Promise.all(sessions.map(({ call }) => call));
+  });
+
+  test("draws each retry's wait across its window", async () => {
+    jest.useFakeTimers();
+    const draws = [0, 0.5, 1, ...Array.from({ length: 101 }, (_, index) => index / 100)];
+    let draw = 0;
+    const retryDraw = jest.fn(() => draw);
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDraw,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+
+    for (const [index, value] of draws.entries()) {
+      draw = value;
+      attempts.length = 0;
+      const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+      await turn();
+      expect(attempts).toHaveLength(1);
+      for (
+        let elapsed = 0;
+        elapsed < LISTENER_CALL_RETRY_DELAY_MS && attempts.length === 1;
+        elapsed += 1
+      ) {
+        jest.advanceTimersByTime(1);
+        await turn();
+      }
+      const [first, second] = attempts;
+      const wait = first === undefined || second === undefined ? undefined : second - first;
+      const expected = [125, 188, 250][index];
+      if (expected !== undefined) expect({ draw, wait }).toEqual({ draw, wait: expected });
+      expect(attempts).toHaveLength(2);
+      expect(wait).toBeGreaterThanOrEqual(125);
+      expect(wait).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      await call;
+    }
+    expect(retryDraw).toHaveBeenCalledTimes(draws.length);
+  });
+
   // The deadline is AbortSignal.timeout's, which Bun's fake timers hold as they hold every timer
   // (measured on Bun 1.4.4), so the row moves the fake clock and reads that each attempt gave up
   // at the 50 ms its configuration names. Nothing answers the request, so a client left on its own
@@ -3004,6 +3454,7 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       timeoutMs: 50,
+      retryDraw: () => 1,
       fetch: async (_input, init) => {
         const signal = init?.signal;
         if (signal === undefined || signal === null) throw new Error("no deadline was set");
@@ -3377,10 +3828,14 @@ describe("an envelope that carries the role field", () => {
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, DedupeIdentitySchema): a frame with the field is looked up under the identity it has without it", () => {
     const lookedUp = (envelope: object) => {
       const asked: unknown[] = [];
-      const replies: RelayReply[] = [];
+      const replies: Array<Parameters<ConsumerDeliveryOptions["publish"]>[1]> = [];
       const delivery = createConsumerDelivery({
         sessionID: SESSION,
-        host: { deliver: () => undefined, gap: () => undefined, log: () => undefined },
+        host: {
+          deliver: () => undefined,
+          gap: () => undefined,
+          log: () => undefined,
+        },
         publish: (_reply, body) => {
           replies.push(body);
         },

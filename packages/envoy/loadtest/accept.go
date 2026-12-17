@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// acceptEvery is the accept-backlog sampler's interval: one reading a second.
 const acceptEvery = time.Second
 
 // The files the accept-backlog sampler reads. Each Linux kernel publishes them; gVisor publishes
@@ -52,11 +51,6 @@ type acceptSampler struct {
 	failed     int
 }
 
-// acceptReading is one reading of accept-backlog.json. RxQueue and TxQueue are the LISTEN
-// socket's two queue fields, summed over every LISTEN socket on the port; ActiveOpens and
-// PassiveOpens /proc/net/snmp's counters, and each PerS its rise since the reading before,
-// divided by the seconds between the two. A value the reading did not get is null, and Error
-// says why.
 type acceptReading struct {
 	At               time.Time `json:"at"`
 	InWindow         bool      `json:"in_window"`
@@ -69,9 +63,6 @@ type acceptReading struct {
 	Error            string    `json:"error,omitempty"`
 }
 
-// acceptFile is accept-backlog.json: the port read, the queue's limit and where it came from, why
-// the queue was not read at all when it was not, and the readings from the step's start to the
-// window's end.
 type acceptFile struct {
 	Port         int             `json:"port"`
 	Limit        *int64          `json:"limit"`
@@ -99,8 +90,6 @@ type acceptSummary struct {
 	OpensError          string   `json:"opens_error,omitempty"`
 }
 
-// newAcceptSampler is the sampler of the API listener that dispatchURL names, on this box's
-// files. The queue is not read when the URL names no port, or on a gVisor kernel.
 func newAcceptSampler(dispatchURL string) *acceptSampler {
 	a := &acceptSampler{tcpFiles: []string{procNetTCP, procNetTCP6}, snmpFile: procNetSNMP,
 		somaxconnFile: procSomaxconn, versionFile: procVersion}
@@ -108,8 +97,6 @@ func newAcceptSampler(dispatchURL string) *acceptSampler {
 	return a
 }
 
-// prepare takes the port from dispatchURL, the limit from somaxconnFile, and decides whether the
-// queue can be read at all.
 func (a *acceptSampler) prepare(dispatchURL string) {
 	if v, err := readInt(a.somaxconnFile); err != nil {
 		a.limitErr = err.Error()
@@ -142,7 +129,6 @@ func gvisorKernel(versionFile string) (string, bool) {
 		versionFile, strings.TrimSpace(string(b))), true
 }
 
-// readInt reads a file that holds one integer.
 func readInt(path string) (int64, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -155,8 +141,6 @@ func readInt(path string) (int64, error) {
 	return v, nil
 }
 
-// loop reads at from, then every acceptEvery until winEnd, as poll does; a failed reading is
-// counted and the first three are logged.
 func (a *acceptSampler) loop(ctx context.Context, from, winStart, winEnd time.Time, lg *log.Logger) {
 	if a.backlogErr != "" {
 		lg.Printf("accept backlog: not read: %s", a.backlogErr)
@@ -166,7 +150,6 @@ func (a *acceptSampler) loop(ctx context.Context, from, winStart, winEnd time.Ti
 	})
 }
 
-// read takes one reading at now.
 func (a *acceptSampler) read(now, winStart, winEnd time.Time) error {
 	r := acceptReading{At: now, InWindow: inWindow(now, winStart, winEnd)}
 	var errs []error
@@ -198,7 +181,6 @@ func (a *acceptSampler) read(now, winStart, winEnd time.Time) error {
 	return err
 }
 
-// lastOpens is the latest reading that read the opens, nil before the first.
 func (a *acceptSampler) lastOpens() *acceptReading {
 	for i := len(a.readings) - 1; i >= 0; i-- {
 		if a.readings[i].ActiveOpens != nil {
@@ -208,8 +190,6 @@ func (a *acceptSampler) lastOpens() *acceptReading {
 	return nil
 }
 
-// listenQueues sums the queues of the port's LISTEN sockets over tcpFiles; an error when no file
-// could be read or none holds such a socket.
 func (a *acceptSampler) listenQueues() (rx, tx int64, err error) {
 	read, found := 0, false
 	var errs []error
@@ -315,13 +295,11 @@ func snmpOpens(text string) (active, passive int64, err error) {
 	return 0, 0, fmt.Errorf("no Tcp: counters")
 }
 
-// file is accept-backlog.json.
 func (a *acceptSampler) file() acceptFile {
 	return acceptFile{Port: a.port, Limit: a.limit, LimitSource: a.somaxconnFile, LimitError: a.limitErr,
 		BacklogError: a.backlogErr, Readings: a.readings}
 }
 
-// summary reduces the in-window readings.
 func (a *acceptSampler) summary() acceptSummary {
 	s := acceptSummary{Port: a.port, BacklogLimit: a.limit, LimitError: a.limitErr}
 	var backlogWhy, opensWhy string
@@ -372,7 +350,6 @@ func (a *acceptSampler) summary() acceptSummary {
 	return s
 }
 
-// optInt64 is *v, "-" when v is nil.
 func optInt64(v *int64) string {
 	if v == nil {
 		return "-"
@@ -380,8 +357,6 @@ func optInt64(v *int64) string {
 	return num(float64(*v), 0)
 }
 
-// backlogCell is "max / limit" of the window's backlog, "-" when it was not read; a summary from
-// before the accept reading (nil) is "-" too.
 func (s *acceptSummary) backlogCell() string {
 	if s == nil || s.BacklogMax == nil {
 		return "-"
@@ -389,7 +364,6 @@ func (s *acceptSummary) backlogCell() string {
 	return optInt64(s.BacklogMax) + " / " + optInt64(s.BacklogLimit)
 }
 
-// aboveHalfCell is the window's readings above half the limit, "-" when either was not read.
 func (s *acceptSummary) aboveHalfCell() string {
 	if s == nil || s.SecondsAboveHalf == nil {
 		return "-"
@@ -397,7 +371,6 @@ func (s *acceptSummary) aboveHalfCell() string {
 	return num(float64(*s.SecondsAboveHalf), 0)
 }
 
-// opensCell is the window's most ActiveOpens and PassiveOpens in a second, "active / passive".
 func (s *acceptSummary) opensCell() string {
 	if s == nil || s.ActiveOpensMaxPerS == nil {
 		return "-"
@@ -405,7 +378,6 @@ func (s *acceptSummary) opensCell() string {
 	return num(*s.ActiveOpensMaxPerS, 0) + " / " + num(*s.PassiveOpensMaxPerS, 0)
 }
 
-// text is the window's accept reading as run.log writes it, with why a part of it was not read.
 func (s *acceptSummary) text() string {
 	t := fmt.Sprintf("port %d, %d readings in the window; backlog max / limit %s, %s s above half the limit; opens max/s active / passive %s",
 		s.Port, s.Readings, s.backlogCell(), s.aboveHalfCell(), s.opensCell())

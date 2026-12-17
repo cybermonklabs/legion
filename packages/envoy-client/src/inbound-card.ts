@@ -26,6 +26,16 @@ export interface InboundCard {
   readonly note: string | undefined;
   /** The card's `body_note`: that the event carried its body in part, or not at all. */
   readonly bodyNote: string | undefined;
+  /** An Envoy message's `message` where its sender sent an object, as the card lays it out: the
+   *  payload of a structured message, such as a Legion notice. Undefined on a card whose message
+   *  is text or absent, and on a Dispatch event. Any session can send an object, so a host reads
+   *  it as the daemon's notice only after it checks `from`. */
+  readonly structured?: Readonly<Record<string, unknown>> | undefined;
+  /** The card's `summary`, which `renderInbound` writes on every card that is not a Dispatch
+   *  event: the sender's `payload_summary` (a Legion notice's `<kind> on <issue>`), or `unknown`
+   *  where the sender gave none. A text message's card carries it too, except where it is the
+   *  head of the message's own words. Undefined on a Dispatch event and on such a text card. */
+  readonly summary?: string | undefined;
 }
 
 /** The line every card `renderInbound` writes as TOON opens with. */
@@ -73,6 +83,8 @@ export function readInboundCard(text: string): InboundCard | undefined {
     const line = lines.indexOf(`${TOON_INDENT.repeat(depth)}${encode({ [key]: value })}`, 1);
     return line < 1 || line >= end ? undefined : { text: String(value), line };
   };
+  const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
+  const summary = fieldOf(envoy, "summary");
   let words: InboundCard["words"];
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
@@ -81,11 +93,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
         : undefined;
   } else {
-    const message = fieldOf(envoy, "message");
-    words =
-      message === undefined
-        ? wordsAt(1, "summary", fieldOf(envoy, "summary"))
-        : wordsAt(1, "message", message);
+    words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }
   const note = fieldOf(envoy, "note");
   const bodyNote = fieldOf(envoy, "body_note");
@@ -95,5 +103,10 @@ export function readInboundCard(text: string): InboundCard | undefined {
     from: typeof from === "string" ? from : undefined,
     note: typeof note === "string" ? note : undefined,
     words,
+    structured:
+      typeof message === "object" && message !== null && !Array.isArray(message)
+        ? (message as Readonly<Record<string, unknown>>)
+        : undefined,
+    summary: typeof summary === "string" ? summary : undefined,
   };
 }

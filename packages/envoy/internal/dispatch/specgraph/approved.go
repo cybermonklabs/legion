@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// ApprovedVersion is one text that the approved spec held for a node (R2: "Dispatch keeps each
-// text that the approved spec held"): its version number, the time of the approval that wrote it,
-// in approved.json a time of timeForm, and Document, the node's YAML document as Print writes it,
-// which a change copies into the files.
 type ApprovedVersion struct {
 	Version  int       `json:"version" input:"nonzero"`
 	At       time.Time `json:"at" input:"nonzero"`
@@ -37,15 +33,10 @@ type ApprovedNode struct {
 	Versions      []ApprovedVersion `json:"versions" input:"nonzero"`
 }
 
-// Approved is the approved spec (R2): each node that it holds or held, by id.
 type Approved struct {
 	Nodes map[string]ApprovedNode `input:"zero: no node"`
 }
 
-// approvedFile is approved.json, the approved spec as a file holds it, and the one definition of
-// that form (approvedForm): WriteApproved writes it, and ReadApproved reads it. "at" is an RFC 3339
-// time as time.RFC3339Nano writes it, such as "2026-11-10T00:00:00Z" (timeForm). An approved spec
-// that holds no node is {"nodes":[]}.
 type approvedFile struct {
 	Nodes []approvedFileNode `json:"nodes" input:"nonzero"`
 }
@@ -60,13 +51,10 @@ type approvedFileNode struct {
 	Versions      []ApprovedVersion `json:"versions" input:"nonzero"`
 }
 
-// node is the ApprovedNode that n holds, false for a member that n leaves out.
 func (n approvedFileNode) node() ApprovedNode {
 	return ApprovedNode{ID: n.ID, Removed: n.Removed != nil && *n.Removed, PartlyChecked: n.PartlyChecked != nil && *n.PartlyChecked, Versions: n.Versions}
 }
 
-// unsetFault is the refusal of n that leaves out removed or partly_checked, whose false is a value
-// of each (its tag input, members.go), or nil.
 func (n approvedFileNode) unsetFault() error {
 	switch {
 	case n.Removed == nil:
@@ -85,25 +73,8 @@ func (n approvedFileNode) unsetFault() error {
 // time").
 const timeForm = `<RFC 3339 time with an upper-case T, and Z or an offset such as +01:00>`
 
-// approvedForm is the form of approved.json, with the type of each value, as ReadApproved names it
-// for a value of another type.
 const approvedForm = `{"nodes":[{"id":"<id>","removed":<true or false>,"partly_checked":<true or false>,"versions":[{"version":<whole number from 1>,"at":"` + timeForm + `","document":"<document>"}, …]}, …]}`
 
-// ReadApproved reads an approved spec in the form of approved.json (approvedFile). It refuses
-// what decodeJSON refuses (a byte that is not UTF-8, a field it does not know or that is written
-// in other letters, a field that one object gives two times, a value of another type than
-// approvedForm needs, such as a time that is not RFC 3339, named by its place, no object or text
-// after it, and a null at any place, such as null or "nodes": null), a file with no list of nodes
-// ({}), and what approvedFault refuses, in an error that names the node, by its id as quoted
-// prints a value of the input: a node with no id, an id on two nodes, a node that leaves out
-// removed or partly_checked, since false is a value of each (approvedFileNode.unsetFault), a node
-// with no version, version numbers that do not go up from 1, a version with no time or with one
-// older than the one before it, a document that is not its node's one document as Print writes it or
-// whose id is no id (versionText), a document that names at a relation no node of the approved spec,
-// or, as the current text of a node that the approved spec keeps, a node of a kind that the
-// relation may not name (relationFault), naming the version, and a loop of parent and serves
-// relations among the current statements, as Validate's loop rule writes it. It reads at most
-// fileBound bytes, and refuses a file that holds more.
 func ReadApproved(r io.Reader) (Approved, error) {
 	var file approvedFile
 	if err := decodeJSONFrom(r, &file, approvedForm); err != nil {
@@ -139,8 +110,6 @@ func WriteApproved(w io.Writer, a Approved) error {
 	return err
 }
 
-// approved is the approved spec that f holds, or the first fault of f that ReadApproved refuses
-// (approvedFault).
 func (f approvedFile) approved() (Approved, error) {
 	if f.Nodes == nil {
 		return Approved{}, errors.New(`specgraph: approved spec: it holds no "nodes" list`)
@@ -208,9 +177,6 @@ func approvedFault(nodes []ApprovedNode, read []approvedFileNode) error {
 	return nil
 }
 
-// texts is the node of each version of n, oldest first, or the first fault of n: no id, no version,
-// version numbers that do not go up from 1, a version with no time or with one older than the one
-// before it, and a document that versionText refuses.
 func (n ApprovedNode) texts() ([]Node, error) {
 	switch {
 	case n.ID == "":
@@ -294,8 +260,6 @@ func (a Approved) Current() (Tree, []Problem) {
 	return tree, problems
 }
 
-// Since is the time of the approval that wrote the current text of the node id, and the zero time
-// when the approved spec does not hold id or removed it.
 func (a Approved) Since(id string) time.Time {
 	n, held := a.Nodes[id]
 	if !held || n.Removed || len(n.Versions) == 0 {
@@ -422,8 +386,6 @@ func relationFault(node Node, kinds map[string]string, current bool) string {
 	return ""
 }
 
-// relation is one relation of a node: its member, such as parent, the id that it names, and the
-// kinds of node that it may name (relationRule).
 type relation struct {
 	member, id string
 	kinds      []string
@@ -460,7 +422,6 @@ func relationsOf(node Node) []relation {
 	return relations
 }
 
-// withArticle is kind with its article, such as "a check" or "an interface".
 func withArticle(kind string) string {
 	if strings.ContainsRune("aeiou", rune(kind[0])) {
 		return "an " + kind
@@ -468,8 +429,6 @@ func withArticle(kind string) string {
 	return "a " + kind
 }
 
-// idProblem is the problem detail of the node id at pos: its rule is the word before the
-// detail's first colon, and a node with no id is "-".
 func idProblem(pos Position, id, detail string) Problem {
 	if id == "" {
 		id = "-"

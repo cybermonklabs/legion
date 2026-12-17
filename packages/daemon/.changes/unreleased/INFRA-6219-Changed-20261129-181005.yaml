@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A push to the base and the daemon's start read now read the merge state once for an issue in
+  `merging` or held from it. GitHub answers `unknown` for a head in the merge queue, so this
+  answer does not start repeated reads. The daemon records `unknown` without moving the issue.
+  Base pushes and start reads in other phases still use the existing ladder of reads.
+  If the start read fails, the base's batch owes the one read until a batch query answers,
+  even if an earlier query failed or a rate limit prevented it from running.
+time: 2026-11-29T18:10:05Z
+custom:
+  Issue: INFRA-6219

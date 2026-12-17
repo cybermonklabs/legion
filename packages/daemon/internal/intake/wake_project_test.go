@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -80,10 +81,13 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 }
 
 // wakeSpec is the wake durable's specification for project INFRA, logging to logs. HandlerLimit
-// is set because consumeMessage reads it as given, and a zero limit would cut every handler.
+// is set because consumeMessage reads it as given, and a zero limit would cut every handler. The
+// wake durable hears no Dispatch fact, so its reader of Dispatch's events answers every read as
+// failed (dispatchtest.NoStoredEventsReader), with no test to fail: the spec is made with none.
 func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))}
+		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
 }
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
@@ -96,7 +100,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 
@@ -116,7 +120,7 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 	roleReport := func(token string) string { return `{"kind":"role_message","role":"` + token + `","at":` + millis + `}` }
 	decode := func(t *testing.T, id, payload string) Fact {
 		t.Helper()
-		decoded, err := decodeMessage(legionWakeSubject, "INFRA", nil, envelopeJSON(t, id, "envoy", payload))
+		decoded, err := decodeMessage(legionWakeSubject, "INFRA", nil, nil, envelopeJSON(t, id, "envoy", payload), nil)
 		if err != nil {
 			t.Fatalf("decode the wake report %s: %v", payload, err)
 		}
@@ -212,6 +216,21 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		} {
 			if fact := decode(t, "wake-"+role, roleReport(role)); fact != nil {
 				t.Errorf("decoded fact for %s = %#v, want none", role, fact)
+			}
+		}
+	})
+
+	t.Run("(g) a followed report is a wake for every project", func(t *testing.T) {
+		const topic = "notifications.team.x"
+		payload := `{"kind":"followed_topic","session":"session-1","topic":"` + topic + `","at":` + millis + `}`
+		want := ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: topic, At: at, Report: "wake-followed"}
+		for _, project := range []string{"INFRA", "BET"} {
+			decoded, err := decodeMessage(legionWakeSubject, project, nil, nil, envelopeJSON(t, want.Report, "envoy", payload), nil)
+			if err != nil {
+				t.Fatalf("decode the followed report for %s: %v", project, err)
+			}
+			if !reflect.DeepEqual(decoded.Fact, want) {
+				t.Errorf("decoded followed report for %s = %#v, want %#v", project, decoded.Fact, want)
 			}
 		}
 	})

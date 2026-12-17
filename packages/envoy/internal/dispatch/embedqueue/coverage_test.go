@@ -90,7 +90,9 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 // table's triggers, the embedding triggers included, as a restore's or a replication's writes do.
 // No other session sees the triggers off, since the two ALTERs commit with the writes. It needs
 // only ownership of table, which the test login holds over every table of the database
-// storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser.
+// storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser or a
+// login granted SET on that parameter, as the pod's test login is
+// (packages/daemon/docker/legion-testpg).
 func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()

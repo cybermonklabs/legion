@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -62,7 +63,7 @@ function landEntry(
 ): void {
   const box = scrollingAncestor(target);
   const tall = box !== null && target.getBoundingClientRect().height > box.clientHeight;
-  target.scrollIntoView({ block: tall ? "start" : "center" });
+  placeInView(target, { block: tall ? "start" : "center" });
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
@@ -242,10 +243,12 @@ export function useHistoryLanding({
   open,
   readsOnForThread,
 }: {
+  /** `IssueHistory` gates this scroll with the landing's `mayFocus` grant. */
   readonly bringIntoBox: (element: HTMLElement) => void;
   readonly days: readonly HistoryDay[];
   /** Ends the writer's landing (`OutlineWriter.landed`); undefined where no writer is drawn. */
   readonly endLanding: (() => void) | undefined;
+  /** `IssueHistory` gates this focus with the same `mayFocus` grant as `bringIntoBox`. */
   readonly handTo: (element: HTMLElement) => void;
   /** The writer's landing where it is the history's (`HeldLanding.in`). */
   readonly landing: HeldLanding | undefined;

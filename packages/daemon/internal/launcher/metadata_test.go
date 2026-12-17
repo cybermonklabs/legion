@@ -186,7 +186,7 @@ func newMetadataRig(t *testing.T) *metadataRig {
 	t.Cleanup(cancel)
 	g.server = newMetadataServer(ctx, MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider, tokenFile: g.tokenFile, tokenURL: sts.URL,
-	}, func(format string, args ...any) { _, _ = fmt.Fprintf(g.log, format+"\n", args...) })
+	}, nil, func(format string, args ...any) { _, _ = fmt.Fprintf(g.log, format+"\n", args...) })
 	g.server.now = g.now
 	endpoint := httptest.NewServer(g.server)
 	t.Cleanup(endpoint.Close)
@@ -800,11 +800,11 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
 	served := metadataEnv(slices.Clone(carried), address)
 	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
-		if got := envValue(served, name); got != address {
+		if got := shimwire.EnvValue(served, name); got != address {
 			t.Errorf("served: %s=%q, want %q", name, got, address)
 		}
 	}
-	if got := envValue(served, "PATH"); got != "/bin" {
+	if got := shimwire.EnvValue(served, "PATH"); got != "/bin" {
 		t.Errorf("served: PATH=%q, want the carried /bin", got)
 	}
 	for _, env := range [][]string{carried, {"PATH=/bin"}} {
@@ -854,7 +854,7 @@ func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) 
 	stopped, address := serveMetadata(ctx, Config{RolesDir: t.TempDir(), Metadata: &MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider,
 		address: "127.0.0.1:0", readTimeout: readTimeout, idleTimeout: idleTimeout,
-	}}, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format+"\n", args...) })
+	}}, nil, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format+"\n", args...) })
 	if address == "" {
 		cancel()
 		t.Fatalf("the endpoint did not listen: %s", log.String())

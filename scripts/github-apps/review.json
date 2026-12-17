@@ -3,14 +3,15 @@
   "default_permissions": {
     "actions": "write",
     "attestations": "read",
-    "checks": "write",
+    "checks": "read",
     "contents": "write",
     "issues": "write",
     "metadata": "read",
+    "workflows": "write",
     "packages": "read",
     "pull_requests": "write",
     "security_events": "write",
     "statuses": "read"
   },
-  "description": "Legion architect, planner, tester and reviewer: reviews pull requests and posts check runs."
+  "description": "Legion architect, planner, tester, reviewer and each role a deployment gives this App: reviews pull requests."
 }

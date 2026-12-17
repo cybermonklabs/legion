@@ -18,6 +18,7 @@ import { installIntersectionObserver } from "../../../__tests__/intersection-obs
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
@@ -27,7 +28,6 @@ import { measureNearWords } from "../clamp-fixtures";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { NO_FAILED_READS } from "../outline-reads";
 import {
   BLOCK_ATTRIBUTE_LABELS,
   CHECK_WHEN_WORDS,
@@ -50,7 +50,7 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
-import { shortCommit } from "./statement-state";
+import { NO_FAILED_READS } from "../tree-read-state";
 import {
   type FailedRead,
   queryTyped,
@@ -400,8 +400,8 @@ test("with a check's facts open, no result draws its commit anywhere but the sum
   }
 });
 
-// Each of the seven states a check can be in is told apart by a word and a shape.
-test("each of the seven states a check can be in is drawn by its own word and shape", () => {
+// The checks in this fixture have distinct states, each with its own word and shape.
+test("checks in different states are drawn with distinct words and shapes", () => {
   const withdrawn = {
     actor: { id: "tester", kind: "session" as const },
     created_at: "2026-11-15T10:00:00Z",
@@ -468,7 +468,7 @@ test("each of the seven states a check can be in is drawn by its own word and sh
       NODE_STATE_WORDS.check.unmarked,
       NODE_STATE_WORDS.check.unreadable,
     ]);
-    // Every one of the seven is told from the other six by a shape as well as by a word.
+    // The drawn states differ by shape as well as by word.
     expect(drawn.map((held) => held.shape)).toEqual(
       drawn.map((held) => GLYPH_TOKENS.states.check[held.state as CheckState])
     );
@@ -1055,9 +1055,9 @@ test("a check under a statement keeps the reader's focus and its open earlier re
   }
 });
 
-// The seven states a check can be in are named once over the table, each by its word and its
+// The states a check can be in are named once over the table, each by its word and its
 // shape with how many checks stand in it, so no shape of the table goes unnamed.
-test("the summary names all seven states a check can be in, with how many checks stand in each", () => {
+test("the summary names each check state with how many checks stand in it", () => {
   const met = passing("c-one");
   const failed = failing("c-two");
   const view = drawBody(
@@ -1225,7 +1225,7 @@ test("an issue with no checks and no statements draws the page's own empty line"
 });
 
 // A query that matches nothing keeps the issue's row, which says how the whole issue stands as it
-// does with no query - the covered count, the bar, the legend of the seven states and the chips -
+// does with no query - the covered count, the bar, the check-state legend and the chips -
 // and the table says under its headings, in the page's line for no match, that the query left
 // nothing, as it says a chip's state holds no statement. An issue with nothing at all draws the
 // page's line that it has no checks under a query too, alone in the tree with no row: the line for
@@ -1254,7 +1254,7 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     const issueRow = filtered.container.querySelector('[role="tree"] > [data-verification-issue]');
     expect(issueRow?.getAttribute("tabindex")).toBe("0");
     expect(issueRow?.querySelector("[data-verification-summary]")).not.toBeNull();
-    // Its summary, its legend of seven and its chips are the whole issue's, as with no query.
+    // Its summary, its legend of every check state and its chips are the whole issue's, as with no query.
     for (const selector of [
       "[data-verification-covered]",
       "[data-verification-legend]",
@@ -1272,7 +1272,11 @@ test("a query that matches nothing keeps the summary of the whole issue and says
     expect(textsOf(filtered, "[data-verification-covered]")).toEqual([
       `2 ${VERIFICATION_WORDS.of} 3 ${VERIFICATION_WORDS.covered}`,
     ]);
-    expect(filtered.container.querySelectorAll("[data-check-legend-state]")).toHaveLength(7);
+    expect(
+      [...filtered.container.querySelectorAll("[data-check-legend-state]")].map((entry) =>
+        entry.getAttribute("data-check-legend-state")
+      )
+    ).toEqual(Object.keys(NODE_STATE_WORDS.check));
     expect(textsOf(filtered, "[data-verification-chip]")).toEqual([
       `${VERIFICATION_WORDS.all} 3`,
       `${VERIFICATION_WORDS.states.met} 1`,
@@ -2229,9 +2233,9 @@ test("an agent that recorded a result is named by its role's word", async () => 
 
 // A check's words are drawn whole through `RowText` from the results read's reading of them
 // (`text_tree`), so a link in them is a link and a reference is named by its target's name,
-// never spelled as its address (R8, issue page decision 350). The words are no button, so no
-// control holds a link, and a press on a link is the link's own: it neither opens nor shuts the
-// check's facts.
+// never spelled as its address (R8, issue page decision 350): an issue by its status mark and its
+// key, its title in its accessible name. The words are no button, so no control holds a link, and a
+// press on a link is the link's own: it neither opens nor shuts the check's facts.
 test("a check's words draw their links from the results read's tree", async () => {
   const user = userEvent.setup();
   const summary = readsCore2();
@@ -2246,9 +2250,12 @@ test("a check's words draw their links from the results read's tree", async () =
     const runbook = await waitFor(() => {
       const found = words?.querySelector<HTMLElement>('a[href="https://example.com/runbook"]');
       expect(found ?? null).not.toBeNull();
-      expect(words?.querySelector('a[data-row-reference="dispatch://CORE-2"]')?.textContent).toBe(
-        "CORE-2 Drain the queue"
-      );
+      const core2 = words?.querySelector('a[data-row-reference="dispatch://CORE-2"]');
+      expect(core2?.textContent).toBe(" CORE-2");
+      expect(core2?.getAttribute("aria-label")).toBe("CORE-2, In progress, Drain the queue");
+      expect(
+        core2?.querySelector("svg[data-status-glyph]")?.getAttribute("data-status-glyph")
+      ).toBe("◐");
       return found as HTMLElement;
     });
     expect(view.container.textContent).not.toContain("dispatch://");
@@ -2807,6 +2814,8 @@ test("the view's tree answers the outline's keys, and a check's facts open from 
     let turnedOff = 0;
     const unregister = appKeymap.register("global", [
       {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
         id: "verification-off",
         keys: "t k",
         label: "Turn the view off",

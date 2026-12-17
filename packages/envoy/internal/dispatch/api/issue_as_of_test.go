@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,7 +73,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "Advance a priority", "advances": []string{priority}})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+priority, nil, "alice")
 	settle()
 
@@ -148,7 +147,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	ownExplicit := create("Its own attachment is explicit at the cut", map[string]any{"components": platform})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	for _, key := range []string{ownNone, noneParent, explicitParent, ownExplicit} {
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
 			map[string]any{"components": map[string]any{"mode": "explicit", "ids": []string{"api"}}}, "alice")

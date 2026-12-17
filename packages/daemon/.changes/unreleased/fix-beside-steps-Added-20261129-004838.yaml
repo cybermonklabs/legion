@@ -1,0 +1,77 @@
+kind: Added
+body: |-
+  Automatic CI fixes are off by default for new runs. This release adds the reader;
+  a later, separate activation enables new runs. Each run chooses once when the daemon takes its
+  first plan, including a stop before its first step starts. Releasing that hold in the same
+  generation, restarting, replacing a task or handing over the ongoing run keeps the selected
+  value: off stays off and on stays on, whatever the current default. A fresh run chooses again,
+  even when it copies an earlier plan. The upgrade marks existing positive-generation plans as
+  selected off, including owner plans registered before their first step. Generation-0 plans and
+  registrations before selection start unselected.
+  On a marked task, a check that a CI job runs (`ci_check`) and that fails at the task's head
+  while a later step runs or waits starts a fix: the daemon reads the failed job from Dispatch,
+  then starts the task's first implementation step again in a working copy of its own beside
+  the issue's workspace (`<workspace>-fix`), while the other steps
+  go on. Each other step pushes to a branch of its own beside the fix
+  (`legion-beside/<issue>/…/<role>`), and the fix takes their commits before its one push to the
+  task's branch, at its end. Legion deletes those branches once no step of the task can run again;
+  a stop and a failed claim of the fix delete none. A step that fails beside a running fix holds
+  its issue for `fix`, and the fix's end decides what runs next. A merge forward asked of the
+  implementer that still stands when a fix opens is the fix's first work: it makes the merge in its
+  own working copy and pushes it with its end push. An ask that the move into testing or reviewing
+  withdrew is no fix's: the merger merges the base forward in `merging`, and the fix makes no merge.
+  When a fix reports its own end commit, the daemon records that its push passed an ask it did
+  not take, even if the fix's synchronize arrives after the fix's way or after a later fix opens.
+  Later moves cannot turn that passed ask into an ordinary landing.
+  Ordinary merge landings, including close/reopen and withdrawn asks merged without a fix,
+  keep their completion fences.
+  A task that takes a fix, once its
+  last step passed, is held before its merge and its retro while a fix of it runs (`fix`), and
+  until each check a CI job runs passes at its head (`ci`); an unmarked run takes no fix
+  and is held for neither.
+  An issue-record read includes that issue's hold detail without reading other issues' pull
+  requests; full admission and state diagnostics remain complete.
+  The supervisor's launch and delivery-entry fences judge a fix's start against the running fix
+  too, so the implementer can start beside another phase or while the issue is held for that fix.
+  `retry_or_escalate` and `legion claims retry` answer either hold
+  `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
+  implementation step, a check that fails at the task's end starts a fix where none ran for it at
+  that head; where a fix already ran for that check at that head, or none can open because Legion
+  cannot name its branch, the owner gets one `ci-failed` notice, whose reason says which. On a
+  task that takes a fix and has no implementation step, such as one whose only step is a tester's,
+  no fix can start: Legion stops the task, as it stops a task whose failed step has no
+  step to return to, holds its issue `task-stopped` before its merge and its retro, and tells the
+  owner once, by a `task-stopped` notice that names the check, the head and the stop. A later
+  version of the plan that changes the task starts it again at its first step.
+  During the retro and the merge, a
+  failure starts no fix and stops nothing: the merger decides, and its move back of such a task
+  (`request_backward_move`, naming `implementing` or a step) stops it the same way.
+  On a task that takes a fix, the testing step no longer reads every check: it leaves each check a
+  CI job runs to the end of its task, so it waits on no such check whose job has not ended and
+  fails on none.
+  On a task that takes a fix, a CI settlement sends each reader a report of the runs that newly
+  ended at the head, and a change of a check's state there sends the worker of the step that
+  runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
+  `ci_news`). On every task, a settlement that comes while Legion itself acts next, such as a
+  testing step that waits for Dispatch's states, names that act in such a report and asks nothing.
+  In a run with no stored plan, CI reports and prompts check the issue's own pull request while
+  keeping the legacy task's reader fences.
+  A settlement still commits when the plan holds no one task that merges. An unmarked run keeps
+  its ordinary wakes and messages; a marked run queues ordinary worker messages reporting new
+  runs and statuses and that Legion starts no fix because no one task merges. At a head with a
+  failed or cancelled run or failing commit status, the owner instead gets a `ci-failed` notice
+  through the existing notice delivery route, asking which task holds the failure. Each genuinely
+  new observation can produce another notice; replay and repeated observations produce none.
+  A head with no failure sends the owner no copy. No task, reader, fix assignment or next act is
+  invented, and no task is stopped. Outside a project's pause, an ordinary worker message wakes
+  nobody and a released worker's row ends undelivered.
+  The commits the daemon writes for each run of a step with Dispatch's
+  `PUT /api/v1/issues/{key}/steps/{id}/commit-set` also name the check a fix fixes (`fixCheck`).
+  Migration `20261210194455_fix_beside_steps` adds what records a fix, and
+  `docs/rollbacks/20261210194455_fix_beside_steps.md` gives its way back.
+  Contract entry `20261211091520` (`fix-beside-review`) serves an issue's
+  `fix`, the hold reasons `fix` and `ci`, the held words `fix_running` and `ci_at_head`, and the
+  shim adoption's `fixFrom`, `moveTo` and `fixBranch`.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

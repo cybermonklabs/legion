@@ -1,0 +1,34 @@
+{
+  "#meta": { "format": "ITF" },
+  "vars": [
+    "payload",
+    "mbt::actionTaken",
+    "mbt::nondetPicks",
+    "mbt::actionTaken",
+    "mbt::nondetPicks"
+  ],
+  "states": [
+    {
+      "#meta": { "index": 0 },
+      "mbt::actionTaken": "init",
+      "mbt::nondetPicks": { "c": { "tag": "None", "value": { "#tup": [] } } },
+      "payload": {
+        "list": [true, "text"],
+        "set": { "#set": [{ "#bigint": "-1208925819614629174706176" }] },
+        "map": { "#map": [[{ "#tup": ["a", "b"] }, { "tag": "Some", "value": { "name": "a" } }]] }
+      }
+    },
+    {
+      "#meta": { "index": 1 },
+      "mbt::actionTaken": "acquire",
+      "mbt::nondetPicks": { "c": { "tag": "Some", "value": "a" } },
+      "payload": { "#set": ["a"] }
+    },
+    {
+      "#meta": { "index": 2 },
+      "mbt::actionTaken": "release",
+      "mbt::nondetPicks": { "c": { "tag": "Some", "value": "a" } },
+      "payload": { "#set": [] }
+    }
+  ]
+}

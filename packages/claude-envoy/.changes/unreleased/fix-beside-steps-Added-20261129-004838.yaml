@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  While a fix of a failed CI check runs beside an issue's step, the `legion` tool's
+  `handoff_complete` of the implementer is the fix's: it reads the implement record, `@-` and
+  `legion/<issue>@origin` in the fix's own working copy, the issue record's `fix.dir`, and not in
+  the shared workspace, and it refuses a fix whose record names no directory before anything is
+  posted. The tool's texts say what a fix changes: a move back beside a running fix moves nothing
+  until the fix ends, a hold of `fix` or `ci` takes no retry, and an update round's push goes to
+  the role's own branch beside a running fix.
+time: 2026-11-29T00:48:38Z
+custom:
+  Issue: fix-beside-steps

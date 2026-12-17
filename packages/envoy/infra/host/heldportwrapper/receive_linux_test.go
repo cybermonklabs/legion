@@ -133,8 +133,6 @@ type boundedTry struct {
 	at      time.Time
 }
 
-// signalReceive starts receive(name, bound) as s, with boundTry recording its tries, and sends its
-// thread SIGURG each time it sleeps in recvmsg again, until it returns or giveUp passes.
 func signalReceive(t *testing.T, s *signalledReceive, name string, bound time.Duration, giveUp time.Time) {
 	t.Helper()
 	s.start = time.Now()
@@ -200,17 +198,12 @@ func TestAKernelThatKeepsNoThreadRecordIsNamed(t *testing.T) {
 // name no thread has, to stand for a kernel that keeps none.
 var threadRecord = "syscall"
 
-// errNoThreadRecord is the answer where the kernel keeps no record of what each thread of this
-// process is asleep in. The rows read that record to see the receiving thread sleep in recvmsg.
 var errNoThreadRecord = errors.New("the kernel keeps no record of what each thread of this process is asleep in (/proc/self/task/<tid>/syscall), as gVisor keeps none")
 
-// threadRecordPath is the record of thread tid of this process.
 func threadRecordPath(tid int) string {
 	return fmt.Sprintf("/proc/self/task/%d/%s", tid, threadRecord)
 }
 
-// threadRecordKept reads the record of the thread it runs on: nil where the kernel keeps it,
-// errNoThreadRecord where the file does not exist, and the read's own error otherwise.
 func threadRecordKept() error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -252,8 +245,6 @@ type receiving struct {
 	err      error
 }
 
-// startReceive runs receive(name, bound) on a goroutine locked to its thread, and returns once it
-// knows that thread's id.
 func startReceive(t *testing.T, name string, bound time.Duration) *receiving {
 	t.Helper()
 	r := &receiving{returned: make(chan struct{})}
@@ -269,7 +260,6 @@ func startReceive(t *testing.T, name string, bound time.Duration) *receiving {
 	return r
 }
 
-// ended reports whether the receive has returned.
 func (r *receiving) ended() bool {
 	select {
 	case <-r.returned:

@@ -51,18 +51,22 @@ leftover_owner() {
 # process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err complaint status=0
+  local err listing complaint status=0 _unused
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  while read -r name; do
-    owner=${name##*-}
-    case $owner in '' | *[!0-9]*) continue ;; esac
-    created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
-    since=$((($(date -d "$created" +%s) - boot) * ticks))
-    leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
-  done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
+  # A host with no docker (a Legion pod) has no container to leave: the listing is not run there,
+  # where its failure in the substitution would fire a caller's ERR trap (`set -E`) as a FAIL line.
+  if command -v docker >/dev/null; then
+    while read -r name; do
+      owner=${name##*-}
+      case $owner in '' | *[!0-9]*) continue ;; esac
+      created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
+      since=$((($(date -d "$created" +%s) - boot) * ticks))
+      leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
+    done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
+  fi
   entries=("$proc"/[0-9]*)
   [ -e "${entries[0]}" ] || {
     fail "refuse_leftovers: $proc lists no process, so whether an earlier $prefix run left processes running was not read"
@@ -88,14 +92,22 @@ refuse_leftovers() {
       fail "refuse_leftovers: no file to keep find's complaints in, so the working directories under $proc were not read"
       return 2
     }
+    listing=$(mktemp "${TMPDIR:-/tmp}/refuse-leftovers-cwd.XXXXXX") || {
+      rm -f -- "$err"
+      fail "refuse_leftovers: no file to keep find's answer in, so the working directories under $proc were not read"
+      return 2
+    }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # `|| exit "$?"` keeps find's status for the wait below, and keeps a caller's ERR trap (`set -E`)
-    # from firing inside the substitution for the unreadable entries every walk meets. It names the
-    # status, since inside an EXIT trap a bare `exit` exits with the status from before the trap
-    # (procs_naming, lib/process-tree.sh).
-    mapfile -d '' -t cwd_links < <(printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' 2>"$err" || exit "$?")
-    wait "$!" || status=$?
+    # Bash prints no job notice when a signal ends find inside a command substitution.
+    # Keep find's NUL-separated pairs in the file, since the substitution cannot carry NUL bytes.
+    # Both `||` guards keep the caller's ERR trap from running. `exit "$?"` preserves find's status
+    # even inside an EXIT trap, where a bare `exit` uses the status from before the trap.
+    _unused=$(
+      printf '%s\0' "${undecided[@]}" |
+        LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || exit "$?"
+    ) || status=$?
+    mapfile -d '' -t cwd_links <"$listing"
+    rm -f -- "$listing"
     complaint=
     [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
     # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell

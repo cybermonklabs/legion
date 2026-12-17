@@ -52,10 +52,11 @@ type Kubernetes struct {
 	// image probe run in gVisor whatever it says.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
-	// one container runs all six workflow roles (runtime.kubernetes.resources.issue), and the
-	// controller's, whose pod a daemon under `controller: daemon` launches
-	// (runtime.kubernetes.resources.controller). After load both are filled field by field: the
-	// file's value where it sets one, the daemon's default (DefaultResources) otherwise. CPU and
+	// one container runs Legion's six workflow roles and each role of the deployment
+	// (runtime.kubernetes.resources.issue), and the controller's, whose pod a daemon under
+	// `controller: daemon` launches (runtime.kubernetes.resources.controller). After load both are
+	// filled field by field: the file's value where it sets one, the daemon's default
+	// (DefaultResources) otherwise. CPU and
 	// Memory are the container's limits; CPURequest and MemoryRequest its requests, each equal to
 	// its limit unless the file sets a lower one. With every request equal to its limit, as the
 	// defaults are, every Legion pod is Guaranteed and bursts past nothing; a request below its limit
@@ -111,6 +112,17 @@ type Kubernetes struct {
 	// the pod as LEGION_TEST_PG_DSN, so no agent points a test at the deployment's own databases.
 	// False when the file sets none. It needs an image carrying /usr/local/bin/legion-testpg.
 	TestPostgres bool
+	// TestPostgresDisk is `runtime.kubernetes.test_postgres_disk`: the size, a Kubernetes quantity
+	// as the file wrote it, of a disk of its own that every issue pod running the test database
+	// keeps the cluster on, "" when the file sets none. The disk is a generic ephemeral volume on
+	// the issue disk's StorageClass, made with the pod and deleted with it, in place of the
+	// `testpg` emptyDir: the kubelet counts a pod's emptyDir volumes against its ephemeral-storage
+	// limit and not a volume a claim provides, so a test database that fills its disk can no
+	// longer get its pod evicted. It requires TestPostgres. A pod created after the
+	// key is set gets the disk, and a running pod keeps its emptyDir until it is replaced: the
+	// size is no part of the shape the daemon compares a running pod with (sandbox's
+	// podShapeRecord), so setting the key opens no update round.
+	TestPostgresDisk string
 	// IdleRelease is `runtime.kubernetes.idle_release`, settled: how long an issue pod with no
 	// turn in progress and no turn due is kept before the daemon releases it, and how long after
 	// a release the backstop wakes the phase worker of the pod whose phase is open and that gets
@@ -225,6 +237,16 @@ func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 type MemoryGuardConfig struct {
 	IssuePods     MemoryGuardPodConfig
 	ControllerPod MemoryGuardPodConfig
+	// IssuePodsActPercentSet is whether the file sets `issue_pods.act_percent`, which the daemon
+	// hands the runtime (sandbox.Options.IssuePodsActPercentSet). Where it does, every issue pod
+	// launcher is sent IssuePods.ActPercent, so a deployment's value reaches each one; where it
+	// does not, an issue pod launcher whose hello does not say that its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp) is sent IssuePods' other settings at
+	// shimwire.MemoryGuardIssueEarlierActDefault, 85: such a guard reads nothing after a give-up
+	// while the reading stays at or above the mark, where at 75 a busy pod rests. The loader
+	// settles it from issue_pods' block alone (readMemoryGuard), and no key names it. The
+	// controller pod's launcher is sent ControllerPod whatever its hello says.
+	IssuePodsActPercentSet bool
 }
 
 // MemoryGuardPodConfig is one kind of pod's memory guard: whether it runs at all, and the four
@@ -254,22 +276,32 @@ type MemoryGuardPodConfig struct {
 }
 
 // DefaultMemoryGuard is the memory guard's settled configuration when the file sets none: on for
-// issue pods and for the controller's pod alike, each at the wire's own defaults
-// (shimwire.MemoryGuardActDefault and its three siblings) rather than copies of them, but for the
-// controller pod's own wait after a kill, shimwire.MemoryGuardControllerWaitDefault (R4 of
-// INFRA-3531). Those are also what each kind's launcher's guard runs by before any acknowledgement
-// reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults), so the one change a
-// measurement may make to a default moves both the launcher's start and every deployment's
-// setting.
+// issue pods and for the controller's pod alike, each at the wire's own defaults rather than copies
+// of them. Issue pods act at shimwire.MemoryGuardIssueActDefault, 75% of the limit, and the
+// controller's pod at shimwire.MemoryGuardControllerActDefault, 85%, with its own wait after a
+// kill, shimwire.MemoryGuardControllerWaitDefault (R4 of INFRA-3531); the floor and the interval of
+// both, and the wait of issue pods, are the wire's other defaults. Issue pods act lower because the
+// readings of gVisor issue pods put every kill point above 75% of the limit, and a stopped command
+// costs one command where a whole-pod kill costs every role's turn. A deployment that sets
+// `issue_pods.act_percent` keeps its own value, as a project whose pods have a larger limit, and
+// lose more room at 75% than they need, may. Those are also what each kind's launcher's guard runs
+// by before any acknowledgement reaches it (memoryguard.Defaults, memoryguard.ControllerDefaults
+// and, for the controller's pod in the launcher's roles-dir form,
+// memoryguard.ControllerRolesDirStart, an issue pod's wait with the controller's act share), so the
+// one change a measurement may make to a default moves both the launcher's start and every
+// deployment's setting. The defaults set no act share (IssuePodsActPercentSet false), so an issue
+// pod launcher whose hello does not say that its guard acts again after a give-up is sent
+// shimwire.MemoryGuardIssueEarlierActDefault, 85, which is no launcher's start.
 func DefaultMemoryGuard() MemoryGuardConfig {
 	issue := MemoryGuardPodConfig{
 		Enabled:              true,
-		ActPercent:           shimwire.MemoryGuardActDefault,
+		ActPercent:           shimwire.MemoryGuardIssueActDefault,
 		FloorPercent:         shimwire.MemoryGuardFloorDefault,
 		WaitSeconds:          shimwire.MemoryGuardWaitDefault,
 		IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault,
 	}
 	controller := issue
+	controller.ActPercent = shimwire.MemoryGuardControllerActDefault
 	controller.WaitSeconds = shimwire.MemoryGuardControllerWaitDefault
 	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}
 }
@@ -351,6 +383,14 @@ type MicroVMConfig struct {
 	// ComputeClass is the GKE ComputeClass whose nodes run the microVM pods. It is "" only in a
 	// block no issue pod uses.
 	ComputeClass string
+	// RuntimeClass is `microvm.runtime_class`: the RuntimeClass every microVM pod runs under, an
+	// issue's and the controller's; defaultMicroVMRuntimeClass, GKE Sandbox's own, when the file
+	// sets none. A gVisor pod runs under gVisor's whatever this says.
+	RuntimeClass string
+	// DefaultMemory is `microvm.default_memory`: the guest memory, in MiB, that every microVM pod
+	// asks its Kata hypervisor for by the annotation io.katacontainers.config.hypervisor.default_memory;
+	// defaultMicroVMMemory when the file sets none. A gVisor pod carries no such annotation.
+	DefaultMemory int
 	// StorageClass is the class of a microVM issue pod's workspace volume: the file's
 	// `microvm.storage_class`, else Kubernetes.StorageClass, which the loader fills in. The
 	// controller's disk stays on Kubernetes.StorageClass in either sandbox.
@@ -492,8 +532,9 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // the broker; and that pod token's lifetime. The audience defaults to Cipher's own
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
-// second projected token every enrolled pod carries, the identity the broker's exchange trades for
-// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
+// second projected token every enrolled pod carries, or under Config.ControllerOnlyExchange only
+// the daemon-launched controller's pod, the identity the broker's exchange trades for a broker
+// token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
@@ -545,7 +586,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 	}
 	// Not echoed either: the URL refused here fits no grammar of the key, and what stands as its
 	// host can be a token pasted after the scheme.
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+	if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
 		return nil, fmt.Errorf("%s.url must use https unless the host is a loopback address", agentSecretsKey)
 	}
 	block.URL = strings.TrimSuffix(block.URL, "/")
@@ -714,8 +755,8 @@ func pluginUserinfoPastHost(u *url.URL) string {
 	return ""
 }
 
-// isLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
-func isLoopbackHost(host string) bool {
+// IsLoopbackHost is localhost, with or without the root's trailing dot, or a loopback IP address.
+func IsLoopbackHost(host string) bool {
 	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
 		return true
 	}
@@ -770,9 +811,9 @@ func isUnspecifiedHost(host string) bool {
 
 // readAdvertiseHost is `advertise_host`: an IP address or a DNS-1123 name, the host part alone of
 // every pod's `--connect tcp://<host>:<port>`. The daemon adds the worker stream's port itself
-// (shimAddress, internal/daemon/daemon.go), and the shim parses that address as a URL, so anything
-// else (a scheme, a port, brackets, a path, a user, a query, a space or an underscore) would build
-// an address no pod's shim dials.
+// (shimAddress, internal/daemon/daemon_supervision.go), and the shim parses that address as a URL,
+// so anything else (a scheme, a port, brackets, a path, a user, a query, a space or an underscore)
+// would build an address no pod's shim dials.
 func readAdvertiseHost(value *yaml.Node, key string) (*string, error) {
 	read, err := readNonEmptyString(value, key)
 	if err != nil || read == nil {
@@ -814,10 +855,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {
@@ -873,6 +914,9 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.TestPostgres, err = readTestPostgres(fields["test_postgres"]); err != nil {
 		return nil, err
 	}
+	if block.TestPostgresDisk, err = readTestPostgresDisk(fields["test_postgres_disk"], block.TestPostgres); err != nil {
+		return nil, err
+	}
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
@@ -910,6 +954,34 @@ func readTestPostgres(value *yaml.Node) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false", key)
 	}
 	return on, nil
+}
+
+// leastTestPostgresDisk is the smallest test_postgres_disk the loader takes. The launcher resets
+// the test database whenever its disk has under 2 GiB free (launcher.testPGResetFloor), and a
+// disk of about 2 GiB never shows that much free, since the filesystem's metadata and its root
+// reserve are not free to the server, so the launcher would reset it at every check. The least
+// size is that floor with room above it for a fresh cluster and its WAL.
+const leastTestPostgresDisk = "4Gi"
+
+// readTestPostgresDisk reads `runtime.kubernetes.test_postgres_disk`, "" when absent: a positive
+// Kubernetes quantity, read as issue_volume is (readQuantity), of at least leastTestPostgresDisk.
+// A smaller size is refused naming the size and the least one, since the launcher would reset the
+// test database on it at every check. It is refused while test_postgres is not true, naming both
+// keys: a disk for a test database no pod runs is a mistake the operator must see, not a setting
+// the daemon may drop without a word.
+func readTestPostgresDisk(value *yaml.Node, testPostgres bool) (string, error) {
+	const key = kubernetesKey + ".test_postgres_disk"
+	size, err := readQuantity(value, key)
+	if err != nil || size == "" {
+		return size, err
+	}
+	if below(size, leastTestPostgresDisk) {
+		return "", fmt.Errorf("%s is %s, under the %s least size: the launcher resets the test database while its disk has under 2 GiB free, so a smaller disk would be reset at every check", key, size, leastTestPostgresDisk)
+	}
+	if testPostgres {
+		return size, nil
+	}
+	return "", fmt.Errorf("%s is the disk of the pod's own test database, so it requires %s.test_postgres: true", key, kubernetesKey)
 }
 
 // readSetup reads `runtime.kubernetes.setup`, an argv of non-empty strings (readStrings), nil when
@@ -1114,6 +1186,12 @@ const (
 	// the key of the taint on them: the RuntimeClass adds the selector and the toleration to a pod
 	// at admission.
 	sandboxRuntimeLabel = "sandbox.gke.io/runtime"
+	// defaultMicroVMRuntimeClass and defaultMicroVMMemory are what a microvm block that names no
+	// runtime_class or no default_memory settles to: GKE Sandbox's own microVM RuntimeClass, and
+	// 256 MiB of guest memory, which the pod asks of its Kata hypervisor before its container's
+	// limit is added. The key table says them as each key's default.
+	defaultMicroVMRuntimeClass = "microvm"
+	defaultMicroVMMemory       = 256
 	// workloadPoolForm and identityProviderForm are the two metadata members' forms, as the
 	// refusals name them.
 	workloadPoolForm     = "<PROJECT_ID>.svc.id.goog"
@@ -1195,9 +1273,12 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 }
 
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox
-// requires while an issue pod runs in a microVM; its storage_class, storageClass when the block
-// names none; its keep_volume, false when absent and otherwise only true or false, as
-// readTestPostgres reads test_postgres; and its metadata block, nil when absent.
+// requires while an issue pod runs in a microVM; its runtime_class, a string a blank value
+// refuses and that must be a RuntimeClass's name (a DNS-1123 subdomain),
+// defaultMicroVMRuntimeClass when absent; its default_memory, a positive whole number of MiB,
+// defaultMicroVMMemory when absent; its storage_class, storageClass when the block names none;
+// its keep_volume, false when absent and otherwise only true or false, as readTestPostgres reads
+// test_postgres; and its metadata block, nil when absent.
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", microVMKey)
@@ -1209,6 +1290,21 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 	block := &MicroVMConfig{}
 	if block.ComputeClass, err = optionalString(fields["compute_class"], microVMKey+".compute_class"); err != nil {
 		return nil, err
+	}
+	if block.RuntimeClass, err = optionalString(fields["runtime_class"], microVMKey+".runtime_class"); err != nil {
+		return nil, err
+	}
+	if err := dns1123SubdomainName(microVMKey+".runtime_class", block.RuntimeClass, "RuntimeClass", "a RuntimeClass"); err != nil {
+		return nil, err
+	}
+	block.RuntimeClass = cmp.Or(block.RuntimeClass, defaultMicroVMRuntimeClass)
+	memory, err := readPositiveInteger(fields["default_memory"], microVMKey+".default_memory", 0)
+	if err != nil {
+		return nil, err
+	}
+	block.DefaultMemory = defaultMicroVMMemory
+	if memory != nil {
+		block.DefaultMemory = *memory
 	}
 	if block.StorageClass, err = optionalString(fields["storage_class"], microVMKey+".storage_class"); err != nil {
 		return nil, err
@@ -1383,7 +1479,10 @@ func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 // group, and the default (DefaultMemoryGuard) for every member the file leaves out, so the guard
 // runs wherever the file says nothing. Each kind is settled from its own block and its own
 // defaults, so a value written under one never moves the other. Any other member is refused by
-// name.
+// name. Whether `issue_pods` sets an act share is kept beside it (IssuePodsActPercentSet): a share
+// the block sets is the one every issue pod launcher is sent, one whose hello does not say that its
+// guard acts again after a give-up too, so the deployment's value reaches each; where the block
+// sets none, that launcher is sent the earlier launchers' default.
 func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	const key = kubernetesKey + ".memory_guard"
 	settled := DefaultMemoryGuard()
@@ -1397,10 +1496,10 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	if err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.IssuePods, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
+	if settled.IssuePods, settled.IssuePodsActPercentSet, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.ControllerPod, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
+	if settled.ControllerPod, _, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
 	return settled, nil
@@ -1412,7 +1511,8 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // the file reads a null. `enabled` is read from the settled default rather than from the key's
 // presence, because the default is on: an operator writing `enabled: true` back must get the
 // guard, and a value that is no YAML boolean — `off` and `yes` among them, which this loader's
-// reader tags as strings — is refused rather than read as a word nobody meant.
+// reader tags as strings — is refused rather than read as a word nobody meant. It also answers
+// whether the block sets `act_percent`, which readMemoryGuard reads for `issue_pods`.
 //
 // described is the kind's own key-table group, read by that kind's members reader below
 // (issuePodsGuardMembers, controllerPodGuardMembers), as readObjectSource takes its place's group:
@@ -1428,24 +1528,25 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // (INFRA-3531 R4 of spec version 43); a range narrowed here alone loads nothing the launcher
 // refuses. A refusal names the whole key and both ends of its range, as the loader's other range
 // refusals do (agent_secrets' token_expiry_seconds).
-func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, error) {
+func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, bool, error) {
 	if value == nil || value.Tag == "!!null" {
-		return settled, nil
+		return settled, false, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return MemoryGuardPodConfig{}, fmt.Errorf("%s must be a mapping", key)
+		return MemoryGuardPodConfig{}, false, fmt.Errorf("%s must be a mapping", key)
 	}
 	fields, err := described(value, key)
 	if err != nil {
-		return MemoryGuardPodConfig{}, err
+		return MemoryGuardPodConfig{}, false, err
 	}
 	if enabled := fields["enabled"]; enabled != nil {
 		var on bool
 		if enabled.Tag != "!!bool" || enabled.Decode(&on) != nil {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.enabled must be true or false", key)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.enabled must be true or false", key)
 		}
 		settled.Enabled = on
 	}
+	setsAct := false
 	for _, number := range []struct {
 		field    string
 		min, max int
@@ -1458,17 +1559,18 @@ func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConf
 	} {
 		read, err := readInt(fields[number.field], key+"."+number.field)
 		if err != nil {
-			return MemoryGuardPodConfig{}, err
+			return MemoryGuardPodConfig{}, false, err
 		}
 		if read == nil {
 			continue
 		}
 		if *read < number.min || *read > number.max {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
 		}
 		*number.into = *read
+		setsAct = setsAct || number.field == "act_percent"
 	}
-	return settled, nil
+	return settled, setsAct, nil
 }
 
 // The two members readers a pod kind's block names (readMemoryGuardPod): `issue_pods`' and
@@ -1648,6 +1750,18 @@ func unfilledPlaceholder(key, value, put string) error {
 	return fmt.Errorf("%s is an unfilled placeholder: put %s in its place", key, put)
 }
 
+// dns1123SubdomainName refuses value, key's, where it is set and is no DNS-1123 subdomain, the
+// name the API server holds ServiceAccounts, PersistentVolumeClaims and RuntimeClasses to. The
+// value is named as written only where it has a key's shape (wordNamed). An unset key's "" is no
+// error.
+func dns1123SubdomainName(key, value, kind, article string) error {
+	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is no %s's name: %s is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters",
+		wordNamed(key, value), kind, article)
+}
+
 // serviceAccountName refuses value, key's, where it is set and is no ServiceAccount's name: the API
 // server names a ServiceAccount by a DNS-1123 subdomain, as it does a claim (readClaimSource), and
 // refuses a pod that names any other, so a name such as `Legion_Cache` or `a/b` would show only
@@ -1656,10 +1770,7 @@ func unfilledPlaceholder(key, value, put string) error {
 // first (unfilledPlaceholder), whose own sentence says what to put there. An unset key's "" is no
 // error.
 func serviceAccountName(key, value string) error {
-	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%s is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key, value))
+	return dns1123SubdomainName(key, value, "ServiceAccount", "a ServiceAccount")
 }
 
 // readPodEnv is `pod.env`: a mapping of variable to value, refusing a variable shaped like a
@@ -1833,8 +1944,8 @@ func readClaimSource(value *yaml.Node, key string) (*corev1.PersistentVolumeClai
 	if err != nil {
 		return nil, err
 	}
-	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, fmt.Errorf("%s is no PersistentVolumeClaim's name: a claim is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key+".name", name))
+	if err := dns1123SubdomainName(key+".name", name, "PersistentVolumeClaim", "a claim"); err != nil {
+		return nil, err
 	}
 	return &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}, nil
 }
@@ -1866,7 +1977,7 @@ func readNFSSource(value *yaml.Node, key string) (*corev1.NFSVolumeSource, error
 	if ip := net.ParseIP(server); ip != nil && ip.To4() != nil && strings.Contains(server, ":") {
 		return nil, fmt.Errorf("%s.server %q is an IPv4 address in IPv6 form, which the kubelet mounts unbracketed and mount.nfs cannot parse: write %s", key, server, ip.To4())
 	}
-	if isLoopbackHost(server) || isUnspecifiedHost(server) {
+	if IsLoopbackHost(server) || isUnspecifiedHost(server) {
 		return nil, fmt.Errorf("%s.server %s is the node itself or no address: the node's kubelet mounts the share, so name the server's own address", key, server)
 	}
 	exportPath, err := requiredString(fields["path"], key+".path", "")
@@ -2574,7 +2685,7 @@ func readResources(value *yaml.Node) (PodResources, bool, error) {
 			into = &resources.Issue
 		case name == string(claim.RoleController):
 			into = &resources.Controller
-		case claim.IsRole(claim.Role(name)):
+		case claim.IsBuiltin(claim.Role(name)):
 			return resources, false, fmt.Errorf("%s.%s is gone: an issue pod has one reservation, %s.issue", key, name, key)
 		case !keyShape(name):
 			return resources, false, fmt.Errorf("%s: it must be issue or controller", unknownKeyAt(value.Content[i], key))
@@ -2627,8 +2738,15 @@ func readReservation(fields map[string]*yaml.Node, field string) (Reservation, e
 
 // checkKubernetesKeys refuses a file whose keys outside the block leave a pod unable to run, or
 // set something no pod uses. Every URL a pod dials must be one it can reach, so none of them may
-// fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod.
+// fall back to a loopback default; the host's Oh My Pi has no counterpart in a pod. The Envoy
+// bearer's file is required here unless the block's agent_secrets sets exchange_audience: then
+// each pod the exchange reaches carries an identity its sessions trade for broker tokens of their
+// own, and the daemon presents its own broker token to the listener (ListenerPresentsBrokerToken).
+// Under controller_only_exchange without dispatch_token_broker, resolveControllerOnlyExchange
+// still requires the file, since only the controller's pod carries that identity.
 func checkKubernetesKeys(file fileConfig) error {
+	secrets := file.Kubernetes.AgentSecrets
+	exchange := secrets != nil && secrets.ExchangeAudience != ""
 	for _, rule := range []struct {
 		key    string
 		absent bool
@@ -2637,7 +2755,8 @@ func checkKubernetesKeys(file fileConfig) error {
 		{"daemon_url", file.DaemonURL == nil, "a pod cannot reach the daemon's loopback address"},
 		{"envoy_url", file.EnvoyURL == nil, "a pod cannot reach the loopback listener it defaults to"},
 		{"nats_urls", len(file.NatsURLs) == 0, "every pod's Envoy client connects to NATS"},
-		{"envoy_token_file", file.EnvoyTokenFile == nil, "every pod receives the Envoy bearer"},
+		{"envoy_token_file", file.EnvoyTokenFile == nil && !exchange, "every pod receives the Envoy bearer unless " +
+			agentSecretsKey + ".exchange_audience is set, under which each pod's sessions trade their own broker token and the daemon presents its own"},
 		{"operator_token_file", file.OperatorTokenFile == nil, "legion claims presents this token, as legion controller start does under controller: operator"},
 		{"dispatch_url", file.DispatchURL == nil, "the workflow is what launches every pod"},
 		{"github_apps", file.GitHubApps == nil, "every pod's workspace is cloned with the implement App's token"},
@@ -2662,6 +2781,18 @@ func checkKubernetesKeys(file fileConfig) error {
 	return nil
 }
 
+// ListenerPresentsBrokerToken reports whether the daemon's own calls to the Envoy listener present
+// its broker token, `Authorization: DPoP` beside a proof of each request's URL, rather than the
+// bearer envoy_token_file holds: under runtime: kubernetes with no envoy_token_file, which the
+// loader takes only where agent_secrets sets exchange_audience (checkKubernetesKeys). The token is
+// the daemon's own pod identity traded at the secrets broker, as its Dispatch credential is under
+// dispatch_token_broker. Everywhere else the daemon sends the bearer, or no credential where it
+// has none.
+func (c Config) ListenerPresentsBrokerToken() bool {
+	k := c.Runtime.Kubernetes
+	return c.EnvoyTokenFile == "" && k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
+}
+
 // checkPodReachable refuses an address pods are handed that no pod can reach. Every pod's shim
 // dials the worker stream at tcp://<host>:<worker_stream_port>, the host being AdvertiseHost when
 // the file sets one and Bind otherwise, so that host may be neither loopback nor the unspecified
@@ -2677,12 +2808,12 @@ func checkPodReachable(cfg Config) error {
 		return err
 	}
 	if cfg.AdvertiseHost != "" {
-		if isLoopbackHost(cfg.Bind) {
+		if IsLoopbackHost(cfg.Bind) {
 			return fmt.Errorf("bind %s is loopback, where no pod reaches the worker stream, whatever advertise_host names; bind 0.0.0.0 or the daemon host's own address when runtime is kubernetes", cfg.Bind)
 		}
 		key, host, why = "advertise_host", cfg.AdvertiseHost, "name the host pods reach it at when runtime is kubernetes"
 	}
-	if isLoopbackHost(host) || isUnspecifiedHost(host) {
+	if IsLoopbackHost(host) || isUnspecifiedHost(host) {
 		return fmt.Errorf("%s %s is not an address a pod can reach, and every pod's shim dials the worker stream at tcp://%s; %s",
 			key, host, net.JoinHostPort(host, strconv.Itoa(cfg.WorkerStreamPort)), why)
 	}
@@ -2703,7 +2834,7 @@ func checkPodReachable(cfg Config) error {
 		}
 		var why string
 		switch {
-		case isLoopbackHost(host):
+		case IsLoopbackHost(host):
 			why = "names a loopback host, which in a pod is the pod itself"
 		case isUnspecifiedHost(host):
 			why = "names the unspecified address, which is no host a pod can dial"
