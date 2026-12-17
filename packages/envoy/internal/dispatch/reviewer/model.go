@@ -151,7 +151,8 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 // fault. It settles the try's reservation to the usage the provider reported, and keeps the whole
 // charge where the provider reported none, as after a stream that broke, since what the try used
 // is then unknown. made is false where no try was made, because the pacer could not serve it
-// inside the call's bound or the bound was spent; the error then says so.
+// inside the call's bound or the bound was spent; the error then says so, and a reservation the
+// pacer served for a try never sent is settled to nothing.
 func (m Model) try(ctx context.Context, c *Call, system, input string, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
