@@ -53,10 +53,11 @@ func replayNamedSubtests(t *testing.T) {
 	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
 	// record holds its head.
 	//
-	// Before the recorder's transaction opens, the test takes the fact lock (intake.SerializeFacts'
-	// key) on a connection of its own, waiting while the daemon's other facts hold it (the
-	// admission's passes, its reads of merge states, its outbox rows), and holds it until the live
-	// synchronize has committed. No fact of the row takes that lock, so it holds nothing of the row
+	// Before the recorder's transaction opens, the test takes the fact lock (the key every exclusive
+	// holder of the barrier takes after it, legion_take_exclusive) on a connection of its own,
+	// waiting while the daemon's other facts hold it (the admission's passes, its reads of merge
+	// states, its outbox rows), and holds it until the live synchronize has committed. No fact of
+	// the row takes that lock, so it holds nothing of the row
 	// back. A replay of the kept facts in a transaction of its own after the recorder commits takes
 	// it, and so waits while the live synchronize, which already holds the identity lock, commits
 	// ahead of it. The test waits for the lock before the recorder holds anything: from inside the
@@ -414,11 +415,12 @@ func replayNamedSubtests(t *testing.T) {
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
 }
 
-// holdFactLock takes the fact lock (intake.SerializeFacts' key) on a connection of the test's own,
-// waiting at most bootedReplayWait while the daemon's other facts hold it, and frees it on a
-// goroutine of its own once the row's fact eventID is marked, bootedReplayWait passed or t ended.
-// The answer is told the error that ended the hold, nil for none. Call it before the transaction
-// the hold must cover opens, so its wait meets no fact that waits on that transaction.
+// holdFactLock takes the fact lock (the key every exclusive holder of the barrier takes after it,
+// legion_take_exclusive) on a connection of the test's own, waiting at most bootedReplayWait while
+// the daemon's other facts hold it, and frees it on a goroutine of its own once the row's fact
+// eventID is marked, bootedReplayWait passed or t ended. The answer is told the error that ended
+// the hold, nil for none. Call it before the transaction the hold must cover opens, so its wait
+// meets no fact that waits on that transaction.
 func (r *replayRow) holdFactLock(t *testing.T, eventID string) <-chan error {
 	t.Helper()
 	ctx := context.Background()

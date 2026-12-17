@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -156,9 +157,9 @@ func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) 
 	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets"}); err != nil {
+			GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
@@ -401,9 +402,6 @@ var writerRows = []writerRow{
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
-	onBarrierRig("outbox lane: writeJoinConflicts", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.writeJoinConflicts(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.PlanTask{Issue: "TEST-1"}, nil)
-	}),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),

@@ -324,6 +324,10 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 		// idle true: caught up whatever the target, so every summary applies now, as the listing of
 		// a daemon booted after the person's label — its consumer positioned past that event — does.
 		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			ctx, settle := intake.OpenSettlers(ctx, admission)
 			if _, err := admission.Reconcile(ctx, tx, listed, 2, intake.DispatchConsumerPosition{AckFloorStream: 2, Idle: true}); err != nil {
 				return err

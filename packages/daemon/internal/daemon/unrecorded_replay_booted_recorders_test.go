@@ -131,8 +131,8 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 // test waits until pg_locks shows it waiting on that lock (legion_take_pull_request_keys), or it
 // reaches the seam right after that lock, which it can reach only once the first one's transaction
 // ended; the first then commits. Each order runs on a boot of its own, recorderRaceRounds times.
-// The facts take no fact lock (intake.TestHooks.Unserialized), so only the identity lock can put
-// the two in series.
+// The facts take no project barrier and no fact gate (intake.TestHooks.Unserialized), so only the
+// identity lock can put the two in series.
 //
 // A run passes when the second recorder waited, the pull request is recorded with nothing kept and
 // the kept settlement's checks on its row both once the two recorders committed and once the reads

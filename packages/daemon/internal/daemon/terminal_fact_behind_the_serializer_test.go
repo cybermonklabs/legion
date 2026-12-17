@@ -34,8 +34,8 @@ import (
 // facts queued ahead of it take. The bound a live terminal fact had at 52f51bd6, bootTimeout (the
 // bound the boot's replay gives each fact), is a deadline on that context, and a timer that cancels
 // it after bootTimeout is a Done channel: the test fails on either. It does not read a bound that
-// intake.SerializeFacts would put on its own lock statement alone, which that function's own code
-// is the place to see.
+// the barrier's take (treelock.Take) would put on its own lock statement alone, which that
+// function's own code is the place to see.
 func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

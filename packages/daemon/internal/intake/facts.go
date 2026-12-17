@@ -4126,13 +4126,19 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 // requests it can record, made before its gate and its transaction (resolveKeptReviews), and then
 // the fact's transaction. unnamed is the pull requests an earlier attempt of the fact recorded
 // without naming them, which this attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
-// A fact of a test that takes away the exclusive barrier (TestHooks.Unserialized) runs under the
-// barrier shared (treelock.None), so only the identity lock can put it in series with another.
+// A fact of a test that takes away the barrier and the gate (TestHooks.Unserialized) runs in a
+// plain transaction counted in facts, outside the runner, so it holds no barrier and waits on
+// nothing that a fact holding the barrier holds: only the identity lock can put it in series with
+// another. A handler of such a fact that asks for the barrier is refused (treelock.ErrNotRunner).
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
-	scope := treelock.Exclusive()
+	transact := func(write func(context.Context, pgx.Tx) error) error {
+		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
+	}
 	if hooks != nil && hooks.Unserialized {
-		scope = treelock.None()
+		transact = func(write func(context.Context, pgx.Tx) error) error {
+			return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, write)
+		}
 	}
 	var writes *store.InFlight
 	if local, ok := pool.(inFlightWrites); ok {
@@ -4159,7 +4165,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	}
 	var result Result
 	all := handlers
-	if err := store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), scope, func(ctx context.Context, tx pgx.Tx) error {
+	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the barrier and before anything the fact reads (kept.go).

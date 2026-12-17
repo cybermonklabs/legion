@@ -346,8 +346,8 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 // #86's identity key; the daemon's own read then follows a newer head (followHead) and applies its
 // synchronize, which has no stream position and so is neither kept nor judged older. It still
 // waits on #86's identity behind the recorder, which applies the kept review first, so the review
-// is not overtaken. The fact lock and the pool's turn are taken away (intake.TestHooks.Unserialized),
-// so only the identity key can put the two in series.
+// is not overtaken. The project barrier and the pool's fact gate are taken away
+// (intake.TestHooks.Unserialized), so only the identity key can put the two in series.
 //
 // Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
 // synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].

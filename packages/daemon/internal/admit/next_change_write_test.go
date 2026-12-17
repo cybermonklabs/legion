@@ -632,6 +632,10 @@ func (r *ncwRig) handOverWaits() {
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	r.t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
 		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err

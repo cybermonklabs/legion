@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -304,7 +304,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	github := newNextBranchGitHub(t, map[string]string{"main": nextBaseHead, claim.IssueBranch(mnwRoot): nextMergedHead}, nil)
 	r := newMNWRig(t, &outboxDispatch{issue: dispatch.Issue{Key: mnwRoot, Status: "todo", HandedOver: true, Labels: []string{dispatch.LegionLabel}}},
 		github.url)
-	trees, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	trees, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
