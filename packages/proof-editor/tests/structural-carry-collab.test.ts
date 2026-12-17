@@ -1891,12 +1891,15 @@ describe("a letter Bob deleted stays deleted where another writer types at its p
 });
 
 describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", () => {
+  const SEED = "by human:seed";
+  const BREAK = '<hardbreak[["isInline",false]]>';
   const ROWS: readonly (readonly [
     string,
     string,
     (view: EditorView, unitId: string) => void,
     readonly Replace[],
     string,
+    readonly string[],
   ])[] = [
     // The break Bob wrote where a stood is a child of the unit after the text that holds a, and
     // its origins name that text: it stands after a for certain. The break, which wrote b again
@@ -1907,6 +1910,7 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
       bobEdits(1, ["break", 1]),
       [alicePresses("Tab")],
       "cb",
+      [`c (${SEED})`, `b (${SEED})`],
     ],
     // Bob deleted every letter, so his break alone stands between their neighbours, the unit's
     // start and end; nothing in Alice's copy pairs with it, so every place between them names the
@@ -1917,6 +1921,7 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
       bobEdits(0, 0, ["break", 0]),
       [alicePresses("Tab")],
       "<hardbreak>",
+      [BREAK],
     ],
     // Alice's strong b is set by place on her copy of the first b, and the item she typed stands
     // after the run: Bob's plain b pairs with a plain b of her copy, so the b he deleted after the
@@ -1930,6 +1935,14 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
         ...aliceMovesUpInTwo(),
       ],
       "abbbb<hardbreak>",
+      [
+        `a (${SEED})`,
+        "b (by human:alice, strong)",
+        `b (${SEED})`,
+        `b (${SEED})`,
+        `b (${SEED})`,
+        BREAK,
+      ],
     ],
     // Alice's c and b stand between the neighbours of the d and c Bob deleted, and her copy pairs
     // with them, so only the deleted items' places can place those: the break Bob wrote stands in
@@ -1944,14 +1957,16 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
         ...aliceMovesUpInTwo(),
       ],
       "bcbb",
+      [`b (${SEED})`, "c (by human:alice, strong)", `b (${SEED})`, "b (by human:alice)"],
     ],
   ];
-  for (const [edits, unitText, remove, replaces, text] of ROWS) {
+  for (const [edits, unitText, remove, replaces, text, looks] of ROWS) {
     for (const relay of ["sender", "room"] as const) {
       for (const via of VIAS) {
         for (const order of ORDERS) {
           test(`in ${unitText} ${edits}; ${order}, through the ${relay} relay, ${via}: ${text}`, async () => {
-            await withRoom(`- first\n- ${unitText}\n- last\n`, { relay }, async (room) => {
+            const options = { author: SEED_AUTHOR, relay };
+            await withRoom(`- first\n- ${unitText}\n- last\n`, options, async (room) => {
               const unitId = await deleteBesideATab(
                 room,
                 remove,
@@ -1962,6 +1977,11 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
                 replaces
               );
               expectHeld(room, unitId, { text });
+              for (const doc of [...room.pages.map((page) => page.doc), room.server]) {
+                expect(liveTokens(doc, unitId).map(({ look }) => describeLook(look))).toEqual([
+                  ...looks,
+                ]);
+              }
             });
           });
         }
