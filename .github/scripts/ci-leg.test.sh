@@ -93,7 +93,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
+cp "$script_dir/ci-leg.sh" "$script_dir/leg-attribute.sh" "$script_dir/leg-evidence.sh" "$script_dir/edited-migrations-base.sh" \
   "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
@@ -146,6 +146,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json with $STUB_TEST_WORK_JSON when set;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   run //tools/bazelci/cmd/failed-targets -- ... --out FILE ...
+#         exits $STUB_WRITER_EXIT where set, else writes a failed-target file to FILE;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
@@ -247,6 +249,13 @@ case "$command" in
             ;;
           *) echo "stand-in bazel: no answer for bazel-cache $1" >&2; exit 2 ;;
         esac
+        ;;
+      //tools/bazelci/cmd/failed-targets)
+        [ -z "${STUB_WRITER_EXIT:-}" ] || exit "$STUB_WRITER_EXIT"
+        while [ "$#" -gt 0 ]; do
+          [ "$1" != --out ] || printf '{"version":1}\n' > "$2"
+          shift
+        done
         ;;
       *) echo "stand-in bazel: no answer for run $target" >&2; exit 2 ;;
     esac
@@ -354,7 +363,7 @@ new_case() {
   echo "case: $1"
   temp=$(mktemp -d "$work/temp.XXXXXX")
   mkdir -p "$temp/ci-targets/parts"
-  unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
+  unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT STUB_WRITER_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_GIT_FETCH_EXIT STUB_IS_ANCESTOR_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
@@ -381,24 +390,30 @@ select_leg() {
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
 }
 
-# leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
-# image or stack variable but what the script exports; stdout in $out, stderr in $err, exit status
-# in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
-# $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
-leg() {
+# in_checkout <command>...: runs the command in the checkout as run 4711 attempt 2 of $head_sha,
+# with the stand-ins and no image or stack variable but what ci-leg.sh exports; stdout in $out,
+# stderr in $err, exit status in $status, and the calls so far of Bazel in $calls, of Docker in
+# $docker_calls, of Git in $git_calls, of Go in $go_calls and of the two stand-in scripts in
+# $script_calls.
+in_checkout() {
   status=0
-  out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
+  out=$(cd "$root" && env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
     GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
-    bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
+    "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
   calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
   docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
   git_calls=$(cat "$temp/git.log" 2> /dev/null || true)
   go_calls=$(cat "$temp/go.log" 2> /dev/null || true)
   script_calls=$(cat "$temp/scripts.log" 2> /dev/null || true)
+}
+
+# leg <argument>...: ci-leg.sh with those arguments, in the checkout (in_checkout).
+leg() {
+  in_checkout bash "$root/.github/scripts/ci-leg.sh" "$@"
 }
 
 manifest_sha() {
@@ -417,7 +432,7 @@ leg validate test-x86_64 2
 check "validate exits 0" "$(is "$status" 0)"
 check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
 check "says the part is a validated empty part" "$(contains "$out" "a validated empty part")"
-for step in prepare service ordinary daily; do
+for step in prepare service ordinary daily attribute; do
   leg "$step" test-x86_64 2
   check "$step exits 0" "$(is "$status" 0)"
   check "$step runs nothing" "$(contains "$out" "a validated empty part, so $step runs nothing")"
@@ -1133,6 +1148,171 @@ check "the ordinary status is kept" "$(is "$(cat "$temp/leg/ordinary/status")" 1
 check "the fresh run and the comparator ran" \
   "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json") $(count "$calls" "bazel-cache -- daily")" "1 1")"
 
+# ------------------------------------------------------------------- the merge bot's failed targets
+
+writer_call="--bazelrc=\$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/failed-targets -- --leg \$temp/leg --part \$temp/ci-targets/parts/test-arm64-1.txt --out \$temp/merge-bot/failed-targets.json --startup-flag=--bazelrc=\$temp/runtime.bazelrc --query-flag=--lockfile_mode=error --also=//bazel:repository_inputs"
+
+# attributed <route> <shape> <exit>: a test-arm64 leg 1 of route <route> through its ordinary run,
+# whose BEP is the captured <shape> and whose exit status is <exit>, then its attribute step, with
+# its GITHUB_OUTPUT in $temp/output.
+attributed() {
+  # A shape the harness's data does not hold would read as a run that left no BEP.
+  [ -f "$shapes/$2/bep.json" ] || { echo "ci-leg.test.sh: no captured shape $shapes/$2/bep.json" >&2; exit 1; }
+  select_leg test-arm64 1 '["//:fail_test"]' '[]' ".route = \"$1\""
+  leg validate test-arm64 1
+  leg service test-arm64 1
+  export STUB_ORDINARY_BEP="$shapes/$2/bep.json" STUB_ORDINARY_EXIT=$3
+  leg ordinary test-arm64 1
+  GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+}
+
+new_case "attribute on the group route writes the failed targets of a failed ordinary run"
+attributed group failure 3
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer over the leg's ordinary run, with the leg's startup options and the repository-input carrier" \
+  "$(has "$calls" "$(eval echo "$writer_call")")"
+check "the writer wrote the file" "$(is "$(test -f "$temp/merge-bot/failed-targets.json" && echo yes)" yes)"
+check "tells the upload step to keep it" "$(has "$(cat "$temp/output")" "written=true")"
+
+new_case "attribute keys on the manifest's group route, not the event: a staging dispatch's leg writes the failed targets"
+event=workflow_dispatch ref=refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1
+attributed group failure 3
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer over the leg's ordinary run" "$(has "$calls" "$(eval echo "$writer_call")")"
+check "tells the upload step to keep the file" "$(has "$(cat "$temp/output")" "written=true")"
+
+new_case "attribute on the group route writes the failed targets of a flaky run that Bazel ended 0"
+attributed group flaky 0
+check "exits 0" "$(is "$status" 0)"
+check "runs the writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 1)"
+check "tells the upload step to keep the file" "$(has "$(cat "$temp/output")" "written=true")"
+
+new_case "attribute writes nothing for a passing run, or for a failed run on a pull request"
+attributed group cold 0
+check "a passing run exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 0)"
+check "  says why" "$(contains "$out" "the ordinary run failed no target, so no failed-target file")"
+check "  tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+temp=$(mktemp -d "$work/temp.XXXXXX") && mkdir -p "$temp/ci-targets/parts"
+attributed pull_request failure 3
+check "a pull request's failed run exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 0)"
+check "  says why" "$(contains "$out" "the pull_request route, whose failures the merge bot reads no cause of")"
+
+new_case "attribute writes nothing for a leg that failed before its ordinary run, so the bot reads its setup step"
+select_leg test-arm64 1 '["//:fail_test"]' '[]' '.route = "group"'
+leg validate test-arm64 1
+GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs no Bazel command" "$(is "$calls" "")"
+check "says why" "$(contains "$out" "the ordinary run left no BEP, so no failed-target file")"
+check "tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+
+new_case "a writer's failure, a changed runtime.bazelrc and a missing manifest leave the attribute step at 0"
+export STUB_WRITER_EXIT=1
+attributed group failure 3
+check "a failed writer exits 0" "$(is "$status" 0)"
+check "  warns that the failure reads as unexplained" "$(contains "$err" "::warning::ci-leg: test-arm64 leg 1: the failed-target writer wrote no file")"
+check "  tells the upload step nothing" "$(is "$(test -e "$temp/output" && echo yes || echo no)" no)"
+unset STUB_WRITER_EXIT
+rm -f "$temp/bazel.log"
+chmod u+w "$temp/runtime.bazelrc"
+printf 'test:ci --test_env=LATE=1\n' >> "$temp/runtime.bazelrc"
+GITHUB_OUTPUT="$temp/output" leg attribute test-arm64 1
+check "a changed runtime.bazelrc exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$calls" "")"
+check "  warns why" "$(contains "$err" "is not the file the service step froze, so no failed-target file")"
+rm "$temp/ci-targets/selection.json"
+leg attribute test-arm64 1
+check "a missing manifest exits 0" "$(is "$status" 0)"
+check "  names it" "$(contains "$err" "no selection manifest")"
+
+new_case "the attribute step as ci.yaml runs it leaves the file its upload keeps, under the name the bot reads"
+ci_yaml="$script_dir/../workflows/ci.yaml"
+# workflow_step <ci.yaml> <job> run | upload <GITHUB_OUTPUT file> <RUNNER_TEMP>: of the job's upload
+# of failed-targets.json (cievidence.FailedTargetsName) and of the step whose output its if: reads,
+# with ci.yaml's own expressions evaluated (workflow_expressions.py): the writer's run: at leg 1, or
+# whether the writer and then the upload run after a failed ordinary run, with the writer's outputs
+# read from the file, and the upload's artifact name for check run 4242 and its path.
+workflow_step() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$@" << 'PY'
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import yaml  # noqa: E402
+from workflow_expressions import Evaluator, interpolate, runs  # noqa: E402
+
+ci, job, mode = sys.argv[2], sys.argv[3], sys.argv[4]
+steps = yaml.safe_load(Path(ci).read_text())["jobs"][job]["steps"]
+uploads = [step for step in steps if str(step.get("uses", "")).split("@")[0] == "actions/upload-artifact"
+           and str((step.get("with") or {}).get("path", "")).endswith("/failed-targets.json")]
+if len(uploads) != 1:
+    sys.exit(f"{job}: {len(uploads)} uploads of failed-targets.json")
+upload = uploads[0]
+read = re.findall(r"steps\.([A-Za-z0-9_-]+)\.outputs\.written", str(upload.get("if", "")))
+writers = [step for step in steps if read and step.get("id") == read[0]]
+if len(writers) != 1:
+    sys.exit(f"{job}: the upload's if: reads the written output of no step")
+writer = writers[0]
+context = {"github": {"event_name": "merge_group"}, "inputs": {}, "matrix": {"leg": 1}}
+if mode == "run":
+    print(interpolate(writer["run"], Evaluator(context)))
+    sys.exit(0)
+outputs = {}
+if Path(sys.argv[5]).exists():
+    for line in Path(sys.argv[5]).read_text().splitlines():
+        key, _, value = line.partition("=")
+        outputs[key] = value
+context.update(steps={writer["id"]: {"outcome": "success", "outputs": outputs}},
+               job={"check_run_id": 4242}, runner={"temp": sys.argv[6]})
+evaluator = Evaluator(context, failure=True)
+print(f"writer={str(runs(writer, evaluator, job + ' writer')).lower()}")
+print(f"upload={str(runs(upload, evaluator, job + ' upload')).lower()}")
+print(f"name={interpolate(upload['with']['name'], evaluator)}")
+print(f"path={interpolate(upload['with']['path'], evaluator)}")
+PY
+}
+# as_workflow <ci.yaml>: test-arm64 leg 1 of a merge group through a failed ordinary run, then the
+# writer step's own run: from <ci.yaml>, in the checkout, with $temp/output as its GITHUB_OUTPUT;
+# $upload holds what workflow_step says of the upload after it.
+as_workflow() {
+  event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-7-$head_sha
+  select_leg test-arm64 1 '["//:fail_test"]' '[]' '.route = "group"'
+  leg validate test-arm64 1
+  leg service test-arm64 1
+  export STUB_ORDINARY_BEP="$shapes/failure/bep.json" STUB_ORDINARY_EXIT=3
+  leg ordinary test-arm64 1
+  local run
+  run=$(workflow_step "$1" test-arm64 run)
+  GITHUB_JOB=test-arm64 GITHUB_OUTPUT="$temp/output" in_checkout bash -c "$run"
+  upload=$(workflow_step "$1" test-arm64 upload "$temp/output" "$temp")
+}
+as_workflow "$ci_yaml"
+check "the step exits 0" "$(is "$status" 0)"
+check "it runs the writer over the leg's ordinary run" "$(has "$calls" "$(eval echo "$writer_call")")"
+check "the writer step runs after a failed ordinary run" "$(has "$upload" "writer=true")"
+check "the upload runs on the writer step's own output" "$(has "$upload" "upload=true")"
+check "the upload is named as the bot reads it, bazel-failed-<check run id>" "$(has "$upload" "name=bazel-failed-4242")"
+check "the upload keeps the path the writer writes" "$(is "$(sed -n 's/^path=//p' <<<"$upload")" "$temp/merge-bot/failed-targets.json")"
+check "  and the writer wrote it" "$(is "$(test -f "$temp/merge-bot/failed-targets.json" && echo yes)" yes)"
+for job in test-x86_64 test-browser; do
+  check "$job's writer runs the same command" "$(is "$(workflow_step "$ci_yaml" "$job" run)" "$(workflow_step "$ci_yaml" test-arm64 run)")"
+  check "  and its upload keeps the same file, under the same name" \
+    "$(is "$(workflow_step "$ci_yaml" "$job" upload "$temp/output" "$temp")" "$upload")"
+done
+new_case "  control: a writer step that only names the command writes nothing, and its upload does not run"
+broken="$work/broken-ci.yaml"
+text=$(< "$ci_yaml")
+writer_line='run: bash .github/scripts/ci-leg.sh attribute'
+check "  ci.yaml writes the writer's command once" "$(is "$(grep -cF -- "$writer_line" "$ci_yaml")" 1)"
+printf '%s\n' "${text/"$writer_line"/run: exit 0 # bash .github/scripts/ci-leg.sh attribute}" > "$broken"
+as_workflow "$broken"
+check "  the step exits 0" "$(is "$status" 0)"
+check "  runs no writer" "$(is "$(count "$calls" "//tools/bazelci/cmd/failed-targets")" 0)"
+check "  its upload does not run" "$(has "$upload" "upload=false")"
+
 # ------------------------------------------------------------------------- prepare and usage
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
@@ -1619,6 +1799,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|attribute|verdict <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

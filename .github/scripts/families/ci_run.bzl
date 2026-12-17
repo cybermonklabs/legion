@@ -12,7 +12,9 @@ def ci_run_targets():
     # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare
     # readies from the part (the Go modules, the listener and held-port image
     # builds, gh_read_test's Runner.Worker case and the contract-order stamp), the frozen
-    # runtime.bazelrc, the ordinary run, the scheduled daily pair and the leg verdict. Stand-in
+    # runtime.bazelrc, the ordinary run, the scheduled daily pair, the leg verdict and the merge
+    # bot's failed-target step (leg-attribute.sh), which ci.yaml's own step runs as the workflow
+    # writes it, read with the shared evaluator (workflow_expressions.py). Stand-in
     # Bazel, Docker, Git and Go, and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer
     # every command of theirs but `bazel-cache verdict`, which CI_LEG_TEST_BAZEL_CACHE makes the
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape.
@@ -23,8 +25,11 @@ def ci_run_targets():
             "ci-leg.sh",
             "edited-migrations-base.sh",
             "fetch-depth-if-shallow.sh",
+            "leg-attribute.sh",
             "leg-evidence.sh",
             "test-lib.sh",
+            "workflow_expressions.py",
+            "//:github_workflows",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
         ],

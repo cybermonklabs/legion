@@ -176,6 +176,10 @@
 #             comparator once, `bazel-cache daily` with a --target for each label of the set and
 #             --artifacts leg/daily, its status in leg/daily/status and its output in
 #             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
+#   attribute The merge bot's evidence of the leg's failure, after the ordinary run's evidence:
+#             leg-attribute.sh over this leg's route, leg/ordinary, part and frozen runtime.bazelrc,
+#             which writes the failed-target file on the group route (its header says when and
+#             what). It always exits 0, so it never changes the leg's verdict.
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
@@ -190,7 +194,7 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images and
+# service, ordinary, daily and attribute do nothing. Then each exports the variables leg/images and
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
@@ -201,10 +205,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|attribute|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | attribute:3 | verdict:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -225,6 +229,9 @@ fi
 if [ "$command" = evidence ] && [ "$4" != ordinary ] && [ "$4" != fresh ]; then
   echo "::error::ci-leg: evidence keeps an ordinary or a fresh run, not $4; $usage" >&2
   exit 2
+fi
+if [ "$command" = attribute ]; then
+  trap 'exit 0' EXIT
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
@@ -834,6 +841,10 @@ cmd_daily() {
   cat "$legdir/daily/comparison.txt"
   echo "ci-leg: $job leg $leg: the fresh run exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
   [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed with status $evidence (leg-evidence.sh, with its Go ledger)"
+}
+
+cmd_attribute() {
+  bash "$script_dir/leg-attribute.sh" "$job" "$leg" "$(field route)" "$legdir" "$part" "$rc" "$rc_record"
 }
 
 problems=()

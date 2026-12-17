@@ -1035,8 +1035,14 @@ class EmptyLegs(unittest.TestCase):
                     graph = job == "test-arm64" and leg == 1
                     self.assertEqual([step.get("name") or step.get("uses") for step in ran
                                       if not leg_own(step) and not (graph and graph_step(step))], [])
+                    # The failed-target upload runs only when the leg's writer wrote a file, which it
+                    # never does for an empty part; every other step of the leg's own runs.
+                    kept = [step for step in steps if "steps.attribute.outputs.written" in str(step.get("if", ""))]
+                    self.assertEqual([step.get("name") for step in kept], ["Keep this leg's failed targets for the merge bot"])
+                    self.assertEqual([step.get("name") for step in kept if step in ran], [])
                     owed = [step for step in steps
-                            if leg_own(step) and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
+                            if leg_own(step) and step not in kept
+                            and "github.event_name == 'schedule'" not in str(step.get("if", ""))]
                     self.assertEqual([step.get("name") or step.get("uses") for step in owed if step not in ran], [])
                     self.assertEqual(sum(1 for step in ran if graph_step(step)), 3 if graph else 0)
 
@@ -1060,6 +1066,96 @@ class EmptyLegs(unittest.TestCase):
         install.pop("if")
         ran = self.ran(document, "test-x86_64", 2, "true")
         self.assertEqual([step.get("uses") for step in ran if not leg_own(step)], ["./.github/actions/install-pulumi"])
+
+
+# The merge bot's cause reader reads, for each failed leg whose one failed step is its verdict
+# (mergebot.FailedTargetsStep), the artifact cievidence.FailedTargetsArtifactPrefix plus the job's
+# check run id, which holds cievidence.FailedTargetsName alone (packages/envoy/cievidence). That
+# the writer step's own command writes the file this upload keeps is ci-leg.test.sh's case, which
+# runs the step as ci.yaml writes it.
+FAILED_TARGETS_ARTIFACT = "bazel-failed-${{ job.check_run_id }}"
+FAILED_TARGETS_FILE = "failed-targets.json"
+FAILED_TARGETS_STEP = "Judge this leg"
+ORDINARY_STEP = "Run this leg's ordinary bazel test"
+WRITTEN = re.compile(r"steps\.([A-Za-z0-9_-]+)\.outputs\.written")
+
+
+def failed_target_faults(document, case):
+    """What keeps a failed leg of case's run from leaving the merge bot its failed-target file, as
+    text lines. Each test job uploads the file alone under the bot's name where the step whose
+    written output the upload's condition reads said it wrote one, and that step runs after the
+    ordinary run fails, both before the verdict and neither able to fail the leg."""
+    faults = []
+    for job in TEST_JOBS:
+        steps = document["jobs"][job]["steps"]
+        names = [step.get("name") for step in steps]
+        uploads = [index for index, step in enumerate(steps)
+                   if str(step.get("uses", "")).split("@")[0] == "actions/upload-artifact"
+                   and str((step.get("with") or {}).get("path", "")).endswith("/" + FAILED_TARGETS_FILE)]
+        if len(uploads) != 1:
+            faults.append(f"{job}: {len(uploads)} uploads of {FAILED_TARGETS_FILE}, where the bot needs one")
+            continue
+        upload = steps[uploads[0]]
+        read = WRITTEN.findall(str(upload.get("if", "")))
+        writers = [index for index, step in enumerate(steps) if read and step.get("id") == read[0]]
+        if len(writers) != 1:
+            faults.append(f"{job}: the upload's condition reads the written output of no step")
+            continue
+        writer = steps[writers[0]]
+        if not names.index(ORDINARY_STEP) < writers[0] < uploads[0] < names.index(FAILED_TARGETS_STEP):
+            faults.append(f"{job}: the writer and its upload are not between '{ORDINARY_STEP}' and "
+                          f"'{FAILED_TARGETS_STEP}', in that order")
+        name = (upload.get("with") or {}).get("name")
+        if name != FAILED_TARGETS_ARTIFACT:
+            faults.append(f"{job}: the upload is named {name!r}, where the bot reads {FAILED_TARGETS_ARTIFACT!r}")
+        for step in (writer, upload):
+            if step.get("continue-on-error") is not True:
+                faults.append(f"{job}: '{step.get('name')}' can fail the leg, whose verdict is '{FAILED_TARGETS_STEP}''s")
+        # The ordinary run failed: the job's status is failure from there on. A writer that wrote
+        # nothing leaves no output, and the upload, whose file it would miss, does not run.
+        evaluator = Evaluator({**case.context(document), "matrix": {"leg": 1},
+                               "steps": {writer["id"]: {"outcome": "success", "outputs": {}}}}, failure=True)
+        if not runs(writer, evaluator, f"{job} writer"):
+            faults.append(f"{job}: the writer does not run after a failed ordinary run")
+        if runs(upload, evaluator, f"{job} upload"):
+            faults.append(f"{job}: the upload runs where the writer did not write the file")
+    return faults
+
+
+class FailedTargets(unittest.TestCase):
+    def group_cases(self):
+        cases = [case for case in CASES if case.route == "group" and case.refusal is None]
+        self.assertTrue(any(case.event == "merge_group" for case in cases))
+        self.assertTrue(any(case.bot for case in cases))
+        return cases
+
+    def test_each_failed_leg_of_a_group_run_uploads_its_failed_targets_for_the_merge_bot(self):
+        document = load(CI_TEXT)
+        for case in self.group_cases():
+            with self.subTest(case=case.name):
+                self.assertEqual(failed_target_faults(document, case), [])
+
+    def test_a_missing_misnamed_misplaced_or_ungated_upload_is_caught(self):
+        case = next(case for case in self.group_cases() if case.event == "merge_group")
+        missing = load(CI_TEXT)
+        steps = missing["jobs"]["test-browser"]["steps"]
+        steps[:] = [step for step in steps if not str((step.get("with") or {}).get("path", "")).endswith(FAILED_TARGETS_FILE)]
+        late = load(CI_TEXT)
+        steps = late["jobs"]["test-x86_64"]["steps"]
+        writer = next(step for step in steps if step.get("id") == "attribute")
+        steps.remove(writer)
+        steps.append(writer)
+        for document, fault in (
+                (missing, "test-browser: 0 uploads of failed-targets.json"),
+                (mutate((FAILED_TARGETS_ARTIFACT, "bazel-failed-${{ github.job }}-${{ matrix.leg }}")),
+                 "the upload is named 'bazel-failed-${{ github.job }}-${{ matrix.leg }}'"),
+                (mutate((f"merge-bot/{FAILED_TARGETS_FILE}", "merge-bot/failed.json")), "0 uploads of failed-targets.json"),
+                (late, "test-x86_64: the writer and its upload are not between"),
+                (mutate(("id: attribute\n", "id: attribute-renamed\n")), "reads the written output of no step"),
+                (mutate((" && steps.attribute.outputs.written == 'true'", " || steps.attribute.outputs.written == 'true'")),
+                 "the upload runs where the writer did not write")):
+            with self.subTest(fault=fault):
+                self.assertIn(fault, "\n".join(failed_target_faults(document, case)))
 
 
 class MergeBotDispatch(unittest.TestCase):
