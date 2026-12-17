@@ -131,6 +131,11 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", PullRequests: []int{70}, Checks: []string{"k1", "k2"},
 			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 0}},
+		// A SHA-256 repository's head is 64 hex digits, as GitHub spells it there.
+		{"the check form of a SHA-256 repository", "ACME-1", 46, withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("3", 64)), DispatchCheckState{
+			Key: "ACME-1", Mark: record.EventMark{Seq: 46, At: checkStateEventAt}, CheckArtifactID: checkArtifact, Repo: "acme/widgets",
+			Head: strings.Repeat("3", 64), PullRequests: []int{70}, Checks: []string{"k1", "k2"},
+			Check: "k1", CheckVersion: 1, State: "no", Reason: "fail", Roles: []string{}, Results: []string{checkResult}, CICase: "", Serial: 1}},
 	}
 	for field := range reflect.TypeFor[DispatchCheckState]().NumField() {
 		if !slices.ContainsFunc(cases, func(tc decodeCase) bool { return !reflect.ValueOf(tc.want).Field(field).IsZero() }) {

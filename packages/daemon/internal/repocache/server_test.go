@@ -211,6 +211,23 @@ func newRemote(t *testing.T) string {
 	return remote
 }
 
+// newRemoteInFormat is newRemote with its objects named in format, sha1 or sha256, seeded from a
+// work tree of that format.
+func newRemoteInFormat(t *testing.T, format string) string {
+	t.Helper()
+	root := t.TempDir()
+	remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
+	git(t, root, "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", remote)
+	git(t, root, "init", "--quiet", "--object-format="+format, "--initial-branch=main", seed)
+	if err := os.WriteFile(filepath.Join(seed, "seed.txt"), []byte("seed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, seed, "add", ".")
+	git(t, seed, "commit", "--quiet", "-m", "seed")
+	git(t, seed, "push", "--quiet", remote, "main")
+	return remote
+}
+
 // advance pushes one more commit, adding a file named for message, to the remote's main and returns
 // its id.
 func advance(t *testing.T, remote, message string) string {
@@ -1058,34 +1075,44 @@ func TestServeRefusesIncompleteOptions(t *testing.T) {
 	}
 }
 
+// The cache serves a repository whose objects GitHub names in SHA-1 or in SHA-256: its first fill,
+// its narrowing and its /healthz all hold either format, and an issue pod's stream of it makes its
+// clone in the format the cache's head is named in.
 func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
-	remote := newRemote(t)
-	run := newTestRunner(t, remote)
-	c := start(t, testOptions(t, run))
-	c.ready(t)
-	gitDir := filepath.Join(t.TempDir(), "widgets.git")
-	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
-		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
-		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
-	}, gitDir)
-	if err != nil {
-		t.Fatalf("StreamCache from the cache: %v", err)
-	}
-	if report.Bytes <= 0 {
-		t.Fatalf("StreamCache reported %+v, want bytes from the cache", report)
-	}
-	if got, want := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "refs/heads/main"), git(t, remote, "--git-dir="+remote, "rev-parse", "main"); got != want {
-		t.Errorf("the streamed clone's main is %s, want the cache's %s", got, want)
-	}
-	git(t, gitDir, "--git-dir="+gitDir, "fsck", "--connectivity-only")
-	for _, transfer := range run.transfers() {
-		if inStaging(transfer, c.dir(), "ls-remote") || inStaging(transfer, c.dir(), "fetch") {
-			// The cache's own first fill, before it served.
-			continue
-		}
-		if strings.HasSuffix(transfer, " fetch") {
-			t.Errorf("the provision's fill took a transfer from GitHub after streaming the cache: %q", transfer)
-		}
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			remote := newRemoteInFormat(t, format)
+			run := newTestRunner(t, remote)
+			c := start(t, testOptions(t, run))
+			c.ready(t)
+			gitDir := filepath.Join(t.TempDir(), "widgets.git")
+			report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
+				Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
+				Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
+			}, gitDir)
+			if err != nil {
+				t.Fatalf("StreamCache from the cache: %v", err)
+			}
+			if report.Bytes <= 0 {
+				t.Fatalf("StreamCache reported %+v, want bytes from the cache", report)
+			}
+			if got := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "--show-object-format"); got != format {
+				t.Errorf("the streamed clone names its objects in %s, want the remote's %s", got, format)
+			}
+			if got, want := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "refs/heads/main"), git(t, remote, "--git-dir="+remote, "rev-parse", "main"); got != want {
+				t.Errorf("the streamed clone's main is %s, want the cache's %s", got, want)
+			}
+			git(t, gitDir, "--git-dir="+gitDir, "fsck", "--connectivity-only")
+			for _, transfer := range run.transfers() {
+				if inStaging(transfer, c.dir(), "ls-remote") || inStaging(transfer, c.dir(), "fetch") {
+					// The cache's own first fill, before it served.
+					continue
+				}
+				if strings.HasSuffix(transfer, " fetch") {
+					t.Errorf("the provision's fill took a transfer from GitHub after streaming the cache: %q", transfer)
+				}
+			}
+		})
 	}
 }
 

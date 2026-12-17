@@ -742,16 +742,24 @@ func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
 const boundaryCacheToken = "the-repository-cache-token"
 
 // newCacheStandIn is the repository cache of boundaryRepo as workspace-init reaches it at the
-// address the runtime names: its /healthz answers ready with defaultBranchOnly, its /tar only the bearer boundaryCacheToken,
+// address the runtime names: its /healthz answers ready with defaultBranchOnly and the head remote's
+// default branch had when the stand-in was made, its /tar only the bearer boundaryCacheToken,
 // it names sjawhar/legion-smoke on every answer it gives, is ready at once, and streams as its
 // /tar the refs and packs (workspace.CacheEntry) of a bare clone of remote's default branch.
 func newCacheStandIn(t *testing.T, remote string) *httptest.Server {
 	t.Helper()
+	read := exec.Command("git", "--git-dir="+remote, "rev-parse", "HEAD")
+	read.Env = fixtureenv.Isolated(t.TempDir())
+	head, err := read.Output()
+	if err != nil {
+		t.Fatalf("read the head of %s: %v", remote, err)
+	}
+	health := `{"ready":true,"defaultBranchOnly":true,"repo":"sjawhar/legion-smoke","head":"` + strings.TrimSpace(string(head)) + `","bytes":1}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			w.Header().Set(workspace.CacheRepositoryHeader, "sjawhar/legion-smoke")
-			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"sjawhar/legion-smoke","bytes":1}`))
+			_, _ = w.Write([]byte(health))
 		case "/tar":
 			if r.Header.Get("Authorization") != "Bearer "+boundaryCacheToken {
 				http.Error(w, "the repository cache's token is required", http.StatusUnauthorized)

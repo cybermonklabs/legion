@@ -270,15 +270,16 @@ type cacheFault struct {
 }
 
 // cacheTarServer serves, as the repository cache's GET /healthz and GET /tar, a ready cache of the
-// volume's remote's default branch, with fault, and returns its address and the tar's length. Any
-// other path, /packs among them, is the mux's plain 404 naming no repository, as a cache with no
-// bucket answers it.
+// volume's remote's default branch, naming that branch's head, with fault, and returns its address
+// and the tar's length. Any other path, /packs among them, is the mux's plain 404 naming no
+// repository, as a cache with no bucket answers it.
 func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, int) {
 	t.Helper()
 	cache := filepath.Join(t.TempDir(), "widgets.git")
 	if output, err := v.runner(t).Try(filepath.Dir(cache), v.env["WINIT_REAL_GIT"], "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", v.env["WINIT_REMOTE"], cache); err != nil {
 		t.Fatalf("clone cache: %v\n%s", err, output)
 	}
+	head := strings.TrimSpace(v.runner(t).Out(cache, v.env["WINIT_REAL_GIT"], "--git-dir="+cache, "rev-parse", "HEAD"))
 	pack := ""
 	var stream bytes.Buffer
 	archive := tar.NewWriter(&stream)
@@ -351,7 +352,7 @@ func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, in
 				_, _ = w.Write([]byte(`{"ready":true}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true}`))
+			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"head":"` + head + `"}`))
 		case "/tar":
 			if r.Header.Get("Authorization") != "Bearer "+cmdCacheToken {
 				w.Header().Del(workspace.CacheRepositoryHeader)

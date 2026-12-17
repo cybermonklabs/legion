@@ -89,7 +89,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	case !reviewround.IsHead(req.Head):
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_HEAD", fmt.Sprintf(
-			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
+			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters, or 64 in a SHA-256 repository; nothing was recorded", req.Head))
 		return
 	}
 	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)

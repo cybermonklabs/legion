@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // decodedMessage is the checked envelope identity and its workflow fact. A nil Fact is a valid
@@ -992,10 +993,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1036,8 +1033,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !reviewround.IsHead(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no whole commit id, 40 or 64 lowercase hex digits", payload.Head)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):

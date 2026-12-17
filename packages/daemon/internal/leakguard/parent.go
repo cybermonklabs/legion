@@ -39,8 +39,8 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
 		return p
 	}
-	if format = strings.TrimSpace(format); format != "sha1" {
-		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)
+	if format = strings.TrimSpace(format); format != "sha1" && format != "sha256" {
+		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1 or sha256", format)
 		return p
 	}
 	url, err := g.publicParentURL(ctx, slug)
@@ -69,7 +69,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 
 	p.consequence = "only the parent tips the clone has count as held"
-	p.scratch, err = g.parentScratch(ctx, url)
+	p.scratch, err = g.parentScratch(ctx, url, format)
 	if err != nil {
 		p.readErr = err
 		return p
@@ -134,10 +134,11 @@ func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, er
 }
 
 // parentScratch makes a bare partial clone with no alternate, so Git cannot copy the push's
-// clone objects into it during fetch. A path is returned even if its setup failed. It is made in
-// the TMPDIR of Env, else in this process's temporary directory (Guard.processTempDir in this
-// package's tests).
-func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
+// clone objects into it during fetch, naming its objects in format, the clone's object format,
+// since Git fetches into no repository of another format than its remote's. A path is returned
+// even if its setup failed. It is made in the TMPDIR of Env, else in this process's temporary
+// directory (Guard.processTempDir in this package's tests).
+func (g *Guard) parentScratch(ctx context.Context, url, format string) (string, error) {
 	base := value(g.base(), "TMPDIR")
 	if base == "" {
 		base = cmp.Or(g.processTempDir, os.TempDir())
@@ -152,7 +153,7 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	}
 	gitDir := "--git-dir=" + scratch
 	if _, err := g.runParentGit(ctx, url, "git init of the scratch repository", nil, gitDir,
-		"init", "--bare", "--quiet", "--object-format=sha1"); err != nil {
+		"init", "--bare", "--quiet", "--object-format="+format); err != nil {
 		return scratch, err
 	}
 	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)

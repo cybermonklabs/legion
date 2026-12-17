@@ -96,6 +96,11 @@ type CacheStream struct {
 	Bound time.Duration
 	Steps Steps
 	Start procgroup.Starter
+	// Init, when set, makes gitDir's repository once the cache is ready, in format, the object
+	// format the cache's head is named in (sha1 or sha256), since git fetches into no repository of
+	// another format than its remote's: an issue pod's fill makes its clone there (issuePodClone).
+	// Where it is nil, StreamCache makes a bare repository in that format at a gitDir that is absent.
+	Init func(ctx context.Context, format string) error
 	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of that record, zero outside one:
 	// its Client is always legion, its Start always Start, and its Stderr, where unset, the
 	// process's standard error.
@@ -141,10 +146,11 @@ func (r FetchRequest) bound() time.Duration {
 // cache's history and refs and verifies them, before the caller fetches its issue refs from
 // GitHub: from the cache's bucket where the cache serves GET /packs and everything the bucket gave
 // verifies (fromBucket), and otherwise from the cache's /tar, once whatever the bucket's attempt
-// wrote is gone (fromCache). gitDir may already be the .git directory of the normal clone being
-// made; when it is absent this function initializes the bare repository a cache test or caller
-// needs. Either source leaves gitDir as /tar does: the cache's refs and its packs, each with its
-// index, and nothing else of the cache's.
+// wrote is gone (fromCache). Once the cache is ready, the stream's Init makes gitDir's repository in
+// the object format the cache's head is named in; with no Init, StreamCache makes a bare repository
+// in that format at a gitDir that is absent, the one a cache test or caller needs, and fills one
+// that is there as it is. Either source leaves gitDir as /tar does: the cache's refs and its packs,
+// each with its index, and nothing else of the cache's.
 //
 // A cache that is not ready within CacheWaitTimeout, that refuses the pod's token or names another
 // repository (its /packs or its /tar), fails with ErrOutsideVolume, and so does a /tar the cache
@@ -168,15 +174,18 @@ func StreamCache(ctx context.Context, run Runner, stream CacheStream, gitDir str
 	}
 	stream.Steps = StepsOf(stream.Steps)
 	stream.Steps.Begin("cache-wait")
-	if err := waitForCache(ctx, stream); err != nil {
+	format, err := waitForCache(ctx, stream)
+	if err != nil {
 		return StreamReport{}, OutsideVolume(err)
 	}
-	exists, err := pathExists(gitDir)
-	if err != nil {
+	if stream.Init != nil {
+		if err := stream.Init(ctx, format); err != nil {
+			return StreamReport{}, err
+		}
+	} else if exists, err := pathExists(gitDir); err != nil {
 		return StreamReport{}, err
-	}
-	if !exists {
-		if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", gitDir}), isolatedGitConfig, filepath.Dir(gitDir)); err != nil {
+	} else if !exists {
+		if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=" + format, gitDir}), isolatedGitConfig, filepath.Dir(gitDir)); err != nil {
 			return StreamReport{}, err
 		}
 	}
@@ -347,15 +356,16 @@ func (e outsideVolume) Unwrap() []error { return []error{e.err, ErrOutsideVolume
 // A cache clone that already holds the repository has the delta fetched into it from GitHub, once
 // the locks and partial packs a killed fetch left are gone (RemoveStaleCacheLocks). A cache clone
 // in a shape Fetch does not write is removed and filled afresh. An absent cache clone is filled in a
-// temporary sibling, its own configuration written first (cacheConfiguration: no garbage collection,
-// and the fetch's objects kept as the pack they arrive in, which a fetch of fewer objects than git's
-// default unpack limit would otherwise explode into loose objects the cache's pack-only stream
-// leaves out), and renamed into place once everything that fills it succeeded, so the repository is
-// whole and current, or absent. Both fetch GitHub's default branch alone, as GitHub's HEAD names
-// it, with --no-tags: the first fill is that fetch into an empty bare repository, never a
-// `git clone`, which asks GitHub for every annotated tag that points into the branch it brings
-// (include-tag) even with --no-tags, so the cache would hold, and stream to every pod, tag objects
-// no ref names.
+// temporary sibling, made in the object format GitHub names the repository's objects in, which it
+// reads first (remoteRefs), since git fetches into no repository of another format; its own
+// configuration is written next (cacheConfiguration: no garbage collection, and the fetch's objects
+// kept as the pack they arrive in, which a fetch of fewer objects than git's default unpack limit
+// would otherwise explode into loose objects the cache's pack-only stream leaves out), and it is
+// renamed into place once everything that fills it succeeded, so the repository is whole and
+// current, or absent. Both fetch GitHub's default branch alone, as GitHub's HEAD names it, with
+// --no-tags: the first fill is that fetch into an empty bare repository, never a `git clone`,
+// which asks GitHub for every annotated tag that points into the branch it brings (include-tag)
+// even with --no-tags, so the cache would hold, and stream to every pod, tag objects no ref names.
 //
 // Each GitHub transfer gets FetchTimeout unless the request sets Bound (the repository cache's own
 // first fill), and none starts past the one it is in. The repository cache's first fill may take
@@ -413,7 +423,7 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	held := newFetchCredential(credential, request.Token)
 	if present {
 		deadline := request.Clock.Now().Add(request.bound())
-		if _, err := fetchDefaultBranch(ctx, run, request, cache, held, deadline, false); err != nil {
+		if err := fetchDefaultBranch(ctx, run, request, cache, held, deadline); err != nil {
 			return err
 		}
 		fetched, err := repositoryRefs(ctx, run, cache)
@@ -433,17 +443,32 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	defer func() {
 		_ = rolefile.RemoveTree(staging)
 	}()
-	if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", staging}), isolatedGitConfig, filepath.Dir(staging)); err != nil {
+	deadline := request.Clock.Now().Add(request.bound())
+	listing, err := remoteRefs(ctx, run, request, staging, held, deadline)
+	if err != nil {
+		return err
+	}
+	if listing.head == "" {
+		return fmt.Errorf("GitHub names no default branch for %s", request.Repo)
+	}
+	format, err := listing.objectFormat(request.Repo)
+	if err != nil {
+		return err
+	}
+	if _, err := RunChecked(ctx, run, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=" + format, staging}), isolatedGitConfig, filepath.Dir(staging)); err != nil {
 		return err
 	}
 	if err := cacheConfiguration(ctx, run, staging); err != nil {
 		return err
 	}
-	target, err := fetchDefaultBranch(ctx, run, request, staging, held, request.Clock.Now().Add(request.bound()), true)
-	if err != nil {
+	// Each retry first removes the locks and partial packs a failed attempt left in the temporary
+	// sibling, which nothing else writes, so it starts from the repository the first attempt found.
+	transfer := cacheFetchInto(staging, request.Origin.URL(request.Repo), listing.head)
+	transfer.sweep = staging
+	if _, err := transferWithRetries(ctx, run, request, transfer, held, deadline); err != nil {
 		return err
 	}
-	if _, err := CacheGit(ctx, run, staging, "symbolic-ref", "HEAD", target); err != nil {
+	if _, err := CacheGit(ctx, run, staging, "symbolic-ref", "HEAD", listing.head); err != nil {
 		return err
 	}
 	if err := os.Rename(staging, cache); err != nil {
@@ -452,27 +477,19 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	return credential.remove()
 }
 
-// fetchDefaultBranch reads the branch GitHub's HEAD names and fetches it alone into the bare
-// repository gitDir (cacheFetchInto), both under the one-shot credential held, with Fetch's
-// retries, before deadline, and answers the branch's ref. With sweep set, each retry first removes
-// the locks and partial packs a failed attempt left in gitDir, so it starts from the repository as
-// the first attempt found it: the first fill's temporary sibling.
-func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, sweep bool) (string, error) {
+// fetchDefaultBranch reads the branch GitHub's HEAD names and fetches it alone into the cache's
+// bare repository gitDir (cacheFetchInto), both under the one-shot credential held, with Fetch's
+// retries, before deadline.
+func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time) error {
 	target, err := remoteHead(ctx, run, request, gitDir, held, deadline)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if target == "" {
-		return "", fmt.Errorf("GitHub names no default branch for %s", request.Repo)
+		return fmt.Errorf("GitHub names no default branch for %s", request.Repo)
 	}
-	transfer := cacheFetchInto(gitDir, request.Origin.URL(request.Repo), target)
-	if sweep {
-		transfer.sweep = gitDir
-	}
-	if _, err := transferWithRetries(ctx, run, request, transfer, held, deadline); err != nil {
-		return "", err
-	}
-	return target, nil
+	_, err = transferWithRetries(ctx, run, request, cacheFetchInto(gitDir, request.Origin.URL(request.Repo), target), held, deadline)
+	return err
 }
 
 // cacheFetchInto is the fetch of target, the one branch the cache retains, from url, the
@@ -494,35 +511,69 @@ func cacheFetchInto(gitDir, url, target string) gitHubTransfer {
 // remoteHead is the ref GitHub's HEAD names, read as remoteRefs reads it; "" when GitHub names
 // none.
 func remoteHead(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time) (string, error) {
-	target, _, err := remoteRefs(ctx, run, request, gitDir, held, deadline)
-	return target, err
+	listing, err := remoteRefs(ctx, run, request, gitDir, held, deadline)
+	return listing.head, err
 }
 
-// remoteRefs is the ref GitHub's HEAD names, and every ref GitHub lists matching patterns with the
-// object it names (`git ls-remote --symref <url> HEAD <patterns…>`), run as a transfer under the
-// fetch's credential, retries and deadline; "" when GitHub names no HEAD. A HEAD that names
-// anything but a branch is the fetch's failure.
-func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (string, map[string]string, error) {
+// remoteListing is what remoteRefs read of GitHub: head, the ref its HEAD names, "" when it names
+// none; refs, each ref matching the patterns with the object it names; and format, the object
+// format of the commit its HEAD names (objectFormatOf), "" when it names none.
+type remoteListing struct {
+	head   string
+	refs   map[string]string
+	format string
+}
+
+// objectFormat is the object format GitHub names repo's objects in, as the listing read it: that
+// of the commit GitHub's HEAD names, which a repository whose HEAD names no commit has none of.
+func (l remoteListing) objectFormat(repo ghrepo.Repository) (string, error) {
+	if l.format == "" {
+		return "", fmt.Errorf("GitHub's HEAD of %s names no commit, so the object format of its objects is unknown", repo)
+	}
+	return l.format, nil
+}
+
+// remoteRefs is what GitHub lists of `git ls-remote --symref <url> HEAD <patterns…>`, run as a
+// transfer under the fetch's credential, retries and deadline (remoteListing). A HEAD that names
+// anything but a branch is the fetch's failure. gitDir may be a directory that holds no
+// repository yet: git then reads GitHub with none, and looks for none above it.
+func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (remoteListing, error) {
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.Origin.URL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
 	if err != nil {
-		return "", nil, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
+		return remoteListing{}, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
 	}
-	target := ""
-	listed := map[string]string{}
+	listing := remoteListing{refs: map[string]string{}}
 	for _, line := range strings.Split(result.Stdout, "\n") {
 		if ref, rest, ok := strings.Cut(strings.TrimPrefix(line, "ref: "), "\t"); ok && strings.HasPrefix(line, "ref: ") && rest == "HEAD" {
-			target = ref
+			listing.head = ref
 			continue
 		}
-		if id, ref, ok := strings.Cut(line, "\t"); ok && ref != "HEAD" {
-			listed[ref] = id
+		if id, ref, ok := strings.Cut(line, "\t"); ok {
+			if ref == "HEAD" {
+				listing.format = objectFormatOf(id)
+			} else {
+				listing.refs[ref] = id
+			}
 		}
 	}
-	if target != "" && !strings.HasPrefix(target, "refs/heads/") {
-		return "", nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, target)
+	if listing.head != "" && !strings.HasPrefix(listing.head, "refs/heads/") {
+		return remoteListing{}, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, listing.head)
 	}
-	return target, listed, nil
+	return listing, nil
+}
+
+// objectFormatOf is the object format git names a full object id in (objectID): sha1 for 40
+// lower-case hex digits, sha256 for 64, and "" for anything else.
+func objectFormatOf(id string) string {
+	switch {
+	case !objectID.MatchString(id):
+		return ""
+	case len(id) == 64:
+		return "sha256"
+	default:
+		return "sha1"
+	}
 }
 
 // followHead points the bare repository gitDir's HEAD at the branch GitHub's HEAD names now
@@ -635,32 +686,33 @@ const FetchBudget = CacheWaitTimeout + BucketFetchTimeout + FetchTimeout + Fetch
 
 // waitForCache asks the repository cache's GET <cache>/healthz every CachePoll until it answers
 // 200 ready, logging what it answered whenever that changes and at least once a minute, and fails
-// with the last answer once a further ask would start past CacheWaitTimeout. Each ask is bounded
-// by cacheAsk, and by what remains of the wait, so the wait ends within it. An answer that names
-// another repository (askCache) fails it at once: no wait makes that right. The asks carry no
-// credential (cacheNotReady).
-func waitForCache(ctx context.Context, request CacheStream) error {
+// with the last answer once a further ask would start past CacheWaitTimeout. It answers the object
+// format the ready answer's head is named in (cacheNotReady). Each ask is bounded by cacheAsk, and
+// by what remains of the wait, so the wait ends within it. An answer that names another repository
+// (askCache) fails it at once: no wait makes that right. The asks carry no credential
+// (cacheNotReady).
+func waitForCache(ctx context.Context, request CacheStream) (string, error) {
 	deadline := request.Clock.Now().Add(CacheWaitTimeout)
 	var logged string
 	var loggedAt time.Time
 	for {
-		why, err := cacheNotReady(ctx, request, min(cacheAsk, deadline.Sub(request.Clock.Now())))
+		format, why, err := cacheNotReady(ctx, request, min(cacheAsk, deadline.Sub(request.Clock.Now())))
 		if err != nil {
-			return err
+			return "", err
 		}
 		if why == "" {
-			return nil
+			return format, nil
 		}
 		now := request.Clock.Now()
 		if !now.Add(CachePoll).Before(deadline) {
-			return fmt.Errorf("the repository cache %s was not ready within %s: %s", request.URL, CacheWaitTimeout, why)
+			return "", fmt.Errorf("the repository cache %s was not ready within %s: %s", request.URL, CacheWaitTimeout, why)
 		}
 		if why != logged || now.Sub(loggedAt) >= time.Minute {
 			request.Log(fmt.Sprintf("waiting for the repository cache %s to be ready: %s", request.URL, why))
 			logged, loggedAt = why, now
 		}
 		if err := request.Clock.Sleep(ctx, CachePoll); err != nil {
-			return fmt.Errorf("the wait for the repository cache %s ended: %w", request.URL, err)
+			return "", fmt.Errorf("the wait for the repository cache %s ended: %w", request.URL, err)
 		}
 	}
 }
@@ -669,38 +721,45 @@ func waitForCache(ctx context.Context, request CacheStream) error {
 const cacheAsk = 30 * time.Second
 
 // cacheNotReady is why the repository cache is not ready to stream, or "" when its /healthz
-// answers 200 with ready set, within timeout; an answer askCache refuses is the error. The ask
-// carries no credential: the cache answers its health to anyone, and its token goes with the tar
-// alone (unpackCacheInto).
-func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (string, error) {
+// answers 200 with ready set, within timeout, with the object format its head, the commit its
+// default branch names, is in (objectFormatOf): a ready answer whose head is no commit id is not
+// ready, since a clone the cache fills takes that format. An answer askCache refuses is the error.
+// The ask carries no credential: the cache answers its health to anyone, and its token goes with
+// the tar alone (unpackCacheInto).
+func cacheNotReady(ctx context.Context, request CacheStream, timeout time.Duration) (string, string, error) {
 	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	response, err := askCache(bounded, request, "/healthz", false)
 	if response == nil {
-		return err.Error(), nil
+		return "", err.Error(), nil
 	}
 	defer response.Body.Close()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	cache := strings.TrimSuffix(request.URL, "/")
 	if response.StatusCode != http.StatusOK {
-		return fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), nil
+		return "", fmt.Sprintf("GET %s/healthz answered %s", cache, response.Status), nil
 	}
 	var health struct {
-		Ready             bool `json:"ready"`
-		DefaultBranchOnly bool `json:"defaultBranchOnly"`
+		Ready             bool   `json:"ready"`
+		DefaultBranchOnly bool   `json:"defaultBranchOnly"`
+		Head              string `json:"head"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&health); err != nil {
-		return fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, err), nil
+		return "", fmt.Sprintf("GET %s/healthz answered a body that is not the cache's health: %v", cache, err), nil
 	}
 	if !health.Ready {
-		return fmt.Sprintf("GET %s/healthz answered not ready", cache), nil
+		return "", fmt.Sprintf("GET %s/healthz answered not ready", cache), nil
 	}
 	if !health.DefaultBranchOnly {
-		return fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), nil
+		return "", fmt.Sprintf("GET %s/healthz answered ready without defaultBranchOnly", cache), nil
 	}
-	return "", nil
+	format := objectFormatOf(health.Head)
+	if format == "" {
+		return "", fmt.Sprintf("GET %s/healthz answered ready with the head %q, which is no commit id", cache, health.Head), nil
+	}
+	return format, "", nil
 }
 
 // askCache is GET <cache><path>, with the cache's bearer token when withToken is set. It answers
@@ -882,12 +941,9 @@ var errHistoryCheckRanOut = errors.New("ran out while checking the repository ca
 
 // objectHash is the hash function the repository at gitDir names its objects with, as git reports
 // it (`git rev-parse --show-object-format`). Every checksum a pack and its index carry is that
-// hash's, so its size is how those files end. Today it is always sha1: the fill streams into the
-// .git of a clone it makes with `git init`, StreamCache makes a bare repository with `git init
-// --bare` under no configuration only where its caller names none, and the repository cache
-// refuses any object format but sha1 (cacheConfigKeys), so a SHA-256 cache is refused at its pack's
-// checksum. The sha256 case is for a git whose default format has changed, and reads the same file
-// layout with 32-byte hashes.
+// hash's, so its size is how those files end: 20 bytes for sha1, 32 for sha256, in the same file
+// layout. The clone takes the format the cache's head is named in (StreamCache), so a pack the
+// cache sent is read with the hash it was written with.
 func objectHash(ctx context.Context, run Runner, gitDir string) (func() hash.Hash, error) {
 	named, err := CacheGit(ctx, run, gitDir, "rev-parse", "--show-object-format")
 	if err != nil {

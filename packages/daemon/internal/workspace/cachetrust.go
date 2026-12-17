@@ -164,7 +164,7 @@ var cacheConfigKeys = map[string][]string{
 	"core.repositoryformatversion": {"0", "1"},
 	"core.filemode":                {"true", "false"},
 	"core.bare":                    {"true"},
-	"extensions.objectformat":      {"sha1"},
+	"extensions.objectformat":      {"sha1", "sha256"},
 	"gc.auto":                      {"0"},
 	"maintenance.auto":             {"false"},
 	"fetch.unpacklimit":            {"1"},

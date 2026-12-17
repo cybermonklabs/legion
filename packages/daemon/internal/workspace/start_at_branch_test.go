@@ -38,6 +38,13 @@ type branchFixture struct {
 
 func newBranchFixture(t *testing.T) *branchFixture {
 	t.Helper()
+	return newBranchFixtureIn(t, "sha1")
+}
+
+// newBranchFixtureIn is newBranchFixture with its remote and seed naming their objects in format,
+// sha1 or sha256; the clone takes the remote's.
+func newBranchFixtureIn(t *testing.T, format string) *branchFixture {
+	t.Helper()
 	root := t.TempDir()
 	f := &branchFixture{
 		t: t, jj: fixturegit.CompiledJJ(t), root: root, home: filepath.Join(root, "home"),
@@ -48,8 +55,8 @@ func newBranchFixture(t *testing.T) *branchFixture {
 		t.Fatal(err)
 	}
 	f.run = fixturegit.Isolated(t, f.home)
-	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
-	f.run.Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
+	f.run.With("GIT_DEFAULT_HASH="+format).Run(root, fixturegit.InitBare(f.remote, "main")...)
+	f.run.With("GIT_DEFAULT_HASH="+format).Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
 	f.writeIn(f.seed, "base.txt")
 	f.git("add", "-A")
 	f.git("commit", "--quiet", "-m", "base")
@@ -162,25 +169,32 @@ func (f *branchFixture) writeIn(dir, name string) {
 // answer names it.
 func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	t.Parallel()
-	f := newBranchFixture(t)
-	old := f.workingCopy()
-	merged := f.squashMerge()
+	// The same move in a repository whose objects are named in SHA-256, whose commit ids are 64
+	// hex digits.
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			f := newBranchFixtureIn(t, format)
+			old := f.workingCopy()
+			merged := f.squashMerge()
 
-	started, err := f.start()
-	if err != nil {
-		t.Fatalf("StartAtBranch: %v", err)
-	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
-		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
-	}
-	if got := f.read("parents(@)"); got != merged {
-		t.Fatalf("the working copy's parents are %q, want main's head %s", got, merged)
-	}
-	if got := f.read(nextBranch); got != merged {
-		t.Fatalf("the local bookmark %s is at %q, want origin's %s: the fetch moves a tracked bookmark that did not move", nextBranch, got, merged)
-	}
-	if got := f.read("visible_heads() & " + old); got != "" {
-		t.Fatalf("the old working copy %s, which held nothing, is still a visible head: jj did not abandon it", old)
+			started, err := f.start()
+			if err != nil {
+				t.Fatalf("StartAtBranch: %v", err)
+			}
+			if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+				t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+			}
+			if got := f.read("parents(@)"); got != merged {
+				t.Fatalf("the working copy's parents are %q, want main's head %s", got, merged)
+			}
+			if got := f.read(nextBranch); got != merged {
+				t.Fatalf("the local bookmark %s is at %q, want origin's %s: the fetch moves a tracked bookmark that did not move", nextBranch, got, merged)
+			}
+			if got := f.read("visible_heads() & " + old); got != "" {
+				t.Fatalf("the old working copy %s, which held nothing, is still a visible head: jj did not abandon it", old)
+			}
+		})
 	}
 }
 

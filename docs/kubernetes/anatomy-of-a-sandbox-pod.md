@@ -18,8 +18,8 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    checksums git wrote into them and that every object the refs reach is there, then fetches the
    GitHub delta with the one-shot credential.
    Where no cache serves the repository, it fetches from GitHub directly.
-   In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>` and the
-   colocated jj workspace on the issue volume.
+   In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>`, in the object
+   format of its history (SHA-1 or SHA-256), and the colocated jj workspace on the issue volume.
 
    Where a cache serves the repository, the log first names where the clone's history came from,
    then gives the bytes and times of each source:
@@ -760,9 +760,9 @@ A new clone runs these steps, in this order:
 
 - `workspace-delete`, only where a stopped removal or `workspace-reset` (below) left the issue's workspace directory renamed aside to `<dir>.removing`: its delete, without following a link, before the rest of the provision;
 
-- `clone-stage`, the clone's staging directory beside it, the removal of a stale one, and its `git init`;
+- `clone-stage`, the clone's staging directory beside it, the removal of a stale one, and, where no cache is named, the read of GitHub's `HEAD` for the repository's object format and the clone's `git init` in it;
 
-- where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`.
+- where a cache is named, `cache-wait`, the wait for a ready cache and the clone's `git init` in the object format of the head the cache names; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`.
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
 
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;

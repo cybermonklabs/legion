@@ -51,9 +51,10 @@ const (
 )
 
 // CloneTimeout is the one bound ensureRepoClone gives the shared clone's size-following steps
-// (cloneSteps): on the tmux runtime its whole `jj git clone` from GitHub; in a Kubernetes issue pod
-// its `git init`, and then afresh, once the fill's transfers are done, the Jujutsu setup after
-// them: `jj git init --colocate`, the sparse clear and abandon, and default bookmark tracking.
+// (cloneSteps): on the tmux runtime its `git clone` from GitHub and the Jujutsu setup after it
+// (cloneFromGitHub); in a Kubernetes issue pod its `git init`, and then afresh, once the fill's
+// transfers are done, the Jujutsu setup after them: `jj git init --colocate`, the sparse clear and
+// abandon, and default bookmark tracking.
 // FetchBudget separately bounds the cache wait and data transfers between those steps.
 const CloneTimeout = 30 * time.Minute
 
@@ -471,7 +472,7 @@ type guardedWorkspace struct {
 // one, and without it a jj command lacking -R walks up to an ancestor holding a `.jj`
 // (cli_util.rs, find_workspace_dir). RunCheckedIn names its workspace with -R, under which jj
 // never walks up; the refusal names the missing `.jj` before jj runs at all. A missing `.jj` with
-// no clone (a command that opens the clone itself with -R, or `jj git clone`, which opens none) is
+// no clone (a command that opens the clone itself with -R, or `jj git init --colocate`, which opens none) is
 // left for jj.
 //
 // This holds against a tree-written path present before the command begins. A write in the instant
@@ -509,7 +510,7 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 
 // disarmLegacyConfig removes each legacy configuration file jj would migrate. guardWorkspace has
 // already held jjDir and repo to a real workspace and the shared clone, respectively. An empty
-// jjDir is a command that opens no workspace yet (jj git clone): it is an invariant that disarming
+// jjDir is a command that opens no workspace yet (jj git init --colocate): it is an invariant that disarming
 // only operates on a path the guard actually resolved, never a relative path that falls through to
 // the daemon's current working directory.
 func disarmLegacyConfig(jjDir, repo string) error {
@@ -720,8 +721,8 @@ func describeEntry(info fs.FileInfo, err error) string {
 // jjWorkspaceRoot is the workspace a jj command acts on: the value of its last -R (or
 // --repository) flag, and nothing else. Command.Dir is purely the working directory the child
 // runs in, so a command that names no -R names no workspace here. Provisioning names a directory
-// for its two rootless commands too — `jj git clone` and `jj git init --colocate`, neither of
-// which takes a -R — and reading that directory as a workspace root would send them through
+// for its rootless command too — `jj git init --colocate`, which takes no -R — and reading that
+// directory as a workspace root would send it through
 // guardWorkspace into refuseSymlinkedLayout, which walks layoutDepth ancestors and would there
 // Lstat the state directory itself, the one directory deliberately left unchecked because an
 // operator may reach it through a symlink.

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // gitFailure is a failed transfer from GitHub as git reports it, with how transferWithRetries reads
@@ -722,13 +723,13 @@ func (c *removingClock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 // The repository cache's first fill makes an empty bare repository in a temporary sibling of the
-// cache and fetches GitHub's default branch alone into it, with the one-shot credential under
-// FetchTimeout and no tag, then points HEAD at that branch. It reads no git configuration but its
-// own: not the system's, not the image user's, and not what git's `-c` (GIT_CONFIG_PARAMETERS)
-// names in its environment — here each names a template directory, which would plant a file in
-// every repository git creates, and the system's and the user's also rewrite every file:// URL,
-// the tests' GitHub, to one that names nothing, so a transfer that read them fails. Its credential
-// is gone once it returns.
+// cache, in the object format of GitHub's objects, and fetches GitHub's default branch alone into
+// it, with the one-shot credential under FetchTimeout and no tag, then points HEAD at that branch.
+// It reads no git configuration but its own: not the system's, not the image user's, and not what
+// git's `-c` (GIT_CONFIG_PARAMETERS) names in its environment — here each names a template
+// directory, which would plant a file in every repository git creates, and the system's and the
+// user's also rewrite every file:// URL, the tests' GitHub, to one that names nothing, so a
+// transfer that read them fails. Its credential is gone once it returns.
 func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	// Not parallel: plants git configuration in the process environment with t.Setenv.
 	run := newLocalRunner(t)
@@ -770,7 +771,7 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 	initialized := findCall(t, run.Calls(), "git", "init")
 	staging := initialized.Argv[len(initialized.Argv)-1]
-	if want := slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet"}); !slices.Equal(initialized.Argv[:len(initialized.Argv)-1], want) || !strings.HasPrefix(staging, cache+cloneSuffix) {
+	if want := slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=sha1"}); !slices.Equal(initialized.Argv[:len(initialized.Argv)-1], want) || !strings.HasPrefix(staging, cache+cloneSuffix) {
 		t.Errorf("Fetch ran %q, want %q into a temporary sibling of %s", initialized.Argv, want, cache)
 	}
 	fetch := findCall(t, run.Calls(), "git", "--git-dir="+staging, "fetch")
@@ -1068,8 +1069,10 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 			}) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
-			if calls := run.Calls()[before:]; len(calls) == 0 || !commandWith(calls[0].Argv, "git", "init", "--bare") {
-				t.Errorf("the Fetch after the plant ran %+v, want its first git the init of a fresh cache, and none in the planted one", calls)
+			calls := run.Calls()[before:]
+			if len(calls) < 2 || !commandWith(calls[0].Argv, "git", "--git-dir="+calls[0].Dir, "ls-remote") || !strings.HasPrefix(calls[0].Dir, cache+cloneSuffix) ||
+				!slices.Equal(calls[1].Argv, slices.Concat(isolatedGit, []string{"init", "--bare", "--quiet", "--object-format=sha1", calls[0].Dir})) {
+				t.Errorf("the Fetch after the plant ran %+v, want its first gits the read of GitHub's HEAD in a fresh sibling of the cache and that sibling's init, and none in the planted one", calls)
 			}
 			if kept != "" {
 				if _, err := os.Lstat(kept); err != nil {
@@ -1662,6 +1665,113 @@ func TestFetchTurnsTheCachesGarbageCollectionOffAndKeepsPacks(t *testing.T) {
 	}
 }
 
+// GitHub names a repository's objects in SHA-1 or in SHA-256, its object format, and git fetches
+// into no repository of the other format ("mismatched algorithms: client sha1; server sha256").
+// So the repository cache's first fill, the refresh that keeps the cache it made, and an issue
+// pod's provision, whose clone is filled from the cache or with none, each take the format GitHub
+// names, and the issue's jj workspace starts at GitHub's default branch in it.
+func TestTheCacheAndAnIssuesCloneTakeTheObjectFormatGitHubNames(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			t.Run("the repository cache", func(t *testing.T) {
+				t.Parallel()
+				run := &recordingRunner{t: t, remote: remoteInFormat(t, format), timeout: testTimeout, tools: testTools(t)}
+				req := fetchRequest(t)
+				if err := Fetch(context.Background(), run, req); err != nil {
+					t.Fatalf("the first fill: %v", err)
+				}
+				cache := filepath.Join(req.Root, "acme", "widgets.git")
+				requireObjectFormat(t, cache, format)
+				moved := pushRemoteBranch(t, run.remote, "main", "second.txt")
+				before := len(run.Calls())
+				if err := Fetch(context.Background(), run, req); err != nil {
+					t.Fatalf("the refresh: %v", err)
+				}
+				for _, call := range run.Calls()[before:] {
+					if commandWith(call.Argv, "git", "init") {
+						t.Errorf("the refresh filled the cache afresh: %q", call.Argv)
+					}
+				}
+				if got := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "refs/heads/main")); got != moved {
+					t.Errorf("the cache's main after the refresh is %s, want the remote's %s", got, moved)
+				}
+			})
+			for _, cached := range []bool{true, false} {
+				name := "an issue's provision with no repository cache"
+				if cached {
+					name = "an issue's provision from the repository cache"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					run := &recordingRunner{t: t, remote: remoteInFormat(t, format), timeout: testTimeout, tools: testTools(t)}
+					cacheURL, cacheToken := "", ""
+					if cached {
+						cache := cacheOf(t, run.remote)
+						head := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "rev-parse", "HEAD"))
+						cacheURL, cacheToken = (&fakeCache{body: cacheTar(t, cache), head: head}).serve(t), testCacheToken
+					}
+					req := provisionRequest(t)
+					req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), cacheURL, cacheToken, newTestClock(), 0, nil, req.Log)
+					working, err := Provision(testwait.Context(t), run, req)
+					if err != nil {
+						t.Fatalf("Provision: %v", err)
+					}
+					requireObjectFormat(t, filepath.Join(working.Clone, ".git"), format)
+					main := strings.TrimSpace(runSetup(t, run.remote, "git", "--git-dir="+run.remote, "rev-parse", "main"))
+					if got := commitOf(t, working.Dir, "@-"); got != main {
+						t.Errorf("the issue's workspace starts at %q, want the remote's main %s", got, main)
+					}
+				})
+			}
+			// The tmux runtime clones the whole repository from GitHub itself: its clone takes the
+			// format too, tracks the default branch at origin, and the issue's workspace starts there.
+			t.Run("the tmux runtime's provision", func(t *testing.T) {
+				t.Parallel()
+				run := &recordingRunner{t: t, remote: remoteInFormat(t, format), timeout: testTimeout, tools: testTools(t)}
+				working, err := Provision(testwait.Context(t), run, provisionRequest(t))
+				if err != nil {
+					t.Fatalf("Provision: %v", err)
+				}
+				requireObjectFormat(t, filepath.Join(working.Clone, ".git"), format)
+				main := strings.TrimSpace(runSetup(t, run.remote, "git", "--git-dir="+run.remote, "rev-parse", "main"))
+				if got := commitOf(t, working.Clone, `tracked_remote_bookmarks(exact:"main", exact:"origin")`); got != main {
+					t.Errorf("the clone tracks main@origin at %q, want the remote's main %s", got, main)
+				}
+				if got := commitOf(t, working.Dir, "@-"); got != main {
+					t.Errorf("the issue's workspace starts at %q, want the remote's main %s", got, main)
+				}
+			})
+		})
+	}
+}
+
+// remoteInFormat is a bare repository standing in for GitHub whose objects are named in format,
+// sha1 or sha256, its default branch main holding one commit; it returns the repository's path.
+func remoteInFormat(t *testing.T, format string) string {
+	t.Helper()
+	root := t.TempDir()
+	remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
+	runSetup(t, root, "git", "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", remote)
+	runSetup(t, root, "git", "init", "--quiet", "--object-format="+format, "--initial-branch=main", seed)
+	if err := os.WriteFile(filepath.Join(seed, "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, seed, "git", "add", "README.md")
+	runSetup(t, seed, "git", "commit", "--quiet", "-m", "seed")
+	runSetup(t, seed, "git", "push", "--quiet", remote, "main")
+	return remote
+}
+
+// requireObjectFormat fails the test unless the repository at gitDir names its objects in format.
+func requireObjectFormat(t *testing.T, gitDir, format string) {
+	t.Helper()
+	if got := strings.TrimSpace(runSetup(t, gitDir, "git", "--git-dir="+gitDir, "rev-parse", "--show-object-format")); got != format {
+		t.Fatalf("the repository at %s names its objects in %s, want %s", gitDir, got, format)
+	}
+}
+
 // What of a bare repository the cache streams and an issue pod's clone takes: its refs, its packs
 // and the index git reads each pack through, nothing the clone rebuilds itself from them (a
 // reverse index, a bitmap, a commit-graph), no loose object, nothing of its own, nothing that would
@@ -1925,12 +2035,15 @@ const testCacheToken = "cache-token-of-acme-widgets"
 // testCacheToken, or it is answered 401; GET /healthz answers any request: 503 for its first
 // notReady polls, then 200 ready without defaultBranchOnly for wide more, as a cache of an earlier
 // release that serves every branch does, and then 200 ready with defaultBranchOnly, recording the
-// Authorization each carried. An answered request names the cache's repository, acme/widgets
-// unless repo or tarRepo says otherwise, in CacheRepositoryHeader. It counts each.
+// Authorization each carried. A ready answer names head as the default branch's head, or, where
+// head is empty, a 40-digit id, as a cache of a SHA-1 repository does. An answered request names
+// the cache's repository, acme/widgets unless repo or tarRepo says otherwise, in
+// CacheRepositoryHeader. It counts each.
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
 	repo, tarRepo  string
+	head           string
 
 	mu                sync.Mutex
 	healthAsked       int
@@ -1942,6 +2055,7 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	repo := cmp.Or(c.repo, "acme/widgets")
+	head := cmp.Or(c.head, strings.Repeat("5", 40))
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/healthz":
 		c.healthAsked++
@@ -1954,9 +2068,9 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"ready":false,"repo":"` + repo + `","bytes":0}`))
 		case c.healthAsked-c.notReady <= c.wide:
-			_, _ = w.Write([]byte(`{"ready":true,"repo":"` + repo + `","bytes":1}`))
+			_, _ = w.Write([]byte(`{"ready":true,"repo":"` + repo + `","head":"` + head + `","bytes":1}`))
 		default:
-			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1}`))
+			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","head":"` + head + `","bytes":1}`))
 		}
 	case r.Method == http.MethodGet && r.URL.Path == "/tar":
 		c.tarAsked++
@@ -2041,7 +2155,8 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 }
 
 // A cache that never becomes ready within CacheWaitTimeout — answering not ready, answering ready
-// but never narrowed to the default branch, or not answering at all — fails the stream, naming the
+// but never narrowed to the default branch, answering ready with a head that is no commit id, whose
+// object format a clone could not take, or not answering at all — fails the stream, naming the
 // cache and what it last answered: there is no full fetch from GitHub instead, so a cache that is
 // down never costs each new issue a full download. The wait's failure is outside the issue's
 // volume, and nothing is written there.
@@ -2054,6 +2169,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 	}{
 		{"a cache answering not ready", func(t *testing.T) string { return (&fakeCache{notReady: 1 << 30}).serve(t) }, "503 Service Unavailable"},
 		{"a cache that is never narrowed", func(t *testing.T) string { return (&fakeCache{wide: 1 << 30}).serve(t) }, "answered ready without defaultBranchOnly"},
+		{"a cache whose head is no commit id", func(t *testing.T) string { return (&fakeCache{head: "refs/heads/main"}).serve(t) }, `answered ready with the head "refs/heads/main", which is no commit id`},
 		{"a cache that does not answer", func(t *testing.T) string { return "http://" + testport.Refused(t) }, "connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

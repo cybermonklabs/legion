@@ -30,7 +30,7 @@ var (
 	treeIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	treeComment  = regexp.MustCompile(`^dispatch://([^/]+)/comment/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$`)
 	treePRURL    = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]*)$`)
-	treeHead     = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	treeHead     = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 	treeReadTime = 15 * time.Second
 	treeRunTime  = 45 * time.Second
 )

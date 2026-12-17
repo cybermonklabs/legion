@@ -177,7 +177,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	r.mu.Unlock()
 
 	if r.killClone && isClone(command.Argv) {
-		destination := command.Argv[4]
+		destination := command.Argv[len(command.Argv)-1]
 		if err := os.MkdirAll(filepath.Join(destination, ".jj"), 0o755); err != nil {
 			return Result{}, fmt.Errorf("create partial clone: %w", err)
 		}
@@ -195,9 +195,10 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	if r.othersBound > 0 && !isCheckout(actual.Argv) {
 		actual.Timeout = r.othersBound
 	}
-	// A Jujutsu clone reaches the fixture remote directly through the runner's rewritten argument.
+	// The tmux runtime's clone reaches the fixture remote through its rewritten remote argument,
+	// whatever repository it names, and its origin then names the remote's path.
 	if isClone(actual.Argv) {
-		actual.Argv[3] = r.remote
+		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
 	// A fetch into the repository cache's bare clone or an issue pod's clone, and its read of
 	// GitHub's HEAD, name GitHub in their argv, too.
@@ -225,8 +226,9 @@ func (r *recordingRunner) Calls() []Command {
 	return append([]Command(nil), r.commands...)
 }
 
+// isClone is the tmux runtime's clone from GitHub (cloneFromGitHub).
 func isClone(argv []string) bool {
-	return len(argv) == 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
+	return len(argv) > 2 && argv[0] == "git" && argv[1] == "clone"
 }
 
 // testTools are the git and jj the tests' runner starts, resolved from PATH as boot resolves them.
@@ -493,9 +495,9 @@ func TestProvisionRefusesARequestWithNoOneWayToTheRepository(t *testing.T) {
 	}
 }
 
-// jj git clone names neither a workspace root nor a clone yet. Its empty guarded root must leave
-// the process working directory alone: specifically, no legacy disarm may turn config.toml into a
-// relative path and remove the caller's file while the clone still succeeds.
+// The tmux runtime's `jj git init --colocate` names neither a workspace root nor a clone yet. Its
+// empty guarded root must leave the process working directory alone: specifically, no legacy disarm
+// may turn config.toml into a relative path and remove the caller's file while the clone succeeds.
 func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
 	// Not parallel: changes the process working directory with t.Chdir.
 	run := newLocalRunner(t)
@@ -511,7 +513,7 @@ func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
 		t.Fatalf("ensureRepoClone: %v", err)
 	}
 	if _, err := os.Stat(config); err != nil {
-		t.Errorf("jj git clone removed %s from its caller's working directory: %v", config, err)
+		t.Errorf("the clone removed %s from its caller's working directory: %v", config, err)
 	}
 	if _, err := os.Stat(filepath.Join(clone, ".jj")); err != nil {
 		t.Errorf("ensureRepoClone did not complete %s: %v", clone, err)
@@ -722,15 +724,19 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 		t.Fatalf("provision: %v", err)
 	}
 
-	clone := findCall(t, run.Calls(), "jj", "git", "clone")
-	if got, want := clone.Argv[3], "https://github.com/acme/widgets"; got != want {
+	clone := findCall(t, run.Calls(), "git", "clone")
+	if got, want := clone.Argv[len(clone.Argv)-2], "https://github.com/acme/widgets"; got != want {
 		t.Errorf("clone remote = %q, want %q", got, want)
 	}
-	if clone.Argv[4] == filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets") {
-		t.Errorf("clone landed at final path %q instead of a temporary sibling", clone.Argv[4])
+	target := clone.Argv[len(clone.Argv)-1]
+	if target == filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets") {
+		t.Errorf("clone landed at final path %q instead of a temporary sibling", target)
 	}
-	if !strings.HasPrefix(clone.Argv[4], filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets")+".clone-") {
-		t.Errorf("clone target = %q, want temporary sibling", clone.Argv[4])
+	if !strings.HasPrefix(target, filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets")+".clone-") {
+		t.Errorf("clone target = %q, want temporary sibling", target)
+	}
+	if !slices.Contains(clone.Argv, "--template=") {
+		t.Errorf("the clone %q copies git's templates, whose hooks jj's clone never wrote", clone.Argv)
 	}
 	assertCredentialedEnvironmentBounded(t, clone, clone.Timeout)
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {

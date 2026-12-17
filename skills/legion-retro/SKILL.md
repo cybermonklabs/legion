@@ -38,7 +38,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - a defect that you see in the work, such as a bot thread that needs a fix
    - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
 
-   For `report_defect`, give the issue, the defect with its evidence, and the last step's head as 40 lower-case hex.
+   For `report_defect`, give the issue, the defect with its evidence, and the last step's head as full lower-case hex: 40 characters, or 64 in a SHA-256 repository.
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.

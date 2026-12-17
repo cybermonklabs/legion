@@ -39,8 +39,9 @@ import { staleGitLockNote } from "./git-lock";
  * A Dispatch that does not answer, or refuses the read, is refused with its answer in either
  * phase. The
  * completion's `commit` is the head that record names: every file-backed role's handoff body
- * carries `head`, the 40-character lower-case commit the work that handoff reports was done
- * against, and the daemon takes a completion of an earlier phase entry only at the head the record
+ * carries `head`, the full lower-case commit (40 hex characters, or 64 in a SHA-256 repository)
+ * the work that handoff reports was done against, and the daemon takes a completion of an earlier
+ * phase entry only at the head the record
  * holds. It is read from the record and never from the workspace, because a sibling role's push
  * moves `legion/<issue>@origin` under a worker whose evidence is older. A record whose body does
  * not parse, holds no `head`, or holds one of another shape reports no commit for the planner, the
@@ -405,9 +406,10 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 /** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-/** A commit as a handoff record names it: 40 lower-case hexadecimal characters, the shape every
- * role's prompt asks for and the one the daemon compares a completion's head against. */
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
+/** A commit as a handoff record names it: 40 lower-case hexadecimal characters, or 64 where GitHub
+ * names the repository's objects in SHA-256, the shape every role's prompt asks for and the one
+ * the daemon compares a completion's head against. */
+export const RECORD_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** The head a handoff record's `body` names, the commit the work that record reports was done
  * against, or `undefined` when the body is no JSON object, carries no `head`, or carries one of
@@ -514,7 +516,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
-      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
+      `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the full lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
     );
   }
   const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);

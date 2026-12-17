@@ -275,6 +275,25 @@ test("every file-backed role reports the head its phase's record names", async (
   }
 });
 
+test("a record of a SHA-256 repository names a head of 64 lower-case hex digits, which those three report", async () => {
+  const sha256Head = `${HEAD}${"0".repeat(24)}`;
+  for (const [phase, role] of [
+    ["planning", "planner"],
+    ["testing", "tester"],
+    ["reviewing", "reviewer"],
+  ] as const) {
+    const { jj } = fakeJj();
+    const { latestHandoff } = recordingDispatch({ ...RECORD, body: body(sha256Head) });
+    await expect(
+      findHandoffReport({ phase, completionPhase: phase, role, env, jj, latestHandoff })
+    ).resolves.toEqual({
+      commit: sha256Head,
+      handoffId: RECORD.id,
+      handoffVersion: RECORD.version,
+    });
+  }
+});
+
 test("a record naming no head, or one of another shape, leaves those three without a commit", async () => {
   // The record is the worker's own text, so a body this cannot read is no exception: the
   // completion goes without a commit, and the daemon refuses a behind-entry one of theirs.
@@ -283,6 +302,8 @@ test("a record naming no head, or one of another shape, leaves those three witho
     body(HEAD.slice(0, 39)),
     body(HEAD.toUpperCase()),
     body(`${HEAD} `),
+    body(`${HEAD}${"0".repeat(23)}`),
+    body(`${HEAD}${"0".repeat(25)}`),
     body(42),
     body(null),
     '["head"]',
@@ -856,7 +877,7 @@ test("an implementer whose record names no readable head is refused naming what 
     const { latestHandoff } = recordingDispatch({ ...RECORD, body: text });
     await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, latestHandoff })).rejects.toThrow(
       new Error(
-        'the newest implement handoff of LEGION-208 (version 3) names no head: write the handoff again with `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again'
+        'the newest implement handoff of LEGION-208 (version 3) names no head: write the handoff again with `head` set to the full lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded (`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`), then complete again'
       )
     );
     // Nothing of the workspace is read: the record is what has to change.

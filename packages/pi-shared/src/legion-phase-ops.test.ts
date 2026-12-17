@@ -1973,9 +1973,9 @@ const DEFECT_REPORT = {
 const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
   Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
 
-/** The refusal of a head that is not the 40 lower-case hex characters of a full commit. */
+/** The refusal of a head that is not the 40 or 64 lower-case hex characters of a full commit. */
 const HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+  "report_defect's head is the full lower-case commit the pull request's head stood at when you saw the defect";
 
 // The daemon takes a defect only with its issue, its text and the head it was seen at
 // (DEFECT_TEXT_REQUIRED, DEFECT_HEAD_REQUIRED), so the tool refuses a call that leaves one out, or
@@ -1993,6 +1993,8 @@ test("report_defect refuses each field it requires by name, and a head that is n
     [{ ...DEFECT_REPORT, head: HEAD_SEEN.slice(0, 39) }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}${"0".repeat(23)}` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}${"0".repeat(25)}` }, HEAD_REFUSAL],
     [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
     [
       { ...DEFECT_REPORT, check: " " },
@@ -2079,6 +2081,20 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
       defect: DEFECT_REPORT.defect,
       head: HEAD_SEEN,
       check: "c-after",
+    },
+  });
+  // A SHA-256 repository's head is 64 lower-case hex digits, and is posted as it came.
+  const sha256Head = `${HEAD_SEEN}${"0".repeat(24)}`;
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: sha256Head,
     },
   });
 

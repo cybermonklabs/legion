@@ -80,7 +80,11 @@ func OriginWithHelper(url string) ReviewOrigin {
 // command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git
 // metadata and never updates a shared ref.
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format := reviewObjectFormat(base, head)
+	if format == "" {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -95,6 +99,10 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 // of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
 // ParseGitBaseURL refuses is refused, naming the variable.
 func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
+	format := reviewObjectFormat(base, head)
+	if format == "" {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
 	var origin GitOrigin
 	if gitBase != "" {
 		var err error
@@ -107,7 +115,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}

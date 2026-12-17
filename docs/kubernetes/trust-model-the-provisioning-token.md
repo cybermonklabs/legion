@@ -33,6 +33,9 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
   verified refs and packs from the cache's bucket or, where that attempt fails, from `/tar`, and
   fetches its narrow delta from GitHub with `--no-tags`.
   With no cache it builds the clone from that GitHub fetch alone.
+  It makes the clone in the object format of its history, SHA-1 or SHA-256: that of the head the
+  cache's ready `/healthz` names, or, with no cache, that of the commit GitHub's `HEAD` names, which
+  it reads with the provisioning token before the clone exists.
   It writes the clone in a temporary sibling, configures its default-branch and issue-branch
   refspecs, runs the colocated jj setup, then renames the completed clone into place and disables
   Git's automatic maintenance in it.
@@ -44,7 +47,7 @@ The Go coordinator's pods (`packages/daemon`) provision with one init container:
 
 - Every other provisioning command is bounded by `workspace.CommandTimeout` (5 minutes, fixed), the commands that hold a bound of their own excepted — `workspace.CommandTimeout` names them where it is declared (`internal/workspace/config.go`), and the `workspace-init` bullet in [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) states each one that runs there — but a transfer's duration follows the repository's size and the network's speed, not a fixed step in provisioning:
   once the fetch may start — at once, or once the repository cache is ready, after a wait of at most 130 minutes, which covers the cache's own first clone
-  — the attempt on the cache's bucket runs under `workspace.BucketFetchTimeout` (15 minutes) for all of it, the verification of what the cache's `/tar` streamed, when that attempt failed, under one `workspace.FetchTimeout` (30 minutes), and every attempt of the transfer from GitHub and its reads of GitHub's `HEAD` under another, each given what remains of its own, so the fetch's waits, transfers and checks end within `workspace.FetchBudget` (205 minutes).
+  — the attempt on the cache's bucket runs under `workspace.BucketFetchTimeout` (15 minutes) for all of it, the verification of what the cache's `/tar` streamed, when that attempt failed, under one `workspace.FetchTimeout` (30 minutes), and every attempt of the transfer from GitHub and its reads of GitHub's `HEAD` under another, each given what remains of its own, with no cache the read of GitHub's `HEAD` before the clone exists under one more, so the fetch's waits, transfers and checks end within `workspace.FetchBudget` (205 minutes).
   A transfer that fails transiently is run again:
   git's fatal exit (128) with a cause line
   — `RPC failed; …` for a request of the transfer, `unable to access '…': …` for the first request

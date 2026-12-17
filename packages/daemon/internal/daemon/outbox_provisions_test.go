@@ -479,7 +479,7 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 // (workspace.NewRunnerIn) under fixtureenv.Isolated of a home of the test's, so neither the
 // provision's jj nor its git reads the configuration of the user who runs the tests, with the real
 // git and jj each wrapped to add git's file transport to the https-only allow-list the runner sets,
-// and the repository's GitHub URL in a command's argv (the shared clone's `jj git clone`) replaced
+// and the repository's GitHub URL in a command's argv (the shared clone's `git clone`) replaced
 // by the remote's path, which the clone's origin then names.
 type localGitHubRunner struct {
 	workspace.Runner

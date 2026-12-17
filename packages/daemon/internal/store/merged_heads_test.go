@@ -142,6 +142,8 @@ func TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames(t *testing.T) {
 	}{
 		{name: "the merge snapshot's head", issue: "LEGION-801", want: []string{snapshot},
 			seed: func(issue string) { r.issue(issue, issue); r.merged(issue, 7, snapshot) }},
+		{name: "a SHA-256 repository's merge snapshot head, 64 hex digits", issue: "LEGION-812", want: []string{strings.Repeat("d", 64)},
+			seed: func(issue string) { r.issue(issue, issue); r.merged(issue, 7, strings.Repeat("d", 64)) }},
 		{name: "the snapshot's head while a new pull request of the issue stands open on its branch", issue: "LEGION-802", want: []string{snapshot},
 			seed: func(issue string) {
 				r.issue(issue, issue)

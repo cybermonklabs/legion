@@ -692,6 +692,34 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 	}
 }
 
+// A workspace's commit ids are of its repository's object format: 40 lowercase hexadecimal digits
+// in a SHA-1 repository, 64 in a SHA-256 one. Each frame that carries one takes either, and
+// refuses a length between or beyond them, and capitals.
+func TestTheFramesTakeTheCommitIdsOfEitherObjectFormat(t *testing.T) {
+	frames := func(id string) map[string]interface{ Validate() error } {
+		return map[string]interface{ Validate() error }{
+			"workspace-work":         WorkspaceWork{ID: "w1", Issue: "ACME-1", TimeoutMs: 1, MergedHeads: []string{id}},
+			"workspace-work-result":  WorkspaceWorkResult{ID: "w1", OK: true, Head: id, Commits: []string{id}, Count: 1},
+			"start-at-branch":        StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: id, TimeoutMs: 1},
+			"start-at-branch-result": StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: id, At: id},
+		}
+	}
+	for _, id := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for name, frame := range frames(id) {
+			if err := frame.Validate(); err != nil {
+				t.Errorf("a %s carrying the %d-digit commit id: Validate = %v, want none", name, len(id), err)
+			}
+		}
+	}
+	for _, id := range []string{strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64)} {
+		for name, frame := range frames(id) {
+			if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+				t.Errorf("a %s carrying %q: Validate = %v, want ErrMalformedFrame", name, id, err)
+			}
+		}
+	}
+}
+
 // An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
 // before the branch wrote, with no branch key, so a shim built before the key reads it as it always
 // has. releaseBefore is that release's line: its four members, in their order.
