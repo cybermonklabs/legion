@@ -5,9 +5,19 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/fold"
 )
+
+// unrevokedTokenSQL reads whether either personal token table holds an unrevoked token of $1, a
+// canonical login. A token's owner is compared as model.CanonicalLogin spells it, the rule Dispatch
+// reads a token's owner by, so a token that acts as the person counts and one that names another
+// person does not.
+var unrevokedTokenSQL = func() string {
+	owner := model.CanonicalLoginSQL("owner")
+	return `select exists (select 1 from agent_tokens where ` + owner + ` = $1 and revoked_at is null)
+		or exists (select 1 from agent_read_tokens where ` + owner + ` = $1 and revoked_at is null)`
+}()
 
 // Outliving answers whether person has access that outlives their browser session: an unrevoked
 // personal token in agent_tokens or agent_read_tokens, read from q, or at the broker a live
@@ -17,20 +27,9 @@ import (
 // (DISPATCH_AGENT_SECRETS_URL unset) leaves the tables' answer alone. An error means the question
 // cannot be asked, and every caller reads it as such access.
 func Outliving(ctx context.Context, q store.Queryer, client *Client, person string) (bool, error) {
-	person = fold.Login(person)
-	// An owner is matched with the white space around it trimmed and its case ignored, so a token an
-	// earlier build stored under another spelling of the address still counts: a token missed here
-	// lets a sign-out forget the refresh token of a person whose token still works.
+	person = model.CanonicalLogin(person)
 	var tokens bool
-	if err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from agent_tokens
-			where lower(btrim(owner, E' \t\n\x0b\f\r')) = lower($1) and revoked_at is null
-		) or exists (
-			select 1 from agent_read_tokens
-			where lower(btrim(owner, E' \t\n\x0b\f\r')) = lower($1) and revoked_at is null
-		)
-	`, person).Scan(&tokens); err != nil {
+	if err := q.QueryRow(ctx, unrevokedTokenSQL, person).Scan(&tokens); err != nil {
 		return false, fmt.Errorf("read whether %s holds an unrevoked personal token: %w", person, err)
 	}
 	if tokens || client == nil {

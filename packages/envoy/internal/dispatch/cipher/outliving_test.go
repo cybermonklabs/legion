@@ -129,9 +129,9 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // A person has access that outlives the browser when agent_tokens or agent_read_tokens holds an
-// unrevoked token of theirs, however an earlier build spelled its owner, and the broker is then
-// not asked. Otherwise the broker is asked, under Dispatch's own token, and any one of its four
-// counts holds alone. A broker that answers 500 or 404, or nothing within the client's
+// unrevoked token of theirs, its owner read as model.CanonicalLogin reads it, and the broker is
+// then not asked. Otherwise the broker is asked, under Dispatch's own token, and any one of its
+// four counts holds alone. A broker that answers 500 or 404, or nothing within the client's
 // CallTimeout, is an error, which every caller reads as such access. With no broker client, the
 // tables alone answer.
 func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
@@ -144,6 +144,11 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	storePersonalToken(t, database, "agent_read_tokens", "rita@example.com", false)
 	storePersonalToken(t, database, "agent_tokens", "bob@example.com", true)
 	storePersonalToken(t, database, "agent_read_tokens", "bob@example.com", true)
+	// Postgres's lower() folds U+212A KELVIN SIGN to "k", and a trim of ASCII white space leaves
+	// U+00A0 NO-BREAK SPACE; model.CanonicalLogin does neither, so the first names another person
+	// and the second names nina.
+	storePersonalToken(t, database, "agent_tokens", "\u212aate@example.com", false)
+	storePersonalToken(t, database, "agent_tokens", "nina@example.com\u00a0", false)
 
 	broker := &personAccessBroker{}
 	refused := brokerAnswer{status: http.StatusInternalServerError, body: `{"code":"INTERNAL","error":"boom"}`}
@@ -155,7 +160,9 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 		"carol@example.com": personAccessAnswer(t, "carol@example.com", 1, 0, 0, 0),
 		"dave@example.com":  personAccessAnswer(t, "dave@example.com", 0, 1, 0, 0),
 		"erin@example.com":  personAccessAnswer(t, "erin@example.com", 0, 0, 1, 0),
-		"kate@example.com":  personAccessAnswer(t, "kate@example.com", 0, 0, 0, 1),
+		"kate@example.com":  personAccessAnswer(t, "kate@example.com", 0, 0, 0, 0),
+		"nina@example.com":  refused,
+		"pat@example.com":   personAccessAnswer(t, "pat@example.com", 0, 0, 0, 1),
 		"frank@example.com": refused,
 		"gina@example.com":  {status: http.StatusNotFound, body: `{"code":"NOT_FOUND","error":"not found"}`},
 	})
@@ -179,7 +186,9 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 		{name: "a machine login alone", client: answering, person: "carol@example.com", has: true, asked: true},
 		{name: "a sign-in on a machine alone", client: answering, person: "dave@example.com", has: true, asked: true},
 		{name: "an exchange entry alone", client: answering, person: "erin@example.com", has: true, asked: true},
-		{name: "a pod account mapping alone", client: answering, person: "kate@example.com", has: true, asked: true},
+		{name: "a pod account mapping alone", client: answering, person: "pat@example.com", has: true, asked: true},
+		{name: "a token whose owner differs only by a KELVIN SIGN is another person's", client: answering, person: "kate@example.com", asked: true},
+		{name: "a token whose owner ends in a NO-BREAK SPACE is the person's", client: answering, person: "nina@example.com", has: true},
 		{name: "a broker answering 500", client: answering, person: "frank@example.com", failed: true, status: http.StatusInternalServerError, asked: true},
 		{name: "a broker without the route (404)", client: answering, person: "gina@example.com", failed: true, status: http.StatusNotFound, asked: true},
 		{name: "a broker that answers nothing within CallTimeout", client: silent, person: "jill@example.com", failed: true, gaveUp: true, asked: true},
