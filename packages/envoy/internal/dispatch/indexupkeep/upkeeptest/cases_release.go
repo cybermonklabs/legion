@@ -225,7 +225,10 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
 		return err
 	}
-	p, err := h.start("g-search", name, nil)
+	// A build memory of 1 MB holds no graph, so the partial graph's rebuild inserts on disk and runs
+	// well past one 12 s watch interval of the booted server's build, which waits for it; at 64 MB it
+	// ended in less than that on a builds Job's server.
+	p, err := h.start("g-search", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "1MB"})
 	if err != nil {
 		return err
 	}
@@ -236,24 +239,27 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	}
 	started := time.Now()
 	booted, bootErr := h.start("g-boot", "", nil)
-	waited := time.Since(started)
-	var bootLines []Line
 	if bootErr == nil {
-		bootLines = h.gaveWay(booted)
 		defer stopped(&err, booted)
 	}
-	ended, err := h.endLine(ctx, p, 0, name, qualified(partial))
+	// The booted server's build waits for the rebuild from its start, and its watch cancels it at
+	// its first reading, one interval later: the rebuild's end is timed from the boot.
+	endCtx, cancel := bounded(ctx, buildWatch+3*time.Minute)
+	defer cancel()
+	ended, err := h.endLine(endCtx, p, 0, name, qualified(partial))
 	if err != nil {
 		return failed("release_first", "search build: %v", err)
 	}
-	ready, readyErr := h.DB.SearchIndexesReady(ctx)
-	if readyErr == nil && !ready {
-		readyErr = errors.New("the booted server's search indexes are not all built")
+	waited := time.Since(started)
+	var bootLines []Line
+	if bootErr == nil {
+		bootLines = Lines(booted.Logs(), indexupkeep.LineGaveWay, "")
 	}
+	readyErr := h.wait(endCtx, "the booted server's search indexes built", func() (bool, error) { return h.DB.SearchIndexesReady(ctx) })
 	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines); err != nil {
 		return err
 	}
-	evidence["search_build"] = map[string]any{"boot_seconds": waited.Seconds(), "ended": ended}
+	evidence["search_build"] = map[string]any{"seconds_to_end": waited.Seconds(), "ended": ended}
 	return nil
 }
 
