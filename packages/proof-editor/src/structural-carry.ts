@@ -189,6 +189,8 @@ export interface DeletionLog {
   units(): Iterable<ItemId>;
   element(blockId: string): LoggedElement | undefined;
   characters(unitBlockId: string): readonly LoggedCharacter[];
+  /** Whether `id` is a character the page's Undo put back where it had deleted a logged one. */
+  restored(id: ItemId): boolean;
 }
 
 /** A character of a unit as it stood before a cut: its item, its UTF-16 length, and what it is. */
@@ -1417,10 +1419,32 @@ class Carry {
   /**
    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
    * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
+   * A character the page's Undo put back where it had deleted a logged one is not carried where
+   * the update holds a spare equal one, in content and marks, that no token matched and no
+   * delete takes: the replacer's copy of the one it puts back, which the Undo placed elsewhere.
    */
   private lostRuns(unit: AlignedUnit): CarryRun[] {
     const runs: { offset: number; content: CarriedNode[] }[] = [];
     let anchor = 0;
+    let spare: Set<number> | undefined;
+    const takeSpare = (token: UnitCharacter): boolean => {
+      if (spare === undefined) {
+        const taken = new Set(unit.matches);
+        const deleted = new Set(unit.deletes.map(({ id }) => `${id.client}:${id.clock}`));
+        spare = new Set();
+        for (const [at, { client, clock, fresh, live }] of unit.targetTokens.entries()) {
+          if (taken.has(at) || !live || !fresh || client !== unit.replacer) continue;
+          if (!deleted.has(`${client}:${clock}`)) spare.add(at);
+        }
+      }
+      for (const at of spare) {
+        const { key, marks } = unit.targetTokens[at];
+        if (key !== token.key || marks !== token.marks) continue;
+        spare.delete(at);
+        return true;
+      }
+      return false;
+    };
     unit.tokens.forEach((token, at) => {
       const index = unit.matches[at];
       if (index >= 0) {
@@ -1431,6 +1455,7 @@ class Carry {
       if (!token.own || token.clock <= this.boundary(unit.replacer, unit.copyClock, token.client)) {
         return;
       }
+      if (token.node.kind === "text" && this.log.restored(token) && takeSpare(token)) return;
       let run = runs.at(-1);
       if (run?.offset !== anchor) {
         run = { content: [], offset: anchor };

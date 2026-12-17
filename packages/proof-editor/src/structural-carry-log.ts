@@ -124,6 +124,11 @@ export class DeliberateDeleteLog implements DeletionLog {
   private readonly unitItems = new Map<string, { readonly id: ItemId; count: number }>();
   /** Each character entry's number, by the entry: `follow` finds a plan's entry by it. */
   private readonly numbers = new Map<LoggedCharacter, number>();
+  /**
+   * The characters the page's Undo put back where it had deleted a logged one, by item, with
+   * when, oldest first: `restored` answers them within 60 s.
+   */
+  private readonly restoredItems = new Map<string, number>();
 
   constructor(private readonly now: () => number) {}
 
@@ -154,12 +159,21 @@ export class DeliberateDeleteLog implements DeletionLog {
     return [...(this.characterEntries.get(unitBlockId)?.values() ?? [])];
   }
 
+  restored(id: ItemId): boolean {
+    this.prune();
+    return this.restoredItems.has(idKey(id));
+  }
+
   /** Ends every entry past its 60 s, without a line. */
   prune(): void {
     const now = this.now();
     for (const [number, { value }] of this.entries) {
       if (now - value.at < DELETION_LOG_WINDOW_MS) break;
       this.remove(number);
+    }
+    for (const [key, at] of this.restoredItems) {
+      if (now - at < DELETION_LOG_WINDOW_MS) break;
+      this.restoredItems.delete(key);
     }
   }
 
@@ -372,7 +386,8 @@ export class DeliberateDeleteLog implements DeletionLog {
    * an entry that followed a copy is filed after the entries it was logged before. Every other
    * entry that stands between the same two visible tokens as the restored character retires with
    * it: Yjs places the restore after the deleted run there, so its place beside each of those
-   * entries says nothing of where the replacer's copy holds them.
+   * entries says nothing of where the replacer's copy holds them. The restore is noted
+   * (`restored`), since the replacer's copy can hold the one it puts back elsewhere.
    */
   private retireCharacter(unitBlockId: string, character: Restored): void {
     const entries = this.characterEntries.get(unitBlockId);
@@ -382,6 +397,12 @@ export class DeliberateDeleteLog implements DeletionLog {
     }
     if (oldest === undefined) return;
     this.remove(oldest);
+    this.restoredItems.delete(idKey(character.id));
+    this.restoredItems.set(idKey(character.id), this.now());
+    for (const [key] of this.restoredItems) {
+      if (this.restoredItems.size <= DELETION_LOG_BOUND) break;
+      this.restoredItems.delete(key);
+    }
     for (const [number, logged] of [...(entries ?? [])]) {
       if (sameId(logged.before, character.before) || sameId(logged.after, character.after)) {
         this.remove(number);

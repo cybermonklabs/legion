@@ -77,6 +77,7 @@ const NO_LOG: DeletionLog = {
   characters: () => [],
   element: () => undefined,
   hasBlockId: () => false,
+  restored: () => false,
   size: 0,
   units: () => [],
 };
