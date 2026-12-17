@@ -90,11 +90,13 @@ shift
 case $command in
   run) echo '{"Files":["x"],"Data":[],"Tools":[]}' ;;
   query)
+    # The one query of the selected tests' attributes, answered from the fixture's XML; it must
+    # name every selected test.
     for arg; do case $arg in --query_file=*) query=$(cat "${arg#--query_file=}") ;; esac; done
-    for reason in browser requires-docker external block-network requires-userns leg-prepare: ENVOY_SMOKE_IMAGE; do
-      case $query in *"$reason"*) cat "$FIXTURE/left-$reason.txt" 2>/dev/null; exit 0 ;; esac
+    for label in $(cat "$FIXTURE/selected.txt"); do
+      case $query in *"\"$label\""*) ;; *) echo "stand-in bazel: the query names no $label" >&2; exit 2 ;; esac
     done
-    exit 2
+    cat "$FIXTURE/query.xml"
     ;;
   test)
     for arg; do
@@ -114,7 +116,7 @@ chmod +x "$bin/bazel"
 # The tools the script and the stand-ins run, each the first on PATH, or in the system's own
 # directories, that is no version manager's shim (a shim needs the caller's whole environment,
 # which the script's run here does not have); mise names the binary behind its own shim.
-for t in bash git jq python3 flock timeout awk sed sort comm paste tr wc head tail cat cp mkdir mktemp rm mv chmod date grep env sleep nproc nohup id; do
+for t in bash git jq python3 flock timeout awk sed sort comm paste tr wc head tail cat cp cut uniq mkdir mktemp rm mv chmod date grep env sleep nproc nohup id; do
   for p in $(type -aP "$t") "/usr/bin/$t" "/bin/$t" "$(mise which "$t" 2>/dev/null || true)"; do
     case $p in '' | */shims/*) continue ;; esac
     [ -x "$p" ] || continue
@@ -125,13 +127,22 @@ for t in bash git jq python3 flock timeout awk sed sort comm paste tr wc head ta
 done
 
 fixture=$work/fixture
-# reset: a fresh fixture: four tests selected, of which one is a browser test and one external.
+# reset: a fresh fixture: five tests selected, of which one is a browser test that is also external,
+# one external, and one that inherits a variable a CI leg prepares.
 reset() {
   rm -rf "$fixture"
   mkdir -p "$fixture"
-  printf '//a:one_test\n//a:two_test\n//a:web_test\n//a:db_test\n' > "$fixture/selected.txt"
-  printf '//a:web_test\n' > "$fixture/left-browser.txt"
-  printf '//a:db_test\n//a:web_test\n' > "$fixture/left-external.txt"
+  printf '//a:one_test\n//a:two_test\n//a:web_test\n//a:db_test\n//a:image_test\n' > "$fixture/selected.txt"
+  cat > "$fixture/query.xml" << 'EOF'
+<?xml version="1.1" encoding="UTF-8" standalone="no"?>
+<query version="2">
+  <rule class="go_test" location="a/BUILD.bazel:1:1" name="//a:one_test"><list name="tags"><string value="x86_64"/></list></rule>
+  <rule class="go_test" location="a/BUILD.bazel:2:1" name="//a:two_test"/>
+  <rule class="sh_test" location="a/BUILD.bazel:3:1" name="//a:web_test"><list name="tags"><string value="external"/><string value="browser"/></list></rule>
+  <rule class="go_test" location="a/BUILD.bazel:4:1" name="//a:db_test"><list name="tags"><string value="external"/></list></rule>
+  <rule class="go_test" location="a/BUILD.bazel:5:1" name="//a:image_test"><list name="env_inherit"><string value="ENVOY_SMOKE_IMAGE"/></list></rule>
+</query>
+EOF
   printf '//b:x_test\n' > "$fixture/impacted.txt"
   unset FIXTURE_TEST_STATUS FIXTURE_TEST_SLEEP FIXTURE_IMPACTED_FAILS
 }
@@ -172,7 +183,7 @@ bep //a:one_test=PASSED //a:two_test=PASSED:cached
 run "$change"
 check "exits 0" "$(is "$status" 0)"
 check "runs the selection less the tests a pod cannot run" "$(is "$(cat "$fixture/ran.txt")" "$(printf '//a:one_test\n//a:two_test')")"
-check "counts what it left out, each test under its first reason" "$(contains "$err" 'left out: browser=1 external=1)')"
+check "counts what it left out, each test under its first reason" "$(contains "$err" 'left out: browser=1 external=1 leg-variable=1)')"
 check "counts the passes and the one from a cache" "$(contains "$err" '2 passed (1 of them from a cache), 0 failed, 0 did not end')"
 check "runs bazel test --config=ci --keep_going with the pod's memory after the config" "$(contains "$(cat "$fixture/calls")" 'test --config=ci --keep_going --local_resources=memory=')"
 check "every Bazel command goes through the state's wrapper" "$(contains "$(cat "$fixture/calls")" "--output_user_root=$state/bazel --bazelrc=$state/bazelrc --max_idle_secs=600")"
@@ -205,7 +216,7 @@ reset
 bep //a:one_test=TIMEOUT //a:two_test=PASSED
 FIXTURE_TEST_STATUS=3 run "$change"
 check "a timeout exits 3" "$(is "$status" 3)"
-check "and says one test did not end" "$(contains "$err" 'incomplete after [0-9]* s: 1 of the 2 tests did not end')"
+check "and says one test did not end" "$(contains "$err" 'incomplete after [0-9]* s (setup [0-9]*, checkout .*): 1 of the 2 tests did not end')"
 reset
 bep //a:one_test=PASSED
 FIXTURE_TEST_STATUS=8 run "$change"
@@ -225,7 +236,7 @@ echo "=== a selection that cannot be made is incomplete"
 reset
 run "$change" FIXTURE_IMPACTED_FAILS=1
 check "exits 3" "$(is "$status" 3)"
-check "names impacted.sh" "$(contains "$err" 'incomplete after [0-9]* s: impacted.sh exited 1')"
+check "names impacted.sh" "$(contains "$err" 'incomplete after [0-9]* s (setup [0-9]*, checkout [0-9]*, tools [0-9]*): impacted.sh exited 1')"
 check "runs no test" "$( { [ ! -e "$fixture/calls" ] || ! grep -q ' test ' "$fixture/calls"; } && echo true || echo false)"
 
 echo "=== another check holds the lock"

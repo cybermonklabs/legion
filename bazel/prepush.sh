@@ -209,30 +209,45 @@ grep -E '^select:' "$scratch/targets.log" >&2
 cat "$sel"/parts/*.txt | sed '/^$/d' | sort -u >"$scratch/selected.txt"
 selected=$(wc -l <"$scratch/selected.txt")
 
-# Less what a pod cannot run, counted by reason, each test under the first reason that names it.
-reasons=(
-  'browser|attr(tags, "\bbrowser\b", $s)'
-  'requires-docker|attr(tags, "\brequires-docker\b", $s)'
-  'external|attr(tags, "\bexternal\b", $s)'
-  'block-network|attr(tags, "\bblock-network\b", $s)'
-  'requires-userns|attr(tags, "\brequires-userns\b", $s)'
-  'leg-prepare|attr(tags, "\bleg-prepare:", $s)'
-  'leg-variable|attr(env_inherit, "\b(ENVOY_SMOKE_IMAGE|ENVOY_SMOKE_HELD_PORT_IMAGE|LEGION_ENVOY_STACK_BIN|DISPATCH_BUILD_CACHE)\b", $s)'
-)
-: >"$scratch/left-out.txt"
-left_out=
+# Less what a pod cannot run, each test under the first reason that names it, from one query of the
+# selected tests' tags and env_inherit (each Bazel command in a gVisor pod costs seconds of its own).
+: >"$scratch/left-out.tsv"
 if [ "$selected" -gt 0 ]; then
-  set_expr="set($(sed 's/.*/"&"/' "$scratch/selected.txt" | paste -sd ' '))"
-  for entry in "${reasons[@]}"; do
-    printf 'let s = %s in %s\n' "$set_expr" "${entry#*|}" >"$scratch/query"
-    bounded 30 "$BAZEL" query --query_file="$scratch/query" --output=label 2>>"$scratch/query.log" | sort -u >"$scratch/reason.txt"
-    [ "${PIPESTATUS[0]}" -eq 0 ] || incomplete "the query of the tests left out for ${entry%%|*} failed: $(tail -n 3 "$scratch/query.log")"
-    comm -13 "$scratch/left-out.txt" "$scratch/reason.txt" >"$scratch/new.txt"
-    n=$(wc -l <"$scratch/new.txt")
-    sort -u "$scratch/left-out.txt" "$scratch/new.txt" -o "$scratch/left-out.txt"
-    [ "$n" -eq 0 ] || left_out="$left_out ${entry%%|*}=$n"
-  done
+  printf 'set(%s)\n' "$(sed 's/.*/"&"/' "$scratch/selected.txt" | paste -sd ' ')" >"$scratch/query"
+  bounded 30 "$BAZEL" query --query_file="$scratch/query" --output=xml --noxml:default_values \
+    >"$scratch/selected.xml" 2>"$scratch/query.log" ||
+    incomplete "the query of the selected tests' tags failed: $(tail -n 3 "$scratch/query.log")"
+  python3 - "$scratch/selected.xml" >"$scratch/left-out.tsv" <<'PY' || incomplete "the selected tests' tags could not be read"
+import sys
+import xml.etree.ElementTree as ET
+
+LEG_VARIABLES = {"ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE", "LEGION_ENVOY_STACK_BIN", "DISPATCH_BUILD_CACHE"}
+REASONS = (
+    ("browser", lambda tags, env: "browser" in tags),
+    ("requires-docker", lambda tags, env: "requires-docker" in tags),
+    ("external", lambda tags, env: "external" in tags),
+    ("block-network", lambda tags, env: "block-network" in tags),
+    ("requires-userns", lambda tags, env: "requires-userns" in tags),
+    ("leg-prepare", lambda tags, env: any(tag.startswith("leg-prepare:") for tag in tags)),
+    ("leg-variable", lambda tags, env: bool(LEG_VARIABLES & set(env))),
+)
+
+
+def strings(rule, name):
+    return [item.get("value") for found in rule.findall("list") if found.get("name") == name
+            for item in found.findall("string")]
+
+
+for rule in ET.parse(sys.argv[1]).getroot().iter("rule"):
+    tags, env = strings(rule, "tags"), strings(rule, "env_inherit")
+    for reason, applies in REASONS:
+        if applies(tags, env):
+            print(f"{rule.get('name')}\t{reason}")
+            break
+PY
 fi
+cut -f1 "$scratch/left-out.tsv" | sort -u >"$scratch/left-out.txt"
+left_out=$(cut -f2 "$scratch/left-out.tsv" | sort | uniq -c | awk '{printf " %s=%s", $2, $1}')
 comm -23 "$scratch/selected.txt" "$scratch/left-out.txt" >"$scratch/run.txt"
 to_run=$(wc -l <"$scratch/run.txt")
 mark select
