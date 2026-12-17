@@ -707,7 +707,8 @@ jobs:
       # Bazel the checks run here (and so does a leg 1 whose restores step failed). The checks run
       # only where one of the two Bazel setups succeeded: after a failed setup step they would fail
       # for want of Bazel, and they are no setup step, so the merge bot would read the leg as the
-      # change's failure.
+      # change's failure. The two setup steps and the check also need this run's selection download
+      # (steps.selection), since the check reads its ci-executed.json.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
         id: graph-go

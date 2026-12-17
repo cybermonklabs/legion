@@ -145,7 +145,8 @@ The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The graph checks
 
-Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
+Every admitted route runs `.github/scripts/graph-checks.sh` at most once, using the same command and arguments: exactly once, unless a setup step of the leg that runs it failed.
+Leg 1 skips the checks after a failed checkout, a failed selection download, or a failed Bazel setup (both its own and the graph checks' second one), since they would fail for want of them; the leg fails on that setup step instead.
 The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64` or `test-browser`, no arm64 leg is admitted, so `targets` runs the command after selection instead.
