@@ -18,8 +18,8 @@ type GateReset struct {
 	Rows, Seeds int
 	// Moved is the designGate changes of each issue one of whose steps the reset moved between
 	// open and closed (gateChange), in issue order and each issue's steps in step order: the state
-	// changes the boot queues after its boot event (the daemon's queueStateBoot), since the reset
-	// runs before the state events are on.
+	// changes the boot queues after its boot event in the reset's own transaction (the daemon's
+	// queueStateBoot), since the reset runs before the state events are on.
 	Moved []GatesMoved
 }
 
@@ -60,8 +60,8 @@ const projectIssues = `issue in (select key from issues where project = $1)`
 //     waits as the earlier release left it.
 //   - It answers each step whose answer (GateOpen) version mode moved, open to closed or closed
 //     to open, as the designGate change of its issue (Moved), which the boot queues right after
-//     its boot event: the state events are off while this runs, and the state lane's readers keep
-//     each step's answer from those changes alone.
+//     its boot event in tx: the state events are off while this runs, and the state lane's
+//     readers keep each step's answer from those changes alone.
 //   - It queues the gate seed of each registered step the deployment takes (TakesStep) of each
 //     tree in the workflow (InWorkflow), open or closed, so each row's read of Dispatch gives it
 //     its verdict again and tells each change from the standing version mode reads

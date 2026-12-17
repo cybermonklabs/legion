@@ -18,7 +18,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -446,7 +445,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow and supervision share the reader of the issue's plan roles and their Apps.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -523,35 +522,22 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
-		// The run's boot event, and from it on the state event of every write the run makes. The
-		// boot row is queued in a transaction of its own, which commits before either switch below
-		// is on, so it takes the project's next state sequence before any state row this run
-		// writes: supervision's restore, the boot probes' reconcile pass and every later issue,
-		// slot, gate, claim and admission write queue theirs after it, and openWorkflow above wrote
-		// none, since nothing was on while it ran: the design-gate answers its reset after an
-		// earlier release's boot moved ride in the boot row's own transaction, right after it
-		// (queueStateBoot). A row an earlier run left unpublished holds a lower sequence still, so
-		// the project's state lane publishes it first and the boot event follows it with no gap.
-		// Both switches carry this run's id and wake the project's state lane once
-		// a write that queued a row commits (publishRecordStates, publishClaimStates). Only a
-		// daemon with a workflow runs the outbox that sends and deletes the rows, so a daemon with
-		// none writes no boot row and turns nothing on. The event carries the schema version the
-		// store records now that this boot's migrations ran (stateevent.Boot).
-		schemaVersion, err := st.SchemaVersion(boot)
-		if err != nil {
-			workflow.stop()
-			st.Close()
-			return fmt.Errorf("read the schema version of the boot event: %w", err)
-		}
-		if err := workflow.queueStateBoot(boot, runID, api.SettingsOf(cfg), int64(schemaVersion)); err != nil {
-			workflow.stop()
-			st.Close()
-			return err
-		}
+		// The state event of every write the run makes from here on. openWorkflow queued the run's
+		// boot event in its boot's record (recordBoot), with the design-gate answers that boot's
+		// reset after an earlier release's boot moved right after it, before either switch below is
+		// on, so it took the project's next state sequence before any state row this run writes:
+		// supervision's restore, the boot probes' reconcile pass and every later issue, slot, gate,
+		// claim and admission write queue theirs after it, and openWorkflow wrote no other, since
+		// nothing was on while it ran. A row an earlier run left unpublished holds a lower sequence
+		// still, so the project's state lane publishes it first and the boot event follows it with
+		// no gap. Both switches carry this run's id and wake the project's state lane once a write
+		// that queued a row commits (publishRecordStates, publishClaimStates). Only a daemon with a
+		// workflow runs the outbox that sends and deletes the rows, so a daemon with none writes no
+		// boot row and turns nothing on.
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
-		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
+		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the
 		// release of the Dispatch claim that session may still hold, since no claims row names it

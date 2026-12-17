@@ -23,35 +23,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// queueStateBoot queues the boot event of run (record.StateBoot) in a transaction of its own
-// (enqueueOutbox): the settings the state route serves (api.SettingsOf), and schemaVersion
-// (stateevent.Boot says what it is and why a reader compares it). The row carries the bare Dispatch
-// project key in its issue column, as every state row does, so it runs on the project's one state
-// lane (record.LaneState), and it takes the lane's next sequence when the transaction commits. run
-// calls it before it turns the state events on, so that sequence is below every one the run's other
-// state rows take. The key is the project's own, so enqueueOutbox always writes the row
-// (claim.KeyOfProject).
+// queueStateBoot queues, in tx, the boot event of run (record.StateBoot): the settings the state
+// route serves (api.SettingsOf), and schemaVersion (stateevent.Boot says what it is and why a
+// reader compares it). The row carries the bare Dispatch project key in its issue column, as every
+// state row does, so it runs on the project's one state lane (record.LaneState), and it takes the
+// lane's next sequence when tx commits. The key is the project's own, so the records' scope always
+// takes the row (projectRecords, claim.KeyOfProject).
 //
-// The same transaction queues, after the boot row, a state change of each issue whose design-gate
-// answers this boot's reset moved (gatesMoved, record.GateReset.Moved): the reset rewrote those
-// rows before the state events were on, and the lane's readers keep each step's answer from its
-// designGate changes alone. So the changes follow the boot event and come before any fact's. A boot
-// that fails between its record and this queue publishes none of them, and the next boot runs no
-// reset to find them again; such a boot exits, and its operator reads its error.
-func (w *workflowRuntime) queueStateBoot(ctx context.Context, run string, settings api.Settings, schemaVersion int64) error {
+// After the boot row it queues a state change of each issue whose design-gate answers this boot's
+// reset moved (moved, record.GateReset.Moved): the reset rewrote those rows while the state events
+// were off, and the lane's readers keep each step's answer from its designGate changes alone.
+// recordBoot calls it in the boot's own transaction, after the reset, so the moves commit with the
+// rows they moved or not at all, and the boot event commits with the boot's record. Nothing queues
+// a state row before run turns the state events on, after openWorkflow returns, so the boot event
+// and the moves take the run's first sequences, and the moves come before any fact's change. A
+// boot that fails after its record leaves its boot event queued, and the next boot's event takes
+// the sequence after it.
+func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
+	moved []record.GatesMoved) error {
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("encode the settings of the boot event of %s: %w", w.dispatchProject, err)
 	}
-	payloads := make([]record.OutboxPayload, 0, 1+len(w.gatesMoved))
+	payloads := make([]record.OutboxPayload, 0, 1+len(moved))
 	payloads = append(payloads, record.StateBoot{Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion})
-	for _, moved := range w.gatesMoved {
-		payloads = append(payloads, record.StateChange{Project: w.dispatchProject, Run: run, Issue: moved.Issue, Changes: moved.Changes})
+	for _, gates := range moved {
+		payloads = append(payloads, record.StateChange{Project: w.dispatchProject, Run: run, Issue: gates.Issue, Changes: gates.Changes})
 	}
-	if _, err := w.enqueueOutbox(ctx, w.dispatchProject, payloads...); err != nil {
-		return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
+	now := time.Now().UTC()
+	for _, payload := range payloads {
+		row, err := record.NewOutboxRow(w.dispatchProject, payload, now)
+		if err == nil {
+			err = w.records.Enqueue(ctx, tx, row)
+		}
+		if err != nil {
+			return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
+		}
 	}
-	w.gatesMoved = nil
 	return nil
 }
 

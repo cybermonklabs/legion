@@ -910,11 +910,14 @@ type listenerEnvelope struct {
 
 // A boot after an earlier release's boot puts the project's design gates in version mode
 // (record.ResetGatesAfterEarlierRelease) while the state events are still off, and each step whose
-// answer that moved goes out right after the boot event, in the boot row's own transaction and so
-// in its message: here a spec step open on Dispatch's verdict for its latest version, which a
-// person approved one version before, reads closed in version mode. The boot then holds no move
-// for a later boot event to carry again.
-func TestTheBootPublishesEachDesignGateAnswerItsResetMovedRightAfterItsBootEvent(t *testing.T) {
+// answer that moved goes out right after the run's boot event, both queued in the boot's record
+// (recordBoot), so they commit with the rows the reset moved: here a spec step open on Dispatch's
+// verdict for its latest version, which a person approved one version before, reads closed in
+// version mode. The first boot fails right after its record, as a boot whose repository backfill
+// fails or that is stopped there does, and the next boot finds its marker and resets nothing: the
+// move still reaches the lane, in the failed run's message right after its boot event, and the
+// next run's message is its boot event alone.
+func TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
 	ctx := context.Background()
@@ -936,29 +939,33 @@ func TestTheBootPublishesEachDesignGateAnswerItsResetMovedRightAfterItsBootEvent
 	if _, err := r.pool.Exec(ctx, `insert into daemon_boot (project, started_at) values ('LEGION', now())`); err != nil {
 		t.Fatalf("record an earlier release's boot, which writes no marker: %v", err)
 	}
-	w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: r.records, project: "LEGION"}, dispatchProject: "LEGION",
-		gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
-		engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())}
-	if err := w.recordBoot(ctx, st); err != nil {
-		t.Fatalf("record the boot: %v", err)
+	boot := func(run string) {
+		t.Helper()
+		w := &workflowRuntime{pool: r.pool, records: projectRecords{Store: r.records, project: "LEGION"}, dispatchProject: "LEGION",
+			gatedSteps: []record.DesignStep{record.DesignStepSpec}, log: quietLogger(),
+			engine: workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger())}
+		if err := w.recordBoot(ctx, st, run, api.Settings{}); err != nil {
+			t.Fatalf("record the boot of run %s: %v", run, err)
+		}
+		w.stampRecordedBoot()
 	}
-	w.takeBoot()
-	if err := w.queueStateBoot(ctx, stateTestRun, api.Settings{}, 1); err != nil {
-		t.Fatalf("queue the boot event: %v", err)
-	}
-	if w.gatesMoved != nil {
-		t.Errorf("the boot still holds the moves %+v after queueing them, want none for a later boot event to carry again", w.gatesMoved)
-	}
+	const nextRun = "9c2e4b7a-61d3-4f08-8a95-3e7b0c1d2f64"
+	boot(stateTestRun)
+	boot(nextRun)
 	r.drain(t)
 	states := statesPublished(t, r.publisher, 0)
-	var kinds []string
+	var got []string
 	for _, state := range states {
+		var kinds []string
 		for _, event := range state.events {
 			kinds = append(kinds, event.Kind)
 		}
+		got = append(got, fmt.Sprintf("%s %q", state.message.Run, kinds))
 	}
-	if len(states) != 1 || !slices.Equal(kinds, []string{"boot", "change"}) {
-		t.Fatalf("the boot published %d messages of events %q, want one message of its boot event and then the reset's change", len(states), kinds)
+	want := []string{fmt.Sprintf("%s %q", stateTestRun, []string{"boot", "change"}), fmt.Sprintf("%s %q", nextRun, []string{"boot"})}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the two boots published the messages %q, want %q: the failed run's boot event and the reset's change, then the next run's boot event alone",
+			got, want)
 	}
 	change := states[0].events[1]
 	if len(change.Changes) != 1 {

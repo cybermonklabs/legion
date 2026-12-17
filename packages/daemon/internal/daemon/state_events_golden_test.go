@@ -431,7 +431,9 @@ func TestStateEventsGolden(t *testing.T) {
 		write func(t *testing.T)
 	}{
 		{"the daemon boots", func(t *testing.T) {
-			if err := r.workflow.queueStateBoot(ctx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion); err != nil {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion, nil)
+			}); err != nil {
 				t.Fatalf("queue the boot event: %v", err)
 			}
 			if _, err := r.claims.RecordBoot(ctx, r.cfg.Project, r.now); err != nil {

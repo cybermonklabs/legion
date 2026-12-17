@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,6 +66,9 @@ type workflowRuntime struct {
 	// `run` of every state message this daemon run publishes, which the state route serves as
 	// `daemon.stateRun` (source.stateRun). The boot writes it once, before the API serves.
 	stateRun string
+	// bootSchemaVersion is the schema version this boot's boot event carries, read in the boot's
+	// record (recordBoot), which run's line that turns the state events on names.
+	bootSchemaVersion int64
 	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), shared by the API's sign_off and close_root, the outbox's status rows and
 	// the engine's status repair: one daemon process serves the project, so a lock of the process
@@ -84,10 +88,6 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
-	// gatesMoved is the designGate changes of the steps this boot's reset moved (recordBoot,
-	// record.GateReset.Moved), which the boot queues right after its boot event and then drops
-	// (queueStateBoot).
-	gatesMoved []record.GatesMoved
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both
@@ -529,7 +529,10 @@ type workflowRuntime struct {
 //
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
+//
+// run is the id of this daemon run (run's runID), which the boot event the boot's record queues
+// carries (recordBoot).
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -695,11 +698,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	// The boot records itself, with the reset after an earlier release's boot, before its first
-	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
-	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
-	// (stampRecordedBoot).
-	if err := w.recordBoot(ctx, st); err != nil {
+	// The boot records itself, with the reset after an earlier release's boot and the run's boot
+	// event, before its first write of a record and before any fact (recordBoot). A step after it
+	// that fails stamps the row it recorded, as the runtime's stop does on a failure after
+	// openWorkflow returns (stampRecordedBoot).
+	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
 	defer func() {
