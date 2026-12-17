@@ -161,16 +161,21 @@
   --color-selection-bar: var(--color-neutral-900);
   --color-selection-bar-ink: var(--color-neutral-100);
   --color-selection-bar-key-ink: var(--color-neutral-300);
-  --color-status-triage: var(--color-sky-100);
-  --color-status-icebox: var(--color-sky-200);
-  --color-status-backlog: var(--color-sky-300);
-  --color-status-todo: var(--color-sky-400);
-  --color-status-in-progress: var(--color-sky-500);
-  --color-status-testing: var(--color-sky-700);
-  --color-status-needs-review: var(--color-sky-800);
-  --color-status-retro: var(--color-sky-900);
-  --color-status-done: var(--color-sky-950);
-  --color-status-ink: var(--color-sky-950);
+  /* The Issues list's status bar, which draws one segment per status: the not-run grey before
+     the work starts, the page's yellow while it moves and in its retro, and the passed green
+     once it is done, as every status mark is drawn (the design's Part 5, rule 7, which keeps
+     blue for links, focus and the selected item). Each segment's own words and count say which
+     status it is; the colour groups them. */
+  --color-status-triage: var(--color-slate-100);
+  --color-status-icebox: var(--color-slate-200);
+  --color-status-backlog: var(--color-slate-300);
+  --color-status-todo: var(--color-slate-400);
+  --color-status-in-progress: var(--color-amber-200);
+  --color-status-testing: var(--color-amber-300);
+  --color-status-needs-review: var(--color-amber-400);
+  --color-status-retro: var(--color-amber-500);
+  --color-status-done: var(--color-emerald-700);
+  --color-status-ink: var(--color-slate-900);
 
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
