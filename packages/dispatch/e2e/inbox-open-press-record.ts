@@ -179,7 +179,8 @@ export interface PressSeed {
   readonly decoy: PressRow;
   readonly rows: Readonly<Record<PressKind, readonly [PressRow, PressRow]>>;
   /** For each row whose result is a thread (the decoy's included): the ID of every comment or
-   *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`. */
+   *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`; for
+   *  a decision-reply row, its ask's replies, which have no root. */
   readonly members: Readonly<Record<string, readonly string[]>>;
   /** Each list the seed grew, as it measured it once grown, beside what it grew it to. */
   readonly lists: Readonly<
@@ -462,11 +463,15 @@ export interface PressRecord {
     readonly at: number;
     readonly context: Readonly<Record<string, unknown>>;
   } | null;
-  /** Marks of opens the keys stepped over on the way to this press's row. */
+  /** The page's other marks from the end of the previous press to the end of this one: opens of
+   *  other rows, as the driver's move off the row before the press or a row the press's keys passed. */
   readonly passedMarks: readonly {
     readonly at: number;
     readonly context: Readonly<Record<string, unknown>>;
   }[];
+  /** Each change of the page's visibility (`document.visibilityState`) from the end of the
+   *  previous press to the end of this one; absent from a record made before the page kept them. */
+  readonly visibility?: readonly { readonly at: number; readonly state: string }[];
   /** The row selected once the press was done. */
   readonly landed: string | null;
   readonly atMark: ResultSnapshot | null;

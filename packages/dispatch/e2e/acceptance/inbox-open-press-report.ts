@@ -23,7 +23,11 @@
  * kind) the run names or holds presses of, in each sequence:
  * - `marks`: the receiver took a copy of the page's own `dispatch.inbox.open` mark (same RUM
  *   session, the page's context, with the SDK's `web_build`). A copy the receiver never took
- *   fails, and so does a completed open the page made no mark for.
+ *   fails, and so does a press the page made no mark for that is neither failed (its own read
+ *   answered only errors) nor abandoned (the page was hidden after its input): an unexplained
+ *   run. Each other open's mark in the press's interval is placed by its receiver copy against
+ *   the press's first input (`passedOpens`); one no key of the press explains, or one the
+ *   receiver never took, fails.
  * - `native`: a measured mark is Chromium's element paint of the whole result: at the mark the
  *   result was visible and held every turn of its thread, drawn or behind its fold. A staged
  *   thread is held, at the mark, to its own complete GET, the seed's IDs, and the base's fold for
@@ -36,8 +40,10 @@
  *   observation, counted with unknown time, never dropped.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
  *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
- *   observation, or unknown from its evidence; an unknown one is unexplained and fails. Late
- *   content ranks above every time; the others have unknown time.
+ *   observation, or unknown from its evidence; an unknown one is unexplained and fails, and on
+ *   the candidate so does late content with no recorded cause (`candidateBoundCause`), each
+ *   naming the evidence it lacked (`boundOffence`). Late content ranks above every time; the
+ *   others have unknown time.
  * - `membership`: a comment read that holds any comment of the selected thread holds no other.
  * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
  *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
@@ -49,11 +55,13 @@
  *   only where it holds whatever each open of unknown time took. A missing observation whose
  *   mark's lower bound passes `GATE_P90_MS` with the record that its hold kept that part of the
  *   view from being shown counts above the target here alone, never as a time; every other one
- *   has unknown time. Each sequence and the run count the opens counted by their lower bound.
+ *   has unknown time. A failed or abandoned attempt counts above the target too. Each sequence
+ *   and the run count the opens counted by their lower bound.
  *
  * On the base (the run's placement names its side), with the probe or without it, no press of a
  * kind the base cannot complete at all (`BASE_CANNOT_COMPLETE`) has a figure, whatever the press
- * showed, and a decision's run over the bound whose evidence shows the view left at another
+ * showed, though its run over the bound keeps the class its evidence gives; and a decision's run
+ * over the bound whose evidence shows the view left at another
  * decision's card, with this one's card below the scroller's view, is late content with that
  * placement as its cause (`basePlacementCause`), though the block around the card reached into
  * the view.
@@ -157,7 +165,16 @@ interface PressJudgement {
   readonly kind: PressKind;
   readonly sequence: Sequence;
   readonly index: number;
-  readonly outcome: "completed" | "bound" | "no mark" | "driver error";
+  /** `failed`: the page made no mark while the press's own read answered only errors;
+   *  `abandoned`: it made none and the page was hidden after the input. Both keep unknown time,
+   *  and the p90 gate places them over its target. A press that made no mark with neither
+   *  evidence is `no mark`, an unexplained run. */
+  readonly outcome: "completed" | "bound" | "failed" | "abandoned" | "no mark" | "driver error";
+  /** What classes a failed or abandoned attempt: its own read's statuses, or when the page was
+   *  hidden. */
+  readonly attemptEvidence: string | null;
+  /** The page's other marks in the press's interval (`PressRecord.passedMarks`), each placed. */
+  readonly passed: readonly PassedOpen[];
   readonly landed: string | null;
   readonly mark: "delivered" | "undelivered" | "none";
   readonly markClass: MarkClass | null;
@@ -166,8 +183,12 @@ interface PressJudgement {
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
   /** What the bound's evidence names as the cause of a run over the bound, where it names one:
-   *  on the base, the placement that left the view at another decision's card. */
+   *  on the base, the placement that left the view at another decision's card; on the candidate,
+   *  its own read still out at the bound, or the hidden part of the result (`candidateBoundCause`). */
   readonly boundCause: string | null;
+  /** Why the run over the bound fails the bound gate, naming the evidence it lacked
+   *  (`boundOffence`); null where it passes. */
+  readonly boundOffence: string | null;
   /** Why the press has no figure, where it has none: a kind the base cannot complete, or, in a
    *  probe run, a repeated press that found nothing in view put in for its open. */
   readonly noFigure: string | null;
@@ -204,6 +225,18 @@ interface PressJudgement {
   readonly missedCheck: InboxOpenIncomplete | null;
   /** A probe run's reading of the press; null in a run without the insertion probe. */
   readonly probe: ProbeJudgement | null;
+}
+
+/** An open of another row whose mark the page made in a press's interval, placed by its receiver
+ *  copy's time against the press's first input (`clickedAt`, the driver's clock just before it):
+ *  `driver move`, an open that started before the press, as the driver's move off the row;
+ *  `abandoned`, one that started from a key of the press before its last, which the next key
+ *  moved the selection on from; `unexplained`, one no key of the press explains; `undelivered`,
+ *  one whose mark the receiver never took. None is a press of the case. */
+interface PassedOpen {
+  readonly outcome: "driver move" | "abandoned" | "unexplained" | "undelivered";
+  /** From the press's first input to the open's start, ms; null where the receiver took no copy. */
+  readonly startMs: number | null;
 }
 
 /** An act a press's mark records, ms from the press; `beforePaint` where the mark says it came
@@ -262,6 +295,9 @@ interface SequenceJudgement {
     readonly undelivered: number;
     readonly noMark: number;
     readonly driverErrors: number;
+    /** Failed and abandoned attempts, which the p90 gate places over its target. */
+    readonly failed: number;
+    readonly abandoned: number;
     /** Missing observations counted above the target by their lower bound, never as a time;
      *  `lateContent` counts the runs over the bound. */
     readonly byLowerBound: number;
@@ -283,11 +319,12 @@ interface GateFailure {
   readonly detail: string;
 }
 
-/** A list the production seed left under its target in one unit. */
+/** A list the production seed left under its target in one unit, or whose size in that unit it
+ *  did not measure (`size` null): an unknown size never meets a target. */
 interface CoverageShortfall {
   readonly list: string;
   readonly unit: keyof ListSize;
-  readonly size: number;
+  readonly size: number | null;
   readonly target: number;
 }
 
@@ -326,14 +363,15 @@ function quantile(values: readonly number[], q: number): number | null {
 const shown = (value: number | null) =>
   value === null ? "—" : value === Number.POSITIVE_INFINITY ? "over the bound" : value.toFixed(0);
 
-/** The index in `rum` of the receiver's copy of the press's own mark, which no earlier press took.
- *  The SDK adds `web_build` from its global context to the page's context. */
+/** The index in `rum` of the receiver's copy of `mark`, a mark the page of the RUM session
+ *  `session` made, which no earlier press took. The SDK adds `web_build` from its global context to
+ *  the page's context. */
 function receiverCopy(
-  press: PressRecord,
+  mark: PressRecord["mark"],
+  session: string | null,
   rum: readonly RumActionEvent[],
   taken: Set<number>
 ): number | undefined {
-  const { mark, session } = press;
   if (mark === null || session === null) return undefined;
   const found = rum.findIndex((event, index) => {
     const context = event.context;
@@ -431,6 +469,7 @@ function threadAtMark(
   const view = press.atMark?.thread;
   if (
     press.kind !== "answered-ask" &&
+    press.kind !== "decision-reply" &&
     !COMMENT_KINDS[press.kind] &&
     press.kind !== "issue-message" &&
     press.kind !== "agent"
@@ -647,6 +686,118 @@ function basePlacementCause({ atBound }: PressRecord): string | null {
     : null;
 }
 
+/** On the candidate, what records the cause of a run over the bound: its mark names its own read
+ *  still out at the bound (`request_pending` with `request_route`), or the pane at the bound held
+ *  a piece of the result in the page but hidden, which names the part that stalled. */
+function candidateBoundCause({ atBound }: PressRecord, mark: Mark | undefined): string | null {
+  if (mark?.requestPending === true && mark.requestRoute !== undefined) {
+    return `the press's own read ${mark.requestRoute} was still out at the bound`;
+  }
+  const hiddenBy = atBound?.matches.find((match) => match.hiddenBy !== null)?.hiddenBy;
+  return hiddenBy === undefined || hiddenBy === null
+    ? null
+    : `the result stood in the page hidden by ${hiddenBy} at the bound`;
+}
+
+/** Why a run over the bound fails the bound gate, naming the evidence it lacked, so the cause
+ *  record can name the telemetry work that would have decided it: an unknown class, or, on the
+ *  candidate, late content with no recorded cause. The base's runs are figures, never a verdict,
+ *  so its late content needs none. */
+function boundOffence(
+  { atBound, inputAt, probe }: PressRecord,
+  mark: Mark | undefined,
+  boundClass: BoundClass | null,
+  boundCause: string | null,
+  base: boolean
+): string | null {
+  if (boundClass === "unknown") {
+    const why =
+      atBound === null
+        ? "atBound null"
+        : probe !== null && inputAt === null
+          ? "the press recorded no input"
+          : "the result stood visible in the scroller at the bound, which only profile mode's probe tells from a missing paint observation";
+    const route = mark?.requestRoute === undefined ? ["no request_route"] : [];
+    return `unexplained: ${[why, ...route].join(", and ")}`;
+  }
+  if (boundClass !== "late content" || base || boundCause !== null) return null;
+  const missing = [
+    mark?.requestRoute === undefined
+      ? "no request_route"
+      : `request_route ${mark.requestRoute} not pending at the bound`,
+    atBound === null ? "atBound null" : "no hidden part of the result at the bound",
+  ];
+  return `no recorded cause: ${missing.join(", and ")}`;
+}
+
+/** The responses to the reads the press sent from its input: each resource, those before the
+ *  input first, takes the first untaken response of its URL, as `pressLines` pairs them. */
+function responsesFromInput({ prePress, resources, responses }: PressRecord): ResponseEntry[] {
+  const left = [...responses];
+  const take = (resource: ResourceEntry) => {
+    const at = left.findIndex((response) => response.url === resource.name);
+    return at === -1 ? [] : left.splice(at, 1);
+  };
+  for (const resource of prePress) take(resource);
+  return resources.flatMap(take);
+}
+
+/** Why a press whose page made no mark is a failed or an abandoned attempt, where its record
+ *  shows why: its own read (`OWN_READS`; every read it sent, for a kind drawn from the Inbox row)
+ *  answered only errors, or the page was hidden after the input. */
+function unmarkedAttempt(
+  press: PressRecord
+): { readonly outcome: "failed" | "abandoned"; readonly evidence: string } | null {
+  const own = OWN_READS[press.kind];
+  const reads = responsesFromInput(press).filter(
+    ({ method, url }) => method === "GET" && (own === undefined || own.test(url))
+  );
+  if (reads.length > 0 && reads.every(({ status }) => status >= 400)) {
+    const byPath = new Map<string, number[]>();
+    for (const { status, url } of reads) {
+      const path = new URL(url).pathname;
+      byPath.set(path, [...(byPath.get(path) ?? []), status]);
+    }
+    return {
+      evidence: [...byPath]
+        .map(([path, statuses]) => `GET ${path} answered ${statuses.join(", ")}`)
+        .join("; "),
+      outcome: "failed",
+    };
+  }
+  const { inputAt } = press;
+  const hidden =
+    inputAt === null
+      ? undefined
+      : press.visibility?.find(({ at, state }) => state === "hidden" && at >= inputAt);
+  if (inputAt === null || hidden === undefined) return null;
+  return {
+    evidence: `the page was hidden ${(hidden.at - inputAt).toFixed(0)} ms after the press`,
+    outcome: "abandoned",
+  };
+}
+
+function passedOpens(
+  press: PressRecord,
+  rum: readonly RumActionEvent[],
+  taken: Set<number>
+): PassedOpen[] {
+  return press.passedMarks.map((passed): PassedOpen => {
+    const copy = receiverCopy(passed, press.session, rum, taken);
+    const event = copy === undefined ? undefined : rum[copy];
+    if (event === undefined) return { outcome: "undelivered", startMs: null };
+    const pressToMark = passed.context.press_to_mark_ms;
+    const lead = typeof pressToMark === "number" ? pressToMark : 0;
+    const startMs = event.date - lead - press.clickedAt;
+    const byKey =
+      press.input.kind === "keys" && press.inputAt !== null && passed.at - lead < press.inputAt;
+    return {
+      outcome: startMs < 0 ? "driver move" : byKey ? "abandoned" : "unexplained",
+      startMs,
+    };
+  });
+}
+
 function judgePress(
   press: PressRecord,
   seed: RunInput["seed"],
@@ -656,21 +807,29 @@ function judgePress(
   base: boolean,
   cannotComplete: string | undefined
 ): PressJudgement {
-  const copy = receiverCopy(press, rum, taken);
+  const copy = receiverCopy(press.mark, press.session, rum, taken);
   const event = copy === undefined ? undefined : rum[copy];
   const mark = event === undefined || copy === undefined ? undefined : projected(event, copy);
   const markClass = event === undefined ? null : markClassOf(mark);
+  const driverError = press.landed !== press.row.row;
+  const attempt =
+    !driverError && event === undefined && press.mark === null ? unmarkedAttempt(press) : null;
   const reachedBound = press.inputAt !== null && press.endedAt - press.inputAt >= BOUND_MS;
   const boundRun =
-    markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound));
-  const judgedBound = boundRun && cannotComplete === undefined;
-  const boundCause = judgedBound && base ? basePlacementCause(press) : null;
-  const boundClass = judgedBound
-    ? boundCause === null
-      ? boundClassOf(press)
-      : "late content"
+    attempt === null &&
+    (markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound)));
+  // A kind the base cannot complete keeps no figure, but each of its runs over the bound still
+  // takes the class its own evidence gives, never one the kind decides.
+  const boundCause = !boundRun
+    ? null
+    : base
+      ? basePlacementCause(press)
+      : candidateBoundCause(press, mark);
+  const boundClass = boundRun
+    ? base && boundCause !== null
+      ? "late content"
+      : boundClassOf(press)
     : null;
-  const driverError = press.landed !== press.row.row;
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
   const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
@@ -689,8 +848,10 @@ function judgePress(
   const missed = mark?.missedPaint;
   const bound = missed?.lower_bound;
   return {
+    attemptEvidence: attempt?.evidence ?? null,
     boundCause,
     boundClass,
+    boundOffence: boundOffence(press, mark, boundClass, boundCause, base),
     byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
     completeness,
     index: press.index,
@@ -701,7 +862,7 @@ function judgePress(
     markClass,
     membership: driverError ? [] : membershipOf(press, seed.members),
     ms:
-      driverError || noFigure !== null
+      driverError || noFigure !== null || attempt !== null
         ? null
         : boundClass === "late content"
           ? Number.POSITIVE_INFINITY
@@ -716,11 +877,14 @@ function judgePress(
     noFigure,
     outcome: driverError
       ? "driver error"
-      : boundRun
-        ? "bound"
-        : event === undefined
-          ? "no mark"
-          : "completed",
+      : attempt !== null
+        ? attempt.outcome
+        : boundRun
+          ? "bound"
+          : event === undefined
+            ? "no mark"
+            : "completed",
+    passed: passedOpens(press, rum, taken),
     missedCheck: missed?.incomplete ?? null,
     probe,
     readerResize: missed?.reader_resize === undefined ? null : readerAct(missed.reader_resize),
@@ -747,14 +911,29 @@ function judgeSequence(
 ): { judgement: SequenceJudgement; failures: GateFailure[] } {
   const counted = presses.filter((press) => press.outcome !== "driver error");
   const offending: Record<Exclude<GateName, "p90">, [PressJudgement, string][]> = {
-    bound: counted.flatMap((press) =>
-      press.boundClass === "unknown" ? [[press, "unexplained"]] : []
+    bound: counted.flatMap((press): [PressJudgement, string][] =>
+      press.boundOffence === null ? [] : [[press, press.boundOffence]]
     ),
     driver: presses.flatMap((press) =>
       press.outcome === "driver error" ? [[press, `landed on ${press.landed ?? "no row"}`]] : []
     ),
     marks: counted.flatMap((press) =>
-      press.mark === "undelivered" || press.outcome === "no mark" ? [[press, press.mark]] : []
+      [
+        ...(press.mark === "undelivered"
+          ? ["undelivered"]
+          : press.outcome === "no mark"
+            ? ["none, unexplained: no error status of its own read and no visibility move"]
+            : []),
+        ...press.passed.flatMap(({ outcome, startMs }) =>
+          outcome === "undelivered"
+            ? ["an open of another row whose mark the receiver never took"]
+            : outcome === "unexplained"
+              ? [
+                  `an open of another row ${shown(startMs)} ms after the press's first input that no key of the press passed`,
+                ]
+              : []
+        ),
+      ].map((why): [PressJudgement, string] => [press, why])
     ),
     membership: counted.flatMap((press) =>
       press.membership.map(({ url, foreign, error }): [PressJudgement, string] => [
@@ -808,8 +987,13 @@ function judgeSequence(
     ),
   };
   const values = presses.flatMap((press) => (press.ms === null ? [] : [press.ms]));
+  const attempts = counted.filter(
+    (press) =>
+      (press.outcome === "failed" || press.outcome === "abandoned") && press.noFigure === null
+  ).length;
   // Above the target with no time: only its side of the target reaches the 90th percentile.
-  const above = presses.filter((press) => press.byLowerBound).length;
+  const lowerBound = presses.filter((press) => press.byLowerBound).length;
+  const above = lowerBound + attempts;
   const noFigure = counted.filter((press) => press.noFigure !== null).length;
   const unknown = presses.length - values.length - above - noFigure;
   const aboveTarget = Array<number>(above).fill(Number.POSITIVE_INFINITY);
@@ -842,8 +1026,14 @@ function judgeSequence(
     const [lowest, highest] = range;
     const between =
       unknown === 0 ? `${shown(lowest)} ms` : `${shown(lowest)} to ${shown(highest)} ms`;
-    const byBound =
-      above === 0 ? "" : `, ${above} opens counted above the target by their lower bound`;
+    const byBound = [
+      ...(lowerBound === 0
+        ? []
+        : [`, ${lowerBound} opens counted above the target by their lower bound`]),
+      ...(attempts === 0
+        ? []
+        : [`, ${attempts} failed or abandoned attempts placed over the target`]),
+    ].join("");
     if (highest <= GATE_P90_MS) return { decision: "pass", note: null };
     if (lowest > GATE_P90_MS)
       return { decision: "fail", note: `the 90th percentile is ${between}${byBound}` };
@@ -903,8 +1093,10 @@ function judgeSequence(
     failures,
     judgement: {
       counts: {
-        byLowerBound: above,
+        abandoned: count((press) => press.outcome === "abandoned"),
+        byLowerBound: lowerBound,
         driverErrors: offending.driver.length,
+        failed: count((press) => press.outcome === "failed"),
         lateContent: count((press) => press.boundClass === "late content"),
         missingPaint: count((press) => press.boundClass === "missing paint observation"),
         noElementPaint: count((press) => press.native === "no element paint"),
@@ -979,9 +1171,12 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
       ? Object.entries(seed.lists).flatMap(([list, { size, target }]) =>
           (Object.keys(target) as (keyof ListSize)[]).flatMap((unit) => {
             const wanted = target[unit];
-            return wanted !== undefined && size[unit] < wanted
-              ? [{ list, size: size[unit], target: wanted, unit }]
-              : [];
+            if (wanted === undefined) return [];
+            const measured: unknown = size[unit];
+            if (typeof measured !== "number" || !Number.isFinite(measured)) {
+              return [{ list, size: null, target: wanted, unit }];
+            }
+            return measured < wanted ? [{ list, size: measured, target: wanted, unit }] : [];
           })
         )
       : [];
@@ -1706,15 +1901,15 @@ function headLines({ head, run, seed }: StoredRun): string[] {
 
 function gateLines(judgement: Judgement): string[] {
   const lines = [
-    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | resize | ambiguous | no element paint | late content | missing paint | unknown bound | undelivered | no mark | driver errors | by lower bound | reader scroll | reader resize | ambiguous scroll | no figure |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Layout | Kind | Sequence | n | p50 | p90 | p90, unknown as 0 / as over the bound | max | p90 gate | marks | native | bound | membership | driver | scroll | resize | ambiguous | no element paint | late content | missing paint | unknown bound | undelivered | no mark | failed | abandoned | driver errors | by lower bound | reader scroll | reader resize | ambiguous scroll | no figure |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const entry of judgement.sequences) {
     const { counts, gates } = entry;
     const range =
       entry.p90Range === null ? "—" : `${shown(entry.p90Range[0])} / ${shown(entry.p90Range[1])}`;
     lines.push(
-      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${gates.resize} | ${gates.ambiguous} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.readerResize} | ${counts.ambiguousScroll} | ${counts.noFigure} |`
+      `| ${entry.layout} | ${entry.kind} | ${entry.sequence} | ${entry.n} | ${shown(entry.p50)} | ${shown(entry.p90)} | ${range} | ${shown(entry.max)} | ${gates.p90}${entry.p90Note === null ? "" : ` (${entry.p90Note})`} | ${gates.marks} | ${gates.native} | ${gates.bound} | ${gates.membership} | ${gates.driver} | ${gates.scroll} | ${gates.resize} | ${gates.ambiguous} | ${counts.noElementPaint} | ${counts.lateContent} | ${counts.missingPaint} | ${counts.unknownBound} | ${counts.undelivered} | ${counts.noMark} | ${counts.failed} | ${counts.abandoned} | ${counts.driverErrors} | ${counts.byLowerBound} | ${counts.readerScroll} | ${counts.readerResize} | ${counts.ambiguousScroll} | ${counts.noFigure} |`
     );
   }
   return lines;
@@ -1744,7 +1939,9 @@ function attemptLines(
           ? `bound, ${press.boundClass ?? "no figure"}`
           : press.outcome === "driver error"
             ? `driver error, landed on ${press.landed ?? "no row"}`
-            : press.outcome;
+            : press.attemptEvidence === null
+              ? press.outcome
+              : `${press.outcome}, ${press.attemptEvidence}`;
       const input =
         record?.input.kind === "keys"
           ? `keys ${record.input.keys.join(" ")}`
@@ -1789,6 +1986,11 @@ function attemptLines(
           : [
               `a scroll ${press.ambiguousScroll.at} ms after the press${press.ambiguousScroll.beforePaint ? `${BEFORE_PAINT},` : ""} could not be told from the page's own (${press.ambiguousScroll.limit})`,
             ]),
+        ...press.passed.map(({ outcome, startMs }) =>
+          startMs === null
+            ? `another row's open, ${outcome}: the receiver took no copy of its mark`
+            : `another row's open from ${shown(startMs)} ms after the press's first input, ${outcome}`
+        ),
       ].join("; ");
       lines.push(
         `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
@@ -1978,9 +2180,10 @@ function renderReport(
   parts: readonly PressParts[]
 ): string {
   const failed = [
-    ...judgement.coverage.map(
-      ({ list, unit, size, target }) =>
-        `- \`coverage\` ${list}: ${unit} ${size}, under its target of ${target}`
+    ...judgement.coverage.map(({ list, unit, size, target }) =>
+      size === null
+        ? `- \`coverage\` ${list}: ${unit} unknown, which never meets its target of ${target}`
+        : `- \`coverage\` ${list}: ${unit} ${size}, under its target of ${target}`
     ),
     ...judgement.failures.map(
       (failure) =>

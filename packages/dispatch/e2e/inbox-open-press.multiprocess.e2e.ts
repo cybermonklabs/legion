@@ -186,6 +186,7 @@ interface PageState {
   readonly resources: ResourceEntry[];
   readonly longTasks: { startTime: number; duration: number }[];
   readonly marks: { at: number; context: Record<string, unknown>; atMark: ResultSnapshot | null }[];
+  readonly visibility: { at: number; state: string }[];
   readonly jsonReads: ProbeRecord["jsonReads"][number][];
   /** The selected result's selector, which the mark's snapshot reads. */
   target: string | null;
@@ -233,8 +234,14 @@ function instrument(measureJson: boolean): void {
     marks: [],
     resources: [],
     target: null,
+    visibility: [],
   };
   window.__press = state;
+  // A hidden page abandons an open (`inbox-open-timing.ts`), so each change is an attempt's
+  // evidence.
+  document.addEventListener("visibilitychange", () => {
+    state.visibility.push({ at: performance.now(), state: document.visibilityState });
+  });
   for (const type of ["pointerdown", "click", "keydown"]) {
     addEventListener(
       type,
@@ -502,6 +509,7 @@ interface Session {
     responses: number;
     marks: number;
     inputs: number;
+    visibility: number;
   };
   rum: string | null;
   readonly threads: Map<string, { readonly at: number; readonly read: AskThreadSeen }[]>;
@@ -528,7 +536,7 @@ async function openSession(
   const page = await context.newPage();
   const session: Session = {
     context,
-    from: { inputs: 0, longTasks: 0, marks: 0, resources: 0, responses: 0 },
+    from: { inputs: 0, longTasks: 0, marks: 0, resources: 0, responses: 0, visibility: 0 },
     layout,
     page,
     pending: [],
@@ -679,6 +687,7 @@ async function keysTo(
   target: string
 ): Promise<string[] | null> {
   const { page } = session;
+  // Each move before these keys was awaited to the address it set, so one read holds.
   const listMode = session.layout !== "desktop" && !reading(session);
   // Nothing moves the focus between the last settled press and these keys, so one read holds.
   const focused = await page.evaluate(
@@ -798,7 +807,7 @@ async function press(
     .then((handle) => handle.jsonValue() as Promise<{ index: number; inputAt: number }>)
     .catch(() => null);
   const state = await page.evaluate(() => {
-    const { inputs, longTasks, marks, resources, jsonReads } = window.__press;
+    const { inputs, longTasks, marks, resources, jsonReads, visibility } = window.__press;
     return {
       inputs,
       jsonReads,
@@ -807,6 +816,7 @@ async function press(
       now: performance.now(),
       resources,
       timeOrigin: performance.timeOrigin,
+      visibility,
     };
   });
   const mark = found === null ? undefined : state.marks[found.index];
@@ -939,6 +949,7 @@ async function press(
       .slice(session.from.marks)
       .filter((entry) => entry !== mark)
       .map(({ at, context }) => ({ at, context })),
+    visibility: state.visibility.slice(session.from.visibility),
     prePress: fresh.filter((entry) => inputAt === null || entry.startTime < inputAt),
     probe,
     resources: fresh.filter((entry) => inputAt !== null && entry.startTime >= inputAt),
@@ -953,6 +964,7 @@ async function press(
     marks: state.marks.length,
     resources: state.resources.length,
     responses: session.responses.length,
+    visibility: state.visibility.length,
   });
   if (mark?.context.render_source !== RENDER_SOURCE.frameBound) {
     writeFileSync(`${base}.json`, JSON.stringify(record, null, 1));
@@ -1021,6 +1033,7 @@ async function backToList(page: Page): Promise<void> {
 async function leave(session: Session, seed: PressSeed, target: string): Promise<void> {
   const { page } = session;
   if (selectedRow(page) !== target) return;
+  // The page load or press before this was awaited past its address change, so one read holds.
   if (reading(session)) {
     await backToList(page);
     return;
@@ -1117,13 +1130,16 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
         for (let index = 1; index <= samples; index += 1) {
           const row = index % 2 === 1 ? first : second;
           await leave(session, seed, row.row);
+          // `leave` and the press before it were each awaited to the address it set, so one read
+          // holds.
+          const inReadingView = reading(session);
           let input: PressRecord["input"] = { kind: "pointer" };
           if (index % 2 === 0) {
             const keys = await keysTo(session, order, row.row);
-            if (keys === null && reading(session)) await backToList(session.page);
+            if (keys === null && inReadingView) await backToList(session.page);
             const reached = keys ?? (await keysTo(session, order, row.row));
             if (reached !== null) input = { keys: reached, kind: "keys" };
-          } else if (reading(session)) {
+          } else if (inReadingView) {
             await backToList(session.page);
           }
           await quiet(session.page);

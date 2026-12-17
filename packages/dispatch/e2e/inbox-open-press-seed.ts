@@ -658,13 +658,15 @@ export async function seedInboxOpenPress(
   });
   const decisionAsks = await awaitDecisionAsks(decisions);
   const answeredDecisions = decisionAsks.slice(2);
+  const decisionReplies = new Map<string, string[]>();
   for (const [index, id] of answeredDecisions.entries()) {
     await answerAsk(id, { expected_edited_at: null, selected: ["The short"] });
-    await createComment(
+    const reply = await createComment(
       key,
       { ask_id: id, body: `Noted, list ${index + 1} ships short.` },
       asSession()
     );
+    decisionReplies.set(id, [reply.id]);
   }
   // The approval request of the spec makes a second approval-request row impossible on one
   // document; the second row of the kind is the same row, pressed again after another.
@@ -808,6 +810,8 @@ export async function seedInboxOpenPress(
     "spec-comment": pair(specThreads, replyRowId, threadDrawn, true),
     "unanchored-document-comment": pair(unanchoredThreads, replyRowId, threadDrawn, true),
   };
+  // A decision-reply's thread is its ask's replies, which have no root.
+  for (const [ask, replies] of decisionReplies) members[replyRowId(ask)] = replies;
   members[replyRowId(decoyRoot)] = decoy;
   await awaitRows([
     replyRowId(decoyRoot),

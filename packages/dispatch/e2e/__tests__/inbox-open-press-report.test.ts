@@ -16,6 +16,7 @@ import {
   type InsertionProbeRecord,
   LAYOUTS,
   type Layout,
+  type ListSize,
   type Mode,
   type PressKind,
   type PressRecord,
@@ -24,6 +25,7 @@ import {
   parsePressure,
   REQUIRED_PRESSES,
   type RecordedSeed,
+  type ResourceEntry,
   type ResponseEntry,
   type RumActionEvent,
   type RunHead,
@@ -54,12 +56,17 @@ const rows = {
     row: "retired-decision-row",
   },
   decision: { drawn: '#inbox-pane [data-ask-card="decision-row"]', row: "decision-row" },
+  "decision-reply": {
+    drawn: '#inbox-pane [data-inbox-decision="decision-reply-ask"]',
+    row: "reply:decision-reply-ask",
+  },
 } as const;
 type Kind = keyof typeof rows;
 
 const members: Readonly<Record<string, readonly string[]>> = {
   "agent-row": ["message-1", "message-2"],
   "issue-comment-row": ["root-1", "reply-1", "reply-2"],
+  "reply:decision-reply-ask": ["decision-reply-1"],
 };
 
 /** The long answered ask's 335 replies, oldest first, as its read answers them. */
@@ -197,16 +204,17 @@ function open(
   return { press, rum: context === null ? [] : [event] };
 }
 
-/** A press over the bound, with what the pane showed there. */
+/** A press over the bound, with what the pane showed there and the mark's `context`. */
 function bound(
   layout: Layout,
   kind: Kind,
   sequence: Sequence,
   index: number,
-  changes: Partial<PressRecord>
+  changes: Partial<PressRecord>,
+  context: Readonly<Record<string, unknown>> = overBound
 ): Open {
   const inputAt = 1_000 + index * 2_000;
-  return open(layout, kind, sequence, index, overBound, {
+  return open(layout, kind, sequence, index, context, {
     endedAt: inputAt + BOUND_MS,
     ...changes,
   });
@@ -371,20 +379,71 @@ for (const sequence of SEQUENCES) {
   });
 }
 
-test("an open over the bound whose pane showed no visible result is late content and ranks above every time", () => {
-  const judgement = judge(
-    replace(
-      caseOf("desktop", "issue-comment"),
-      bound("desktop", "issue-comment", "first", 4, { atBound: noMatchAtBound })
-    )
-  );
+test("a candidate's open over the bound whose pane showed no visible result is late content, which passes only with its recorded cause", () => {
+  const pending = { ...overBound, request_pending: true, request_route: "/api/v1/comments/{id}" };
+  const held: BoundEvidence = {
+    ...noMatchAtBound,
+    matches: [
+      {
+        box: { bottom: 400, height: 200, top: 200 },
+        hiddenBy: '<div class="dispatch-markdown" data-markdown-pending="">',
+        visible: false,
+      },
+    ],
+  };
+  const judged = (changes: Partial<PressRecord>, context?: Readonly<Record<string, unknown>>) =>
+    judge(
+      replace(
+        caseOf("desktop", "issue-comment"),
+        bound("desktop", "issue-comment", "first", 4, changes, context)
+      )
+    );
+  const readOut = judged({ atBound: noMatchAtBound }, pending);
+  const hiddenPart = judged({ atBound: held });
+  const bare = judged({ atBound: noMatchAtBound });
 
-  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+  expect(pressOf(readOut, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    boundCause: "the press's own read /api/v1/comments/{id} was still out at the bound",
     boundClass: "late content",
+    ms: Number.POSITIVE_INFINITY,
     outcome: "bound",
   });
-  expect(failed(judgement)).toEqual([]);
-  expect(judgement.verdict).toBe("pass");
+  expect(failed(readOut)).toEqual([]);
+  expect(readOut.verdict).toBe("pass");
+  expect(pressOf(hiddenPart, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    boundCause:
+      'the result stood in the page hidden by <div class="dispatch-markdown" data-markdown-pending=""> at the bound',
+    boundClass: "late content",
+  });
+  expect(failed(hiddenPart)).toEqual([]);
+
+  expect(pressOf(bare, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    boundCause: null,
+    boundClass: "late content",
+  });
+  expect(bare.failures).toEqual([
+    expect.objectContaining({
+      detail:
+        "first-4 (no recorded cause: no request_route, and no hidden part of the result at the bound)",
+      gate: "bound",
+    }),
+  ]);
+  // One late-content run of twenty leaves the 90th percentile inside the gate: the verdict fails
+  // while the p90 column reads pass.
+  expect(sequenceOf(bare, "desktop", "first").gates.p90).toBe("pass");
+  expect(bare.exitCode).toBe(1);
+  // The base's runs are figures for the cause record, not a verdict on the candidate.
+  expect(
+    failed(
+      judge(
+        replace(
+          caseOf("desktop", "issue-comment"),
+          bound("desktop", "issue-comment", "first", 4, { atBound: noMatchAtBound })
+        ),
+        { side: "base" }
+      )
+    )
+  ).toEqual([]);
 });
 
 test("an open over the bound whose profile probe saw the result inside the bound is a missing paint observation", () => {
@@ -437,6 +496,9 @@ test("an open over the bound with no evidence at all is unexplained and fails it
   expect(failed(judgement)).toEqual([
     { gate: "bound", kind: "agent", layout: "phone", sequence: "repeated" },
   ]);
+  expect(judgement.failures[0]?.detail).toBe(
+    "repeated-0 (unexplained: atBound null, and no request_route)"
+  );
 });
 
 test("supported-browser opens marked from a frame estimate have no element paint and fail native readiness", () => {
@@ -456,6 +518,32 @@ test("supported-browser opens marked from a frame estimate have no element paint
   ).toBe(2);
   expect(judgement.exitCode).toBe(1);
 });
+
+// R1: missing or invalid support data is a missing observation, never an unsupported browser,
+// and the lab's Chromium supports Element Timing, so no support value spares an estimate.
+test.each([
+  ["no support field", {}],
+  ["support false", { element_timing: false }],
+  ["support of no known value", { element_timing: "bogus" }],
+  ["support said unsupported", { element_timing: "unsupported" }],
+] as const)(
+  "a frame estimate with %s has no element paint and fails native readiness",
+  (_, support) => {
+    const judgement = judge(
+      replace(
+        caseOf("desktop", "issue-comment"),
+        open("desktop", "issue-comment", "first", 6, { ...estimate(120), ...support })
+      )
+    );
+
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 6).native).toBe(
+      "no element paint"
+    );
+    expect(judgement.failures).toEqual([
+      expect.objectContaining({ detail: "first-6 (no element paint)", gate: "native" }),
+    ]);
+  }
+);
 
 test("a native mark made before the result held its whole thread fails native readiness", () => {
   const early = open("desktop", "issue-comment", "first", 5, native(90), {
@@ -491,6 +579,187 @@ test("a mark the page made that the receiver never took fails the marks gate", (
   expect(failed(judgement)).toEqual([
     { gate: "marks", kind: "agent", layout: "phone", sequence: "repeated" },
   ]);
+});
+
+/** An `/api/` read the press sent `at` ms after its input. */
+function resource(url: string, inputAt: number, at = 5): ResourceEntry {
+  return {
+    decodedBodySize: 2_000,
+    encodedBodySize: 600,
+    name: url,
+    requestStart: inputAt + at + 1,
+    responseEnd: inputAt + at + 40,
+    responseStart: inputAt + at + 30,
+    startTime: inputAt + at,
+    transferSize: 900,
+  };
+}
+
+/** A press of the issue comment thread that made no mark, whose own read answered each of
+ *  `statuses` in turn. */
+function unmarked(
+  sequence: Sequence,
+  index: number,
+  statuses: readonly number[],
+  changes: Partial<PressRecord> = {}
+): Open {
+  const inputAt = 1_000 + index * 2_000;
+  const { commentIds, ...read } = threadRead("issue-comment-row");
+  return open("desktop", "issue-comment", sequence, index, null, {
+    resources: statuses.map((_, at) => resource(read.url, inputAt, 5 + at * 100)),
+    responses: statuses.map((status) =>
+      status < 300 ? { ...read, commentIds, status } : { ...read, status }
+    ),
+    ...changes,
+  });
+}
+
+test("a press that made no mark while its own read answered only errors is a failed attempt of unknown time, which fails no gate by itself", () => {
+  const judgement = judge(
+    replace(caseOf("desktop", "issue-comment"), unmarked("first", 3, [503, 500]))
+  );
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 3)).toMatchObject({
+    attemptEvidence: "GET /api/v1/comments/issue-comment-row answered 503, 500",
+    ms: null,
+    outcome: "failed",
+  });
+  expect(sequenceOf(judgement, "desktop", "first").counts).toMatchObject({ failed: 1 });
+  expect(failed(judgement)).toEqual([]);
+  expect(judgement.verdict).toBe("pass");
+});
+
+test("each failed attempt counts over the target in the 90th percentile, so three of twenty fail the sequence's gate where two do not", () => {
+  const failures = (count: number) =>
+    judge(
+      replace(
+        caseOf("desktop", "issue-comment"),
+        ...Array.from({ length: count }, (_, index) => unmarked("first", index, [500]))
+      )
+    );
+  const two = failures(2);
+  const three = failures(3);
+
+  expect(sequenceOf(two, "desktop", "first").gates.p90).toBe("pass");
+  expect(failed(three)).toEqual([
+    { gate: "p90", kind: "issue-comment", layout: "desktop", sequence: "first" },
+  ]);
+  expect(sequenceOf(three, "desktop", "first").p90Note).toContain(
+    "3 failed or abandoned attempts placed over the target"
+  );
+});
+
+test("a press that made no mark whose page was hidden after its input is an abandoned attempt, and a hide before the input explains nothing", () => {
+  const inputAt = 1_000 + 4 * 2_000;
+  const hidden = unmarked("repeated", 4, [200], {
+    visibility: [{ at: inputAt + 30, state: "hidden" }],
+  });
+  const before = unmarked("repeated", 4, [200], {
+    visibility: [
+      { at: inputAt - 500, state: "hidden" },
+      { at: inputAt - 400, state: "visible" },
+    ],
+  });
+  const abandoned = judge(replace(caseOf("desktop", "issue-comment"), hidden));
+  const unexplained = judge(replace(caseOf("desktop", "issue-comment"), before));
+
+  expect(pressOf(abandoned, "desktop", "issue-comment", "repeated", 4)).toMatchObject({
+    attemptEvidence: "the page was hidden 30 ms after the press",
+    ms: null,
+    outcome: "abandoned",
+  });
+  expect(sequenceOf(abandoned, "desktop", "repeated").counts).toMatchObject({ abandoned: 1 });
+  expect(failed(abandoned)).toEqual([]);
+  expect(pressOf(unexplained, "desktop", "issue-comment", "repeated", 4).outcome).toBe("no mark");
+  expect(failed(unexplained)).toEqual([
+    { gate: "marks", kind: "issue-comment", layout: "desktop", sequence: "repeated" },
+  ]);
+});
+
+test("a press that made no mark with no error status and no visibility move is unexplained and fails marks, naming the evidence it lacks", () => {
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), unmarked("first", 3, [200])));
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 3)).toMatchObject({
+    attemptEvidence: null,
+    outcome: "no mark",
+  });
+  expect(judgement.failures).toEqual([
+    expect.objectContaining({
+      detail: expect.stringContaining(
+        "unexplained: no error status of its own read and no visibility move"
+      ),
+      gate: "marks",
+      sequence: "first",
+    }),
+  ]);
+});
+
+/** `entry` with the page's mark of another row's open that started `startMs` after the press's
+ *  input (page clock), and that mark's receiver copy unless `delivered` is false. */
+function withPassedOpen(
+  { press, rum }: Open,
+  startMs: number,
+  delivered = true,
+  changes: Partial<PressRecord> = {}
+): Open {
+  if (press.inputAt === null) throw new Error("the fixture has no input");
+  const context = native(30 + press.passedMarks.length);
+  const at = press.inputAt + startMs + context.press_to_mark_ms;
+  const copy: RumActionEvent = {
+    action: { target: { name: "dispatch.inbox.open" }, type: "custom" },
+    application: { id: application },
+    context: { ...context, web_build: build },
+    date: startedAt + at,
+    session: { id: press.session ?? "" },
+    type: "action",
+    usr: { id: "alice" },
+    view: { id: `view-${press.session}`, name: "/" },
+  };
+  return {
+    press: { ...press, passedMarks: [...press.passedMarks, { at, context }], ...changes },
+    rum: delivered ? [...rum, copy] : rum,
+  };
+}
+
+test("an open of another row before the press's first input is the driver's move and one a later key passed is abandoned, both listed and neither timed in the case", () => {
+  // Keys `j` and Enter: the first key 100 ms before the last, whose time is the press's input.
+  const keys = open("desktop", "issue-comment", "repeated", 3, native(103));
+  const firstKey = { clickedAt: keys.press.clickedAt - 100 };
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "issue-comment"),
+      withPassedOpen(withPassedOpen(keys, -500, true, firstKey), -60, true, firstKey)
+    )
+  );
+
+  expect(pressOf(judgement, "desktop", "issue-comment", "repeated", 3)).toMatchObject({
+    ms: 103,
+    outcome: "completed",
+    passed: [
+      { outcome: "driver move", startMs: -400 },
+      { outcome: "abandoned", startMs: 40 },
+    ],
+  });
+  expect(sequenceOf(judgement, "desktop", "repeated").n).toBe(REQUIRED_PRESSES);
+  expect(failed(judgement)).toEqual([]);
+});
+
+test("an open of another row after a pointer press, and one whose mark the receiver never took, fail marks", () => {
+  for (const passed of [
+    withPassedOpen(open("desktop", "issue-comment", "repeated", 2, native(102)), 10),
+    withPassedOpen(open("desktop", "issue-comment", "repeated", 2, native(102)), -500, false),
+  ]) {
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), passed));
+
+    expect(
+      pressOf(judgement, "desktop", "issue-comment", "repeated", 2).passed.map(
+        ({ outcome }) => outcome
+      )
+    ).toEqual([passed.rum.length > 1 ? "unexplained" : "undelivered"]);
+    expect(failed(judgement)).toEqual([
+      { gate: "marks", kind: "issue-comment", layout: "desktop", sequence: "repeated" },
+    ]);
+  }
 });
 
 test("a comment read that holds an unrelated comment beside the selected thread fails membership", () => {
@@ -685,6 +954,31 @@ test("a small seed is held to no production target", () => {
   expect(judgement.exitCode).toBe(3);
 });
 
+test.each([
+  ["missing", undefined],
+  ["text", "2593"],
+  ["not a number", Number.NaN],
+] as const)(
+  "a list whose size in a targeted unit is %s fails coverage in that unit",
+  (_, items) => {
+    const { items: _items, ...rest } = grownLists.issueComments.size;
+    const unknownItems = {
+      ...grownLists,
+      issueComments: {
+        size: (items === undefined ? rest : { ...rest, items }) as unknown as ListSize,
+        target: grownLists.issueComments.target,
+      },
+    };
+    const judgement = judge(caseOf("desktop", "agent"), { lists: unknownItems });
+
+    expect(judgement.coverage).toEqual([
+      { list: "issueComments", size: null, target: 40, unit: "items" },
+    ]);
+    expect(judgement.verdict).toBe("fail");
+    expect(judgement.exitCode).toBe(1);
+  }
+);
+
 /** A press of the long answered ask whose mark found `view` of its thread, over the reader's
  *  unread row, with the context's read of the ask holding all 335 replies. */
 function askOpen(
@@ -858,6 +1152,50 @@ test("an answered ask the seed read no replies of fails every native mark of it"
   expect(failed(judgement)).toEqual([
     { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "first" },
     { gate: "native", kind: "answered-ask", layout: "desktop", sequence: "repeated" },
+  ]);
+});
+
+/** The session's reply to the answered decision, as its ask's read answers it. */
+const decisionReply: AskReplySeen = {
+  created_at: "2026-01-02T00:00:01Z",
+  id: "decision-reply-1",
+  words: "Noted, list 1 ships short.",
+};
+
+/** A press of the decision's Reply row whose mark found `view` of its ask's thread. */
+function decisionReplyOpen(sequence: Sequence, index: number, view: ThreadView): Open {
+  const ms = 120 + index;
+  return open("desktop", "decision-reply", sequence, index, native(ms), {
+    askRead: { replies: [decisionReply] },
+    atMark: { at: 1_000 + index * 2_000 + ms, folded: 0, thread: view, turns: [], visible: true },
+    threadRow: {
+      read_through: "2026-01-02T00:00:00Z",
+      reply_at: decisionReply.created_at,
+      unread: true,
+    },
+  });
+}
+
+test("a decision's Reply row is held at its mark to its ask's reply: drawn it is ready, missing it fails native", () => {
+  const whole = drawnThread(1, {}, [decisionReply]);
+  const opens = SEQUENCES.flatMap((sequence) =>
+    steady().map((_, index) => decisionReplyOpen(sequence, index, whole))
+  );
+  const ready = judge(opens);
+  const noReply = judge(
+    replace(opens, decisionReplyOpen("first", 1, { ...whole, drawn: 0, replies: [], standIns: 0 }))
+  );
+
+  expect(pressOf(ready, "desktop", "decision-reply", "first", 1)).toMatchObject({
+    completeness: [],
+    native: "ready",
+  });
+  expect(failed(ready)).toEqual([]);
+  expect(pressOf(noReply, "desktop", "decision-reply", "first", 1).native).toBe(
+    "mark before the complete result"
+  );
+  expect(failed(noReply)).toEqual([
+    { gate: "native", kind: "decision-reply", layout: "desktop", sequence: "first" },
   ]);
 });
 
@@ -1468,7 +1806,18 @@ test("missing observations whose hold kept their part from showing past 200 ms c
       missed(0),
       missed(1),
       missed(2),
-      bound("desktop", "agent", "repeated", 5, { atBound: noMatchAtBound })
+      bound(
+        "desktop",
+        "agent",
+        "repeated",
+        5,
+        { atBound: noMatchAtBound },
+        {
+          ...overBound,
+          request_pending: true,
+          request_route: "/api/v1/agents/{session_id}/messages",
+        }
+      )
     )
   );
 
@@ -2032,7 +2381,7 @@ test("the eligibility control's probe ends beside the candidate gates' applicati
   ]);
 });
 
-test("on the base, every press of a retired decision gets no figure, named for the room the base refuses, and none fails or enters a percentile; on the candidate the same presses are late content", () => {
+test("on the base, every press of a retired decision gets no figure, named for the room the base refuses, enters no percentile and keeps the bound class its evidence gives; on the candidate the same presses are late content", () => {
   const atBound: BoundEvidence = {
     ...noMatchAtBound,
     paneText: "PRESS-1 Snooze Skip to the answer",
@@ -2062,14 +2411,25 @@ test("on the base, every press of a retired decision gets no figure, named for t
   const base = judge(opens, { probe: "insertion", side: "base" });
 
   for (const press of base.presses) {
-    expect(press).toMatchObject({ boundClass: null, byLowerBound: false, ms: null });
+    expect(press).toMatchObject({ byLowerBound: false, ms: null });
     expect(press.probe).toMatchObject({ ms: null, noFigure: true });
     expect(press.probe?.cause).toContain("its room is refused and it mounts no result");
   }
+  // The press the base marked by a frame estimate never reached the bound; every other one did,
+  // with nothing of the result in view there.
+  expect(base.presses.map(({ boundClass }) => boundClass)).toEqual([
+    null,
+    ...Array(2 * REQUIRED_PRESSES - 1).fill("late content"),
+  ]);
   for (const sequence of SEQUENCES) {
     const judged = sequenceOf(base, "desktop", sequence);
     expect(judged).toMatchObject({
-      counts: { byLowerBound: 0, lateContent: 0, noFigure: REQUIRED_PRESSES, unknownBound: 0 },
+      counts: {
+        byLowerBound: 0,
+        lateContent: sequence === "first" ? REQUIRED_PRESSES - 1 : REQUIRED_PRESSES,
+        noFigure: REQUIRED_PRESSES,
+        unknownBound: 0,
+      },
       gates: { bound: "pass", p90: "not gating" },
       n: REQUIRED_PRESSES,
       p90: null,
@@ -2101,7 +2461,7 @@ test("on the base, every press of a retired decision gets no figure, named for t
   );
 });
 
-test("on the base, a retired decision's press has no figure in a run without the probe too, and none fails or enters a percentile", () => {
+test("on the base, a retired decision's press has no figure in a run without the probe too and enters no percentile, while its run over the bound keeps its class, so one with its result in view is unexplained", () => {
   const opens = SEQUENCES.flatMap((sequence) =>
     steady().map((_, index) =>
       bound("desktop", "retired-decision", sequence, index, { atBound: noMatchAtBound })
@@ -2110,13 +2470,18 @@ test("on the base, a retired decision's press has no figure in a run without the
   const base = judge(opens, { side: "base" });
 
   for (const press of base.presses) {
-    expect(press).toMatchObject({ boundClass: null, byLowerBound: false, ms: null, probe: null });
+    expect(press).toMatchObject({
+      boundClass: "late content",
+      byLowerBound: false,
+      ms: null,
+      probe: null,
+    });
     expect(press.noFigure).toContain("its room is refused and it mounts no result");
   }
   for (const sequence of SEQUENCES) {
     const judged = sequenceOf(base, "desktop", sequence);
     expect(judged).toMatchObject({
-      counts: { lateContent: 0, noFigure: REQUIRED_PRESSES, unknownBound: 0 },
+      counts: { lateContent: REQUIRED_PRESSES, noFigure: REQUIRED_PRESSES, unknownBound: 0 },
       gates: { bound: "pass", p90: "not gating" },
       p90Range: null,
     });
@@ -2124,6 +2489,26 @@ test("on the base, a retired decision's press has no figure in a run without the
   }
   expect(base.failures).toEqual([]);
   expect(base.exitCode).toBe(0);
+
+  const inView = judge(
+    replace(
+      opens,
+      bound("desktop", "retired-decision", "repeated", 7, {
+        atBound: {
+          ...noMatchAtBound,
+          matches: [{ box: { bottom: 400, height: 200, top: 200 }, hiddenBy: null, visible: true }],
+        },
+      })
+    ),
+    { side: "base" }
+  );
+  expect(pressOf(inView, "desktop", "retired-decision", "repeated", 7)).toMatchObject({
+    boundClass: "unknown",
+    ms: null,
+  });
+  expect(failed(inView)).toEqual([
+    { gate: "bound", kind: "retired-decision", layout: "desktop", sequence: "repeated" },
+  ]);
 
   // The candidate's presses over the bound stay late content.
   const candidate = judge(opens, { side: "candidate" });
