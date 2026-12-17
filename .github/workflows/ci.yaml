@@ -454,7 +454,7 @@ jobs:
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/host-userland
         with:
-          image: &host-leg-image ghcr.io:443/cybermonklabs/legion/ci@sha256:a276bdb6a8b75dc4298daa935c249271da3bd5f6812c5c9d25b368c8f09432c7
+          image: &host-leg-image ghcr.io:443/cybermonklabs/legion/ci@sha256:62cabcc6c5c1aa74089e5e456753c3e811486780449c7d4fb995df410e88d09c
           pull: 'true'
       - &setup-go
         id: setup-go

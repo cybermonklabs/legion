@@ -299,5 +299,5 @@ images:
   # runs its Bazel commands in one container of it (.github/actions/host-userland), so its tests'
   # keys name this digest and no runner image's.
   - built: .github/host-leg/host-leg.Dockerfile
-    tag: host-leg-a276bdb6
-    digest: sha256:a276bdb6a8b75dc4298daa935c249271da3bd5f6812c5c9d25b368c8f09432c7
+    tag: host-leg-62cabcc6
+    digest: sha256:62cabcc6c5c1aa74089e5e456753c3e811486780449c7d4fb995df410e88d09c
