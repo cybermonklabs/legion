@@ -16,8 +16,10 @@
 -- every open reader and writer of search_items, each search of the present included, and new ones
 -- queue behind it while it waits. lock_timeout bounds that wait, and so the stall each attempt can
 -- give the searches behind it, to 500 ms; the runner then pauses and tries again within its
--- three-minute budget (pgmigrate.LockTimeoutRetryBudget). The table's other locks are brief, and a
--- search holds its reader's lock for its own transaction, about 3 s at production's median.
+-- three-minute budget (pgmigrate.LockTimeoutRetryBudget). A boot whose budget runs out exits, and
+-- the next start tries again while the older processes go on serving. The table's other locks are
+-- brief, and a search holds its reader's lock for its own transaction: on production on 2026-12-17
+-- the searches of real callers ran 3.7 s at the median, at 0.115 a second.
 set local lock_timeout = '500ms';
 
 -- Derived data no build reads; the older build's fill stops on its absence.
