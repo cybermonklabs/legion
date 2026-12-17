@@ -613,6 +613,11 @@ func (m r4NativeLogMark) since(process string) []r4LogEntry {
 	return parseR4LogEntries(strings.Split(out[from:], "\n"), identifierTimeWindow{})
 }
 
+// dispatchLines is every line the stack's Dispatch process wrote after m, as written.
+func (m r4NativeLogMark) dispatchLines() []string {
+	return strings.Split(m.stack.Process.Output.String()[m.dispatch:], "\n")
+}
+
 // r4NativeLogSentinels numbers the sentinel sends collect has a listener refuse.
 var r4NativeLogSentinels atomic.Int64
 
@@ -3097,7 +3102,6 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 
 	type regReadObs struct {
 		nativeAns    httpAnswer
-		nativeLogs   string
 		dispatchAns  httpAnswer
 		dispatchLogs []string
 		obs          r4Observation
@@ -3156,7 +3160,6 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		afterCalls := len(eph.ListenerProxy.Calls())
 		return regReadObs{
 			nativeAns:    nativeAns,
-			nativeLogs:   eph.Stack.Listener.Output.String(),
 			dispatchAns:  dispAns,
 			dispatchLogs: dispLogs,
 			obs: r4Observation{
@@ -3225,7 +3228,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		})
 	tokens := []identifierSideTokenPair{{FieldID: "session_id", Left: leftTok, Right: rightTk}}
 	if r4NativeHoldsLoneCR(badID) {
-		r4NativeAssertNoLeakOnH(t, "r4/target-read/registry/native", hObs.nativeAns.body, hObs.nativeAns.header, strings.Split(hObs.nativeLogs, "\n"), tokens, nil)
+		r4NativeAssertNoLeakOnH(t, "r4/target-read/registry/native", hObs.nativeAns.body, hObs.nativeAns.header, nil, tokens, nil)
 		r4NativeAssertNoLeakOnH(t, "r4/target-read/registry/dispatch", hObs.dispatchAns.body, hObs.dispatchAns.header, hObs.dispatchLogs, tokens, nil)
 	}
 }
@@ -3477,7 +3480,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		return holderID
 	}
 
-	probe := func(t *testing.T, role string, input identifierRoleInput) (httpAnswer, r4Observation, string, r4NativeLogs) {
+	probe := func(t *testing.T, role string, input identifierRoleInput) (httpAnswer, r4Observation, r4NativeLogs) {
 		t.Helper()
 		_, directNATS := testnats.Start(t)
 		bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
@@ -3544,7 +3547,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					Role:    role,
 					Answers: map[string]identifierObservedAnswer{"send_503": lastObs},
 					Window:  lastObs.Window,
-				}, lst.Output.String(), mark.collect(t, nil, r4NativeLogRoleLines(roleName)...)
+				}, mark.collect(t, nil, r4NativeLogRoleLines(roleName)...)
 			}
 			class, missed := r4NativeMovedRoleMiss(roleName, holderID, shownBy(role), lastAns.status, lastErr)
 			if !missed {
@@ -3554,10 +3557,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			r4NativeLogCutMiss(t, role, "native", eph.Stack, try, class, landing)
 		}
 		t.Fatalf("%s target-read/moved-role-send: each of its %d tries missed the target read", role, r4NativeMovedRoleCutTries)
-		return lastAns, r4Observation{}, lst.Output.String(), r4NativeLogs{}
+		return lastAns, r4Observation{}, r4NativeLogs{}
 	}
 
-	wAns, wo, _, wl := probe(t, "W", h.Inputs.Warning)
+	wAns, wo, wl := probe(t, "W", h.Inputs.Warning)
 	if wAns.status != http.StatusServiceUnavailable {
 		t.Fatalf("W target-read/moved-role-send status=%d, want 503", wAns.status)
 	}
@@ -3565,7 +3568,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 	var bObs *r4Observation
 	var bLogs *r4NativeLogs
 	if h.Inputs.Mode == idRefModeComplete {
-		bAns, bo, _, bl := probe(t, "B", h.Inputs.Base)
+		bAns, bo, bl := probe(t, "B", h.Inputs.Base)
 		_, bErr := r4NativeJSONErrorField(t, bAns.body)
 		if !strings.Contains(bErr, "read session "+holderID+" from the bucket") {
 			t.Errorf("B target-read/moved-role-send: error did not identify RefreshFromLeader read")
@@ -3574,7 +3577,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		bObs, bLogs = &bo, &bl
 	}
 
-	hAns, hObs, hLogs, hNative := probe(t, "H", h.Inputs.Head)
+	hAns, hObs, hNative := probe(t, "H", h.Inputs.Head)
 	r4NativeLogCompare(t, "r4/target-read/moved-role-send/"+form.name, wLogs, bLogs, hNative, nil)
 	if hAns.status != http.StatusServiceUnavailable {
 		t.Fatalf("H target-read/moved-role-send status=%d, want 503", hAns.status)
@@ -3594,7 +3597,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			},
 		})
 	if r4NativeHoldsLoneCR(holderID) {
-		r4NativeAssertNoLeakOnH(t, "r4/target-read/moved-role-send", hAns.body, hAns.header, strings.Split(hLogs, "\n"),
+		r4NativeAssertNoLeakOnH(t, "r4/target-read/moved-role-send", hAns.body, hAns.header, nil,
 			[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}}, nil)
 	}
 
@@ -3604,6 +3607,9 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			msgErr   string
 			attempts r4NativeAttemptSet
 			logs     r4NativeLogs
+			// dispatchLines is every line the side's Dispatch process wrote from the message's
+			// request until its delivery attempt and receipt were stored.
+			dispatchLines []string
 		}
 		driveDisp := func(t *testing.T, role string, input identifierRoleInput) d06DispObs {
 			t.Helper()
@@ -3695,9 +3701,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 							attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 							r4ObserveWindow(&attempts.obs, "message", window.end(t))
 							out := d06DispObs{
-								msgErr:   *mPtr,
-								attempts: attempts,
-								logs:     mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
+								msgErr:        *mPtr,
+								attempts:      attempts,
+								logs:          mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
+								dispatchLines: mark.dispatchLines(),
 							}
 							eph.stop(t)
 							return out
@@ -3736,6 +3743,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		}
 		if left.msgErr != "" && hDisp.msgErr != strings.ReplaceAll(left.msgErr, holderID, form.shown()) {
 			t.Errorf("H D06 dispatch message_deliveries.error differs from %s with only holder replaced", leftRole)
+		}
+		// The listener's answer to the send reaches Dispatch as the attempt's error, so H's
+		// Dispatch lines over the drive must hold neither the holder nor an escaped spelling of it.
+		if r4NativeHoldsLoneCR(holderID) {
+			r4NativeAssertNoLeakOnH(t, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, nil, nil, hDisp.dispatchLines,
+				[]identifierSideTokenPair{{FieldID: "holder_session_id", Left: leftTok, Right: rightTok}}, nil)
 		}
 		r4NativeLogCompare(t, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, &wd.logs, bLogs, hDisp.logs, nil)
 		r4NativeCompareAttemptSets(t, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, &wd.attempts, bAttempts, hDisp.attempts, "D06", holderID, r4TransformWholeIdentifier)
