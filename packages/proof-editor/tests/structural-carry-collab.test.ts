@@ -834,62 +834,117 @@ describe("an item's delete and Undo before a peer retypes its list", () => {
 });
 
 /** Bob's text carried into the item Alice's Tab moved; answers the unit's id. */
-async function carryATab(room: Room, delivery?: Delivery): Promise<string> {
+/** Bob types KEPT after the first K and END at the end of the unit: a carry of two runs. */
+function typesKeptAndEnd(view: EditorView, unitId: string): void {
+  typesKept(view, unitId);
+  caretAt(view, positionIn(view.state.doc, unitId, "KKEPTTARGET".length));
+  typeText(view, "END");
+}
+
+/** What Bob types before Alice's Tab, and what the unit then reads. */
+const CARRIES = [
+  ["one run", typesKept, "KKEPTTARGET"],
+  ["two runs", typesKeptAndEnd, "KKEPTTARGETEND"],
+] as const;
+
+async function carryATab(
+  room: Room,
+  delivery?: Delivery,
+  types: (view: EditorView, unitId: string) => void = typesKept,
+  carried = "KKEPTTARGET"
+): Promise<string> {
   const unitId = textblockId(room.bob.view.state.doc, "KTARGET");
   if (delivery === "a reconnect") room.disconnect(room.bob);
-  typesKept(room.bob.view, unitId);
+  types(room.bob.view, unitId);
   alicePresses("Tab")(room, unitId);
   room.sync();
   if (delivery === "a reconnect") room.reconnect(room.bob);
   await room.settle();
-  expect(textOf(elementById(room.alice.doc, unitId))).toBe("KKEPTTARGET");
+  expect(textOf(elementById(room.alice.doc, unitId))).toBe(carried);
   return unitId;
 }
 
 describe("one Undo removes the carried text, on the shared and on the local surface", () => {
-  for (const undo of ["shared", "local"] as const) {
-    for (const delivery of DELIVERIES) {
-      const relay = delivery === "the sender relay" ? "sender" : "room";
-      test(`${undo} undo, through ${delivery}`, async () => {
-        await withRoom(TAB_LIST, { relay, undo }, async (room) => {
-          const unitId = await carryATab(room, delivery);
-          expectConverged(room);
-          expect(pressKey(room.bob.view, "Mod-z").defaultPrevented).toBe(true);
-          await room.settle();
-          expectConverged(room);
-          for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
-            expect(textOf(elementById(doc, unitId))).toBe("KTARGET");
-          }
+  for (const [runs, types, carried] of CARRIES) {
+    for (const undo of ["shared", "local"] as const) {
+      for (const delivery of DELIVERIES) {
+        const relay = delivery === "the sender relay" ? "sender" : "room";
+        test(`${runs}, ${undo} undo, through ${delivery}`, async () => {
+          await withRoom(TAB_LIST, { relay, undo }, async (room) => {
+            const unitId = await carryATab(room, delivery, types, carried);
+            expectConverged(room);
+            expect(pressKey(room.bob.view, "Mod-z").defaultPrevented).toBe(true);
+            await room.settle();
+            expectConverged(room);
+            for (const doc of [room.alice.doc, room.bob.doc, room.server]) {
+              expect(textOf(elementById(doc, unitId))).toBe("KTARGET");
+            }
+          });
         });
-      });
+      }
     }
   }
 });
 
 describe("the caret follows the carried text", () => {
-  for (const delivery of DELIVERIES) {
-    test(`through ${delivery}`, async () => {
-      await withRoom(
-        TAB_LIST,
-        { relay: delivery === "the sender relay" ? "sender" : "room" },
-        async (room) => {
-          const { bob } = room;
-          const unitId = textblockId(bob.view.state.doc, "KTARGET");
-          if (delivery === "a reconnect") room.disconnect(bob);
-          typesKept(bob.view, unitId);
-          alicePresses("Tab")(room, unitId);
-          room.sync();
-          if (delivery === "a reconnect") room.reconnect(bob);
-          await room.settle();
-          // The typist types on: the letters land right after the carried run.
-          typeText(bob.view, "ON");
-          await room.settle();
-          expectConverged(room);
-          for (const doc of [room.alice.doc, bob.doc, room.server]) {
-            expect(textOf(elementById(doc, unitId))).toBe("KKEPTONTARGET");
+  // The typist types on: the letters land right after the run the caret was in.
+  const ROWS = [
+    ["one run", typesKept, "KKEPTONTARGET"],
+    ["two runs", typesKeptAndEnd, "KKEPTTARGETENDON"],
+  ] as const;
+  for (const [runs, types, read] of ROWS) {
+    for (const delivery of DELIVERIES) {
+      test(`${runs}, through ${delivery}`, async () => {
+        await withRoom(
+          TAB_LIST,
+          { relay: delivery === "the sender relay" ? "sender" : "room" },
+          async (room) => {
+            const { bob } = room;
+            const unitId = textblockId(bob.view.state.doc, "KTARGET");
+            if (delivery === "a reconnect") room.disconnect(bob);
+            types(bob.view, unitId);
+            alicePresses("Tab")(room, unitId);
+            room.sync();
+            if (delivery === "a reconnect") room.reconnect(bob);
+            await room.settle();
+            typeText(bob.view, "ON");
+            await room.settle();
+            expectConverged(room);
+            for (const doc of [room.alice.doc, bob.doc, room.server]) {
+              expect(textOf(elementById(doc, unitId))).toBe(read);
+            }
           }
-        }
-      );
+        );
+      });
+    }
+  }
+});
+
+describe("a run another page carries into a text stays where the page's carry of two runs goes into that text too", () => {
+  /** Bob puts a hard break at `offset` of the unit. */
+  const breaksAt = (view: EditorView, unitId: string, offset: number): void => {
+    caretAt(view, positionIn(view.state.doc, unitId, offset));
+    view.dispatch(view.state.tr.replaceSelectionWith(view.state.schema.nodes.hardbreak.create()));
+  };
+  for (const relay of ["sender", "room"] as const) {
+    // Bob's page carries its two breaks and Carol's page her Z at once, each before the other's
+    // carry reaches it.
+    test(`in abcd Bob puts a hard break at the end and one at the start, and Carol types Z after b, unseen by Alice, who Tabs; through the ${relay} relay: <hardbreak>abZcd<hardbreak>`, async () => {
+      await withRoom("- first\n- abcd\n- last\n", { carol: true, relay }, async (room) => {
+        const { bob, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const unitId = textblockId(bob.view.state.doc, "abcd");
+        alicePresses("Tab")(room, unitId);
+        breaksAt(bob.view, unitId, 4);
+        breaksAt(bob.view, unitId, 0);
+        caretAt(carol.view, positionIn(carol.view.state.doc, unitId, 2));
+        typeText(carol.view, "Z");
+        room.send(bob);
+        room.send(carol);
+        room.send(room.alice, true);
+        await room.settle();
+        expectHeld(room, unitId, { text: "<hardbreak>abZcd<hardbreak>" });
+      });
     });
   }
 });
@@ -4466,7 +4521,7 @@ function runIds(runs: readonly PromotionRun[]): string[] {
 }
 
 describe("the listener classifies each local transaction", () => {
-  test("several remote frames queue one carry dispatch", async () => {
+  test("several remote frames queue one carry write, whose dispatch of each run is marked", async () => {
     await withRoom(
       "- first\n- alpha\n\nGap\n\n- second\n- bravo",
       { relay: "room" },
@@ -4481,7 +4536,7 @@ describe("the listener classifies each local transaction", () => {
         room.send(room.alice);
         expect(writes).toEqual([]);
         await Promise.resolve();
-        expect(writes.map(classOf)).toEqual(["carry"]);
+        expect(writes.map(classOf)).toEqual(["carry", "carry"]);
         await room.settle();
         expectConverged(room);
         for (const doc of [room.alice.doc, bob.doc, room.server]) {

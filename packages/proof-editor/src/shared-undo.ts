@@ -601,6 +601,45 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   separateUndoStep(view);
 }
 
+/** `dispatchAsOwnUndoStep` for an edit whose steps must reach Yjs one at a time: each step of
+ * `tr` is a transaction of its own, built again on the editor's state, `prepare`d, the last with
+ * `tr`'s selection, and all of them one step of both histories. Where a host's filter refuses
+ * any of them, nothing is dispatched. */
+export function dispatchEachStepAsOwnUndoStep(
+  view: EditorView,
+  tr: Transaction,
+  prepare: (part: Transaction) => void
+): void {
+  if (view.isDestroyed || !view.editable) return;
+  const part = (state: EditorState, index: number, first: Transaction | undefined) => {
+    const each = state.tr.step(tr.steps[index]);
+    prepare(each);
+    if (first) each.setMeta("appendedTransaction", first);
+    else closeHistory(each);
+    if (index === tr.steps.length - 1 && tr.selectionSet) {
+      each.setSelection(Selection.fromJSON(each.doc, tr.selection.toJSON()));
+    }
+    return each;
+  };
+  let probe = view.state;
+  let probeFirst: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const each = part(probe, index, probeFirst);
+    const applied = probe.applyTransaction(each);
+    if (applied.transactions.length === 0) return;
+    probe = applied.state;
+    probeFirst ??= each;
+  }
+  closeSharedUndoStep(view);
+  let first: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const each = part(view.state, index, first);
+    view.dispatch(each);
+    first ??= each;
+  }
+  separateUndoStep(view);
+}
+
 /**
  * Record a list key's edit as its own step of the shared history, with where the key found the
  * caret and where it left it: Undo puts the caret back where the key found it, and Redo where the

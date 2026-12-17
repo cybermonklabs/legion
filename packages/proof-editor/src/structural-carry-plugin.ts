@@ -5,15 +5,17 @@
  * what each carries as ProseMirror nodes there, so content the schema refuses fails that
  * transaction's reading alone. Write their carry in one microtask after cleanup: compensating
  * deletes by item id without history, then runs, attributes and blocks through `view.dispatch`,
- * with history. The progressive writer handles that dispatch until the binding adopts; direct Yjs
+ * each step in a dispatch of its own, with history, as one Undo step. The progressive writer handles that dispatch until the binding adopts; direct Yjs
  * deletes wait for adoption because the progressive writer skips ySyncPluginKey's origin. The row
  * hold allows the dispatch's STRUCTURAL_CARRY_TR_META because the carried text was the person's
  * own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
- * synchronous dispatch: mark an existing Yjs transaction immediately, or arm a one-shot slot for
- * beforeTransaction. Clear that slot in finally, even when no write ran. A carry marker names
- * only its deleted item ids; a promotion marker names only its dispatch's client-clock range.
+ * synchronous dispatch: mark an existing Yjs transaction immediately, or arm a slot for
+ * beforeTransaction, which a promotion's first local transaction takes and every local
+ * transaction of a carry's write takes, since a carry dispatches each step alone. Clear that slot
+ * in finally, even when no write ran. A carry marker names only its deleted item ids; a promotion
+ * marker names only its dispatch's client-clock range.
  * Other edits sharing an outer Yjs transaction keep their own classification.
  *
  * Keep every client id Yjs gives this open page. Restored edits from an earlier page are not
@@ -33,7 +35,7 @@ import * as Y from "yjs";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
-import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { dispatchEachStepAsOwnUndoStep } from "./shared-undo";
 import {
   type AttributeCarry,
   type CarriedNode,
@@ -474,8 +476,13 @@ export class StructuralCarry {
       const textblock = tr.mapping.map(caret.pos);
       tr.setSelection(TextSelection.create(tr.doc, textblock + 1 + caret.offset));
     }
-    tr.setMeta(STRUCTURAL_CARRY_TR_META, true);
-    this.marker.mark("carry", () => dispatchAsOwnUndoStep(view, tr));
+    // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
+    // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.
+    this.marker.mark("carry", () =>
+      dispatchEachStepAsOwnUndoStep(view, tr, (part) =>
+        part.setMeta(STRUCTURAL_CARRY_TR_META, true)
+      )
+    );
   }
 
   /** Where `run` goes in the live textblock holding `blockId`, read from Yjs by its anchor. */
@@ -488,9 +495,10 @@ export class StructuralCarry {
 
 /**
  * Marks the Yjs writes of a carry or a promotion (`mark`), as the module's comment says: in an
- * open transaction at once, with what the write itself did; otherwise through a one-shot slot
- * that the first local transaction begun during the write takes, filled in before its observers
- * run, which is before every `afterTransaction` listener reads it.
+ * open transaction at once, with what the write itself did; otherwise through a slot that the
+ * first local transaction begun during a promotion's write takes, and every one begun during a
+ * carry's, filled in before its observers run, which is before every `afterTransaction` listener
+ * reads it.
  */
 class WriteMarker {
   private slot: "carry" | "promotion" | undefined;
@@ -544,8 +552,8 @@ class WriteMarker {
   private readonly beforeTransaction = (transaction: Y.Transaction): void => {
     const kind = this.slot;
     if (kind === undefined || !transaction.local) return;
-    this.slot = undefined;
     if (kind === "promotion") {
+      this.slot = undefined;
       const client = this.doc.clientID;
       const range = { client, from: transaction.beforeState.get(client) ?? 0, to: 0 };
       addPromotionRange(transaction, range);
