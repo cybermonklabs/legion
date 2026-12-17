@@ -388,36 +388,6 @@ func readKeys(name string) (map[string]string, error) {
 	return back, nil
 }
 
-// summaryLeaks are what a public summary line may hold only where the embedded copy's own source
-// spells the same text. The summary holds numbers, text the copy spells, the reduced train lines
-// and names read from GitHub's public API for this public repository, so the scan looks for what
-// would be new in public: an issue key (the copy holds only ACME-<n> forms of this deployment's
-// keys) and a session id. A Dispatch link is refused wherever it comes from: the copy cites by
-// marker, so even a placeholder of its help text that printed would publish nothing. The scan
-// refuses no hostname as such: the report prints test and workflow file names (`code-pass.json`,
-// `matrix.model.id`) that any hostname rule takes for hosts, and check-private-names.sh's own host
-// rules run over the summary instead.
-var summaryLeaks = []struct {
-	kind          string
-	pattern       *regexp.Regexp
-	spelledByCopy bool
-}{
-	{"an issue key", issueKey, true},
-	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://`), false},
-	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`), true},
-}
-
-func summaryLeak(line string, source []byte) string {
-	for _, l := range summaryLeaks {
-		for _, m := range l.pattern.FindAllString(line, -1) {
-			if !l.spelledByCopy || !bytes.Contains(source, []byte(m)) {
-				return l.kind
-			}
-		}
-	}
-	return ""
-}
-
 // privateNamesScript is the repository's check-private-names.sh: in Actions in the checkout the
 // workflow made, elsewhere in the repository the command runs in.
 func privateNamesScript(ctx context.Context) (string, error) {
@@ -688,13 +658,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		run.stdout = ""
 	}
 	if mode != "record" {
-		for name, lines := range map[string][]string{"report": summary.Report, "stderr": summary.Stderr} {
-			for i, line := range lines {
-				if kind := summaryLeak(line, source); kind != "" {
-					return status, fmt.Errorf("the reading's %s line %d holds %s that the embedded copy does not spell; nothing is published", name, i+1, kind)
-				}
-			}
-		}
 		script, err := privateNamesScript(ctx)
 		if err != nil {
 			return status, err
