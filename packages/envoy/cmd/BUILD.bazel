@@ -14,6 +14,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/cmd/alert-runner:all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",

@@ -743,6 +743,7 @@ filegroup(
         "//packages/envoy/ciphertest:all_files",
         "//packages/envoy/clitest:all_files",
         "//packages/envoy/cmd:all_files",
+        "//packages/envoy/cmd/alert-runner:all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",
