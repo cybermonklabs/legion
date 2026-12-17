@@ -35,7 +35,7 @@ import {
   TRANSCRIPT_READ_FAILED,
   type TranscriptClock,
 } from "./claude-transcript"
-import { SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
+import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
@@ -356,6 +356,39 @@ test("native response blocks group by message ID, tool results attach, and only 
     output: "tool output",
     toolCallId: "toolu_1",
     toolName: "Read",
+  })
+})
+
+// A restore of the transcript that runs after a viewer started watching keeps the transcript's
+// rows for replays and puts none on the wire. When the follower finds the transcript later and its
+// catch-up reads a transcript-only row the restore already keeps, that catch-up is how the watching
+// viewer sees the row: the row goes out once then, at the place the restore gave it.
+test("a transcript-only row a restore keeps goes out when the follower's catch-up reads it", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const dated = native("dated", null, {
+    attachment: { type: "date" },
+    rendered: [{ content: "Today is March 24." }],
+    renderedRole: "system",
+    type: "attachment",
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(dated)}\n`)
+  const view = liveView(configDir)
+  await view.restore()
+  expect(() => view.drawn("e:dated")).toThrow("Expected a frame of e:dated")
+  const row = claudeTimelineRow(dated, SESSION)
+  if (row?.event === undefined) throw new Error("Expected the row's own event")
+  view.publisher.backfill(agentStreamFramesSubject(SESSION), [
+    { event: row.event, position: { at: AT } },
+  ])
+  expect(view.drawn("e:dated")).toMatchObject({
+    at: AT,
+    id: "e:dated",
+    parts: [
+      { text: "Claude Code date context:", type: "text" },
+      { text: "Today is March 24.", type: "text" },
+    ],
   })
 })
 

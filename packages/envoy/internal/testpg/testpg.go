@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -26,6 +27,25 @@ import (
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+
+// imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
+// records no registry digest, so Image would make that Docker pull, which it cannot.
+const imageEnv = "LEGION_TEST_PG_IMAGE"
+
+// A loaded tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl). One that
+// does not end in Image's means the target loads another image than Image, so its cached pass says
+// nothing of the image testpg.URL's other callers start.
+func image(t testing.TB) string {
+	t.Helper()
+	loaded := os.Getenv(imageEnv)
+	if loaded == "" {
+		return Image
+	}
+	if want := "-" + Image[strings.LastIndex(Image, ":")+1:][:8]; !strings.HasSuffix(loaded, want) {
+		t.Fatalf("%s is %s, which does not end in %s, the start of Image's digest: the target loads another image than Image (%s)", imageEnv, loaded, want, Image)
+	}
+	return loaded
+}
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
@@ -46,7 +66,7 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // beside it on every job, target and developer's shell for the same answer. Its database path is
 // ignored exactly as storetest ignores it: the admin connection uses the postgres database.
 //
-// With it unset, Image is started as a container and the whole server ends with the test. A
+// With it unset, image(t) is started as a container and the whole server ends with the test. A
 // developer with a container runtime and no server therefore needs no setup, and a lane that has
 // a server needs no runtime.
 func URL(t testing.TB) string {
@@ -71,7 +91,7 @@ func databaseOn(t testing.TB, raw string) string {
 	return testdb.DatabaseOn(t, server.String(), "", "testpg")
 }
 
-// containerURL starts Image, waits for Postgres to finish its first initialization and be ready
+// containerURL starts image(t), waits for Postgres to finish its first initialization and be ready
 // again, and returns its postgres database's loopback connection URL. The container ends with t.
 // command, where given, replaces the image's own command, as a CI service's `command:` line does
 // (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one,
@@ -84,7 +104,7 @@ func containerURL(t testing.TB, command ...string) string {
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        Image,
+			Image:        image(t),
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},

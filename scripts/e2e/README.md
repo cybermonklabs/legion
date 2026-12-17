@@ -195,6 +195,32 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [first-message-receipt.sh](docs/first-message-receipt.md)
+
+## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
+
+## [first-message-phase.sh](docs/first-message-phase.md)
+
+## [first-message-pod-kind.sh](docs/first-message-pod-kind.md)
+
+## [first-message-revalidate.sh](docs/first-message-revalidate.md)
+
+## [first-message-scope.sh](docs/first-message-scope.md)
+
+## [first-message-removed.sh](docs/first-message-removed.md)
+
+## [first-message-stopped.sh](docs/first-message-stopped.md)
+
+## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
+
+## [first-message-suspension.sh](docs/first-message-suspension.md)
+
+## [first-message-completion.sh](docs/first-message-completion.md)
+
+## [first-message-unkept.sh](docs/first-message-unkept.md)
+
+## [first-message-failed-keep.sh](docs/first-message-failed-keep.md)
+
 ## [next-change-reasons.sh](docs/next-change-reasons.md)
 
 ### [Released-image mode](docs/next-change-reasons.md#released-image-mode)

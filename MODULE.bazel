@@ -449,6 +449,18 @@ go_module_proxy_repository(
     ],
 )
 
+# The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
+# tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
+# alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
+# their module zips nor changes its key when a served commit is added.
+go_module_proxy_repository(
+    name = "go_module_proxy_served",
+    srcs = [
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+    ],
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -546,6 +558,24 @@ http_archive(
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
 
+# The source of each commit production Dispatch served that pi-legion's replay tests build a parser
+# of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
+# its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
+# and no build action reaches GitHub.
+http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
+)
+
 # The checkout install uses @bun_deps' existing public manifest, with its actual
 # dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
@@ -573,4 +603,12 @@ change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 change_base(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
+)
+
+# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
+# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
 )

@@ -48,9 +48,12 @@ func TestQueueActionIntentIsDurableAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestQueueJournalRecordsObservedAutomaticRemovalOnce(t *testing.T) {
+// An enqueue's receipt names its entry by id and enqueuedAt, and adoption keeps that identity: a
+// read of the same id at another enqueuedAt is another entry, and adoption refuses it. The same
+// pair is the control.
+func TestAdoptQueueEntryKeepsTheReceiptsEntryIdentity(t *testing.T) {
 	t.Parallel()
-	s, p, staging := pushStaging(t)
+	s, _, staging := pushStaging(t)
 	if ok, err := s.EndStaging(t.Context(), staging.Repo, staging.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
@@ -58,32 +61,14 @@ func TestQueueJournalRecordsObservedAutomaticRemovalOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ConfirmQueueAction(t.Context(), id, `{"position":1}`); err != nil {
+	enqueued := time.Date(2026, 12, 17, 18, 0, 1, 0, time.UTC)
+	if err := s.ConfirmQueueAction(t.Context(), id, `{"position":1,"entry":"MQE_1","enqueued_at":"2026-12-17T18:00:01Z"}`); err != nil {
 		t.Fatal(err)
 	}
-	var observed time.Time
-	if err := p.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&observed); err != nil {
-		t.Fatal(err)
+	if err := s.AdoptQueueEntry(t.Context(), id, `{"position":1,"entry":"MQE_1","enqueued_at":"2026-12-17T18:00:01Z"}`, enqueued); err != nil {
+		t.Fatalf("adopting the receipt's own entry: %v", err)
 	}
-	recorder, ok := any(s).(interface {
-		RecordQueueRemoval(context.Context, string, int, string, string, time.Time) (bool, error)
-	})
-	if !ok {
-		t.Fatal("queue journal cannot record automatic removals")
-	}
-	for n := range 2 {
-		recorded, err := recorder.RecordQueueRemoval(t.Context(), staging.Repo, 1, "head-1", "FAILED_CHECKS", observed)
-		if err != nil || !recorded {
-			t.Fatalf("removal %d: recorded=%t err=%v", n, recorded, err)
-		}
-	}
-	var count int
-	var reason string
-	var confirmed time.Time
-	if err := p.QueryRow(t.Context(), `select count(*),min(reason),min(confirmed_at) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='removed'`, staging.Repo, staging.ID).Scan(&count, &reason, &confirmed); err != nil || count != 1 || reason != "FAILED_CHECKS" || !confirmed.Equal(observed) {
-		t.Fatalf("removal journal count=%d reason=%s at=%v err=%v", count, reason, confirmed, err)
-	}
-	if recorded, err := recorder.RecordQueueRemoval(t.Context(), staging.Repo, 9, "unowned", "FAILED_CHECKS", observed); err != nil || recorded {
-		t.Fatalf("unowned removal was attributed to bot: %t %v", recorded, err)
+	if err := s.AdoptQueueEntry(t.Context(), id, `{"position":1,"entry":"MQE_1","enqueued_at":"2026-12-17T18:05:09Z"}`, enqueued.Add(5*time.Minute+8*time.Second)); err == nil {
+		t.Fatal("adopted the same entry id at another enqueuedAt as the receipt's entry")
 	}
 }
