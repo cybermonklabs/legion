@@ -438,8 +438,9 @@ func TestOlderManifestReadsTheJobsThatKeptAnArtifact(t *testing.T) {
 // A pull request's run whose newest gate record decided that it tests nothing started no test job,
 // whatever its selection's `started` says: its inventory reads clean and empty, with the line that
 // says why; without the gate record the same run owes every leg; the newest attempt's record
-// governs (attempt 10 over attempt 9); and a record of another run, not JSON, or missing from its
-// artifact is refused.
+// governs (attempt 10 over attempt 9); and a record of another run, of another attempt than its
+// artifact, of a decision no gate writes, not JSON, or missing from its artifact is refused, so
+// no such record suppresses an owed leg.
 func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	write := func(t *testing.T, files map[string]string) string {
 		dir := t.TempDir()
@@ -461,6 +462,9 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	record := func(decision string) string {
 		return `{"run_id": "100", "run_attempt": "1", "decision": "` + decision + `"}`
 	}
+	attempt := func(n, decision string) string {
+		return `{"run_id": "100", "run_attempt": "` + n + `", "decision": "` + decision + `"}`
+	}
 	for _, decision := range []string{"unapproved", "draft", "held", "stale", "testing-now", "tested-before"} {
 		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": record(decision)}), "100")
 		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
@@ -471,17 +475,24 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 		files map[string]string
 		legs  int
 	}{
-		"test":          {map[string]string{"ci-gate-1/gate.json": record("test")}, 2},
-		"no record":     {map[string]string{}, 2},
-		"re-run tested": {map[string]string{"ci-gate-1/gate.json": record("unapproved"), "ci-gate-2/gate.json": record("test")}, 2},
-		"newest held":   {map[string]string{"ci-gate-9/gate.json": record("test"), "ci-gate-10/gate.json": record("held")}, 0},
+		"test":      {map[string]string{"ci-gate-1/gate.json": record("test")}, 2},
+		"no record": {map[string]string{}, 2},
+		"re-run tested": {map[string]string{"ci-gate-1/gate.json": record("unapproved"),
+			"ci-gate-2/gate.json": attempt("2", "test")}, 2},
+		"newest held": {map[string]string{"ci-gate-9/gate.json": attempt("9", "test"),
+			"ci-gate-10/gate.json": attempt("10", "held")}, 0},
 	} {
 		legs, _, err := startedLegs(write(t, c.files), "100")
 		if err != nil || len(legs) != c.legs {
 			t.Fatalf("%s: legs %v, err %v", name, legs, err)
 		}
 	}
-	for gate, want := range map[string]string{`{"run_id": "101", "decision": "held"}`: "is no gate record of run 100",
+	for gate, want := range map[string]string{
+		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
+		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
+		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
+		`{"run_id": "100", "run_attempt": "1", "decision": "tset"}`: `holds the decision "tset", which no gate writes`,
+		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
 		`{`: "ci-gate-1/gate.json", "": "ci-gate-1/gate.json"} {
 		files := map[string]string{"ci-gate-1/gate.json": gate}
 		if gate == "" {

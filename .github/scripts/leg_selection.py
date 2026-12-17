@@ -41,9 +41,12 @@ from pathlib import Path
 # The manifest, in the artifact the targets job uploads.
 SELECTION_ARTIFACT = "ci-targets"
 SELECTION_FILE = "selection.json"
-# The pull request's gate record, in the artifact the gate job uploads.
+# The pull request's gate record, in the artifact the gate job uploads, one each attempt
+# (<name>-<attempt>), and the decisions it may hold (.github/scripts/ci-targets/gate.py's
+# DECISIONS, the closed set the gate writes). A record of any other decision is unread.
 GATE_ARTIFACT = "ci-gate"
 GATE_FILE = "gate.json"
+GATE_DECISIONS = ("test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved")
 # What a started leg owes: the invocation of its ordinary run, or, for a leg of no test, the
 # record ci-leg.sh writes in its place (.github/scripts/ci-leg.sh).
 ORDINARY_BEP = ("ordinary", "bep.json")
@@ -183,20 +186,27 @@ def read_selection(directory, run_id):
 def gate_decision(directory, run_id):
     """The decision of the run's pull-request gate, from the newest attempt's
     <directory>/ci-gate-<attempt>/gate.json, or None where the download holds no gate record
-    (every route but a pull request's has none)."""
+    (every route but a pull request's has none). A record that is not JSON, is of another run,
+    names another attempt than its artifact, or holds a decision outside GATE_DECISIONS is
+    unread: no record and an unreadable one are different answers."""
     attempts = sorted((int(path.name.rsplit("-", 1)[1]), path) for path in Path(directory).glob(f"{GATE_ARTIFACT}-*")
                       if path.name.rsplit("-", 1)[1].isdigit())
     if not attempts:
         return None
-    path = attempts[-1][1] / GATE_FILE
+    attempt, folder = attempts[-1]
+    path = folder / GATE_FILE
     if not path.exists():
-        raise Unreadable(f"{attempts[-1][1]} holds no {GATE_FILE}, so whether run {run_id} tested is unknown")
+        raise Unreadable(f"{folder} holds no {GATE_FILE}, so whether run {run_id} tested is unknown")
     try:
         gate = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise Unreadable(f"{path} cannot be read as JSON ({error}), so whether run {run_id} tested is unknown") from error
-    if not isinstance(gate, dict) or str(gate.get("run_id")) != str(run_id) or not isinstance(gate.get("decision"), str):
+    if not isinstance(gate, dict) or str(gate.get("run_id")) != str(run_id):
         raise Unreadable(f"{path} is no gate record of run {run_id}")
+    if str(gate.get("run_attempt")) != str(attempt):
+        raise Unreadable(f"{path} names attempt {gate.get('run_attempt')}, not the {attempt} its artifact does")
+    if gate.get("decision") not in GATE_DECISIONS:
+        raise Unreadable(f"{path} holds the decision {gate.get('decision')!r}, which no gate writes")
     return gate["decision"]
 
 

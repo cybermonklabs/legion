@@ -22,6 +22,10 @@ const workflowPath = ".github/workflows/ci.yaml"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// gateDecisions is the closed set a pull request's gate writes
+// (.github/scripts/ci-targets/gate.py's DECISIONS, and leg_selection.py's GATE_DECISIONS).
+var gateDecisions = []string{"test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved"}
+
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
 	ID      int64  `json:"id"`
@@ -192,7 +196,10 @@ func (l leg) unreported(results map[string]bool) []string {
 // or "" where the download holds no gate record: every route but a pull request's has none. A run
 // whose gate decided anything but `test` started no test job, whatever its selection's `started`
 // says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the same
-// rule). A record that is missing from its artifact, is not JSON, or is another run's, is an error.
+// rule). A record that is missing from its artifact, is not JSON, is another run's, names another
+// attempt than its artifact, or holds a decision outside gateDecisions, the closed set the gate
+// writes, is an error: no record and an unreadable one are different answers
+// (.github/scripts/leg_selection.py holds the same contract for the Python readers).
 func gateDecision(dir, id string) (string, error) {
 	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
 	if err != nil {
@@ -213,8 +220,9 @@ func gateDecision(dir, id string) (string, error) {
 		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
 	}
 	var gate struct {
-		RunID    json.Number `json:"run_id"`
-		Decision *string     `json:"decision"`
+		RunID      json.Number `json:"run_id"`
+		RunAttempt json.Number `json:"run_attempt"`
+		Decision   *string     `json:"decision"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -223,6 +231,14 @@ func gateDecision(dir, id string) (string, error) {
 	}
 	if gate.RunID.String() != id || gate.Decision == nil {
 		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json is no gate record of run %s", id, name, id)
+	}
+	if gate.RunAttempt.String() != strconv.Itoa(newest) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json names attempt %s, not the %d its artifact does",
+			id, name, gate.RunAttempt.String(), newest)
+	}
+	if !slices.Contains(gateDecisions, *gate.Decision) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json holds the decision %q, which no gate writes",
+			id, name, *gate.Decision)
 	}
 	return *gate.Decision, nil
 }
