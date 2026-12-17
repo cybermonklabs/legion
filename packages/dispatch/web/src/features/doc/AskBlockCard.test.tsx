@@ -24,6 +24,7 @@ import {
 import { api, type WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
+  ArtifactText,
   Ask,
   AskRead,
   Comment,
@@ -630,6 +631,15 @@ test("a block whose live text names no source takes no other document's ask unde
   });
   // Until the live text is read, nothing names a source.
   expect(servedAskOfBlock([sameIdElsewhere], undefined, "artifact-copy", "b-1")).toBeUndefined();
+  // Nor does a text with no `asks` member, as Dispatch answers a document that holds no ask block
+  // (the server's textAsks), whatever its words say.
+  const noAskBlock: ArtifactText = {
+    markdown: `\`\`\`\n:::ask{#b-1 state="answered" copied_from="ask-elsewhere"}\n\`\`\`\n`,
+    token: "sha256:notes",
+    unsettled: false,
+    version: 1,
+  };
+  expect(servedAskOfBlock([sameIdElsewhere], noAskBlock, "artifact-copy", "b-1")).toBeUndefined();
   // The block's own ask is read whatever the text says.
   const own = servedAskOfBlock([sameIdElsewhere], open, "artifact-notes", "b-1");
   expect(own).toEqual({ ask: sameIdElsewhere });

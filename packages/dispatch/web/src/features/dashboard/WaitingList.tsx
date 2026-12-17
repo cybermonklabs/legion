@@ -127,9 +127,10 @@ function StaleItem({
 
 /** The Waiting list's renderer of a decision's text: the text below the heading the card draws,
  *  by `RowText`, so neither a heading of the text nor the plain block that names it is drawn
- *  again (`textBelowHeading`, as the margin's renderer reads it). An answer with no reading is
- *  split with the text's own extent (`DecisionText.wholeText`), so a whole text's one leading
- *  byte order mark is dropped first. The card hands its renderer a new text object on each of
+ *  again (`textBelowHeading`, as the margin's renderer reads it). An answer with no reading - an
+ *  empty text, or one whose tree the server could not encode (`pmdoc/display_json.go`) - is split
+ *  with the text's own extent (`DecisionText.wholeText`), so a whole text's one leading byte order
+ *  mark is dropped first. The card hands its renderer a new text object on each of
  *  its renders, and the list draws each item again whenever Dashboard draws it, so the body is
  *  made again only when the words, their reading, their extent or the name change: a body made
  *  from a reading holds a new copy of it (`tree`), which paints the text again and replaces the
@@ -162,7 +163,7 @@ function DecisionItem({
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
-  const documentId = decisionDocumentId(issue, decision);
+  const documentId = decisionDocumentId(decision);
   const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   // The card is made from the entry alone, and the statements' names are put in after, so a new

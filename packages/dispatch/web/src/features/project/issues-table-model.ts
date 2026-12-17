@@ -133,9 +133,11 @@ export interface CreatedMembers {
   readonly created_by?: Actor | null;
 }
 /** When the issue was created, or undefined from a server of the release before the one that
- *  added `created_at`. Every caller branches on it: `compareTimestamps` and `<Timestamp>` both
- *  need a time that parses. Without that branch, `IssuesTable.test.tsx`'s "a row a server sends
- *  without created_by or created_at renders, with no author and no time" fails. */
+ *  added `created_at`. The Created column's cell and `compareCreated` branch on it, since
+ *  `<Timestamp>` and `compareTimestamps` both need a time that parses; without that branch,
+ *  `IssuesTable.test.tsx`'s "a row a server sends without created_by or created_at renders, with
+ *  no author and no time" fails. The Created filter reads `created_at` as it stands, through
+ *  `ageOf`, which files a time it cannot parse as Older. */
 export const createdAt = (issue: CreatedMembers): string | undefined => issue.created_at;
 /** Who created the issue, or null: both a server that says nobody did and one of the release
  *  before the one that added `created_by`, which says nothing at all. Either reads as Unknown,
@@ -252,18 +254,7 @@ export const COLUMNS: readonly ColumnSpec[] = [
     id: "created",
     size: 120,
     min: 148,
-    // A server of the release before the one that added `created_at` sends none, so the filter
-    // asks `createdAt` and files a row without a time under Older, the bucket an issue old
-    // enough to come from that release would reach anyway. `AGES` keeps its four values. No row
-    // of the suite fails without this one, since `ageOf` buckets an unreadable time as Older
-    // through `NaN`; it says the case rather than resting on that.
-    filter: one(
-      (item) => {
-        const at = createdAt(item.issue);
-        return at === undefined ? "Older" : ageOf(at);
-      },
-      { order: AGES }
-    ),
+    filter: one((item) => ageOf(item.issue.created_at), { order: AGES }),
   },
   {
     id: "updated",

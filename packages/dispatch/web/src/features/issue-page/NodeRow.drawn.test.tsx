@@ -34,6 +34,7 @@ import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   NOTHING_PUBLISHED,
@@ -1829,6 +1830,72 @@ test("an ask, a comment and a message draw the server's reading of their text", 
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A node whose read sends no reading of its text - the server leaves out a tree it could not
+// encode, and its reader falls back to the markdown beside it (`pmdoc/display_json.go`'s
+// `encodeDisplayTree`) - is parsed on the page by the shared engine and drawn through the renderer
+// from that parse, as a reading is: the reader sees bold words, never the asterisks the author
+// typed.
+test("a node whose read sends no reading of its text draws its bold words in a strong, with no asterisks", () => {
+  const view = renderRow(
+    node({ id: "spec#b-r1", text: "Ship the **bold** words.", type: "requirement" })
+  );
+  try {
+    const words = view.container.querySelector("[data-node-words]");
+    expect(words?.querySelector("strong")?.textContent).toBe("bold");
+    expect(words?.textContent).toBe("Ship the bold words.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The same for a worded link to a role in such a text: it is drawn as a link in the words its
+// author gave it, never as its markdown with the role's name written where its address stood.
+test("a node whose read sends no reading of its text draws a worded link as its words, with none of its markdown", async () => {
+  const view = renderRow(
+    node({ id: "comment-1", text: "[my words](dispatch://role/reviewer)", type: "comment" }),
+    { parties: { role: "reviewer" } }
+  );
+  try {
+    const words = view.container.querySelector("[data-node-words]");
+    const link = await waitFor(() => {
+      const found = words?.querySelector("a");
+      expect(found?.textContent).toBe("my words");
+      return found;
+    });
+    expect(link?.getAttribute("href")).toBe("/agents?role=reviewer");
+    expect(words?.textContent).toBe("my words");
+  } finally {
+    view.unmount();
+  }
+});
+
+// Where the engine's load fails, such a text is never parsed, and the row draws its words as the
+// characters they are, as a row with a reading draws its words with no engine, never nothing for
+// good; while the load is pending it draws nothing, so no mark shows raw meanwhile. This file
+// loads the engine, so the row stands a load that is pending, and then fails, in its place.
+test("a node whose read sends no reading of its text draws nothing while the engine loads, and its characters once the load fails", async () => {
+  const load = Promise.withResolvers<void>();
+  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
+  try {
+    const text = "Ship the **bold** words.";
+    const view = renderRow(node({ id: "spec#b-r1", text, type: "requirement" }));
+    try {
+      const words = () => view.container.querySelector("[data-node-words]")?.textContent;
+      expect(words(), "the row drew its words while the engine was loading").toBe("");
+      await act(async () => {
+        load.reject(new Error("the engine's chunk did not load"));
+      });
+      await waitFor(() => expect(words()).toBe(text));
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    loaded.mockRestore();
+    warm.mockRestore();
   }
 });
 

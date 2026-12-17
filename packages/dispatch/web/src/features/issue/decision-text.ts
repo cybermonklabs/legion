@@ -85,8 +85,9 @@ const PLAIN_TITLE_MARKDOWN = /^(?![-*+>][ \t]|\d+[.)][ \t]|-{3,}$)[^\n`*_~[\]<>\
 const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
 
 /** Whether a markdown block holds only plain text that a card's title shows in full. Used only
- *  in the rolling-deploy fallback with no server reading, so a formatted or reference-bearing
- *  first line stays in the body there too. */
+ *  for an answer that carried no reading - a tree the server could not encode, which it leaves
+ *  out (`pmdoc/display_json.go`'s `encodeDisplayTree`) - so a formatted or reference-bearing first
+ *  line stays in the body there too. */
 function isPlainTitleMarkdown(markdown: string): boolean {
   if (markdown === "" || markdown.startsWith(UNSURE_PREFIX)) return false;
   if (!PLAIN_TITLE_MARKDOWN.test(markdown) || AUTOLINK_ADDRESS.test(markdown)) return false;
@@ -106,14 +107,16 @@ function holdsNoReference(text: string): boolean {
 const BLANK_LINE = /\n[ \t\r]*\n/;
 
 /** The blocks of a decision's markdown as the server's Markdown parser divides them, for an
- *  answer that carried no reading of it. A whole stored text (`extent.wholeText`) is read past
- *  the one byte order mark it may start with (`leadingMarkLength`), as the server reads it; the
- *  rest is split at its blank lines (`BLANK_LINE`), each block is trimmed as Go's
- *  `strings.TrimSpace` trims it (`goTrimSpace`), and an empty block is left out. So every block
- *  is a piece of the text: a U+FEFF a block starts with is its first character, never a byte
- *  order mark, and a read of the block as a piece judges it as the server judges that character
- *  in its place. `trim` would cut every leading U+FEFF, so a block would lose that character. A
- *  view that hands a block to the browser's Markdown parse spells it first (`pieceMarkdown`). */
+ *  answer that carried no reading of it: an empty text, which has no tree, or one whose tree the
+ *  server could not encode (`pmdoc/display_json.go`'s `encodeDisplayTree`). A whole stored text
+ *  (`extent.wholeText`) is read past the one byte order mark it may start with
+ *  (`leadingMarkLength`), as the server reads it; the rest is split at its blank lines
+ *  (`BLANK_LINE`), each block is trimmed as Go's `strings.TrimSpace` trims it (`goTrimSpace`), and
+ *  an empty block is left out. So every block is a piece of the text: a U+FEFF a block starts with
+ *  is its first character, never a byte order mark, and a read of the block as a piece judges it
+ *  as the server judges that character in its place. `trim` would cut every leading U+FEFF, so a
+ *  block would lose that character. A view that hands a block to the browser's Markdown parse
+ *  spells it first (`pieceMarkdown`). */
 function markdownPieces(markdown: string, { wholeText = false }: TextExtent): string[] {
   return markdown
     .slice(wholeText ? leadingMarkLength(markdown) : 0)
@@ -144,14 +147,14 @@ export function pieceMarkdown(piece: string): string {
  *  the plain heading shows all of that block. In the server's reading of the text, its top-level
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
  *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
- *  a pod of the build before this one serves none during a rolling deploy - `text` is the
- *  markdown, with the extent the decision's text has (`extent`): it is divided into blocks by
- *  `markdownPieces`, which drops a whole text's one leading byte order mark before it splits, so
- *  every block is a piece of the text and a view reads each as a piece. A block that opens with
- *  `#` is a heading, and the first block names the decision where it equals `name` and holds
- *  plain text alone (`isPlainTitleMarkdown`), since the name there is the first line of the
- *  markdown (`decisionName`). A multi-line paragraph, a directive fence, or a block with a link,
- *  mark, image or reference stays in the body. */
+ *  a tree the server could not encode, which it leaves out (`pmdoc/display_json.go`'s
+ *  `encodeDisplayTree`) - `text` is the markdown, with the extent the decision's text has
+ *  (`extent`): it is divided into blocks by `markdownPieces`, which drops a whole text's one
+ *  leading byte order mark before it splits, so every block is a piece of the text and a view
+ *  reads each as a piece. A block that opens with `#` is a heading, and the first block names the
+ *  decision where it equals `name` and holds plain text alone (`isPlainTitleMarkdown`), since the
+ *  name there is the first line of the markdown (`decisionName`). A multi-line paragraph, a
+ *  directive fence, or a block with a link, mark, image or reference stays in the body. */
 export function blocksBelowHeading(
   text: string,
   name: string | undefined,

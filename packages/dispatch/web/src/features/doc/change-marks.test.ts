@@ -25,15 +25,17 @@ function render(markdown: string, rawHtml: RawHtml = "refuse"): ProseMirrorNode 
 
 /** The baseline the approval column carries: the stored text of the version the one on screen is
  *  marked against, with the reading the server sent of it. The page's own engine reads a text
- *  into the same document Go's version-mode read does (what the pmdoc differential holds equal),
- *  and a text the parser refuses carries no reading, as it does from the server. */
+ *  into the same document Go's version-mode read does (what the pmdoc differential holds equal).
+ *  A text that engine refuses gets no reading here, as a text whose tree failed to encode arrives
+ *  (`pmdoc/display_json.go`), and the page's own parse of it then refuses it too. */
 function baselineOf(markdown: string): ChangeBaseline {
   const doc = loadedEngine()?.parse(markdown);
   return { markdown, tree: doc === undefined ? undefined : (doc.toJSON() as DisplayTree) };
 }
 
-/** A baseline as the server answers a version whose text is empty: the stored text, and no
- *  reading at all. */
+/** A baseline as the server answers a text it sends no tree of: the stored text, and no reading
+ *  at all. That is an empty text, which the server builds no tree for (`text_trees.go`), and a
+ *  text whose tree failed to encode (`pmdoc/display_json.go`'s `encodeDisplayTree`). */
 function baselineWithoutTree(markdown: string): ChangeBaseline {
   return { markdown, tree: undefined };
 }
@@ -191,6 +193,40 @@ test("a baseline whose version held no text marks nothing", () => {
     text: [],
     widgets: [],
   });
+});
+
+// The server leaves out a tree it could not encode, and its reader falls back to the markdown
+// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The approver must still be shown
+// what changed: the text is parsed by the engine the tree would have been drawn with, and marks
+// the same blocks.
+test("a baseline whose tree failed to encode is parsed into the same marks", () => {
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
+  const doc = render("# Plan\n\nThe plan ships behind a canary today.\n");
+  const text = "The plan ships behind a canary today.";
+
+  expect(changeMarksAgainst(baselineWithoutTree(baseline), doc)).toEqual({
+    text: [
+      { blockIndex: 1, className: CHANGED_BLOCK_CLASS },
+      {
+        blockIndex: 1,
+        className: ADDED_WORDS_CLASS,
+        range: { from: text.indexOf("canary"), to: text.indexOf("canary") + "canary".length },
+      },
+    ],
+    widgets: [
+      {
+        blockIndex: 1,
+        className: REMOVED_WORDS_CLASS,
+        offset: text.indexOf("canary"),
+        text: "flag",
+      },
+      { blockIndex: 2, className: REMOVED_BLOCK_CLASS, text: "The old note." },
+    ],
+  });
+  // The two answers are one document: a baseline read with its tree or without one marks alike.
+  expect(changeMarksAgainst(baselineWithoutTree(baseline), doc)).toEqual(
+    changeMarksAgainst(baselineOf(baseline), doc)
+  );
 });
 
 test("a baseline the engine refuses marks nothing", () => {

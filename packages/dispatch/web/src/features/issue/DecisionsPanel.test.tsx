@@ -897,6 +897,34 @@ test("a decision's references are read from its own markdown, not from the words
   }
 });
 
+// The server leaves out a tree it could not encode, and its reader falls back to the markdown
+// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The panel draws such a decision the
+// way every other view does: it splits the markdown itself and parses each block, so the
+// decision keeps its body, its doubt and its Change.
+test("a decision whose tree failed to encode is still drawn, quoted and marked unsure", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow.",
+      text_tree: undefined,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
+    await waitFor(() =>
+      expect(within(waiting).getByTestId("decision-unsure")).toHaveTextContent(
+        "the index may be slow."
+      )
+    );
+    await user.click(within(waiting).getByRole("button", { name: "Change" }));
+    expect(within(waiting).getByTestId("decision-quote").textContent).toBe("A log is enough.");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's
 // `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The shared
 // card draws that level and reason below the body, once.

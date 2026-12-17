@@ -1,9 +1,4 @@
-import {
-  askOpenerAttributes,
-  askOpenerLines,
-  askOpeners,
-  parseBlockPointerValue,
-} from "@legion/contracts/dispatch-block-ref";
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
@@ -215,8 +210,7 @@ export interface AskBlockFacts {
  * that source ask, the one the document's live text names as the copy's (`copied_from`), and the
  * `dispatch://` address of the document it is on (`copiedFrom`, `copied_from_document`), from
  * `GET /api/v1/issues/{key}/asks` or a project document's asks (`servedAskOfBlock`). Otherwise
- * what the document's live text answers for the block in its `asks` member, or, from a Dispatch
- * of the release before, which sends none, renders on the block's opening line (`rendered`,
+ * what the document's live text answers for the block in its `asks` member (`rendered`,
  * `liveAskOf`): a copy on a project document reads its source there, since no route lists the
  * asks of a project's other documents. A person's answer is held on the ask alone, so a block
  * reads its state and answer from here.
@@ -302,8 +296,7 @@ function servedAnswer({ ask, copiedFrom }: Extract<ServedAsk, { ask: Ask }>): An
 }
 
 /** The answer a block's attributes record, as a version written before the answer left the
- *  document holds it, or as the live text of a Dispatch of the release before renders it
- *  (`renderedAskOf`). A block that records no state is open: the server writes an ask's state into
+ *  document holds it. A block that records no state is open: the server writes an ask's state into
  *  a block or nobody does, and the editor's schema gives the attribute no default, so a block it
  *  was never written into, or that settlement took it off, holds none. */
 function recordedAnswer(attrs: Readonly<Record<string, unknown>>): AnswerFacts {
@@ -343,46 +336,20 @@ export function servedAskOf(
 }
 
 /**
- * The ask the block `blockId` shows, as `markdown`, a document's live text (`GET
- * /api/v1/artifacts/{id}/text`) from a Dispatch of the release before, renders it on the block's
- * opening line: that server writes there, from the store, the state, answer, answerer and time of
- * the block's own ask, or of the ask on another document of the owner the block is a copy of,
- * with that ask's id and document (`copied_from`, `copied_from_document`). A Dispatch of this
- * release writes none of them into the text and answers them in its `asks` (`liveAskOf`). Only a
- * real opener of the block counts, as the CLI reads one (`askOpenerLines`, `askOpeners`), and its
- * attributes are read as the CLI reads them (`askOpenerAttributes`): a line that quotes the opener
- * in fenced code or in front matter is the document's own text. Undefined where the text renders
- * the block no state, or holds no real opener of it, or more than one.
- */
-// kept for one release: release-before-text
-export function renderedAskOf(
-  markdown: string | undefined,
-  blockId: string
-): ServedAsk | undefined {
-  const openers = markdown === undefined ? [] : askOpeners(askOpenerLines(markdown), blockId);
-  const ask = openers.length === 1 ? askOpenerAttributes(openers[0]) : undefined;
-  return ask?.state === undefined ? undefined : { rendered: recordedAnswer(ask) };
-}
-
-/**
  * The ask the block `blockId` shows in `text`, a document's live text (`GET
  * /api/v1/artifacts/{id}/text`): the entry of its `asks` member for the block, which the server
  * reads from the block's own ask, or from the ask on another document of the owner the block is a
  * copy of, with that ask's id and document. It is where a copy on a project document reads its
- * source, which no read the page makes lists. A Dispatch of the release before sends no `asks`
- * and renders the same on the block's opening line, which is read instead (`renderedAskOf`).
- * Undefined where the text has no entry for the block with a state - a block no ask stands
- * behind yet - or more than one entry for it.
+ * source, which no read the page makes lists. Undefined where the text has no entry for the block
+ * with a state - a block no ask stands behind yet - or more than one entry for it, and where the
+ * text has no `asks` member, which the server leaves out only for a document that holds no ask
+ * block (textAsks in packages/envoy/internal/dispatch/docs/ask_text.go).
  */
 export function liveAskOf(
-  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
+  text: { readonly asks?: readonly TextAsk[] | null } | undefined,
   blockId: string
 ): ServedAsk | undefined {
-  // kept for one release: release-before-text
-  if (text?.asks === undefined || text.asks === null) {
-    return renderedAskOf(text?.markdown, blockId);
-  }
-  const entries = text.asks.filter((entry) => entry.block_id === blockId);
+  const entries = (text?.asks ?? []).filter((entry) => entry.block_id === blockId);
   const entry = entries.length === 1 ? entries[0] : undefined;
   if (entry?.state === undefined) {
     return undefined;
@@ -416,7 +383,7 @@ export function liveAskOf(
  */
 export function servedAskOfBlock(
   asks: readonly Ask[],
-  text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
+  text: { readonly asks?: readonly TextAsk[] | null } | undefined,
   artifactId: string,
   blockId: string
 ): ServedAsk | undefined {

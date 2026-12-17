@@ -795,9 +795,9 @@ test("a project-document hit is grouped under the document and opens it; a messa
 // new search.
 //
 // The route answers every search of the term itself: no seeding makes a statement run 15 s. The
-// bar sends two searches of it (`useTieredSearch`): the keystroke's, which asks for the keyword
-// leg alone (`keywords_only=true`, on /api/v1/search/results), and the pause's, which asks for
-// meaning too (/api/v1/search). The list is the keystroke's until the pause's search has an
+// bar sends two searches of it to /api/v1/search/results (`useTieredSearch`): the keystroke's,
+// which asks for the keyword leg alone (`keywords_only=true`), and the pause's, which leaves that
+// out and asks for meaning too. The list is the keystroke's until the pause's search has an
 // answer, which it never has here, so "Search failed." and its Retry are the keystroke's, and
 // the requests counted are that search's. The bar draws the failure only once the app has given
 // the search up, every retry its policy makes included, so the count read beside it is settled.

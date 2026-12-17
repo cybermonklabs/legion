@@ -189,6 +189,13 @@ function baselineOf(markdown: string): ChangeBaseline {
   return { markdown, tree: treeOf(markdown) };
 }
 
+/** A baseline as the server answers a version it sends no tree of: the stored text, and no
+ *  reading at all - a version whose tree failed to encode (`pmdoc/display_json.go`'s
+ *  `encodeDisplayTree`), or an empty one (`text_trees.go`). */
+function baselineWithoutTree(markdown: string): ChangeBaseline {
+  return { markdown, tree: undefined };
+}
+
 /** The first question block of `markdown`, as the engine parses it: the node the editor's own
  *  `ask` node view is constructed from. */
 function askNodeOf(markdown: string): ProseMirrorNode {
@@ -208,10 +215,10 @@ function askNodeOf(markdown: string): ProseMirrorNode {
  *  constructs none itself, so the test constructs the one the version needs (`Inbox.test.tsx`
  *  does the same for a live document). The block is appended as the text lands, under whichever
  *  write puts it there: a version draws the reading the server sent (`setDocumentJSON`), and one
- *  that arrived with no reading writes its own markdown instead (`setMarkdown`), which is the
- *  fallback this change gives the version view. Either replaces everything in the editor's
- *  root. `serverAttrs` are the server-owned attributes the block's opening line holds in the
- *  version, which the server's reading carries and the read-only parse of the markdown drops. */
+ *  whose tree failed to encode, which arrived with no reading, writes its own markdown instead
+ *  (`setMarkdown`). Either replaces everything in the editor's root. `serverAttrs` are the
+ *  server-owned attributes the block's opening line holds in the version, which the server's
+ *  reading carries and the read-only parse of the markdown drops. */
 function drawAskBlock(
   markdown: string,
   serverAttrs: Readonly<Record<string, unknown>> = {}
@@ -563,6 +570,47 @@ test("an approval draws the latest version marked against the version it follows
     const marks = changeMarksAgainst(baselineOf(baseline), renderedDocument(latest));
     expect(marks.text.length).toBeGreaterThan(0);
     expect(drawn[0]).toEqual(marks);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The server leaves out a tree it could not encode, and its reader falls back to the markdown
+// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). Read as a tree alone, such an answer
+// would leave the approver with an unmarked document and a "Next change" control with nothing to
+// step to: the text is the baseline either way.
+test("an approval marks the version against a baseline whose tree failed to encode", async () => {
+  await warmMarkdownRenderer();
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const drawn: ChangeDecorations[] = [];
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    createEditor: recordMarks(latest, drawn, { paintMarks: true }),
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          versions: [version(3), version(4)],
+        }),
+        { 4: latest }
+      );
+      client.setQueryData(
+        ["artifact", "artifact-1", "version", 3],
+        versionTextWithoutTree(3, baseline)
+      );
+    },
+  });
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    await waitFor(() => expect(drawn).toHaveLength(1));
+    const marks = changeMarksAgainst(baselineWithoutTree(baseline), renderedDocument(latest));
+    expect(marks.text.length).toBeGreaterThan(0);
+    expect(drawn[0]).toEqual(marks);
+    // The marked blocks are what the head offers to step through.
+    expect(await screen.findByRole("button", { name: "Next change" })).toBeDefined();
   } finally {
     view.unmount();
   }
@@ -1858,6 +1906,14 @@ function versionText(number: number, markdown: string): ArtifactVersionText {
   };
 }
 
+/** The same answer for a text the server sends no tree of: the version's markdown, and no
+ *  reading of it at all. The server leaves `markdown_tree` out for a text it builds none of
+ *  (`text_trees.go`) and for one whose tree failed to encode (`pmdoc/display_json.go`'s
+ *  `encodeDisplayTree`), whose reader falls back to the markdown. */
+function versionTextWithoutTree(number: number, markdown: string): ArtifactVersionText {
+  return { ...versionText(number, markdown), markdown_tree: undefined };
+}
+
 /** An approval request whose version read is held, so a row decides when the column can be
  *  written: the question is drawn from the first frame, and the document settles and its own
  *  reads land before the version does. */
@@ -2042,6 +2098,42 @@ test.each([
     }
   }
 );
+
+// The same version as the row above, answered with no reading because its tree failed to encode
+// (`pmdoc/display_json.go`'s `encodeDisplayTree`): its markdown alone. The column draws it by
+// parsing that text (`VersionView`), and the question block in it is hosted and carded as it is
+// for a drawn reading, so the approver reads the decision rather than a message about a document
+// the answer carried.
+test("an approval draws the ask card of a version whose tree failed to encode", async () => {
+  await warmMarkdownRenderer();
+  const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    createEditor: drawAskBlock(latest),
+    seed: (client) => {
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        })
+      );
+      client.setQueryData(
+        ["artifact", "artifact-1", "version", 4],
+        versionTextWithoutTree(4, latest)
+      );
+    },
+  });
+
+  try {
+    const drawn = await screen.findByLabelText("Document version 4");
+    expect(await within(drawn).findByText("Decision")).toBeDefined();
+    expect(drawn.querySelector('[data-dispatch-ask-pill="high"]')).not.toBeNull();
+    expect(screen.queryByText("Could not load this document version.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
 // for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it

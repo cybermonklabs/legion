@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -800,7 +801,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["The parser lands on Friday.", `/issues/CORE-9/comments/${comment}`],
     ]);
     const [projectRow, bothRow, issueRow, commentRow] = referenceRows;
-    // A document's row names its owner, as a member's does.
+    // A document's row names its owner.
     expect(projectRow).toHaveTextContent("CORE");
     expect(projectRow).toHaveTextContent("artifact · via comment");
     expect(bothRow).toHaveTextContent("CORE-7");
@@ -905,7 +906,7 @@ const addressedMessage = "ffffffff-0000-4000-8000-000000000008";
 const addressedName = "Decided in dispatch://CORE-2 on **Friday**.";
 
 /** An answer whose one row is OPS-1's `kind` `id`, `addressedComment` unless given, carrying
- *  `nameTree` as its `name_tree`. */
+ *  `nameTree` as its `name_tree`, or no `name_tree` where it is undefined. */
 function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
@@ -970,6 +971,17 @@ async function withAddressedRow(
 // `Decided in dispatch://CORE-2 on **Friday**.`.
 test("a references row reads an issue reference in its name as its key alone", async () => {
   await withAddressedRow(addressedAnswer(displayTree(addressedName)), (link) => {
+    expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
+    expect(link.textContent).not.toContain("dispatch://");
+  });
+});
+
+// Dispatch sends a row's name with no tree where the tree failed to encode (`pmdoc.DisplayJSONOf`
+// answers none and leaves the reader the markdown beside it): the tab reads the name's parse on
+// the page in its place, never the characters as written, so the address still reads as its key
+// alone.
+test("a references row sent with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
+  await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
   });
@@ -1161,6 +1173,57 @@ test("a References row for a block of a deleted comment draws the deleted line a
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
+  }
+});
+
+// An agent's artifact belongs to the session whose conversation holds it, its node's parent
+// (`refs/graph.go`'s `loadArtifactNodes`), so its row names that agent through `AgentName`, a link
+// to its live conversation, where a document of an issue or of a project names those.
+test("a References row for an agent's artifact names the agent whose conversation holds it", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "host",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "host",
+        open_asks: 0,
+        roles: [],
+        session_id: "planner-session",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
+  const { drawnRow, getIssueReferences, listArtifacts, view } = renderReferenceRow("links", {
+    kinds: ["mentions"],
+    name: "shot.png",
+    node: graphNode({
+      id: "artifact-shot",
+      kind: "artifact",
+      parent: { id: "planner-session", kind: "session" },
+      project: "",
+      ref: "dispatch://agent/planner-session/artifact/shot-png",
+    }),
+    via: { id: "comment-1", kind: "comment" },
+  });
+
+  try {
+    const row = await drawnRow();
+    expect(within(row).getByRole("link", { hidden: true, name: "shot.png" })).toHaveAttribute(
+      "href",
+      "/agents/planner-session/artifacts/shot-png"
+    );
+    const owner = await within(row).findByRole("link", { hidden: true, name: "Planner" });
+    expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
+    expect(row).toHaveTextContent("agent Planner · artifact · via comment");
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    listAgentStates.mockRestore();
   }
 });
 

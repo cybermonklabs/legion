@@ -271,8 +271,7 @@ export interface TreeNode {
    *  block's whole stored text. A tree draws such a decision with the words of its own content,
    *  the readings it closes with left out as `pmdoc.TypedContent` leaves them, which is how the
    *  reader's edit of its row is read too (`own-act.ts`'s `drawnWords`, `editNote`). Absent on a
-   *  decision a server of the release before read as a section (`withEntries`), on one the
-   *  decisions read sent no reading of, and on every other node. */
+   *  decision the decisions read sent no reading of, and on every other node. */
   readonly decisionBlock?: true;
   /** When its author deleted this comment or message, as its read stores the time
    *  (`deleted_at`); absent on every other node. A deleted post keeps its place in the tree and

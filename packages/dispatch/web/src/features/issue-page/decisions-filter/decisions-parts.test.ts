@@ -80,7 +80,7 @@ function partsOf(
   const decisions = decisionsRead(made);
   return decisionsParts({
     asks,
-    changes: decisionChanges(decisions, comments, issueDetails(), specBlocks(made)),
+    changes: decisionChanges(decisions, comments, specBlocks(made)),
     decisions,
     issueKey: KEY,
     nodeIdOf,

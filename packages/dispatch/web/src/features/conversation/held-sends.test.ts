@@ -869,7 +869,8 @@ async function keptSaveIn(tab: KeptTab): Promise<KeptSave> {
  *  keep spreads that request again and builds the edit as `{base, carried, id}` (`keptRequestOf`
  *  there): every other field of the edit is gone, and every other field of the request stays. It
  *  writes the entry again with the fields it knows (`#keep` there, with no `made`), the request it
- *  sent as it read it (`keptRequest` there, a spread), and the name it read the write under. */
+ *  sent as it read it (`keptRequest` there, a spread), the name it read the write under, and the
+ *  place it showed it: Pending changes (`indicator`), since it takes such a save up in no editor. */
 function rewrittenByTheBuildBefore(
   save: KeptSave,
   refusal: KeptRefusal,
@@ -884,6 +885,7 @@ function rewrittenByTheBuildBefore(
       request: { ...request, edit: { base: edit.base, carried: edit.carried, id: edit.id } },
     },
     pressedAt,
+    presentation: "indicator",
     state: { refusal, status: "refused" },
   };
 }

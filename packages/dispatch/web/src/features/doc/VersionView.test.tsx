@@ -52,8 +52,10 @@ function renderVersionView({
   highlight: { by: string; id: string; quote: string } | undefined;
   markdown: string;
   /** The server's reading of `markdown`, when a row needs the one it built itself; the page's
-   *  own reading of that text otherwise. */
-  markdownTree?: DisplayTree;
+   *  own reading of that text otherwise; and none, for an empty text, which the server builds no
+   *  tree for (`text_trees.go`), or `null`, for a text whose tree failed to encode, which the
+   *  server leaves out (`pmdoc/display_json.go`'s `encodeDisplayTree`). */
+  markdownTree?: DisplayTree | null;
   /** The answer `/auth/whoami` holds before the first render; `null` leaves the key unset, for a
    *  row where the person arrives after the version's text. */
   whoAmI?: AuthenticatedUser | null;
@@ -73,7 +75,8 @@ function renderVersionView({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown,
-    markdown_tree: markdownTree ?? treeOf(markdown),
+    markdown_tree:
+      markdownTree === null || markdown === "" ? undefined : (markdownTree ?? treeOf(markdown)),
     named: false,
     number: 1,
     summary: null,
@@ -335,6 +338,82 @@ test("VersionView shows what refused the version instead of an empty document", 
   }
 });
 
+// The server builds no reading of an empty text (`text_trees.go`), so a version that holds no
+// text arrives with its markdown alone. It is drawn from that markdown, as the empty document it
+// is, rather than refused as a version that could not be loaded.
+test("VersionView draws a version whose text is empty from its markdown", async () => {
+  const { editors, view } = renderVersionView({ highlight: undefined, markdown: "" });
+
+  try {
+    await waitFor(() => expect(editors[0]?.markdown).toBe(""));
+    expect(editors[0]?.documentJSON).toBeUndefined();
+    expect(within(view.container).queryByText("Could not load this document version.")).toBeNull();
+    expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The server leaves out a tree it could not encode, and its reader falls back to the markdown
+// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The version is a stored text like
+// every other, so it is drawn by parsing that markdown rather than refused: a reader who is told
+// the version could not be loaded has lost a document the answer carried.
+test("VersionView draws a version whose tree failed to encode from its markdown", async () => {
+  const markdown = "The plan **ships** behind a canary.";
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown,
+    markdownTree: null,
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.markdown).toBe(markdown));
+    expect(editors[0]?.documentJSON).toBeUndefined();
+    expect(within(view.container).queryByText("Could not load this document version.")).toBeNull();
+    expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The reader who followed a comment's deep link into such a version must still be taken to the
+// quote: the highlight is embedded in a tree, and where the answer carried none it is embedded
+// in the editor's own reading of the markdown the view has just drawn. Telling that reader the
+// range is gone, with the quote right there in the text, is the one reading this view must not
+// make.
+test("VersionView marks the highlighted quote of a version whose tree failed to encode", async () => {
+  const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const { editors, view } = renderVersionView({
+    createEditor: (inner) => async (root, options) => {
+      const handle: EditorHandle = await inner(root, options);
+      const state = handle.view.state as unknown as { doc: ProseMirrorNode };
+      // What `setMarkdown` leaves the real editor reading, which the fake's own state carries
+      // nothing of: the document the quote is embedded in.
+      state.doc = renderedDocument(markdown);
+      return handle;
+    },
+    highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
+    markdown,
+    markdownTree: null,
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+    // Drawn from its markdown first, then redrawn with the quote marked in what that drew.
+    expect(editors[0]?.markdown).toBe(markdown);
+    expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["canary"]);
+    expect(editors[0]?.focused).toEqual(["comment-1"]);
+    expect(
+      within(view.container).queryByText(
+        "Text changed. The selected range no longer exists in this document."
+      )
+    ).toBeNull();
+    expect(within(view.container).queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 /** The document the editor builds for `markdown`, which the component marks against its
  *  baseline: the fake editor holds no ProseMirror document of its own. */
 function renderedDocument(markdown: string): ProseMirrorNode {
@@ -484,7 +563,8 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
 // whose own plugin draws the task form's comment as nothing (`@legion/proof-editor`'s
 // `task-form-comment-plugin.ts`, held by its `tests/task-form-comment.test.ts`). So the view
 // hands that editor the version's tree whole: the comment, the task's box and its block stay in
-// the tree, never a copy with the comment cut out of it.
+// the tree, never a copy with the comment cut out of it, and a version whose tree failed to
+// encode hands the editor its markdown byte for byte.
 for (const { checked, name } of FORMS) {
   test(`VersionView hands its read-only editor the version's tree of ${name} whole, the comment, the ${checked ? "ticked" : "unticked"} box and the block kept`, async () => {
     const tree = formTree(name);
@@ -504,6 +584,23 @@ for (const { checked, name } of FORMS) {
       );
       expect(JSON.stringify(editors[0]?.documentJSON)).toContain(`"checked":${checked}`);
       expect(tree, "the version's tree reads as it did before").toEqual(before);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`VersionView hands a version of ${name} whose tree failed to encode its markdown, comment and all`, async () => {
+    const { markdown } = fixture(name);
+    const { editors, view } = renderVersionView({
+      highlight: undefined,
+      markdown,
+      markdownTree: null,
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.markdown).toBe(markdown));
+      expect(editors[0]).toMatchObject({ access: "read" });
+      expect(editors[0]?.markdown).toContain("<!-- -->");
+      expect(editors[0]?.documentJSON).toBeUndefined();
     } finally {
       view.unmount();
     }

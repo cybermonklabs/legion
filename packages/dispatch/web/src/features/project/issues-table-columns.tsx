@@ -294,13 +294,8 @@ const renderings = (
   created: {
     header: "Created",
     accessorFn: (item) => createdAt(item.issue),
-    // A server of the release before the one that added `created_at` sends none, and the table
-    // sorts such a row last in either direction: TanStack orders an undefined accessor value
-    // before it calls `sortingFn` and then reverses that for a descending sort, so a sorting
-    // function alone would put those rows first under `?sort=-created`. `priority` and `queue`
-    // say the same thing the same way. What `compareTimestamps` then compares is always a time
-    // it can parse. `IssuesTable.test.tsx` sorts a row without a time under `?sort=created`.
-    sortUndefined: "last",
+    // Every listing row carries `created_at` (`issue_queries.go` writes it for each row from a
+    // NOT NULL column), so what `compareTimestamps` compares is always a time it can parse.
     sortingFn: (a, b) =>
       compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
     cell: ({ row }) => {

@@ -1,10 +1,10 @@
 /**
  * The edits this browser keeps of a document and cannot send: a document's typing whose document
- * is gone (its by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND`
- * from a server of legion-envoy-v36.7.0) or deleted (`410 ARTIFACT_DELETED`), rows stamped below a
- * live document's count of deletes, and rows that park. The store keeps them (`@legion/proof-
- * editor`'s `pending-edits.ts`) under each document's artifact id, which a removal frees the name
- * of, so this view is keyed by that id. Only the person's Discard removes one.
+ * is gone (its by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`) or deleted
+ * (`410 ARTIFACT_DELETED`), rows stamped below a live document's count of deletes, and rows that
+ * park. The store keeps them (`@legion/proof-editor`'s `pending-edits.ts`) under each document's
+ * artifact id, which a removal frees the name of, so this view is keyed by that id. Only the
+ * person's Discard removes one.
  *
  * Each row shows to the login that typed it, whatever its document's read answers. A row with no
  * login, which a tab of v36.7.0 writes, shows to whoever is signed in, once that person's read of
