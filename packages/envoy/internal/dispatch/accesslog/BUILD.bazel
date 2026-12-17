@@ -21,7 +21,6 @@ go_test(
         "github_calls_test.go",
     ],
     embed = [":accesslog"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

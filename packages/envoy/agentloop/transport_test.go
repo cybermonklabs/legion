@@ -26,8 +26,8 @@ import (
 )
 
 // TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
-// endpoint names by the one rule every reader of a server's wait in this module keeps
-// (internal/serverwait). A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of
+// endpoint names by the rule of internal/serverwait. A Retry-After of 9999999999 seconds and an
+// X-RateLimit-Reset of
 // math.MaxInt64 with no requests left are past what a Duration holds and read as one hour, which
 // a run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call
 // is not made again (this test's run ends two minutes after the answer): converted as it came,

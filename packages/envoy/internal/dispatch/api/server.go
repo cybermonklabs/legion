@@ -218,6 +218,10 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders are the subjects of the verified service-account tokens that may read
+	// GET /api/v2/access/projects/{key}/repositories (cmd/dispatch:
+	// DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses every caller.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -403,7 +407,11 @@ type Deps struct {
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
 	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is
+	// queue are judged from (delivery.ReadWindowTail). The delivery timeline, measures and pipeline
+	// reads and the Legion board (getDeliveryTimeline, getDeliveryMeasures, getDeliveryPipeline and
+	// getLegionBoard, at /api/v1 and /api/v2) answer the computed_at of Clock's now, the pipeline
+	// the at of that now where the request names none and the board its facts as of it, as the
+	// delivery hub computing the same bodies does. Nil, which every deployment leaves it, is
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -529,6 +537,9 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
+	// Deps.ProjectRepositoryReaders.
+	ProjectRepositoryReaders []string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -685,6 +696,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
+		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
@@ -906,9 +918,9 @@ type Background struct {
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
-	// change of the state of a `before_merge` check at an open head, or at a head an open pull
-	// request has left.
+	// CheckStatesOwedChannel, until ctx ends: it stores each change of the state of a
+	// `before_merge` check at an open head, or at a head an open pull request has left, and
+	// appends no check.state_changed for it in this release (publish).
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1239,14 +1251,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
-	if websocket, ok := deps.Docs.(interface {
-		ServeHTTP(http.ResponseWriter, *http.Request)
-	}); ok {
+	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// re-checks that cookie and nothing the request carries beside it, with the person's read
+		// of the document's project (signInStillReadsRoom), and the check of the document's project
+		// at the upgrade reads that same sign-in (seenDocumentSocket).
 		pattern := documentSocketPath.Pattern()
-		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
+		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
+			trackTransactions(s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket)))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1264,7 +1276,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1328,7 +1340,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	handler := s.withinSeenDocument(route, route.Handler)
+	if route.VariesOnAsks {
+		handler = varyOnAsks(handler)
+	}
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
@@ -1529,13 +1544,14 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
-// admitted it, and the document socket's is signInStillResolves, the browser credential alone
+// admitted it, and the document socket's is signInStillReadsRoom, the browser credential alone
 // (a sign-in cookie, or an Identity-Aware Proxy assertion), since that is all the document service
-// admits it by. A check that resolved anything the request carries would let a credential that
-// admitted nothing keep the socket open once the one that did had ended. The check runs beside
-// the handler, which holds pooled connections of its own while it admits the socket, so it marks a
-// context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
-// from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// admits it by, with that person's read of the document's project. A check that resolved anything
+// the request carries would let a credential that admitted nothing keep the socket open once the
+// one that did had ended. The check runs beside the handler, which holds pooled connections of its
+// own while it admits the socket, so it marks a context of its own for the pool
+// (store.ErrNestedAcquire), and it resolves on a context detached from the access-log line, which
+// names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1617,22 +1633,31 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// signInStillResolves answers whether the browser credential a document socket was admitted with
-// still resolves: the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion.
-// whileCallerResolves asks this on that socket's every heartbeat. The document service admits a
-// socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
-// asks the API's Identity the same question; cmd/dispatch hands the API and the document service
-// one Identity, so the two read one credential the same way. It reads no Authorization header. A
-// bearer or a broker-issued token sent beside the cookie admitted nothing, so it keeps nothing open
-// either: resolved here, it would hold the socket open for the token's whole life after the cookie
-// ended, a read-only token's included, which may read a document through the API's reads and
-// never through this socket.
-func (s *server) signInStillResolves(r *http.Request) error {
+// signInStillReadsRoom answers whether the browser credential a document socket was admitted with
+// still resolves, the sign-in cookie or, under DISPATCH_IDENTITY=iap, the upgrade's IAP assertion,
+// and whether the person it names still reads the project of the room's document (roomReadBy), the
+// rule the socket was opened by (seenDocumentSocket). whileCallerResolves asks this on that socket's
+// every heartbeat. The document service admits a socket by that credential and nothing else
+// (docs.Service.requestActor, Identity.Login), and this asks the API's Identity the same question;
+// cmd/dispatch hands the API and the document service one Identity, so the two read one credential
+// the same way. It reads no Authorization header. A bearer or a broker-issued token sent beside the
+// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the socket
+// open for the token's whole life after the cookie ended, a read-only token's included, which may
+// read a document through the API's reads and never through this socket. A person taken off a
+// private project's access list, or whose project is made private, is refused as a sign-in that no
+// longer resolves is, so the socket closes as it does then, with no close frame.
+func (s *server) signInStillReadsRoom(r *http.Request) error {
 	if s.deps.Identity == nil {
 		return errorf(apicode.IdentityError, "identity service unavailable")
 	}
-	_, err := s.deps.Identity.Login(r)
-	return err
+	login, err := s.deps.Identity.Login(r)
+	if err != nil {
+		return err
+	}
+	if !s.roomReadBy(r, login) {
+		return errorf(apicode.ArtifactNotFound, "%s no longer reads the project of document %s", login, r.PathValue("room"))
+	}
+	return nil
 }
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
@@ -1873,7 +1898,12 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused.
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
+// verified token resolves only as a listed subject on the project repositories route, and is
+// otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know (servesServiceToken,
+// errServiceTokenOffItsRoute): no other workload of the issuer's cluster is an unscoped caller,
+// and the broker's own credential reads nothing else. The access-log line still names its
+// subject.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -1891,6 +1921,9 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
+	if !servesServiceToken(r.Context(), s.deps.ProjectRepositoryReaders, claims.Subject) {
+		return model.Actor{}, false, errServiceTokenOffItsRoute
+	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	return model.Actor{Service: &claims.Subject, Credential: serviceAccountCredential}, false, nil

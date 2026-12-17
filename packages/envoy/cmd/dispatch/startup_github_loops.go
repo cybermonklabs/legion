@@ -190,6 +190,9 @@ func (startup *startupState) startGitHubLoops() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
+	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
+	// whether a pass may skip a synced source (architecture.Importer.ListDue).
+	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter

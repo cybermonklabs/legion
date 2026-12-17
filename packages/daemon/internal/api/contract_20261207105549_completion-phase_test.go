@@ -253,10 +253,12 @@ func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token clai
 	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
+// completionMetadataHandler serves the record of key from the harness's store, to a reader with
+// the operator's bearer (asked's operatorRead), since every state read presents a credential.
 func completionMetadataHandler(h *harness, key string) http.Handler {
 	return NewServer("127.0.0.1", 0, Options{
 		Project: testProject, Record: record.NewStore(), StateTransactions: h.store.Pool(),
-		State: completionRecordSource{claims: h.store, key: key},
+		State: completionRecordSource{claims: h.store, key: key}, OperatorToken: testOperatorToken,
 	}).Handler
 }
 
