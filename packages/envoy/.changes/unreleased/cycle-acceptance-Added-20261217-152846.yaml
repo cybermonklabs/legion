@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch-cycle-acceptance` is the production acceptance of the index upkeep's first cycle:
+  `--mode collect` reads production's record from the deploy to one hour after the cycle's end,
+  `--mode evaluate` judges a record by every failing rule of the acceptance, `--mode alter` writes
+  the altered copies the acceptance lists, and `--mode probe`, which
+  `scripts/e2e/cycle-acceptance-probe.sh` runs in a builds Job, runs the evaluation's controls
+  against a server built from the head. The test setting `DISPATCH_TEST_EMBEDDER_FILE`, under
+  `DISPATCH_TEST_HOOKS=1` and never beside `DISPATCH_TEST_EMBEDDER_OFF=1`, names a JSON file of
+  texts and vectors that the server's embedder answers from, so a test searches by meaning with no
+  model service.
+time: 2026-12-17T15:28:46Z
+custom:
+  Issue: INFRA-8789

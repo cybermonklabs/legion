@@ -23,10 +23,11 @@ type Index struct {
 	Bytes  int64
 }
 
-// Indexes is every index of table, a <schema>.<table> name, by name.
+// Indexes is every index of table, a <schema>.<table> name, by name. An index a concurrent swap or
+// drop removes between the catalog scan and its size read has no size, read as 0.
 func (h Harness) Indexes(ctx context.Context, table string) ([]Index, error) {
 	rows, err := h.DB.Pool.Query(ctx, `select idx.relname, idx.oid::bigint, am.amname, i.indisvalid, i.indisready,
-		pg_catalog.pg_relation_size(idx.oid)
+		coalesce(pg_catalog.pg_relation_size(idx.oid), 0)
 		from pg_catalog.pg_index i
 		join pg_catalog.pg_class idx on idx.oid = i.indexrelid
 		join pg_catalog.pg_am am on am.oid = idx.relam

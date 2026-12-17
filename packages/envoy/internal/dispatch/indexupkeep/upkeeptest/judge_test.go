@@ -84,8 +84,8 @@ func TestEachCaseJudgementFailsOnItsWrongReading(t *testing.T) {
 			},
 			func() error { return judgeOptionLockBounded(3*time.Minute, "off", nil, "") }},
 		{"size_by_predicate", // scales by the table's rows, not the predicate's (b)
-			func() error { return judgeRebuilt("size_by_predicate", before, after, "h1", nil) },
-			func() error { return judgeRebuilt("size_by_predicate", before, before, "h1", nil) }},
+			func() error { return judgeRebuiltBySize(before, after, "h1", line(rebuild, "size_before", 300), 100) },
+			func() error { return judgeRebuiltBySize(before, before, "h1", "", 100) }},
 		{"inserts_start_nothing", // counts inserts (c)
 			func() error { return judgeNoStart("inserts_start_nothing", nil, before, before) },
 			func() error {

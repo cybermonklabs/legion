@@ -65,9 +65,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
+// Twenty-three entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three
+// loaders share one, the migration runners' four writers of their version tables share another,
+// the broker's hold store's five writers share a third and the index upkeep's proof harness's six
+// writers share a fourth - and each says why. Everything else on the
 // list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
 // holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
@@ -183,6 +184,14 @@ var itemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     upkeepProofException,
+		"grow":      upkeepProofException,
+		"makeTable": upkeepProofException,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": upkeepProofException},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": upkeepProofException},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -427,6 +436,16 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
+// upkeepProofException is why the index upkeep's proof harness's writers are on the census with no
+// lock. Each writes a scratch table that a case of the proof makes for itself in the harness's own
+// schema, upkeep_proof (upkeeptest's qualified), and names it at run time from the case's table,
+// so this scan cannot read it (unspelledTableWrites, formattedTableWrite). None is an item row:
+// cmd/dispatch-upkeep-test runs each case in a migrated database it makes for that case, and the
+// item rows there are the servers' own, which the harness never writes.
+const upkeepProofException = "none, and none to take: the table is a scratch table that a case " +
+	"of the index upkeep's proof makes in the harness's own schema, upkeep_proof, and names at " +
+	"run time, never an item row"
+
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
 // block-state rows takes that item's owner lock (itemOwnerLockRule), and this half is that every
@@ -439,10 +458,10 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the seventeen entries here that take
-// no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
-// a `delete from comments` added tomorrow reds here until its function is on the census with the
-// lock it takes.
+// does not drive (itemRowLockNoRow names each with why), and the twenty-three entries here that
+// take no owner lock each say why they take none. What this test keeps out is a writer arriving
+// unnamed: a `delete from comments` added tomorrow reds here until its function is on the census
+// with the lock it takes.
 //
 // What it catches is a missing name, in either direction: a writer the scan finds that no entry
 // names, and an entry whose function no longer exists. What it does not catch is the lock. The
@@ -619,6 +638,14 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"CheckVersionsOfAnEarlierRunner": itemRowNoOwnerLock,
 		"RunIdentityChecks":              itemRowNoOwnerLock,
 	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases.go": {
+		"caseB":     itemRowNoOwnerLock,
+		"grow":      itemRowNoOwnerLock,
+		"makeTable": itemRowNoOwnerLock,
+	},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_guards.go":  {"caseE": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_release.go": {"caseG": itemRowNoOwnerLock},
+	"internal/dispatch/indexupkeep/upkeeptest/cases_tools.go":   {"consumeXIDs": itemRowNoOwnerLock},
 	"internal/dispatch/refs/rebuild.go": {
 		"RebuildAll": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.

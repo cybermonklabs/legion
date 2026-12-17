@@ -57,18 +57,20 @@ func (h Harness) caseL(ctx context.Context) (err error) {
 	if err != nil {
 		return failed("all_rebuilt_first", "%v", err)
 	}
-	if err = judgeAllRebuiltFirst(bySize, after(p, mark, indexupkeep.LineStarted, name)); err != nil {
-		return err
-	}
 	afterCycle, err := h.read(ctx, t.name)
 	if err != nil {
 		return err
 	}
-	if moved := changed(before.HNSW, afterCycle.HNSW); len(moved) != len(before.HNSW) {
-		return failed("all_rebuilt_first", "the cycle rebuilt %v of %v", moved, t.hnswNames())
-	}
+	// A btree index the cycle rebuilt would also be a statement before the cleanup, so it is judged
+	// first, under its own predicate.
 	if err = judgeBtreeUntouched(before, afterCycle); err != nil {
 		return err
+	}
+	if err = judgeAllRebuiltFirst(bySize, after(p, mark, indexupkeep.LineStarted, name)); err != nil {
+		return err
+	}
+	if moved := changed(before.HNSW, afterCycle.HNSW); len(moved) != len(before.HNSW) {
+		return failed("all_rebuilt_first", "the cycle rebuilt %v of %v", moved, t.hnswNames())
 	}
 	deadAfter, err := h.TableCounters(ctx, name)
 	if err != nil {
@@ -94,13 +96,17 @@ func (h Harness) caseL(ctx context.Context) (err error) {
 	if _, err = h.backendOf(ctx, storeCleanup, t.name); err != nil {
 		return err
 	}
-	if _, err = h.migrate(ctx, "l_alter.up.sql", `alter table `+name+` add column l_migrated integer`); err != nil {
-		return err
-	}
+	// The running cleanup keeps the slow cost it started with; the one the next pass starts after
+	// the give-way, which may connect before the migration commits, runs at the ordinary cost.
 	if err = h.slowVacuums(ctx, false); err != nil {
 		return err
 	}
-	if _, err = h.waitLine(ctx, "the cleanup run again", p, mark, indexupkeep.LineCleanup, name,
+	if _, err = h.migrate(ctx, "l_alter.up.sql", `alter table `+name+` add column l_migrated integer`); err != nil {
+		return err
+	}
+	rerunCtx, cancelRerun := bounded(ctx, 5*time.Minute)
+	defer cancelRerun()
+	if _, err = h.waitLine(rerunCtx, "the cleanup run again", p, mark, indexupkeep.LineCleanup, name,
 		field("outcome", string(indexupkeep.OutcomeCompleted))); err != nil {
 		return failed("cleanup_rerun", "%v", err)
 	}
@@ -296,7 +302,9 @@ func (h Harness) caseN(ctx context.Context) (err error) {
 		return err
 	}
 	// With the disk guard refusing at every pass, two restarts: the overdue warning measures from
-	// the original due time and names the same blocking reason.
+	// the original due time and names the same blocking reason. Through the restarts the harness
+	// holds the maintenance key, so each restarted server's passes end before its guards and every
+	// overdue line it writes takes what held the cycle from the record alone.
 	if err = WriteGauge(h.GaugeFile, gaugeDiskShort()); err != nil {
 		return err
 	}
@@ -304,17 +312,24 @@ func (h Harness) caseN(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	releaseKey, err := h.holdKey(ctx)
+	if err != nil {
+		return err
+	}
 	for i := 1; i <= 2; i++ {
 		again, err := h.lastWarning(ctx, fmt.Sprintf("n-hold-%d", i), name, indexupkeep.LineOverdue, warningEnv)
 		if err != nil {
-			return err
+			return errors.Join(err, releaseKey())
 		}
 		if err = judgeAgesSurvive("ages_survive_restart", "due_at", beforeRestarts, again); err != nil {
-			return err
+			return errors.Join(err, releaseKey())
 		}
 		if err = judgeHoldSurvives(beforeRestarts, again); err != nil {
-			return err
+			return errors.Join(err, releaseKey())
 		}
+	}
+	if err = releaseKey(); err != nil {
+		return err
 	}
 	// A gauge that never answers, configured fresh, and two restarts: the telemetry warning measures
 	// from the original first pass with that gauge.
@@ -364,8 +379,10 @@ func (h Harness) lastWarning(ctx context.Context, label, table, message string, 
 
 // caseO: shared memory refused.
 func (h Harness) caseO(ctx context.Context) (err error) {
-	// The case needs the scratch server's own shared memory: posix segments in a 1 GiB /dev/shm, so a
-	// 2 GB segment is refused at once with 53100 and fills nothing. It reads both from the server.
+	// The case needs the scratch server's own shared memory: posix segments in a /dev/shm of known
+	// size, so a build memory one GiB past it is refused at once with 53100 and fills nothing: 2 GB
+	// against the builds Job sidecar's 1 GiB, and more on a host's larger /dev/shm. It reads both
+	// from the server.
 	var dsm string
 	if err = h.DB.Pool.QueryRow(ctx, `select current_setting('dynamic_shared_memory_type')`).Scan(&dsm); err != nil {
 		return err
@@ -374,8 +391,10 @@ func (h Harness) caseO(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if dsm != "posix" || shm <= 0 || shm > 1<<30 {
-		return fmt.Errorf("case o needs dynamic_shared_memory_type posix and a /dev/shm of at most 1 GiB on the scratch server; it reads %q and %d bytes", dsm, shm)
+	memory := shm>>30 + 1
+	if dsm != "posix" || shm <= 0 || memory<<30 > indexupkeep.BuildMemoryCeiling {
+		return fmt.Errorf("case o needs dynamic_shared_memory_type posix and a /dev/shm whose size plus one GiB is a build memory of at most %d bytes on the scratch server; it reads %q and %d bytes",
+			indexupkeep.BuildMemoryCeiling, dsm, shm)
 	}
 	t := table{name: "o_t", hnsw: 1, rows: 500, optionOff: true, parallel: 2}
 	if err = h.makeTable(ctx, t); err != nil {
@@ -383,7 +402,7 @@ func (h Harness) caseO(ctx context.Context) (err error) {
 	}
 	name := qualified(t.name)
 	index := t.hnswNames()[0]
-	p, err := h.start("o", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "2", "DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "2GB"})
+	p, err := h.start("o", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_WORKERS": "2", "DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": fmt.Sprintf("%dGB", memory)})
 	if err != nil {
 		return err
 	}
@@ -406,7 +425,7 @@ func (h Harness) caseO(ctx context.Context) (err error) {
 	if judged := judgeRefusalRetried(after(p, 0, indexupkeep.LineRebuild, name), after(p, 0, indexupkeep.LineStarted, name), index, "2"); judged != nil {
 		return errors.Join(judged, err)
 	}
-	return h.record("o", map[string]any{"refused": refused, "dsm": dsm, "shm_bytes": shm, "leftovers_at_end": atEnd})
+	return h.record("o", map[string]any{"refused": refused, "dsm": dsm, "shm_bytes": shm, "build_memory_gb": memory, "leftovers_at_end": atEnd})
 }
 
 // serverShm is the size of the scratch server's own /dev/shm, read with df through the server, which
@@ -487,7 +506,10 @@ func (h Harness) caseP(ctx context.Context) (err error) {
 	if err != nil {
 		return failed("runs_past_deadline", "%v", err)
 	}
-	cleanup, cleanupErr := h.waitLine(ctx, "the cycle's cleanup", p, 0, indexupkeep.LineCleanup, name, nil)
+	// A cycle whose rebuild did not complete may never reach its cleanup: the wait is bounded.
+	cleanupCtx, cancel := bounded(ctx, 2*time.Minute)
+	defer cancel()
+	cleanup, cleanupErr := h.waitLine(cleanupCtx, "the cycle's cleanup", p, 0, indexupkeep.LineCleanup, name, nil)
 	if judged := judgeRunsPastDeadline(overdue, windowPasses, rebuild, cleanup); judged != nil {
 		return errors.Join(judged, cleanupErr)
 	}
