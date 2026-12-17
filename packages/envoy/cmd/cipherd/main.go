@@ -559,7 +559,8 @@ func main() {
 	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
 	// machine and the model judge share it, its token cache and its client.
 	dispatch := judgeDispatch(cfg)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
+	retry := secrets.NewRetry(registry)
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
@@ -762,7 +763,7 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
+		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
@@ -1600,7 +1601,7 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
-	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+	githubApp := newGitHubApp(cfg, retry)
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
@@ -1981,6 +1982,13 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 	}
 }
 
+// newGitHubApp is the broker's GitHub App minter, of the releases and the App operations alike:
+// against the stand-in GitHub BROKER_AIRLOCK_TEST_GITHUB_API_BASE names, else GitHub itself, with
+// retry.
+func newGitHubApp(cfg config.Config, retry *secrets.Retry) secrets.GitHubApp {
+	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+}
+
 // AppOperationUnboundMessage is logged, at WARN, once after boot for each caller of the GitHub App
 // operations whose every operation the route would refuse, followed by caller=, which names it and
 // why (appOperationsUnresolved). The broker serves all the same.
@@ -1997,7 +2005,7 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // newAppOperations is the broker's executor of the GitHub App operations (POST
 // /v1/github/app-operations): each caller's binding of BROKER_GITHUB_APP_OPERATIONS, read from the
 // live policy current and the store secretStore at every operation, and signed and sent by
-// githubApp, which shares the release's Cloud KMS and its tokens. It checks the bindings beside
+// githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
 // serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
 // delay the start of a broker whose sockets are already bound.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {

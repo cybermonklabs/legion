@@ -722,10 +722,10 @@ type Config struct {
 	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
 	// <caller>=<SECRET NAME>:<App id> entries, such as dispatch=WIDGETS_APP:123456. The caller is
 	// a name of BROKER_API_ACCOUNTS that holds App operations (api.AppOperationsOf): dispatch,
-	// legion-daemond or answer-loop-proof, each named once. The secret is the stored github-app or
-	// github-app-kms secret the operations are signed as, by its agent-secret name, never a
-	// profile's; the App id is the App that secret's value must name, a run of digits, so a value
-	// rewritten to name another App makes no operation (503 APP_BINDING_MISMATCH). These are the
+	// legion-daemond or answer-loop-proof, each named once. The secret is the stored github-app
+	// secret the operations are signed as, by its agent-secret name, never a profile's; the App id
+	// is the App that secret's value must name, a run of digits, so a value rewritten to name
+	// another App makes no operation (503 APP_BINDING_MISMATCH). These are the
 	// deployment's own, never a request's: the body of an operation names no App, secret or
 	// credential. Unset, no caller is bound and every operation is refused 503
 	// APP_OPERATIONS_UNBOUND; the rest of the broker serves as before. Which operations a caller
@@ -1799,7 +1799,7 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 			return nil, fmt.Errorf("%s names the caller %q, which makes no App operation, got %q", setting, caller, text)
 		}
 		if _, err := policy.NameToSlug(source); err != nil {
-			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app or github-app-kms secret, such as WIDGETS_APP", setting, source, err, text)
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the agent-secret name of the github-app secret, such as WIDGETS_APP", setting, source, err, text)
 		}
 		if appID == "" || strings.ContainsFunc(appID, func(r rune) bool { return r < '0' || r > '9' }) {
 			return nil, fmt.Errorf("%s must give each caller's App id as a run of digits, got %q", setting, text)
