@@ -1302,6 +1302,11 @@ type identifierExternalProbes struct {
 	agentStreamMu     sync.Mutex
 	agentStreamFrames []map[string]any
 	AgentRelay        *identifierAgentRelay
+
+	// GitHubFrontCloses has the R4 GitHub front answer each call with Connection: close
+	// (r4ServeGitHubFront), so the process's transport, which sends a request again only on a
+	// connection it reused, keeps none on which to send a call whose connection the stand-in dropped.
+	GitHubFrontCloses bool
 }
 
 func (p *identifierExternalProbes) GitHubCalls() []githubProxyCall {

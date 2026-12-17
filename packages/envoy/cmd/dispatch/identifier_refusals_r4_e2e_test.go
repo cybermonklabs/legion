@@ -812,6 +812,9 @@ type r4NativeEphemeralOpts struct {
 	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
 	// whose leases the stack leaves free; ExtraEnv sets their schedule.
 	Background []string
+	// GitHubFrontCloses closes the process's connection to its GitHub front after each answer
+	// (identifierExternalProbes.GitHubFrontCloses), for a case whose stand-in drops a connection.
+	GitHubFrontCloses bool
 }
 
 type r4NativeEphemeralStack struct {
@@ -922,7 +925,9 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 // The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
 // from the request's Host leads back through the front, and each over a connection of its own,
 // which no transport retries. A call whose connection the stand-in drops has the process's dropped
-// too, logged with status 0 as the listener proxy logs a cut.
+// too, logged with status 0 as the listener proxy logs a cut; a front that closes each connection
+// after its answer (GitHubFrontCloses) leaves the process's transport no reused connection on
+// which to send that call again.
 func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
 	t.Helper()
 	probes.GitHubRequests = new(atomic.Int64)
@@ -969,6 +974,9 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		if probes == nil {
 			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
 			return
+		}
+		if probes.GitHubFrontCloses {
+			w.Header().Set("Connection", "close")
 		}
 		request := captureIdentifierHTTPRequest(r)
 		request.ReceivedAt = received
@@ -1187,6 +1195,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}})
 	}
+	probes.GitHubFrontCloses = opts.GitHubFrontCloses
 	r4StartGitHubFront(t, probes, standIn)
 
 	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
