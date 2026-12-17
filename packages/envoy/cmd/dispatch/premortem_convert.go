@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -71,14 +69,16 @@ take, no DATABASE_URL, a database it could not reach, a write that failed).
 `
 
 // premortemConvert is `envoy-dispatch premortem-convert`, the command that runs the pre-mortem
-// conversion (api.ConvertPremortem, spec requirement r-premortem-nodes), which the
+// conversion (api.RunPremortemConversion, spec requirement r-premortem-nodes), which the
 // route POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert runs too. It reads its map
-// from the file --prevented-by names (parsePreventedBy), runs the conversion in one transaction of
-// its own against DATABASE_URL as api.PremortemConverter, the server's own credential, and prints
-// the report the route answers. It migrates nothing: the schema it writes into is the
-// deployment's own. The document.retired event the retirement appends reaches every server's
-// stream from its commit, as any committed event does (api's event relay), so the command
-// publishes nothing itself.
+// from the file --prevented-by names (parsePreventedBy) and runs the shared entry against
+// DATABASE_URL as api.PremortemConverter, the server's own credential, printing the report the
+// route answers. The shared entry owns a READ COMMITTED transaction per attempt, up to three
+// attempts in all, retrying only changed discovery. A dry run executes every write in a
+// top-level rollback-only transaction, rolls it back and publishes no event. A successful
+// non-dry attempt commits before its document.retired event reaches every server's stream
+// through api's committed-event relay; the command publishes nothing itself. It migrates
+// nothing: the schema it writes into is the deployment's own.
 func premortemConvert(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("premortem-convert", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -126,7 +126,8 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 		return 2
 	}
 	defer database.Pool.Close()
-	report, err := convertPremortem(ctx, database, *issue, *artifact, entries, *dryRun)
+	report, _, err := api.RunPremortemConversion(ctx, database.Pool, api.PremortemConverter, api.PremortemConverter,
+		*issue, *artifact, entries, *dryRun)
 	var refusedMap *api.PremortemMapError
 	var refusedDocument *api.PremortemDocumentError
 	switch {
@@ -150,18 +151,6 @@ func premortemConvert(ctx context.Context, args []string, databaseURL string, ou
 	}
 	fmt.Fprintf(out, "%s\n", encoded)
 	return 0
-}
-
-// convertPremortem runs api.ConvertPremortem on database in one transaction of its own, as the
-// server's own credential, and commits it: what the command runs once its map file is read.
-func convertPremortem(ctx context.Context, database *store.Store, issue, artifact string, entries []api.PremortemEntry, dryRun bool) (api.PremortemReport, error) {
-	var report api.PremortemReport
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var err error
-		report, _, err = api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, issue, artifact, entries, dryRun)
-		return err
-	})
-	return report, err
 }
 
 // parsePreventedBy reads the map file the usage gives: one entry for each line that is neither

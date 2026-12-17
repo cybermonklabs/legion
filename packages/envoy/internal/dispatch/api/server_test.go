@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -85,12 +86,14 @@ const apiTestParallelism = 8
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
 // walks of the list of terms share (removeCountedWalkBuild).
+// cmdtest shares the real command build used by conversion proofs and removes
+// that binary after the database harness has finished.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	code := cmdtest.Run(func() int { return storetest.Main(m) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }

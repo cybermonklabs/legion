@@ -3339,19 +3339,20 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 // artifact the request names, takes its owner's lock and reads the row again under that lock. It
 // is the preamble of the title correction (renameArtifactTo), which holds only its own refusals
 // after it, and it refuses a closed issue's artifact and a document an earlier build's delete
-// marked; the removal of a document takes it with neither refusal (beginRemovalWrite). Both are
-// openArtifactWrite.
+// marked; the removal of a document takes it with neither refusal (removeArtifactAttempt). Both are
+// openArtifactWriteAttempt.
 func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
 	tx, artifact, target, _, ok := s.openArtifactWrite(w, r, false)
 	return tx, artifact, target, ok
 }
 
-// openArtifactWrite is the preamble beginArtifactWrite and beginRemovalWrite share. markWrite is
-// the removal of a document (removeArtifact), which takes a closed issue's document and a deleted
-// one and answers each itself; every other write refuses a closed issue's artifact and a deleted
-// document, 410 ARTIFACT_DELETED (artifactDeletedError). It answers, beside the row, whether the
-// artifact's issue is open as read under its lock, true for an artifact of no issue, which the
-// removal refuses a closed issue's document by.
+// openArtifactWrite is the preamble of beginArtifactWrite, which writes its refusal itself, and of
+// the removal through openArtifactWriteAttempt. markWrite is the removal of a document
+// (removeArtifact), which takes a closed issue's document and a deleted one and answers each
+// itself; every other write refuses a closed issue's artifact and a deleted document, 410
+// ARTIFACT_DELETED (artifactDeletedError). It answers, beside the row, whether the artifact's
+// issue is open as read under its lock, true for an artifact of no issue, which the removal
+// refuses a closed issue's document by.
 //
 // Each write is mounted on an artifact's id alone - the correction at /api/v1/artifacts/{id} and
 // /api/v2/artifacts/{id}, and the removal there too - so the id the request names is what each
@@ -3374,21 +3375,29 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
 func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
-	ctx := r.Context()
-	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	tx, artifact, target, open, err := s.openArtifactWriteAttempt(r.Context(), r.PathValue("id"), markWrite)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false, false
+	}
+	return tx, artifact, target, open, true
+}
+
+// openArtifactWriteAttempt is openArtifactWrite's read, owner lock and locked reread, answering
+// its refusal rather than writing it, so the removal can replan in a fresh transaction
+// (removeArtifact). A preamble that refuses rolls its own transaction back.
+func (s *server) openArtifactWriteAttempt(ctx context.Context, id string, markWrite bool) (pgx.Tx, model.Artifact, artifactTarget, bool, error) {
+	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false, false
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
-	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, bool) {
+	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool, error) {
 		_ = tx.Rollback(ctx)
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false, false
+		return nil, model.Artifact{}, artifactTarget{}, false, err
 	}
 	var target artifactTarget
 	open := true
@@ -3427,7 +3436,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	if err != nil {
 		return refused(err)
 	}
-	return tx, locked, target, open, true
+	return tx, locked, target, open, nil
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

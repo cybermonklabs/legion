@@ -63,6 +63,28 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 		if err := onlyGraphSealCallers(fixture); err == nil || !strings.Contains(err.Error(), "new_writer.sql") {
 			t.Fatalf("unapproved SQL sender was not refused by name: %v", err)
 		}
+		// The rollback-only proof compares traced SQL with a needle; it sends
+		// no seal. Admit only that incomplete comparison string in that one
+		// observer, never a complete statement sent from the same function.
+		observerPath := "internal/dispatch/api/premortem_convert_test.go"
+		for _, observation := range []struct {
+			body       string
+			comparison bool
+		}{
+			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction(statement string) { _ = strings.Contains(statement, "graph_tx_seal(") }`, true},
+			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction(tx any, statement string) { _ = strings.Contains(statement, "graph_tx_seal("); tx.Exec(nil, "select public.graph_tx_seal()") }`, false},
+			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction() { _ = strings.Contains("select public.graph_tx_seal()", "graph_tx_seal(") }`, false},
+			{`package api; func TestADryRunConvertsInARollbackOnlyTransaction() string { return "graph_tx_seal(" }`, false},
+		} {
+			err := onlyGraphSealCallers(fstest.MapFS{observerPath: &fstest.MapFile{Data: []byte(observation.body)}})
+			if observation.comparison {
+				if err == nil || !strings.Contains(err.Error(), "incomplete tree") {
+					t.Fatalf("comparison-only seal observer was refused as a sender: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), observerPath) {
+				t.Fatalf("a seal expression outside the comparison needle was not refused: %v", err)
+			}
+		}
 		// A tree the walk cannot see, such as a runfiles tree without packages/envoy, holds no
 		// unapproved sender, yet it is no census either.
 		if err := onlyGraphSealCallers(fstest.MapFS{}); err == nil || !strings.Contains(err.Error(), "incomplete tree") {
@@ -240,6 +262,37 @@ func onlyGraphSealCallers(source fs.FS) error {
 			if fn, ok := declaration.(*ast.FuncDecl); ok {
 				function = fn.Name.Name
 			}
+			// Exempt only the second literal argument of this named trace
+			// comparison. Its first argument and every enclosing expression
+			// still go through the ordinary sender and alias census.
+			var observationNeedles map[ast.Expr]bool
+			if path == "internal/dispatch/api/premortem_convert_test.go" && function == "TestADryRunConvertsInARollbackOnlyTransaction" {
+				ast.Inspect(declaration, func(node ast.Node) bool {
+					call, ok := node.(*ast.CallExpr)
+					if !ok || len(call.Args) != 2 {
+						return true
+					}
+					selector, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || selector.Sel.Name != "Contains" {
+						return true
+					}
+					pkg, ok := selector.X.(*ast.Ident)
+					if !ok || pkg.Name != "strings" {
+						return true
+					}
+					needle, ok := call.Args[1].(*ast.BasicLit)
+					if !ok {
+						return true
+					}
+					if value, known := migrationSourceString(needle); known && value == "graph_tx_seal(" {
+						if observationNeedles == nil {
+							observationNeedles = make(map[ast.Expr]bool)
+						}
+						observationNeedles[needle] = true
+					}
+					return true
+				})
+			}
 			var refused error
 			ast.Inspect(declaration, func(node ast.Node) bool {
 				if node == nil || refused != nil {
@@ -252,10 +305,11 @@ func onlyGraphSealCallers(source fs.FS) error {
 						classifier := (path == "internal/pgmigrate/graph_protocol.go" || path == "internal/pgmigrate/graph_migrations.go" || path == "internal/pgmigrate/bounded_writes.go") && !strings.Contains(strings.ToLower(value), "select ")
 						// The catalog test names a signature as data, not an execution.
 						catalog := path == "internal/dispatch/graphstore/transaction_schema_test.go" && function == "TestGraphSideObjectsHaveTheRequiredCatalogSemantics" && value == "public.graph_tx_seal()"
+						observer := observationNeedles[expression]
 						if definition {
 							definitions++
 						}
-						if !definition && !fixture && !classifier && !catalog {
+						if !definition && !fixture && !classifier && !catalog && !observer {
 							refused = fmt.Errorf("%s#%s names a graph seal outside the commit path or its named fault fixture", path, function)
 						}
 					}
@@ -542,6 +596,86 @@ func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T
 		}
 		if !slices.Contains(seen.statements(), statement) {
 			t.Fatalf("the instrument did not see %q: %v", statement, seen.statements())
+		}
+	}
+}
+
+func TestRollbackOnlyAppliesToEveryStoreTransactionEntry(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{"begin", "begin-tx", "begin-on"} {
+		for _, ending := range []string{"commit", "prepare"} {
+			t.Run(entry+"/"+ending, func(t *testing.T) {
+				trace := new(graphCommitTrace)
+				db := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+				flushExec(t, db, "create table rollback_only_rows (id integer primary key)")
+				called := false
+				ctx := WithBeforeCommit(WithRollbackOnly(t.Context()), func(context.Context, pgx.Tx) error {
+					called = true
+					return nil
+				})
+				at := len(trace.statements())
+				var tx pgx.Tx
+				var err error
+				switch entry {
+				case "begin":
+					tx, err = db.Pool.Begin(ctx)
+				case "begin-tx":
+					tx, err = db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+				case "begin-on":
+					tx, err = BeginOn(ctx, pinnedConn(t, db, trace), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				if !RollbackOnly(tx) {
+					t.Fatal("store entry lost the rollback-only mark")
+				}
+				nested, err := tx.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if RollbackOnly(nested) {
+					t.Fatal("a savepoint claimed to be a top-level rollback-only transaction")
+				}
+				if err := nested.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := EnableGraphTransaction(tx, ServiceGraphWriter("rollback-only-entry")); err != nil {
+					t.Fatal(err)
+				}
+				if err := sendGraphBatch(ctx, tx, "rollback-only-entry", "insert into rollback_only_rows values (1)"); err != nil {
+					t.Fatal(err)
+				}
+				var own int
+				if err := tx.QueryRow(ctx, "select count(*) from rollback_only_rows").Scan(&own); err != nil || own != 1 {
+					t.Fatalf("rollback-only transaction did not execute its real write: own=%d err=%v", own, err)
+				}
+				if ending == "commit" {
+					err = tx.Commit(t.Context())
+				} else {
+					gid := fmt.Sprintf("rollback-only-%s-%d", entry, tx.Conn().PgConn().PID())
+					err = PrepareTransaction(t.Context(), tx, gid)
+					if err == nil {
+						if _, cleanup := db.Pool.Exec(t.Context(), "rollback prepared "+QuoteLiteral(gid)); cleanup != nil {
+							t.Fatalf("clean up the unexpected prepared transaction: %v", cleanup)
+						}
+					}
+				}
+				if !errors.Is(err, ErrRollbackOnly) || called {
+					t.Fatalf("%s/%s = %v, BeforeCommit=%t; want ErrRollbackOnly before the step", entry, ending, err, called)
+				}
+				for _, statement := range trace.statements()[at:] {
+					if statement == "commit" || strings.HasPrefix(statement, "prepare transaction ") ||
+						statement == graphDeferredGroupsStatement || isFlush(statement) || isGraphSeal(statement) {
+						t.Fatalf("rollback-only %s sent a commit-path statement: %s", ending, statement)
+					}
+				}
+				if rows := countRows(t, db, "select count(*) from rollback_only_rows"); rows != 0 {
+					t.Fatalf("rollback-only %s persisted %d rows", ending, rows)
+				}
+				requireIdentities(t, db, "rollback-only-entry", 0)
+			})
 		}
 	}
 }

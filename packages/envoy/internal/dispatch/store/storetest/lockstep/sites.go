@@ -71,24 +71,23 @@ var storeWriteCallSites = map[string]string{
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by
 	// (api's lockReasoningOwners), then one Write of every node in ascending (kind, id) and every
-	// tuple at the sentinel, appending no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write.
-	"api/reasoning_write.go#writeReasoningNodes": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// tuple at the sentinel, appending no event. The API driver checks the real request's
+	// owner-lock order and complete transaction plan.
+	"api/reasoning_write.go#writeReasoningNodes": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the
 	// owner lock of the check's document for an append or a retarget of a prevented_by (api's
 	// lockReasoningOwners), then one Write of the tuple, or Retarget, which takes the node's row and
-	// writes through Write. It appends no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write, after the owner locks
-	// writeReasoningNodes takes first too.
-	"api/reasoning_write.go#writeReasoningPointer": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// writes through Write. It appends no event. The API driver checks the real request's
+	// owner-lock order and transaction plan.
+	"api/reasoning_write.go#writeReasoningPointer": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// One node's state a request writes or settles (api/node_state.go): the issue's owner lock,
 	// then one Write of the node as the store holds it but for its state, and, on a move into
 	// gone, of every node beneath it (graphstore.WriteState), each as the store holds it but for
 	// its state: a plain write that moves the rows and appends their state tuples. It appends no
-	// event. Its order is the order TestEveryStoreWriteTakesOneLockOrder proves of Write, after the
-	// owner lock writeReasoningNodes takes first too.
-	"api/reasoning_write.go#writeNodeState": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+	// event. The API driver checks the real request's owner-lock order and complete
+	// subtree plan, including descendants hidden from the caller.
+	"api/reasoning_write.go#writeNodeState": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An issue's own field write made for a run (api/issue_patch.go's writeIssue, the write core
 	// of the PATCH and each step of a status change run), which names the issue changed: the
 	// issue's owner lock (lockPatchOwners, or lockPatchOwnersAndParent for a write of the status
@@ -182,7 +181,7 @@ var storeWriteCallSites = map[string]string{
 	// (appendCausingEvent). Its driver removes a document no lens stands on, and a document a lens
 	// with a finding stands on too, holding each step that run takes in turn, the lens's and the
 	// finding's node rows and their state tuples among them.
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"api/artifact_removal.go#removeArtifactAttempt": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's
 	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 	// document.retired and the node's facts under it.

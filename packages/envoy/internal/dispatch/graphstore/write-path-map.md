@@ -144,6 +144,18 @@ The registry admits author-only nodes of exactly five address kinds: constraint,
 
 The five existing owner/node/projection/event/revision-fence invariants are retained at `api/inbox_read.go:521-551`. #4193 adds the existing-lens has_kind and Retarget row-lock rule (`:553-559`), the sorted multi-owner prevented_by rule (`:560-572`), and the ownerless interaction/frame/sweep order with the missing-node retry exception (`:574-596`). A run marker takes no additional row lock: its separate append statement uses the node/owner lock the caller already holds (`graphstore/append.go:290-320`). The six run-only object-restatement paths queue their extra node after their other row/document work and before their own event and caused tuples (`api/inbox_read.go:607-618`).
 
+Prior-lock transaction planning preserves those row orders.
+`graphstore.Retarget` declares its near node and both far ends before its near-node row lock.
+The actual frame writer remains `api/going.go#appendGoingEvent`; the producer supplies `HeldRunPlan`, while readers and maintenance callers discover `ReadRunPlan` before beginning.
+`lockGoingRun`, `goRunGone`, `writeOwedRun`, `writeRunFrames`, `writeGoneRun` and `WriteRun` register the complete interaction and possible author plan before their first row lock.
+`WriteRun` rereads and compares the materialization author and node set under the run row lock; a changed plan rolls back, and `appendGoingEvent` begins once more with a newly read plan, while the backfill passes replan on their next pass.
+Both gone-run writers also declare the current non-gone subtree through `RunPlan.DeclaringGone` before beginning, then let `WriteState` reread under the root lock.
+A descendant added later is a named unplanned-node refusal of the whole transaction, not a subset state write.
+The missing-node skip-locked retry discards its first identity and opens another in the next transaction.
+`QueueFrameTuple` registers its interaction from-end on a `store.WriteBatch`; all later batches retain the opening identity and held heads.
+These protocol-zero transactions publish no position, revise no head and link no tuple.
+The existing eight site keys, `graphstoretest.WriteFunctions`, lock-step inventory and source-census inventory are unchanged.
+
 ### S — Shared graphstore writer changes
 
 These apply wherever an existing or new row reaches the corresponding writer; they are not separate HTTP entry points:
@@ -514,9 +526,9 @@ The registry the request calls `graphstore.WriteFunctions()` is actually `graphs
 | Added entry | Definition and actual write |
 | --- | --- |
 | `WriteState` | `graphstore/write.go:88-109`: prepares roots (and all descendants when going gone), moves state with KeepsCause and Changed, calls `Write` in the caller's transaction. |
-| `Retarget` | `graphstore/reasoning.go:483-520`: locks/reads the near node, requires the old pointer, then calls `Write` with the old-target retraction and new-target assertion. |
-| `QueueFrameTuple` | `graphstore/interaction.go:160-177`: accepts only an interaction `frame → value` tuple with no Changes flag; queues the store's tuple insert/repeat key on a caller's pgx batch. |
-| `WriteRun` | `graphstore/interaction.go:271-346`: under the going_requests row lock, materializes a missing interaction/author node and all existing frames through `Write`; existing node/missing row writes nothing. |
+| `Retarget` | `graphstore/reasoning.go:Retarget` / `planRetarget`: registers the near node and both far ends before locking/reading the near row, requires the old pointer, then calls `Write` with its retraction and the new assertion under the same identity. |
+| `QueueFrameTuple` | `graphstore/interaction.go:QueueFrameTuple`: accepts only an interaction `frame → value` tuple with no Changes flag; registers the interaction from-end and queues the tuple insert/repeat key on a caller's `store.WriteBatch`. |
+| `WriteRun` | `graphstore/interaction.go:WriteRun`: registers its unlocked `RunPlan` before the going_requests row lock, rereads and compares the author and materialization node set, then writes the missing interaction, authors and existing frames through `Write`; existing node/missing row writes nothing. |
 
 `AddLensKind`, `PlanChangedForRun`, `Created`, `queueLensArtifactIDs`, and `queueAppend` are not additional names in that registry. Their writes are either delegated to the registered writers or internal to graphstore (`graphstore/graphstoretest/graphstoretest.go:43-47`; `graphstore/lens_catalogue.go:65-116`; `graphstore/changed_by_run.go:25-59`; `graphstore/objects.go:103-107`; `graphstore/write.go:169-175,374-390`).
 
