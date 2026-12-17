@@ -151,11 +151,12 @@ var meaningVectorCommentReads = `
     left join projects p on p.key = a.project_key`
 
 // meaningVectorDocumentLive is the document arm's tests of a walked window's live rows that read a
-// table: the owner is a document of the walked partition's project that is not deleted (a delete
-// keeps the artifact's rows and marks it in artifact_deletions, as the arm over embeddings and the
-// keyword arms read it), the reader may see its node (refs.VisibleKind, one read of graph_nodes by
-// its key), and the reader may see every block the window covers (meaningVectorBlocksSeen), with
-// the acting credential at seen.
+// table: the owner is a document of the walked partition's project that is not deleted (a delete of
+// an earlier build kept the artifact's rows and marked it in artifact_deletions; this build's
+// removes the artifact row, which no walk then joins; the arm over embeddings and the keyword arms
+// read the mark the same way), the reader may see its node (refs.VisibleKind, one read of
+// graph_nodes by its key), and the reader may see every block the window covers
+// (meaningVectorBlocksSeen), with the acting credential at seen.
 //
 // The deleted test is written in meaningVectorTestNeutral's form. A bare not exists becomes an
 // anti join, and over an artifact_deletions without statistics (empty, as production's is) the
