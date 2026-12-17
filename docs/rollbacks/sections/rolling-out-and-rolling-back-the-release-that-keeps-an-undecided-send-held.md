@@ -25,6 +25,7 @@ With Dispatch first, every plugin and bridge of this release reaches a Dispatch 
 In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one.
 
 Roll back in the reverse order: the worker image first, then Dispatch.
+Under tmux the daemon and the claude-envoy plugin are installed apart, so a tmux daemon rolled back to the release before needs its plugin rolled back too: that daemon refuses this release's plugin at registration, since the plugin states a newer contract than the daemon's.
 A claude-envoy of the release before reads only the turn file's `handled`, `commands` and `rows` (`packages/claude-envoy/src/user-turn-state.ts`), so its next save drops every other list this release writes there.
 After an upgrade back, each dropped list costs this:
 
