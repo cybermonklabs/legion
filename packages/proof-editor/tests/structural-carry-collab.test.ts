@@ -1191,27 +1191,141 @@ describe("the carry's own deletes do not enter the log, and an entry they explai
   }
 });
 
+/**
+ * Alice's editor makes its first list a bullet list again: the list, and each item's `listType`
+ * and label, as a bullet list's.
+ */
+function aliceUnnumbersTheList(room: Room): void {
+  const { view } = room.alice;
+  const list = view.state.doc.child(0);
+  const { tr } = view.state;
+  tr.setNodeMarkup(0, view.state.schema.nodes.bullet_list, list.attrs);
+  let pos = 1;
+  list.forEach((item) => {
+    tr.setNodeMarkup(pos, undefined, { ...item.attrs, label: "•", listType: "bullet" });
+    pos += item.nodeSize;
+  });
+  view.dispatch(tr);
+  expect(view.state.doc.child(0).type.name).toBe("bullet_list");
+}
+
+const SECOND_REPLACEMENTS: readonly (readonly [
+  string,
+  (room: Room, unitId: string) => void,
+  (room: Room, unitId: string) => void,
+])[] = [
+  ["Alice Tabs, then Shift-Tabs", alicePresses("Tab"), alicePresses("Shift-Tab")],
+  [
+    "Alice's list-order plugin numbers the list, then Alice makes it a bullet list again",
+    (room) => aliceNumbersTheList(room),
+    (room) => aliceUnnumbersTheList(room),
+  ],
+];
+
 describe("a deliberate delete holds through a second stale replacement of the copy the carry deleted in", () => {
-  for (const relay of ["sender", "room"] as const) {
-    test(`Alice Tabs, then Shift-Tabs from a view that missed both Bob's delete and the carry's, through the ${relay} relay`, async () => {
-      await withRoom(AZB_LIST, { relay }, async (room) => {
-        const { alice, bob } = room;
-        const unitId = textblockId(bob.view.state.doc, "azb");
-        deletesTheZ(bob.view, unitId);
-        alicePresses("Tab")(room, unitId);
-        room.send(alice);
-        await endOfTask();
-        expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
-        alicePresses("Shift-Tab")(room, unitId);
-        room.send(alice);
-        await endOfTask();
-        expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
-        await room.settle();
-        expectConverged(room);
-        for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
-        expect(textOf(elementById(room.server, unitId))).toBe("ab");
+  for (const [name, first, second] of SECOND_REPLACEMENTS) {
+    for (const relay of ["sender", "room"] as const) {
+      test(`${name} from a view that missed both Bob's delete and the carry's, through the ${relay} relay`, async () => {
+        await withRoom(AZB_LIST, { relay }, async (room) => {
+          const { alice, bob } = room;
+          const unitId = textblockId(bob.view.state.doc, "azb");
+          deletesTheZ(bob.view, unitId);
+          first(room, unitId);
+          room.send(alice);
+          await endOfTask();
+          expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
+          second(room, unitId);
+          room.send(alice);
+          await endOfTask();
+          expect(textOf(elementById(bob.doc, unitId))).toBe("ab");
+          await room.settle();
+          expectConverged(room);
+          for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
+          expect(textOf(elementById(room.server, unitId))).toBe("ab");
+        });
       });
-    });
+    }
+  }
+});
+
+/**
+ * Bob removes with `remove` in the `azb` item while Alice, who has not seen it, replaces the item
+ * twice, `first` then `second`, with no task between them: both of her frames reach Bob before
+ * the carry has written what it planned for the first.
+ */
+async function deleteBesideTwoReplacements(
+  room: Room,
+  remove: (view: EditorView, unitId: string) => void,
+  [first, second]: readonly [
+    (room: Room, unitId: string) => void,
+    (room: Room, unitId: string) => void,
+  ],
+  delivery: Delivery,
+  order: Order
+): Promise<string> {
+  const { alice, bob } = room;
+  const unitId = textblockId(bob.view.state.doc, "azb");
+  if (delivery === "a reconnect") room.disconnect(bob);
+  const replaceTwice = () => {
+    first(room, unitId);
+    second(room, unitId);
+  };
+  if (order === "the edit first") replaceTwice();
+  remove(bob.view, unitId);
+  if (order === "the typing first") replaceTwice();
+  if (delivery === "a reconnect") {
+    room.sync();
+    room.reconnect(bob);
+  } else if (order === "the typing first") {
+    room.send(bob);
+    room.send(alice);
+  } else {
+    room.send(alice);
+    room.send(bob);
+  }
+  await room.settle();
+  return unitId;
+}
+
+describe("a deliberate delete holds through two stale replacements whose frames arrive together", () => {
+  for (const [name, first, second] of SECOND_REPLACEMENTS) {
+    for (const delivery of DELIVERIES) {
+      const relay = delivery === "the sender relay" ? "sender" : "room";
+      for (const order of ORDERS) {
+        const which = order === "the typing first" ? "the delete" : "the replacements";
+        test(`${name}: Bob's deleted z stays deleted, ${which} first, through ${delivery}`, async () => {
+          await withRoom(AZB_LIST, { relay }, async (room) => {
+            const unitId = await deleteBesideTwoReplacements(
+              room,
+              deletesTheZ,
+              [first, second],
+              delivery,
+              order
+            );
+            expectConverged(room);
+            for (const page of room.pages) expect(textOf(elementById(page.doc, unitId))).toBe("ab");
+            expect(textOf(elementById(room.server, unitId))).toBe("ab");
+          });
+        });
+        test(`${name}: Bob's deleted item stays deleted, ${which} first, through ${delivery}`, async () => {
+          await withRoom(AZB_LIST, { relay }, async (room) => {
+            const unitId = await deleteBesideTwoReplacements(
+              room,
+              deletesTheItem,
+              [first, second],
+              delivery,
+              order
+            );
+            expectConverged(room);
+            for (const page of room.pages) {
+              expect(markdownOf(page)).not.toContain("azb");
+              expect(findElement(page.doc, unitId)).toBeUndefined();
+            }
+            expect(findElement(room.server, unitId)).toBeUndefined();
+          });
+        });
+      }
+    }
   }
 });
 

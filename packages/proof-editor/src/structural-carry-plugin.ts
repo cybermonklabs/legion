@@ -304,7 +304,11 @@ export class StructuralCarry {
     }
     const caret = this.carets.get(transaction);
     this.carets.delete(transaction);
-    const plan = planCarry(transaction, this.ownClients, this.log, this.pendingMoves);
+    const unwritten =
+      this.queue.length === 0
+        ? this.waitingDeletes
+        : [...this.queue.flatMap(({ deletes }) => deletes), ...this.waitingDeletes];
+    const plan = planCarry(transaction, this.ownClients, this.log, this.pendingMoves, unwritten);
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {
       console.warn(

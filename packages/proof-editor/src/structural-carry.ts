@@ -230,16 +230,21 @@ export function resetCarryWork(): void {
 /**
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
  * Yjs collects what it deleted. `ownClients` holds every client id the page's document has had,
- * since Yjs gives a document a new one while it stays open. Answers undefined when the
- * transaction took nothing from the page, touched none of its books and sent no element to the
- * fallback above the alignment's size bound; a plan whose `pending` or `taken` is not empty
- * changes the pending records (`PendingMoveStore.settle`) even when it carries nothing.
+ * since Yjs gives a document a new one while it stays open. `unwritten` holds the compensating
+ * deletes the page planned for earlier transactions and has not written yet: the plan reads
+ * their items as deleted before `transaction`, as the page will leave them, so a second
+ * replacement that arrives before they are written finds the copy without them. Answers
+ * undefined when the transaction took nothing from the page, touched none of its books and sent
+ * no element to the fallback above the alignment's size bound; a plan whose `pending` or `taken`
+ * is not empty changes the pending records (`PendingMoveStore.settle`) even when it carries
+ * nothing.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
-  pendingMoves: PendingMoves
+  pendingMoves: PendingMoves,
+  unwritten: readonly ItemRange[] = []
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -251,7 +256,7 @@ export function planCarry(
   }
   if (!deletesOwn && !touchesTheRecords(transaction, deletionLog, pendingMoves)) return undefined;
   carryWork.passed += 1;
-  return new Carry(transaction, ownClients, deletionLog, pendingMoves).plan();
+  return new Carry(transaction, ownClients, deletionLog, pendingMoves, unwritten).plan();
 }
 
 /**
@@ -445,7 +450,8 @@ class Carry {
     private readonly transaction: Y.Transaction,
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
-    private readonly pending: PendingMoves
+    private readonly pending: PendingMoves,
+    private readonly unwritten: readonly ItemRange[]
   ) {}
 
   plan(): CarryPlan | undefined {
@@ -488,8 +494,21 @@ class Carry {
     return addedBy(this.transaction, item);
   }
 
+  /**
+   * Whether `item` was visible before the transaction. An element or a text an unwritten delete
+   * names was not; a character of a string item is read one at a time (`unwrittenAt`).
+   */
   private visibleBefore(item: Y.Item): boolean {
-    return visibleBefore(this.transaction, item);
+    if (!visibleBefore(this.transaction, item)) return false;
+    if (this.unwritten.length === 0 || !(item.content instanceof Y.ContentType)) return true;
+    return !this.unwrittenAt(item.id.client, item.id.clock);
+  }
+
+  /** Whether an unwritten delete names the item, or the character, of `client` at `clock`. */
+  private unwrittenAt(client: number, clock: number): boolean {
+    return this.unwritten.some(
+      ({ id, length }) => id.client === client && clock >= id.clock && clock < id.clock + length
+    );
   }
 
   /** Whether this transaction deleted `type`, which was visible before it. */
@@ -1069,9 +1088,13 @@ class Carry {
         else current.set(content.key, value);
         marks = Object.fromEntries(current);
       } else if (content instanceof Y.ContentString) {
+        const { client, clock } = item.id;
+        const named = this.unwritten.length > 0;
         let offset = 0;
         for (const character of content.str) {
-          visit(character, item.id.client, item.id.clock + offset, marks);
+          if (!named || !this.unwrittenAt(client, clock + offset)) {
+            visit(character, client, clock + offset, marks);
+          }
           offset += character.length;
         }
       }
