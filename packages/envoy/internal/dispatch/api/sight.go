@@ -842,8 +842,6 @@ var (
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
 )
 
-// reachRow reports whether route is a sightPath row whose path names a project and, below its
-// version's prefix, is one of paths.
 func reachRow(route apiRoute, paths []string) bool {
 	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	return ok && route.Sight == sightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)

@@ -9,11 +9,9 @@ package api
 import (
 	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type memberInput struct {
@@ -24,30 +22,29 @@ type memberInput struct {
 // names no limit reads.
 const maxMemberPage = 100
 
-// requireAdmin is the person r acts for (actingPerson) where they act as an administrator over
-// the members (adminReaches with no project: only their own sign-in does), and false, with the
-// refusal written, where they do not: 403 ADMIN_REQUIRED.
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	by, ok := s.actingPerson(w, r)
-	if !ok {
-		return model.Actor{}, false
+// requireAdmin reports whether the person r acts for (actingPerson) acts as an administrator over
+// the members (adminReaches with no project: only their own sign-in does), and writes the refusal
+// where they do not: 403 ADMIN_REQUIRED.
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.actingPerson(w, r); !ok {
+		return false
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Actor{}, false
+		return false
 	}
 	if !s.adminReaches(r, viewer, "") {
 		writeError(w, r, apicode.AdminRequired,
 			"only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members")
-		return model.Actor{}, false
+		return false
 	}
-	return by, true
+	return true
 }
 
 // listMembers answers GET /members: one page of the people Dispatch holds, in email order.
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	if !s.requireAdmin(w, r) {
 		return
 	}
 	query := v2Query[pageQuery](r)
@@ -69,7 +66,7 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 // them. A person who owns a project or a group is not made restricted: 409 MEMBER_OWNS names each
 // project the administrator sees and counts the others (writeMemberOwns).
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	if !s.requireAdmin(w, r) {
 		return
 	}
 	kind, err := access.ParseMemberKind(v2Body[memberInput](r).MemberKind)
@@ -117,6 +114,6 @@ func (s *server) writeMemberOwns(w http.ResponseWriter, r *http.Request, owns *a
 		return
 	}
 	writeError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
-		return viewer.All || slices.Contains(viewer.Sees, project)
+		return viewerReads(viewer, project)
 	}))
 }

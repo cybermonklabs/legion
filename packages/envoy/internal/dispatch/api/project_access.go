@@ -64,9 +64,6 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
-	// No release before E6b makes a project private: the switch is refused before any lock or
-	// write, whoever asks, until E6b's change lifts it together with the guard that refuses the
-	// switch where Envoy cannot be told. A switch to public and every other access write stand.
 	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
 		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
@@ -96,7 +93,6 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// putProjectAccessPerson and deleteProjectAccessPerson name a person on the list and take them off.
 func (s *server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
 	s.writeProjectAccessPerson(w, r, false)
 }
@@ -219,8 +215,6 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// writeAccessError answers err, a failure of the access package's reads and writes, with the code
-// of its refusal, and any other failure as the handler's own (writeHandlerError).
 func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
 	for _, refusal := range []struct {
 		match error

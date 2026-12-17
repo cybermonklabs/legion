@@ -406,7 +406,7 @@ func (s *server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 		return nil, false
 	}
 	for _, key := range projects {
-		if !viewer.All && !slices.Contains(viewer.Sees, key) {
+		if !viewerReads(viewer, key) {
 			writeError(w, r, apicode.TokenProjectsInput, fmt.Sprintf("%q is no project this request's credential sees", key))
 			return nil, false
 		}

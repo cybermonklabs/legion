@@ -139,8 +139,6 @@ const maxAnswerBytes = 64 << 10
 // question a call to Dispatch and nothing else.
 const maxCached = 4096
 
-// The paths of Dispatch's two routes: a project's membership answer is
-// projectPath<key>membershipSuffix.
 const (
 	projectPath      = "/api/v1/projects/"
 	membershipSuffix = "/membership"

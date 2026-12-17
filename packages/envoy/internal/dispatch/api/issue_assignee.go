@@ -353,10 +353,6 @@ func whoamiScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
-// memberKindOf is the member kind whoami and GET /api/v2/me answer for the person viewer acts for
-// (requestViewer, which resolved it where resolved): restricted where the viewer is a restricted
-// member's, who sees only the projects whose lists name them, full for any other person, and nil
-// for a viewer that acts for no person or was not resolved.
 func memberKindOf(viewer model.Viewer, resolved bool) *string {
 	switch {
 	case !resolved || viewer.Person == "":
