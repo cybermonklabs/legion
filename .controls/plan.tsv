@@ -1,0 +1,1 @@
+gate	HEAD	pass	OUT=/work/out/press MODE=gate LAYOUTS=intermediate KINDS=issue-comment,agent,answered-ask SAMPLES=20 SEED=production RUNNER_CLASS=build-nosandbox-spot NODE_OPTIONS=--max-old-space-size=6144 bash e2e/acceptance/inbox-open-press.sh
