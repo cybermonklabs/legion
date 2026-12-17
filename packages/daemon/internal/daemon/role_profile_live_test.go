@@ -388,6 +388,13 @@ func roleProfileEnv(t *testing.T, name string) string {
 	return value
 }
 
+// kindBrokerFromEnv is the broker the kind proof's script started (lib/kind-broker.sh):
+// LEGION_E2E_BROKER_URL and LEGION_E2E_BROKER_TOKEN_FILE.
+func kindBrokerFromEnv(t *testing.T) kindBroker {
+	t.Helper()
+	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
+}
+
 // secretFile writes body into a 0600 file of the run's own named name, and answers its path.
 func (r *roleProfileRun) secretFile(name, body string) string {
 	path := filepath.Join(r.work, name)
@@ -948,6 +955,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		f.Kubernetes = &roleProfileKubernetes{
 			Image: r.image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: roleProfileRouteConfigMap,
 			LeakCheckRepository: setting.Repository.String(), LeakCheckDigest: setting.ManifestSHA256,
+			Broker: kindBrokerFromEnv(t),
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
