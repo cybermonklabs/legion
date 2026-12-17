@@ -613,7 +613,7 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | --- | --- |
 | source archive, `checkout-head`, the head check | the runner's checkout of `--head`; `lib/job.py` checks it and merges `--merge-with` |
 | `install-head`, `contracts` (every kind) | the same, in each kind |
-| web: `lint`, `harness-metadata`, `typecheck`, `helper-*` (16 files), `agent-view-*`, `rows-driver-tests`, `proof-*`, `proof-copies`, `writer-rows`, `fixture-check`, `checkout-base`, `install-base`, `compare-writers` | the same; `helper-textarea-list-newline-kept-task`, `helper-textarea-list-source-reading`, the three `merged-composer-*` steps and five more `proof-*` files added |
+| web: `lint`, `harness-metadata`, `typecheck`, `helper-*` (16 files), `agent-view-*`, `rows-driver-tests`, `proof-*`, `proof-copies`, `writer-rows`, `fixture-check`, `checkout-base`, `install-base`, `compare-writers` | the same, with a `helper-<file>` step for every `textarea-list-*.test.ts` of the checkout and `list-item-writers.test.ts`, the three `merged-composer-*` steps and five more `proof-*` files added |
 | web: `web-build-nopaste`, `-nodrop`, `-blank`, `-r14`, `helper-restored` (clients for the browser check) | moved to the browser check, which builds its own control clients |
 | web: `web-build` | the same |
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
