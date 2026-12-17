@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+
+	"github.com/sjawhar/legion/daemon/internal/systemroots"
 )
 
 // captured is the file `legion gh-airlock capture` writes for the keeper, which reads it back
@@ -37,22 +39,6 @@ const (
 // own trust does not reach the proxy.
 const expiresFile = "expires"
 
-// systemRootFiles and systemRootDirs are crypto/x509's Linux locations of the system store, the
-// roots the relay already trusts (cmd/legion's ghRelaySystemRoots). They are read here rather than
-// through x509.SystemCertPool because the capture runs as agent-secrets' child, whose
-// SSL_CERT_FILE names the very bundle being sorted.
-var (
-	systemRootFiles = []string{
-		"/etc/ssl/certs/ca-certificates.crt",
-		"/etc/pki/tls/certs/ca-bundle.crt",
-		"/etc/ssl/ca-bundle.pem",
-		"/etc/pki/tls/cacert.pem",
-		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-		"/etc/ssl/cert.pem",
-	}
-	systemRootDirs = []string{"/etc/ssl/certs", "/etc/pki/tls/certs"}
-)
-
 // Capture is `legion gh-airlock capture`, which the keeper runs as agent-secrets' child: it writes
 // to out, mode 0600, the placeholder agent-secrets put in $profile, the airlock proxy URL of
 // HTTPS_PROXY (whose user is agent-secrets and whose password is that placeholder), the grant's id
@@ -61,7 +47,7 @@ var (
 // bundle's grant end must be the one CIPHER_GRANT_EXPIRES_AT names. Anything it cannot vouch for is
 // an error that names the variable or the file, never a value it holds, and nothing is written.
 func Capture(environ []string, profile, out string) error {
-	return capture(environ, profile, out, systemRootFiles, systemRootDirs)
+	return capture(environ, profile, out, systemroots.Files, systemroots.Dirs)
 }
 
 func capture(environ []string, profile, out string, rootFiles, rootDirs []string) error {
@@ -124,8 +110,10 @@ func proxyCA(environ []string, end string, rootFiles, rootDirs []string) ([]byte
 		return nil, fmt.Errorf("read the bundle SSL_CERT_FILE names: %w", err)
 	}
 	held := map[string]bool{}
-	for _, der := range systemCertificates(rootFiles, rootDirs) {
-		held[string(der)] = true
+	for _, data := range systemroots.PEM(rootFiles, rootDirs) {
+		for _, der := range certificates(data) {
+			held[string(der)] = true
+		}
 	}
 	var ca []byte
 	for _, der := range certificates(data) {
@@ -145,41 +133,6 @@ func sameEnd(a, b string) bool {
 	at, errA := time.Parse(time.RFC3339, a)
 	bt, errB := time.Parse(time.RFC3339, b)
 	return errA == nil && errB == nil && at.Equal(bt)
-}
-
-// systemCertificates is the system store as crypto/x509 reads it on Linux: the first of files that
-// can be read, then every file of dirs but that one, an alias link to a file of its own directory
-// skipped.
-func systemCertificates(files, dirs []string) [][]byte {
-	var found [][]byte
-	var bundle string
-	for _, path := range files {
-		if data, err := os.ReadFile(path); err == nil {
-			found, bundle = certificates(data), path
-			break
-		}
-	}
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			path := filepath.Join(dir, entry.Name())
-			if path == bundle {
-				continue
-			}
-			if entry.Type()&fs.ModeSymlink != 0 {
-				if target, err := os.Readlink(path); err == nil && !strings.ContainsRune(target, filepath.Separator) {
-					continue
-				}
-			}
-			if data, err := os.ReadFile(path); err == nil {
-				found = append(found, certificates(data)...)
-			}
-		}
-	}
-	return found
 }
 
 // certificates is the DER of each CERTIFICATE block of data, in order.

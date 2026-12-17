@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "systemroots",
+    srcs = ["systemroots.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/systemroots",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "systemroots_test",
+    srcs = ["systemroots_test.go"],
+    deps = [":systemroots"],
+)
