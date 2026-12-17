@@ -735,7 +735,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head keeps no runs until a later settlement of it",
+			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope, whose head's kept runs lack its record until a later settlement of the head folds it in",
 			mergedHeadHandBackLine)
 		return
 	case err != nil:

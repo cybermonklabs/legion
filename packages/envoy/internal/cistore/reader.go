@@ -20,8 +20,8 @@ import (
 
 // Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time: it
 // holds no watcher and writes nothing. Dispatch's merge window reads failed checks through it
-// (delivery.WindowReconcile), and Dispatch's check states settler reads each head's CI through
-// one opened WithSettlerLookup.
+// (delivery.WindowReconcile), and Dispatch's check states settler and its intake, which keeps a
+// merged head's runs, read each head's CI through one opened WithSettlerLookup.
 type Reader struct {
 	bucket bus.KeyValue
 	// settler says Head reads every key of the head whose repository is the one asked, in any
