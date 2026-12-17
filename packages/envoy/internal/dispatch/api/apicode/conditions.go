@@ -818,6 +818,11 @@ var (
 	// repositories of private projects. The handler decides it from the caller it resolves, by
 	// the api package's provesServiceAlone, before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
+	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
+	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
+	// it reads anything.
+	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

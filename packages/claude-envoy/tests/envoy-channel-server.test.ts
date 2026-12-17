@@ -710,9 +710,9 @@ async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
     )
 
     await move(nextId)
-    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:switch", "nak"])
     expect(nats.repliesOn("_INBOX.3")).toEqual(["received"])
-    expect(nats.repliesOn("_INBOX.4")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.4")).toEqual(["received", "refused:switch", "nak"])
     expect(await nats.settled("_INBOX.2")).toBe("nak")
     expect(replies).toEqual([movedSendReply(FIRST_SEND, oldId)])
     const newStoredAt = relayed(
@@ -796,6 +796,31 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
 
 test("a Codex session change returns accepted Sends as cards with one reply each", async () => {
   await sendsAcrossClear("Codex")
+})
+
+// A /clear closes the relay while a Send waits on Dispatch's accept: the frame is answered only
+// once Dispatch has the reply that says it moved, after the close. The session's stop begins in
+// between, and the frame still goes back with the class of the switch that closed its relay.
+test("a frame the /clear's close answers late keeps the switch's class, though the stop began before its answer", async () => {
+  const accept = Promise.withResolvers<void>()
+  const { accepts, channel, move, nats, stop } = await paneSendHarness({
+    acceptGate: { messageId: SECOND_SEND, waiting: accept.promise },
+  })
+  try {
+    relayed(nats, 1, listenerSend("accepting", { messageId: SECOND_SEND, recipient: "ses_claude" }))
+    await waitFor(async () => accepts.length === 1, "the Send's accept in Dispatch")
+    await move("ses_new")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    const stopping = channel.shutdown()
+    accept.resolve()
+
+    expect(await nats.settled("_INBOX.1")).toBe("nak")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:switch", "nak"])
+    await stopping
+  } finally {
+    accept.resolve()
+    await stop()
+  }
 })
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
@@ -1130,8 +1155,10 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
           "the new relay to receive the card",
         )
       }
+      // The old relay's close returns each frame with its class: the stop, or the /clear.
+      const refused = stop === "shutdown" ? "refused:shutdown" : "refused:switch"
       for (const seq of [1, 3, 4]) {
-        expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", "nak"])
+        expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", refused, "nak"])
       }
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect(replies).toEqual([])
@@ -1200,7 +1227,7 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
     )
     await waitFor(async () => stopped, "shutdown to finish while Dispatch still holds the accept")
     expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
-    expect(nats.repliesOn("_INBOX.3")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.3")).toEqual(["received", "refused:shutdown", "nak"])
     expect(replies).toEqual([])
 
     accept.resolve()

@@ -191,8 +191,9 @@ func newControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *control
 // controllerDaemonOptions configures newControllerDaemonWithOptions: the design-gate steps the
 // project gates, the workflows it watches, the repositories the project's live records name (for
 // the state route), and, for the tests of the controller's GitHub credential route, a Tokens fake,
-// the repositories the daemon serves and the deployment's configured renames, which decide the
-// directories its bundle holds beside the ones of the owners the fake says the App is installed on.
+// the repositories the daemon serves, which are also the project's repositories the controller's
+// bundle names (api.Options.ProjectRepositories), and the deployment's configured renames, which
+// decide the directories its bundle holds of the owners the fake says the App is installed on.
 type controllerDaemonOptions struct {
 	steps        []record.DesignStep
 	tokens       appauth.Source
@@ -308,7 +309,8 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.controllerRepository,
 		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
-		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
+		ProjectRepositories: func() []ghrepo.Repository { return opts.repos },
+		State:               fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -1128,19 +1130,19 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after
 // its design gate steps, as a sentence of its own: the owner accounts the daemon read the review
-// App installed on as it built the gh bundle it has just answered (controllerReach). They are
-// not the owners of the repositories the live records name (GET /legion/v1/state): here the
-// records name acme/widgets alone and the review App is installed on example-org too, so the
-// controller's gh holds both directories and its prompt names both. A prompt built from those
-// repositories told the controller it reached acme alone. It names no repository, since the App
-// installation and not any list of repositories decides where the project may work (INFRA-2543).
+// App installed on as it built the gh bundle it has just answered, each one a directory of that
+// bundle (controllerReach). They are not the owners of the repositories the state route answers
+// (GET /legion/v1/state): here the state answers acme/widgets alone, while the project the
+// bundle names works example-org/deploy too and the review App is installed on example-org, so
+// the controller's gh holds both directories and its prompt names both. It names no repository:
+// the repositories of its work are the project's, which move as its issues do.
 func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "example-org")
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
 		steps: config.DesignGateOff.Steps(), tokens: tokens,
-		repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, repositories: []string{"acme/widgets"},
+		repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("example-org/deploy")}, repositories: []string{"acme/widgets"},
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -1151,9 +1153,8 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 			t.Fatalf("the controller's gh holds no token for %s (%v), so this case proves nothing", owner, err)
 		}
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository of those owners.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"acme", "example-org"}); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of acme and example-org, %q", prompt, want)
 	}
 }
 
@@ -1215,9 +1216,8 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository of that owner.\n\n"
-	if !strings.Contains(prompt, want) {
-		t.Errorf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if want := daemon.RepositoriesSentence([]string{"cybermonklabs"}); !strings.Contains(prompt, want) {
+		t.Errorf("Oh My Pi's system prompt = %q; want it to carry the reach of cybermonklabs alone, %q", prompt, want)
 	}
 	// The negative controls: the sentence each source alone would have written is not the
 	// controller's, and each of them names the owner the other half is false of.
@@ -1273,12 +1273,12 @@ func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
 
 // A `live` whose every repository a role App is missing from (a real, fully-booted state) launches
 // on both paths, rather than refusing and burning a launch budget the App install cannot recover
-// from on its own. The controller is told the owners its App is installed on and its gh holds a
-// token of, which the repositories the live records name do not decide: here the review App is
-// installed on example-org and not on acme, so acme/widgets reads the review App missing and the
-// controller's gh still reaches example-org. A prompt built from the served repositories said the
-// App was installed on no owner while the gh directory held that token. The repositories are
-// named in the state and never in the addressing, which names no repository at all.
+// from on its own. The controller is told the owners its gh holds a token of, which the
+// repositories the state route answers do not decide: here the review App is installed on
+// example-org and not on acme, so acme/widgets reads the review App missing, and the project's
+// example-org/deploy gives the controller's gh example-org's directory still. A prompt built from
+// the state's repositories said the App was installed on no owner while the gh directory held that
+// token. The repositories are named in the state and never in the addressing.
 func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
@@ -1286,6 +1286,7 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
 		steps:        config.DesignGateOff.Steps(),
 		tokens:       tokens,
+		repos:        []ghrepo.Repository{ghrepo.MustParse("example-org/deploy")},
 		rawStateBody: `{"repositories":{"live":[{"repo":"acme/widgets","apps":{"implement":true,"review":false}}],"caches":[]}}`,
 	})
 	c := newControllerStart(t, d, controllerOptions{})
@@ -1295,15 +1296,13 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner example-org, and its token reaches every repository of that owner.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"example-org"}); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of example-org, %q", prompt, want)
 	}
 }
 
 // An empty `live` (no workflow reached, or no record live) also launches. This daemon has no
-// GitHub App, so the controller is told its App is installed on no owner — the same wording and
-// behavior on both launch paths.
+// GitHub App, so the controller is told the reach of no owner, as the issue pods' addressing is.
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), repositories: []string{}})
@@ -1311,9 +1310,8 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	want := "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence(nil); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of no owner, %q", prompt, want)
 	}
 }
 
@@ -2080,11 +2078,11 @@ func (c *controllerCredentialTokens) failWith(err error) {
 	c.err = err
 }
 
-func (c *controllerCredentialTokens) Token(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+func (c *controllerCredentialTokens) Token(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return c.lease(owner)
 }
 
-func (c *controllerCredentialTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+func (c *controllerCredentialTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	lease, err := c.lease(owner)
 	lease.Token += "-read"
 	return lease, err
@@ -2266,6 +2264,49 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	}
 }
 
+// A refresh answered with another default — the controller's recorded default owner has no live
+// repository left, so the daemon answers the owners the project's live repositories are still of
+// (appauth.ControllerCredential) — writes those owners' directories, and the default's directory
+// goes, as every directory the bundle no longer holds does (ghconfig.WriteBundle). Refused instead,
+// every token of the controller's gh would expire within the hour.
+func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *testing.T) {
+	t.Parallel()
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var asked api.ControllerCredentialRequest
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil || asked.Default != "alpha" {
+			http.Error(w, "the refresh asked for another default", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(api.ControllerCredentialResponse{
+			Default: "zeta", App: "legion-reviewer", ExpiresAt: expires,
+			Owners: map[string]api.ControllerOwnerCredential{"zeta": {Hosts: ghconfig.Hosts("ghs_zeta_fresh"), Config: ghconfig.Config}},
+		})
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	alpha := filepath.Join(dir, "alpha", ghconfig.HostsFile)
+	if err := os.MkdirAll(filepath.Dir(alpha), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alpha, []byte(ghconfig.Hosts("ghs_alpha_old")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	if !refreshControllerGitHubCredential(context.Background(), server.URL, "secret", dir, "alpha", slog.New(slog.NewTextHandler(&logs, nil))) {
+		t.Fatal("the refresh stopped the loop, want it to go on")
+	}
+	if hosts, err := os.ReadFile(filepath.Join(dir, "zeta", ghconfig.HostsFile)); err != nil || string(hosts) != ghconfig.Hosts("ghs_zeta_fresh") {
+		t.Errorf("zeta's hosts.yml = %q, %v; want the fresh token", hosts, err)
+	}
+	if _, err := os.Stat(alpha); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("alpha's hosts.yml = %v, want it gone with the owner the bundle no longer holds", err)
+	}
+	if strings.Contains(logs.String(), "refresh failed") {
+		t.Errorf("the refresh logged %q, want no failure", logs.String())
+	}
+}
+
 // A superseded capability (a later legion controller start) ends the refresh loop: the gh
 // directory keeps the first tokens, the log records the stop, and no further request reaches the
 // daemon. The recording Oh My Pi runs until the test releases it, once it has seen the stop logged
@@ -2389,7 +2430,7 @@ func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
 func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	noApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
-	noOwner := "[legion] the review App is installed on no account, so the controller has no GitHub owner; the controller's gh acts as nobody\n"
+	noOwner := "[legion] the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner; the controller's gh acts as nobody\n"
 	for _, tc := range []struct {
 		name      string
 		daemon    func(*testing.T) *controllerDaemon
