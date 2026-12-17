@@ -227,7 +227,7 @@ func parseGitHubAppKMS(value string) (GitHubAppKMSValue, error) {
 	if !validGitHubAppID(secret.AppID) || secret.KeyVersion == "" {
 		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret needs an app_id and a kms_key_version", ErrMintStoredValue)
 	}
-	if !kmsKeyVersionPattern.MatchString(secret.KeyVersion) {
+	if !ValidKMSKeyVersion(secret.KeyVersion) {
 		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret's kms_key_version is no Cloud KMS key version's name, projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>", ErrMintStoredValue)
 	}
 	return GitHubAppKMSValue{AppID: secret.AppID, KeyVersion: secret.KeyVersion}, nil
