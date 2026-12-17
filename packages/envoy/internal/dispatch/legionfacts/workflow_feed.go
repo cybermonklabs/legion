@@ -51,8 +51,8 @@ type WorkflowSignals struct {
 // ListenForWorkflow registers the workflow feed on hub, the process's listener hub, and answers
 // the WorkflowSignals that Deps.Workflow takes: hub calls signalled with the key of each plan
 // write on workflowstore.PlansChannel and of each run write on workflowstore.RunsChannel, and
-// connected after each LISTEN that succeeds. hub must not be running yet (pglisten.Hub takes no
-// registration once Run starts).
+// connected after each new connection's LISTEN succeeds, and once when it registers on a running
+// hub, after its channels' LISTENs stand.
 func ListenForWorkflow(hub *pglisten.Hub) *WorkflowSignals {
 	feed := &WorkflowSignals{keys: map[string]bool{}, compare: true, wake: make(chan struct{}, 1)}
 	hub.Handle(workflowstore.PlansChannel, feed.signalled)

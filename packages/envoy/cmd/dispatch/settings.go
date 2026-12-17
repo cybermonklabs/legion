@@ -111,6 +111,7 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 	{"DISPATCH_LEGION_STATUS_SCOPE", "Dispatch no longer refuses a status write of a Legion issue for its credential's scope; the scope legion-status still proves a daemon's own token for its step records, plans and role-holder publications"},
+	{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", "the task progress reconciliation runs when its owed table's notification wakes it, so there is no tick to shorten; a test waits on its worker's owed round instead"},
 }
 
 // retiredSettings are no longer read, but an older deployment may still set them when a

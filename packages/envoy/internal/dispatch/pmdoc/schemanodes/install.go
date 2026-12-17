@@ -52,8 +52,7 @@ type Installer struct {
 
 // RegisterWake registers the schema channel on the process's shared listener and answers the
 // wake an Installer loops on. It is the one registration the server makes for the schema, and
-// it is a Wake and not a Handle for the reason Installer states. It panics once the hub's Run
-// has started, as every registration of that hub does.
+// it is a Wake and not a Handle for the reason Installer states.
 func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 	return hub.Wake(Channel)
 }

@@ -1,4 +1,4 @@
-package pglisten
+package pglisten_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,8 +32,8 @@ func newHubProbe() *hubProbe {
 
 // hub is a Hub on dial whose OnConnected and OnDisconnected report to the probe, and which records
 // every connection dial returned.
-func (p *hubProbe) hub(dial func(context.Context) (*pgx.Conn, error)) *Hub {
-	hub := &Hub{Owner: "pglisten hub test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+func (p *hubProbe) hub(dial func(context.Context) (*pgx.Conn, error)) *pglisten.Hub {
+	hub := &pglisten.Hub{Owner: "pglisten hub test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		conn, err := dial(ctx)
 		if err == nil {
 			p.mu.Lock()
@@ -67,10 +68,10 @@ func (p *hubProbe) dialed() int {
 // testBackoff before each redial: the redial's wait is a timer on the fake at a moment the row
 // knows, and it ends only when the row moves the fake there, so no row waits out a backoff on the
 // wall clock.
-func onFake(hub *Hub) *clocktest.Fake {
+func onFake(hub *pglisten.Hub) *clocktest.Fake {
 	fake := clocktest.New(fakeStart)
 	hub.Clock = fake
-	hub.backoff = func(int) time.Duration { return testBackoff }
+	pglisten.SetHubBackoff(hub, func(int) time.Duration { return testBackoff })
 	return fake
 }
 
@@ -103,7 +104,7 @@ func (d *hubDialer) lastPID(t *testing.T) uint32 {
 }
 
 // runHub runs hub until the returned stop is called or the test ends; stop returns once Run has.
-func runHub(t *testing.T, hub *Hub) (stop func()) {
+func runHub(t *testing.T, hub *pglisten.Hub) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -210,7 +211,7 @@ func TestAHubNotificationSignalsItsChannelsWakes(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	dialer := &hubDialer{database: database}
-	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
+	hub := &pglisten.Hub{Owner: "test hub", Dial: dialer.dial}
 	first, second := hub.Wake("hub_test_a"), hub.Wake("hub_test_a")
 	other := hub.Wake("hub_test_b")
 	after := hub.Wake("hub_test_c")
@@ -260,7 +261,7 @@ func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 	t.Parallel()
 	database := emptyStore(t)
 	dialer := &hubDialer{database: database}
-	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
+	hub := &pglisten.Hub{Owner: "test hub", Dial: dialer.dial}
 	fake := onFake(hub)
 	a, b := hub.Wake("hub_test_a"), hub.Wake("hub_test_b")
 	onConnected, connected := counting()
@@ -418,64 +419,405 @@ func TestAHubThatNeverListenedReportsNoDisconnection(t *testing.T) {
 	wantNoSignal(t, probe.disconnected, "OnDisconnected with no connection")
 }
 
-// Registration is closed once Run starts: a channel registered late would never be listened on,
-// so it panics rather than drop that channel's notifications without a word. Run twice panics too.
-func TestARegistrationAfterRunStartsPanics(t *testing.T) {
-	t.Parallel()
-	dialed := make(chan struct{}, 1)
-	hub := &Hub{Dial: func(ctx context.Context) (*pgx.Conn, error) {
-		select {
-		case dialed <- struct{}{}:
-		default:
-		}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	hub.Handle("hub_test_a", func(string) {})
-	runHub(t, hub)
-	testwait.Receive(t, "the hub's first dial", dialed)
+// hubTestApplication is the application_name the hubs of the rows below that read their own
+// backend dial under (store.Pool.Dedicated), so the row finds that backend in pg_stat_activity.
+const hubTestApplication = "pglisten hub test"
 
-	for name, register := range map[string]func(){
-		"Handle":         func() { hub.Handle("hub_test_b", func(string) {}) },
-		"Wake":           func() { hub.Wake("hub_test_b") },
-		"OnConnected":    func() { hub.OnConnected(func() {}) },
-		"OnDisconnected": func() { hub.OnDisconnected(func() {}) },
-		"Run":            func() { hub.Run(context.Background()) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				recovered := recover()
-				message, _ := recovered.(string)
-				if !strings.Contains(message, "Hub."+name) {
-					t.Fatalf("%s after Run started recovered %v, want a panic naming Hub.%s", name, recovered, name)
-				}
-			}()
-			register()
-		})
+// hubBackend is the one backend of the test's database named hubTestApplication: its pid, its
+// last statement and when that statement started.
+type hubBackend struct {
+	pid        int
+	query      string
+	queryStart time.Time
+}
+
+// readHubBackend reads the test's database's one backend named hubTestApplication, and fails
+// unless there is exactly one.
+func readHubBackend(t *testing.T, database *store.Store) hubBackend {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select pid, query, query_start from pg_stat_activity
+		where datname = current_database() and application_name = $1`, hubTestApplication)
+	if err != nil {
+		t.Fatalf("read the hub's backend: %v", err)
+	}
+	backends, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (hubBackend, error) {
+		var b hubBackend
+		return b, row.Scan(&b.pid, &b.query, &b.queryStart)
+	})
+	if err != nil {
+		t.Fatalf("read the hub's backend: %v", err)
+	}
+	if len(backends) != 1 {
+		t.Fatalf("the test's database holds %d backends named %q, want one: %+v", len(backends), hubTestApplication, backends)
+	}
+	return backends[0]
+}
+
+// dedicatedDial dials the test's database through store.Pool.Dedicated, named hubTestApplication.
+func dedicatedDial(database *store.Store) func(context.Context) (*pgx.Conn, error) {
+	return func(ctx context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(ctx, hubTestApplication)
 	}
 }
 
-// Registration is closed once Run has started, for a hub that registered no channel too: it opens
-// nothing and waits for its context, and a channel added after that would be missing from a LISTEN
-// statement no later Run sends.
-func TestAHubRefusesRegistrationAfterRun(t *testing.T) {
+// A wake and a handler registered after Run, while a connection stands, hear their channel: the
+// hub LISTENs on it in place, signals the wake once that LISTEN stands, and from then on each
+// notification on the channel reaches both. A wake registered before Run is not signalled again
+// by the late registration.
+func TestALateWakeHearsANotifyAfterItsListen(t *testing.T) {
 	t.Parallel()
-	hub := &Hub{}
+	database := emptyStore(t)
+	probe := newHubProbe()
+	hub := probe.hub(database.Pool.Listener)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	late := hub.Wake("hub_test_late")
+	heard := make(chan string, 4)
+	hub.Handle("hub_test_late", func(payload string) { heard <- payload })
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	notifyChannel(t, database, "hub_test_late", "after the late LISTEN")
+	if got := testwait.Receive(t, "the late handler", heard); got != "after the late LISTEN" {
+		t.Fatalf("the late handler heard %q, want %q", got, "after the late LISTEN")
+	}
+	testwait.Receive(t, "the late wake after a notification on its channel", late)
+	wantNoSignal(t, early, "the early wake, after a late registration and a notification on another channel")
+}
+
+// A channel registered after Run is LISTENed on the connection that stands: the same backend, whose
+// last statement is then that LISTEN, and no second dial. The hub runs on a fake clock (onFake), so
+// no idle ping runs a statement of its own on the backend between the two reads.
+func TestALateWakeIsListenedWithoutARedial(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	probe := newHubProbe()
+	hub := probe.hub(dedicatedDial(database))
+	onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+	before := readHubBackend(t, database)
+
+	late := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	after := readHubBackend(t, database)
+	if dialed := probe.dialed(); dialed != 1 {
+		t.Fatalf("the hub dialed %d connections, want one: it redialed for the late channel", dialed)
+	}
+	if after.pid != before.pid {
+		t.Fatalf("the hub listens on backend %d after the late registration, want %d, the backend it listened on before", after.pid, before.pid)
+	}
+	if after.query != "listen hub_test_late" {
+		t.Fatalf("the hub's backend last ran %q, want %q: the late channel's LISTEN on the connection that stands", after.query, "listen hub_test_late")
+	}
+}
+
+// A wake registered after Run is signalled once its LISTEN succeeds, with no notification on its
+// channel, and once only: a notification on a marker channel, which the hub handles after the late
+// registration's LISTEN and signal, says nothing more is owed to the late wake.
+func TestALateWakeIsSignalledOnceItsListenSucceeds(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	probe := newHubProbe()
+	hub := probe.hub(database.Pool.Listener)
+	marker := make(chan string, 4)
+	hub.Handle("hub_test_marker", func(payload string) { marker <- payload })
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+
+	late := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	notifyChannel(t, database, "hub_test_marker", "after the late LISTEN")
+	testwait.Receive(t, "the marker after the late LISTEN", marker)
+	wantNoSignal(t, late, "a second signal of the late wake, with no notification on its channel")
+}
+
+// A channel registered after Run is in the LISTEN of every later connection: once its backend is
+// killed the hub redials, signals the late wake again after the new LISTEN, and a notification on
+// the late channel reaches it on the new connection. An OnConnected callback registered after Run
+// runs once the channels registered before it are listened on, and again after the redial. The
+// redial waits on a backoff on the hub's fake (onFake), which the row moves to its end once it has
+// seen it armed.
+func TestALateWakeIsSignalledAfterARedial(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	dialer := &hubDialer{database: database}
+	hub := &pglisten.Hub{Owner: "test hub", Dial: dialer.dial}
+	fake := onFake(hub)
+	early := hub.Wake("hub_test_a")
+	onConnected, connected := counting()
+	hub.OnConnected(onConnected)
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", connected)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	late := hub.Wake("hub_test_late")
+	onLateConnected, lateConnected := counting()
+	hub.OnConnected(onLateConnected)
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	testwait.Receive(t, "the late OnConnected once the late channel is listened on", lateConnected)
+	killed := dialer.lastPID(t)
+
+	terminateBackend(t, database, killed)
+	redialDue := fake.Now().Add(testBackoff)
+	fake.AwaitArmedAt(t, "the backoff after the backend was killed", redialDue)
+	fake.Set(redialDue)
+	testwait.Receive(t, "OnConnected after the redial", connected)
+	testwait.Receive(t, "the late OnConnected after the redial", lateConnected)
+	if pid := dialer.lastPID(t); pid == killed {
+		t.Fatalf("the hub reconnected on backend %d, the one that was killed", pid)
+	}
+	testwait.Receive(t, "the late wake after the redial's LISTEN", late)
+	notifyChannel(t, database, "hub_test_late", "on the new connection")
+	testwait.Receive(t, "the late wake after a notification on the new connection", late)
+}
+
+// A second registration of a channel the hub already listens on sends no LISTEN of its own: the
+// backend's last statement, and when it started, are still the first registration's LISTEN once
+// the second wake has been signalled. A notification on the channel then reaches both wakes. The
+// hub runs on a fake clock (onFake), so no idle ping runs a statement of its own on the backend.
+func TestTwoRegistrationsOfOneChannelShareOneListen(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	probe := newHubProbe()
+	hub := probe.hub(dedicatedDial(database))
+	onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	first := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the first late wake once its LISTEN stands", first)
+	listened := readHubBackend(t, database)
+	second := hub.Wake("hub_test_late")
+	again := hub.Wake("hub_test_a")
+	testwait.Receive(t, "the second late wake", second)
+	testwait.Receive(t, "a late wake of the channel listened on before Run", again)
+	after := readHubBackend(t, database)
+	if after.query != listened.query || !after.queryStart.Equal(listened.queryStart) {
+		t.Fatalf("the hub's backend ran %q at %s after the second registrations, want still %q at %s: a registration of a channel it listens on sent a statement",
+			after.query, after.queryStart, listened.query, listened.queryStart)
+	}
+	notifyChannel(t, database, "hub_test_late", "to both")
+	testwait.Receive(t, "the first late wake after a notification", first)
+	testwait.Receive(t, "the second late wake after a notification", second)
+}
+
+// A hub with no channel opens no connection: Run waits for its context and dials nothing. Its first
+// registration, made once Run has started, dials and LISTENs, and signals the wake once that
+// LISTEN stands.
+func TestAHubWithNoChannelDialsOnItsFirstRegistration(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	var dials atomic.Int32
+	idle := &pglisten.Hub{Owner: "test hub", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+		dials.Add(1)
+		return database.Pool.Listener(ctx)
+	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	hub.Run(ctx) // no channels: opens nothing, returns when ctx ends
-	for name, register := range map[string]func(){
-		"Wake":        func() { hub.Wake("hub_test_a") },
-		"OnConnected": func() { hub.OnConnected(func() {}) },
-		"Run":         func() { hub.Run(ctx) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("%s after Run did not panic", name)
-				}
-			}()
-			register()
-		})
+	idle.Run(ctx)
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("a hub with no channel dialed %d times before its context ended, want none", n)
 	}
+
+	probe := newHubProbe()
+	hub := probe.hub(database.Pool.Listener)
+	runHub(t, hub)
+	testwait.Until(t, "the hub's Run to start", func() (bool, bool) {
+		running := pglisten.HubRunning(hub)
+		return running, running
+	})
+	wake := hub.Wake("hub_test_a")
+	testwait.Receive(t, "the first LISTEN, of the first channel registered after Run", probe.connected)
+	testwait.Receive(t, "the wake after its LISTEN", wake)
+	notifyChannel(t, database, "hub_test_a", "")
+	testwait.Receive(t, "the wake after a notification on its channel", wake)
+}
+
+// Run twice panics: the second would listen beside the first on a connection of its own.
+func TestRunningAHubTwicePanics(t *testing.T) {
+	t.Parallel()
+	hub := &pglisten.Hub{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hub.Run(ctx)
+	defer func() {
+		recovered := recover()
+		message, _ := recovered.(string)
+		if !strings.Contains(message, "Hub.Run") {
+			t.Fatalf("a second Run recovered %v, want a panic naming Hub.Run", recovered)
+		}
+	}()
+	hub.Run(ctx)
+}
+
+// listenGate holds, once, the first LISTEN statement that names its channel, before pgx sends it:
+// held receives once the statement is held, and the statement goes once the row closes release.
+// It is the tracer of the connections gatedDial makes, so the row can act at the moment the hub
+// waits on that LISTEN: Run's goroutine is inside the Exec, past the read of the registrations it
+// LISTENs on.
+type listenGate struct {
+	statement string
+	once      atomic.Bool
+	held      chan struct{}
+	release   chan struct{}
+}
+
+func newListenGate(channel string) *listenGate {
+	return &listenGate{statement: "listen " + channel, held: make(chan struct{}, 1), release: make(chan struct{})}
+}
+
+// TraceQueryStart implements pgx.QueryTracer: it holds the first statement naming the gate's
+// LISTEN, on the goroutine that sends it.
+func (g *listenGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if containsStatement(data.SQL, g.statement) && g.once.CompareAndSwap(false, true) {
+		g.held <- struct{}{}
+		<-g.release
+	}
+	return ctx
+}
+
+// TraceQueryEnd implements pgx.QueryTracer.
+func (*listenGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// containsStatement reports whether sql, a hub's LISTEN of one or more channels, holds statement
+// as one of its statements, not as the start of a longer channel's name.
+func containsStatement(sql, statement string) bool {
+	for part := range strings.SplitSeq(sql, ";") {
+		if strings.TrimSpace(part) == statement {
+			return true
+		}
+	}
+	return false
+}
+
+// gatedDial dials the test's database with gate as each connection's tracer, and records each
+// connection's backend in dialer.
+func gatedDial(dialer *hubDialer, gate *listenGate) func(context.Context) (*pgx.Conn, error) {
+	return func(ctx context.Context) (*pgx.Conn, error) {
+		config := dialer.database.Pool.Config().ConnConfig.Copy()
+		config.Tracer = gate
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err == nil {
+			dialer.mu.Lock()
+			dialer.conns = append(dialer.conns, conn)
+			dialer.mu.Unlock()
+		}
+		return conn, err
+	}
+}
+
+// A wake registered while a connection stands is signalled only once its channel's LISTEN has
+// been sent and answered: with that LISTEN held before pgx sends it (listenGate), the wake holds
+// no signal, and once it goes the wake is signalled and a notification on the channel reaches it.
+// The hub runs on a fake clock (onFake), so no deadline of the held statement ends it.
+func TestALateWakeIsSignalledOnlyAfterItsListen(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	dialer := &hubDialer{database: database}
+	gate := newListenGate("hub_test_late")
+	hub := &pglisten.Hub{Owner: "test hub", Dial: gatedDial(dialer, gate)}
+	onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	late := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the late channel's LISTEN, held before it is sent", gate.held)
+	wantNoSignal(t, late, "the late wake while its LISTEN is held")
+	close(gate.release)
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	notifyChannel(t, database, "hub_test_late", "")
+	testwait.Receive(t, "the late wake after a notification on its channel", late)
+}
+
+// A channel registered while a new connection's own LISTEN is in flight - after the dial read the
+// registrations that LISTEN names - is LISTENed on that connection once the first LISTEN stands,
+// and its wake is signalled then: the registration ends the connection's first wait, which takes
+// it up in place.
+func TestAChannelRegisteredDuringTheDialsListenIsListenedOnThatConnection(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	dialer := &hubDialer{database: database}
+	gate := newListenGate("hub_test_a")
+	hub := &pglisten.Hub{Owner: "test hub", Dial: gatedDial(dialer, gate)}
+	onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the first connection's LISTEN, held before it is sent", gate.held)
+
+	mid := hub.Wake("hub_test_mid")
+	close(gate.release)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+	testwait.Receive(t, "the wake registered during the first LISTEN, once its own LISTEN stands", mid)
+	notifyChannel(t, database, "hub_test_mid", "")
+	testwait.Receive(t, "that wake after a notification on its channel", mid)
+	dialer.mu.Lock()
+	dialed := len(dialer.conns)
+	dialer.mu.Unlock()
+	if dialed != 1 {
+		t.Fatalf("the hub dialed %d connections, want one", dialed)
+	}
+}
+
+// A channel registered while a late registration's own LISTEN is in flight is taken up once that
+// LISTEN stands, on the same connection: both wakes are signalled and both channels carry
+// notifications.
+func TestAChannelRegisteredDuringALateListenIsListenedAfterIt(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	dialer := &hubDialer{database: database}
+	gate := newListenGate("hub_test_late")
+	hub := &pglisten.Hub{Owner: "test hub", Dial: gatedDial(dialer, gate)}
+	onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	late := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the late channel's LISTEN, held before it is sent", gate.held)
+	after := hub.Wake("hub_test_after")
+	close(gate.release)
+	testwait.Receive(t, "the late wake once its LISTEN stands", late)
+	testwait.Receive(t, "the wake registered during the late LISTEN, once its own LISTEN stands", after)
+	notifyChannel(t, database, "hub_test_after", "")
+	testwait.Receive(t, "that wake after a notification on its channel", after)
+}
+
+// A late registration whose LISTEN fails, because the connection dies under it, is taken up by the
+// next connection: the redial LISTENs on every channel registered, the failed one included, and
+// signals its wake, and a notification on its channel reaches it there. The redial's backoff is on
+// the hub's fake (onFake).
+func TestALateChannelWhoseListenFailedIsListenedByTheRedial(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	dialer := &hubDialer{database: database}
+	gate := newListenGate("hub_test_late")
+	hub := &pglisten.Hub{Owner: "test hub", Dial: gatedDial(dialer, gate)}
+	fake := onFake(hub)
+	early := hub.Wake("hub_test_a")
+	runHub(t, hub)
+	testwait.Receive(t, "the early wake after the first LISTEN", early)
+
+	late := hub.Wake("hub_test_late")
+	testwait.Receive(t, "the late channel's LISTEN, held before it is sent", gate.held)
+	killed := dialer.lastPID(t)
+	terminateBackend(t, database, killed)
+	waitBackendGone(t, database, killed)
+	close(gate.release)
+	redialDue := fake.Now().Add(testBackoff)
+	fake.AwaitArmedAt(t, "the backoff after the late LISTEN failed", redialDue)
+	fake.Set(redialDue)
+	testwait.Receive(t, "the late wake after the redial's LISTEN", late)
+	if pid := dialer.lastPID(t); pid == killed {
+		t.Fatalf("the hub listens on backend %d, the one that was killed", pid)
+	}
+	notifyChannel(t, database, "hub_test_late", "")
+	testwait.Receive(t, "the late wake after a notification on the new connection", late)
 }

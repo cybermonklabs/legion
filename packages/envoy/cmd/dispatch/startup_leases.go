@@ -18,109 +18,36 @@ func (startup *startupState) openLeasePool() {
 	// length of their pass (duty.Exclusive): a lease is a session-level advisory lock on a
 	// connection of its own, so it needs a pool the shared one's request connections are not spent
 	// on. A boot that cannot open it is a boot whose loops would each run everywhere, so it ends
-	// here.
+	// here. Which callers hold a connection of this pool, and why each needs one, is
+	// store.LeasePoolSize's comment; when each loop runs, and on what change, is its own package's.
 	//
-	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
-	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
-	//     shared listener (configureWakes) says their work may have changed, or when a due time
-	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
-	//     reference excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel),
-	//     the suggestion outcomes (api.EventsChannel), the check states (api.CheckStatesOwedChannel),
-	//     the delivery settings both delivery intakes route by (delivery.SettingsChannel), the
-	//     Legion settings, on whose every write the Legion state intake checks each project's
-	//     starting point (legion.SettingsChannel), and the Legion facts (legionfacts.Run, whose due
-	//     times are a pass legionfacts.PassRetry after one that failed and one soon after one whose
-	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
-	//     starts as soon as the pass running when the change came ends. The check states settler
-	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
-	//     lease, and the pass the hub's wake after each LISTEN earns settles a mark whose
-	//     notification no process received (api/check_states.go). The three leased ones,
-	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
-	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
-	//     the other process's pass may have read before the change that woke this one. The
-	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
-	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
-	//     commit, the first pass on a database included
-	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
-	//     their window, and the deliveries a process that died left owed - keeps a timer of its
-	//     own below, because no wake announces either: a death commits nothing.
-	//   - boot passes, which run at start: the embedding coverage pass, which embedqueue.Run starts
-	//     on a process with an embedder once it has registered, and part of which it then repeats
-	//     on a timer of its own (runCoverage), and the search items fill (api.RunSearchItemsFill),
-	//     which runs once overall under the lease search-items-fill, with no period, and which a
-	//     process that finds the lease held tries for again every five minutes until the fill's
-	//     record reads done.
-	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
-	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
-	//     import every 5 minutes, each starting after a random delay within one interval
-	//     (duty.RunJittered), and the webhook redelivery sweep every 2, sweeping at start
-	//     (redeliver.Sweeper.Run). A push of a source's branch imports that source at once
-	//     (delivery.PushImports, architecture.Importer.Pushed), so the architecture import's
-	//     timer repairs a push that never arrived. Each then
-	//     waits its interval less up to a tenth of it, drawn afresh every time
-	//     (duty.JitteredWithin), so no wait is longer than
-	//     the interval and two processes' ticks drift apart rather than staying in step. Under
-	//     the lease each of these passes is recorded with its loop's own period, 0.9 of its
-	//     interval (duty.LeasePeriod, duty_passes, migration 0115), which every wait is longer
-	//     than: that is what makes it run once per period rather than once per process, and
-	//     never refuses a lone process's tick. Two tickers started minutes apart almost never
-	//     meet inside a pass, so the lease alone would exclude nothing.
-	//   - timers that poll the database: the block-index reconciliation (every 30 s, 2 s while a
-	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
-	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
-	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
-	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time. The task progress reconciliation
-	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
-	//     no lease and no record of its passes: at start alone, on no tick and no event, since
-	//     each round reads every issue.
+	// Two take a hold rather than a lease: the events outbox publishes under duty.Hold
+	// "dispatch-outbox" (outbox.Outbox), so one process publishes at a time and another takes over
+	// from a holder that stops, dies or loses NATS; and the keyword fill writes
+	// search_text_versions under a hold of its own (textversions.Run), while the other processes
+	// stand by for it.
 	//
-	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
-	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
-	// channels alike. Every wake and handler is registered before it runs (a channel added later
-	// would never be LISTENed on), and no loop waits for it: each runs its boot pass whether or
-	// not the hub has connected. Postgres does not replay a notification sent while nothing
-	// listened, so the hub signals every wake after each successful LISTEN, and a change made
-	// while it was redialing (backing off up to 30 s) is caught up then.
-	//
-	// The events outbox publishes under a hold of its own rather than such a lease
-	// (outbox.Outbox): it renews duty.Hold "dispatch-outbox" on its own pool every second, so
-	// one process publishes at a time and the other takes over within seconds of a holder that
-	// stops, dies or loses NATS.
-	//
-	// The keyword fill writes search_text_versions under a hold of its own as well
-	// (textversions.Run): one process fills at a time, and the others stand by for its hold.
-	//
-	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: its fill,
-	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
-	// loops, as during a roll, run one of them at a time, and each is exact beside the other's.
+	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: each of its
+	// transactions takes one transaction-scoped advisory lock, so two processes' loops, as during a
+	// roll, run one of them at a time, and each is exact beside the other's.
 	//
 	// Deliberately NOT leased, in three classes:
-	//   - already claims its own work, so two processes never do one unit of it twice: the
+	//   - already claims its own work, so two processes never write one unit of it at once: the
 	//     embedding queue (embedqueue, `for update skip locked`), the task progress
 	//     reconciliation (store.TryLockOwners, which skips an issue another writer holds), the
-	//     delivery intakes (each delivers from its durable only while it holds that durable's
-	//     duty.Hold, which delivery.StartIntakes takes) and the Legion state intake (likewise under
-	//     its own durable's hold, legion.StartIntake).
+	//     check states settler (each settle takes its issue's own lease, check-states:<issue>),
+	//     the search items worker (each batch takes the advisory lock every writer of search_items
+	//     takes), the suggestion outcomes (each page holds the suggestion_outcome_cursor row for
+	//     update), the delivery intakes (each delivers from its durable only while it holds that
+	//     durable's duty.Hold, which delivery.StartIntakes takes) and the Legion state intake
+	//     (likewise under its own durable's hold, legion.StartIntake).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
 	//     queue (docs.New starts it; it compacts the documents this process's own appends and
-	//     loads noted, and the hourly compaction sweep startStoreLoops starts is the leased pass
-	//     over the documents doc_compaction_owed names, those with rows to fold), the process's shared
-	//     listener hub (its connection is this process's membership and every loop above waits on
+	//     loads noted, and the compaction sweep startStoreLoops starts is the leased pass over the
+	//     documents doc_compaction_owed names, those with rows to fold), the process's shared
+	//     listener hub (its connection is this process's membership and every woken loop waits on
 	//     a wake of this process's own, so it has to run in every process), the room sync
 	//     registered on it (it serves the rooms resident in this process: it catches them up with
 	//     the other processes' writes and answers their room queries), the document sockets'

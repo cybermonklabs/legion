@@ -83,6 +83,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -460,13 +461,18 @@ func serverFromEnv() (raw string, set bool, err error) {
 	return raw, true, nil
 }
 
+// ListenerHubApplication is how the connection of a test store's listener hub (runListenerHub)
+// names itself in pg_stat_activity: a test that ends that connection, to see a loop catch up after
+// the hub redials, finds its backend by it.
+const ListenerHubApplication = "storetest listener hub"
+
 // clone returns a store on a new database cloned from template, dropped after t ends, and logs
 // `storetest: <database> cloned from <template> in <d>` through t, which go test prints under -v
 // or -json, or where t failed: which test of a process opened a database first, and what one
 // clone cost. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
 // drop, which runs after it, ends the connections still held (dropDatabase's forced drop). The
 // store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
-// (withTestDeadline).
+// (withTestDeadline). Its pool hands out wakes (runListenerHub).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -490,7 +496,131 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	runListenerHub(t, database.Pool)
 	return withTestDeadline(t, database)
+}
+
+// runListenerHub sets on pool a listener hub of the test's own (store.Pool.SetListenerHub), as a
+// serving process sets its one hub, so a loop the test starts takes its wake as it does in
+// production (store.Pool.Wake), and runs the hub until t ends. The hub opens no connection until a
+// wake or a handler is registered on it, so a test that starts no loop holds none; its one
+// connection, named ListenerHubApplication, is closed before the pool (whose close was registered
+// first) and before the database is dropped. The cleanup joins the hub through the shared wait, or,
+// in a cleanup that starts past the connect end, until the hang guard's moment, as
+// closeThroughTheSharedWait does and for its reason: a stopped hub returns at once once its
+// goroutine runs, and only a hub that never returns reaches the guard.
+func runListenerHub(t testing.TB, pool *store.Pool) {
+	gate := &hubGate{}
+	hubGates.Store(pool, gate)
+	hub := &pglisten.Hub{Owner: "storetest", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+		if err := gate.pass(ctx); err != nil {
+			return nil, err
+		}
+		return pool.Dedicated(ctx, ListenerHubApplication)
+	}}
+	pool.SetListenerHub(hub)
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		hub.Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		hubGates.Delete(pool)
+		end, bounded := testdb.ConnectEnd(t)
+		if !bounded || time.Now().Before(end) {
+			testwait.Receive(t, "the test store's listener hub to stop", ran)
+			return
+		}
+		guard := time.NewTimer(time.Until(hangGuardAt(end)))
+		defer guard.Stop()
+		select {
+		case <-ran:
+		case <-guard.C:
+			t.Fatalf("storetest: the test store's listener hub had not stopped at the hang guard, %s past the connect end", testwait.Margin-hangGuardMargin)
+		}
+	})
+}
+
+// hubGates holds the dial gate of each test store's listener hub, by the store's pool, for
+// DropListenerHub.
+var hubGates sync.Map
+
+// hubGate holds a test store's listener hub's dials while a test holds it (DropListenerHub).
+type hubGate struct {
+	mu sync.Mutex
+	// held is closed by the release; nil while nothing holds the gate.
+	held chan struct{}
+	// waiting is signalled each time a dial waits on held.
+	waiting chan struct{}
+}
+
+// pass returns at once while nothing holds the gate, and otherwise once the hold is released or
+// ctx ends, having signalled waiting.
+func (g *hubGate) pass(ctx context.Context) error {
+	g.mu.Lock()
+	held, waiting := g.held, g.waiting
+	g.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	select {
+	case waiting <- struct{}{}:
+	default:
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// DropListenerHub ends the connection of database's listener hub (runListenerHub) and holds the
+// hub's next dial until the returned release is called, so a test can make a change whose
+// notification reaches no listener and then see the loop catch up once the hub has listened again,
+// with nothing but the reconnect to wake it. It returns once the hub is waiting to dial, which
+// shows the connection gone. The hub must hold its connection when it is called: a wake taken from
+// the pool has been signalled once. The hold is released at t's end at the latest.
+func DropListenerHub(t testing.TB, database *store.Store) (release func()) {
+	t.Helper()
+	value, ok := hubGates.Load(database.Pool)
+	if !ok {
+		t.Fatalf("storetest: DropListenerHub on a store storetest did not open")
+	}
+	gate := value.(*hubGate)
+	gate.mu.Lock()
+	if gate.held != nil {
+		gate.mu.Unlock()
+		t.Fatalf("storetest: DropListenerHub while the hub's dial is already held")
+	}
+	held, waiting := make(chan struct{}), make(chan struct{}, 1)
+	gate.held, gate.waiting = held, waiting
+	gate.mu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			gate.mu.Lock()
+			gate.held, gate.waiting = nil, nil
+			gate.mu.Unlock()
+			close(held)
+		})
+	}
+	t.Cleanup(release)
+	var ended int
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select count(*) from (
+			select pg_terminate_backend(pid) from pg_stat_activity
+			where datname = current_database() and application_name = $1) ended`,
+		ListenerHubApplication).Scan(&ended); err != nil {
+		t.Fatalf("storetest: end the listener hub's connection: %v", err)
+	}
+	if ended != 1 {
+		t.Fatalf("storetest: DropListenerHub ended %d connections named %q, want the hub's one", ended, ListenerHubApplication)
+	}
+	testwait.Receive(t, "the listener hub to wait on its held dial", waiting)
+	return release
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its

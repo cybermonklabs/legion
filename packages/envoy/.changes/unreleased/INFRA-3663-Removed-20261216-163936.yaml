@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The test-only setting `DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE` is no longer read, and a process
+  started with it set refuses to start. The task progress worker's test hook
+  (`/api/v1/issues/_test/task-progress-worker`) no longer answers a maintenance period, and a
+  round's cause is `boot` or `owed`.
+time: 2026-12-16T16:39:36Z
+custom:
+  Issue: INFRA-3663
