@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -92,23 +91,6 @@ func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEven
 	return b.keepEvent(key, issue.listedSeq, kind, map[string]string{"kind": "user", "id": "operator"}, payload)
 }
 
-type liveStatusReplyHold struct {
-	written chan liveDispatchEvent
-	release chan struct{}
-}
-
-// holdStatusReply holds the next write of status to key after its real request has changed the
-// board, but before its HTTP answer lets the route apply the write to the daemon's record.
-func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchEvent, func()) {
-	hold := &liveStatusReplyHold{written: make(chan liveDispatchEvent, 1), release: make(chan struct{})}
-	b.mu.Lock()
-	b.replyHolds[key+"/"+status] = hold
-	b.mu.Unlock()
-	release := sync.OnceFunc(func() { close(hold.release) })
-	b.t.Cleanup(release)
-	return hold.written, release
-}
-
 // takeStatusWrite takes the actual status request. A marked write always retains its event and
 // UUID; other writes retain history only for an issue trackStatusWrites opted in. That mode also
 // checks the request's real sequence fence and returns the whole written issue, as Dispatch does.
@@ -137,7 +119,6 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
 		return
 	}
-	var event liveDispatchEvent
 	changed := issue.status != write.Status
 	issue.status = write.Status
 	if retain {
@@ -155,25 +136,14 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		if marked {
 			payload["write_id"] = write.WriteID
 		}
-		event = b.keepEvent(key, issue.listedSeq, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, payload)
+		b.keepEvent(key, issue.listedSeq, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, payload)
 	}
 	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
 	var answer map[string]any
 	if retain {
 		answer = b.issueBody(key)
 	}
-	holdKey := key + "/" + write.Status
-	hold := b.replyHolds[holdKey]
-	delete(b.replyHolds, holdKey)
 	b.mu.Unlock()
-	if hold != nil {
-		hold.written <- event
-		select {
-		case <-hold.release:
-		case <-req.Context().Done():
-			return
-		}
-	}
 	// Dispatch's keyed response echoes its key; without it the client treats the result as unsettled.
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)

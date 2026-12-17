@@ -15,16 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The three lines a status write of set_status, set_child_todo or rerun_child leaves in the
-// daemon's log (api's setDispatchStatus): one for a write Dispatch took, one for a write that
-// never lands, because Dispatch's refusal settled it or the route sent none, and one for a write
-// whose answer settled nothing, which may have landed.
+// The three lines a status write of set_status leaves in the daemon's log (api's
+// setDispatchStatus): one for a write Dispatch took, one for a write that never lands, because
+// Dispatch's refusal settled it or the route sent none, and one for a write whose answer settled
+// nothing, which may have landed.
 const (
 	statusWriteLandedLine    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusWriteNotLandedLine = "api: a route did not write an issue status in Dispatch for its caller"
@@ -36,53 +35,41 @@ const (
 // the caller decided on, and logs each such write with its caller and, where it did not land, its
 // cause. It runs the real Dispatch server with its events on, a real Postgres, a real NATS, and a
 // real daemon process-in-process, booted by startDaemonLogging into a JSON log the test reads. A
-// second Dispatch project holds the issues of another project. The controller is the operator's
+// second Dispatch project holds an issue of another project. The controller is the operator's
 // (`legion controller start`: the operator's bearer buys the capability and a session registers
 // with it), the operator mints grants with its own bearer, and the architect is the one the daemon
 // launched for the tree's root, registered as its plugin registers. A person's act is a request
-// with the trusted identity header. A seam of the daemon's own (overrides.statusWriteRead) holds a
-// route's write after its reading, so a person's move, or the stop of the Dispatch process, lands
-// between the two.
+// with the trusted identity header. A seam of the daemon's own (overrides.statusWriteRead) holds
+// set_status's write after its reading, so the stop of the Dispatch process lands between the two.
 //
-// The rows, in one run over one tree, each reading Dispatch's events of the issue before and after
-// where it says the events are unchanged:
+// The rows, in one run, each reading Dispatch's events of the issue before and after where it says
+// the events are unchanged:
 //
 //  1. set_status of the other project's issue is refused 403 ISSUE_OF_ANOTHER_PROJECT, naming both
 //     projects, and Dispatch holds no event of it;
-//  2. set_child_todo of a child of the other project under the tree is refused 403
-//     ISSUE_OF_ANOTHER_PROJECT, Dispatch holds no event of it, and the daemon's state no record of
-//     it;
-//  3. set_status of the other project's issue to done is refused the grant's refusal for an unknown
+//  2. set_status of the other project's issue to done is refused the grant's refusal for an unknown
 //     grant and CONTROLLER_REQUIRED for an architect's, so each refusal comes before the project's
 //     and the status's;
-//  4. set_status of an own issue at its current sequence lands: Dispatch shows the status, and the
+//  3. set_status of an own issue at its current sequence lands: Dispatch shows the status, and the
 //     daemon's state shows the record took it in the request;
-//  5. set_status at the sequence before a person's icebox is refused 409 ISSUE_CHANGED, and Dispatch
+//  4. set_status at the sequence before a person's icebox is refused 409 ISSUE_CHANGED, and Dispatch
 //     keeps the icebox;
-//  6. set_status with no expectedSequence is refused 400 MISSING_FIELD, and Dispatch holds no event
+//  5. set_status with no expectedSequence is refused 400 MISSING_FIELD, and Dispatch holds no event
 //     of it;
-//  7. set_child_todo of a backlog child lands, and set_child_todo of a second over a person's
-//     icebox of it after the call read it is refused 409 ISSUE_CHANGED naming it: Dispatch shows
-//     the first todo and the second icebox;
-//  8. rerun_child of a done child after a person's backlog of it, which confirms that the closed
-//     child's work never merged, and a comment on it lands: Dispatch shows it todo and the record is
-//     in its next run;
-//  9. rerun_child over a person's icebox after the rerun read the child is refused 409
-//     ISSUE_CHANGED, and Dispatch keeps the icebox;
-//  10. rerun_child whose write meets a stopped Dispatch is answered 502 DISPATCH_FAILED as a write
-//     that may have landed, naming the failure at the stopped Dispatch's address: the refused
-//     connection, or the connection its own read left pooled, closed under it. set_status while
-//     Dispatch is stopped is answered 502 DISPATCH_FAILED naming its read before the write and
-//     the refused connection, and sends no write. Dispatch, started again, holds no write of
-//     either issue;
-//  11. the daemon's log holds one line per write that landed (rows 4, 7's first child and 8) naming
-//     its caller, one line per write that never lands (rows 5, 7's second child, 9 and 10's
-//     set_status) and one per write whose answer settled nothing (10's rerun), each naming its
-//     caller and its code or error, and none for a call refused before its write.
+//  6. set_status whose write, held between its reading and its write, meets a stopped Dispatch is
+//     answered 502 DISPATCH_FAILED as a write that may have landed, naming the failure at the
+//     stopped Dispatch's address: the refused connection, or the connection its own read left
+//     pooled, closed under it. set_status while Dispatch is stopped is answered 502 DISPATCH_FAILED
+//     naming its read before the write and the refused connection, and sends no write. Dispatch,
+//     started again, holds no write of either issue;
+//  7. the daemon's log holds one line per write that landed (row 3) naming its caller, one line per
+//     write that never lands (rows 4 and 6's second set_status) and one per write whose answer
+//     settled nothing (6's held set_status), each naming its caller and its code or error, and none
+//     for a call refused before its write.
 func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	// testnats.URL empties the server of streams. The scratch fixture provisions
-	// ENVOY_NOTIFICATIONS before Dispatch starts. Row 10 restarts Dispatch on that same bus.
+	// ENVOY_NOTIFICATIONS before Dispatch starts. Row 6 restarts Dispatch on that same bus.
 	natsURL := testnats.URL(t)
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	baseURL := scratch.base
@@ -100,8 +87,7 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	// the issues.
 	cfg.ControllerWakeInterval = time.Hour
 	// Gating no step, only the architect's own registration opens the tree, and this test registers
-	// none: every child it releases or runs again is held at admitted, so the daemon starts no
-	// worker on it and writes nothing of its own on it between a row's reading and its write.
+	// none: the root stays at admitted, so the daemon starts no worker in its tree.
 	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
@@ -113,11 +99,11 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]any{"repo": "acme/widgets"}, nil)
 
-	hold := &callHold{}
 	rt := fake.NewRuntime()
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones nothing: these
 	// issues name a repository that exists only in this test's GitHub stand-in.
 	rt.InPod = true
+	hold := &callHold{}
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = blockersGitHub(t)
@@ -190,27 +176,16 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		return false
 	})
 	architectGrant := architectGrants(t, d, lastLaunch(t, rt, architect), root)
-	architectCaller := "architect claim " + string(architect)
 
-	// The children a person files under the root, and the issues of the other project: one of its
-	// own and one filed under this project's root.
-	first := createBlockersIssue(t, baseURL, cfg.Project, "Webhook signature checks", root, nil)
-	second := createBlockersIssue(t, baseURL, cfg.Project, "Quota dashboard polish", root, nil)
-	for _, key := range []string{first, second} {
-		setDispatchStatus(t, baseURL, key, "backlog")
-	}
-	commented := createBlockersIssue(t, baseURL, cfg.Project, "Cache warming script", root, nil)
-	iceboxed := createBlockersIssue(t, baseURL, cfg.Project, "Timezone parsing bugfix", root, nil)
-	unreached := createBlockersIssue(t, baseURL, cfg.Project, "Search index compaction", root, nil)
+	// The issue of the other project.
 	foreign := createUnhandedIssue(t, baseURL, other, "Mobile onboarding copy")
-	foreignChild := createDispatchIssue(t, baseURL, "Partner billing sync",
-		map[string]any{"project": other, "title": "Partner billing sync", "parent": root}, asPerson)
-	// The controller's issue: a root of Legion's that waits on an issue nobody finishes, so the todo
-	// row 4 writes puts it in the waiting line, with no slot, no architect and no write of the
-	// daemon's own after it.
+	// The controller's issues: roots of Legion's that wait on an issue nobody finishes. The todo row 3
+	// writes puts the first in the waiting line, with no slot, no architect and no write of the
+	// daemon's own after it. The second stays in triage, where row 6 holds a write of it.
 	blocker := createUnhandedIssue(t, baseURL, cfg.Project, "Vendor certificate rotation")
 	setDispatchStatus(t, baseURL, blocker, "in_progress")
 	waiting := createBlockersIssue(t, baseURL, cfg.Project, "Nightly invoice export", "", []string{blocker})
+	unreached := createBlockersIssue(t, baseURL, cfg.Project, "Search index compaction", "", []string{blocker})
 
 	setStatus := func(grant, issue, status string, sequence int64) (int, []byte) {
 		t.Helper()
@@ -232,30 +207,17 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	requireEventsUnchanged(t, baseURL, foreign, "set_status of "+foreign+" was refused", foreignEvents)
 	t.Logf("row 1: set_status of %s answered %d %s", foreign, status, bytes.TrimSpace(body))
 
-	// 2. set_child_todo of a child of the other project under the tree.
-	foreignChildEvents := scratchEventsOf(t, baseURL, foreignChild)
-	status, body = childrenTodo(d, architectGrant(), foreignChild)
-	wantBothProjects("set_child_todo of "+foreignChild,
-		refusedAs(t, "set_child_todo of "+foreignChild, status, body, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"), foreignChild)
-	requireEventsUnchanged(t, baseURL, foreignChild, "set_child_todo of it was refused", foreignChildEvents)
-	state, stateBody := settled(t, d, "answer its own state", func(api.State) bool { return true })
-	if recorded, ok := state.Issues[foreignChild]; ok {
-		t.Fatalf("Legion keeps a record of %s at %s after set_child_todo of it was refused; want none\nstate %s",
-			foreignChild, recorded.Phase, stateBody)
-	}
-	t.Logf("row 2: set_child_todo of %s answered %d %s", foreignChild, status, bytes.TrimSpace(body))
-
-	// 3. The grant's refusals come before the project's and the status's: done is no status
+	// 2. The grant's refusals come before the project's and the status's: done is no status
 	// set_status writes, and the issue is of the other project.
 	unknownStatus, unknownBody := setStatus("no-such-grant", foreign, "done", foreignRead.LastSeq)
 	refusedAs(t, "set_status of "+foreign+" to done under an unknown grant", unknownStatus, unknownBody, http.StatusForbidden, "GRANT_UNAVAILABLE")
 	status, body = setStatus(architectGrant(), foreign, "done", foreignRead.LastSeq)
 	refusedAs(t, "set_status of "+foreign+" to done under an architect's grant", status, body, http.StatusForbidden, "CONTROLLER_REQUIRED")
 	requireEventsUnchanged(t, baseURL, foreign, "set_status of "+foreign+" to done was refused", foreignEvents)
-	t.Logf("row 3: set_status of %s to done answered %d %s under an unknown grant, and %d %s under an architect's",
+	t.Logf("row 2: set_status of %s to done answered %d %s under an unknown grant, and %d %s under an architect's",
 		foreign, unknownStatus, bytes.TrimSpace(unknownBody), status, bytes.TrimSpace(body))
 
-	// 4. set_status of an own issue at its current sequence lands, and the record takes it in the
+	// 3. set_status of an own issue at its current sequence lands, and the record takes it in the
 	// request: the daemon's state shows the root waiting, at the status written, as the route
 	// answers.
 	landedAt := scratchIssueOf(t, baseURL, waiting).LastSeq
@@ -265,15 +227,15 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	if shown := scratchIssueOf(t, baseURL, waiting); shown.Status != "todo" || shown.LastSeq <= landedAt {
 		t.Fatalf("Dispatch shows %s %s at sequence %d after set_status at %d, want the todo written after it", waiting, shown.Status, shown.LastSeq, landedAt)
 	}
-	state, stateBody = settled(t, d, "answer its own state", func(api.State) bool { return true })
+	state, stateBody := settled(t, d, "answer its own state", func(api.State) bool { return true })
 	recorded, ok := state.Issues[waiting]
 	if !ok || recorded.Status != "todo" {
 		t.Fatalf("the daemon's record of %s once set_status answered is %+v (recorded %t), want it at todo\nstate %s", waiting, recorded, ok, stateBody)
 	}
-	t.Logf("row 4: set_status of %s to todo at sequence %d answered %d %s; Dispatch shows it todo, and the record holds it at %s in phase %s",
+	t.Logf("row 3: set_status of %s to todo at sequence %d answered %d %s; Dispatch shows it todo, and the record holds it at %s in phase %s",
 		waiting, landedAt, status, bytes.TrimSpace(body), recorded.Status, recorded.Phase)
 
-	// 5. A person's icebox lands after the controller's reading, and set_status at that reading is
+	// 4. A person's icebox lands after the controller's reading, and set_status at that reading is
 	// refused: the operator's grant this time.
 	staleAt := scratchIssueOf(t, baseURL, waiting).LastSeq
 	iced := movedByPerson(t, baseURL, waiting, "icebox")
@@ -284,9 +246,9 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	if shown := scratchIssueOf(t, baseURL, waiting); shown.Status != "icebox" || shown.LastSeq != iced.LastSeq {
 		t.Fatalf("Dispatch shows %s %s at sequence %d, want the person's icebox at %d kept", waiting, shown.Status, shown.LastSeq, iced.LastSeq)
 	}
-	t.Logf("row 5: set_status of %s at sequence %d, after a person's icebox at %d, answered %d %s", waiting, staleAt, iced.LastSeq, status, bytes.TrimSpace(body))
+	t.Logf("row 4: set_status of %s at sequence %d, after a person's icebox at %d, answered %d %s", waiting, staleAt, iced.LastSeq, status, bytes.TrimSpace(body))
 
-	// 6. set_status with no expectedSequence writes nothing.
+	// 5. set_status with no expectedSequence writes nothing.
 	waitingEvents := scratchEventsOf(t, baseURL, waiting)
 	status, body = d.request(http.MethodPost, "/legion/v1/issues/status",
 		map[string]any{"grantId": controllerGrant(), "issue": waiting, "status": "backlog"}, false)
@@ -294,144 +256,55 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("the MISSING_FIELD answer says %q, want %q", text, "expectedSequence is required")
 	}
 	requireEventsUnchanged(t, baseURL, waiting, "set_status with no expectedSequence was refused", waitingEvents)
-	t.Logf("row 6: set_status of %s with no expectedSequence answered %d %s", waiting, status, bytes.TrimSpace(body))
+	t.Logf("row 5: set_status of %s with no expectedSequence answered %d %s", waiting, status, bytes.TrimSpace(body))
 
-	// The done children rows 8 to 10 run again: set todo in the tree, held there by its closed
-	// gate, and closed by a person.
-	reruns := []string{commented, iceboxed, unreached}
-	if status, body = childrenTodo(d, architectGrant(), reruns...); status != http.StatusOK {
-		t.Fatalf("set_child_todo of %v = %d; body %s", reruns, status, body)
-	}
-	for _, key := range reruns {
-		awaitDispatchStatus(t, baseURL, key, "todo")
-		setDispatchStatus(t, baseURL, key, "done")
-	}
-	state, _ = settled(t, d, fmt.Sprintf("take %v out of the workflow once a person closed them", reruns), func(s api.State) bool {
-		for _, key := range reruns {
-			if s.Issues[key].Phase != phase.Done {
-				return false
-			}
-		}
-		return true
-	})
-	generations := map[string]uint64{}
-	for _, key := range reruns {
-		generations[key] = state.Issues[key].Generation
-	}
-
-	// 7. set_child_todo of a backlog child lands; set_child_todo of a second, held between its
-	// reading and its write, over which a person moves it to icebox, is refused.
-	firstAt, secondAt := scratchIssueOf(t, baseURL, first).LastSeq, scratchIssueOf(t, baseURL, second).LastSeq
-	if status, body = childrenTodo(d, architectGrant(), first); status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s = %d; body %s", first, status, body)
-	}
-	reached, release := hold.arm(t, statusWriteKey("set_child_todo", second))
-	answer := sendHeld(t, d, "/legion/v1/children/todo", api.ChildRequest{GrantID: architectGrant(), Issue: second})
-	testwait.Receive(t, "set_child_todo to hold its write of "+second, reached)
-	iced = movedByPerson(t, baseURL, second, "icebox")
-	release()
-	got := testwait.Receive(t, "the answer to set_child_todo of "+second, answer)
-	if text := got.refused(t, "set_child_todo of "+second, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, second) {
-		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s", text, second)
-	}
-	if shown := scratchIssueOf(t, baseURL, first); shown.Status != "todo" || shown.LastSeq <= firstAt {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the call's todo written after %d", first, shown.Status, shown.LastSeq, firstAt)
-	}
-	if shown := scratchIssueOf(t, baseURL, second); shown.Status != "icebox" || shown.LastSeq != iced.LastSeq {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the person's icebox at %d kept", second, shown.Status, shown.LastSeq, iced.LastSeq)
-	}
-	t.Logf("row 7: set_child_todo of %s landed, and of %s, over a person's icebox, answered %d %s", first, second, got.status, bytes.TrimSpace(got.body))
-
-	// 8. A comment on a done child moves its sequence and no status; the rerun reads it in the
-	// request and lands at that reading. The person closed the child, and its record holds no merge,
-	// so a todo on it would wait for its merge read; the person's backlog first confirms that its
-	// work never merged (workflow's closedHistoryMove), so the rerun's todo runs it again as today
-	// (workflow's RouteRequest). The comment after it is the last event the rerun reads.
-	setDispatchStatus(t, baseURL, commented, "backlog")
-	settled(t, d, "take the person's backlog of "+commented, func(s api.State) bool { return s.Issues[commented].Status == "backlog" })
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+commented+"/comments", map[string]any{"body": "A note on the warmed paths."}, nil)
-	commentedAt := scratchIssueOf(t, baseURL, commented).LastSeq
-	if status, body = d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: commented}, false); status != http.StatusOK ||
-		strings.TrimSpace(string(body)) != "{}" {
-		t.Fatalf("rerun_child of %s after a comment = %d %s, want 200 {}", commented, status, body)
-	}
-	if shown := scratchIssueOf(t, baseURL, commented); shown.Status != "todo" || shown.LastSeq <= commentedAt {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the rerun's todo written after %d", commented, shown.Status, shown.LastSeq, commentedAt)
-	}
-	state, stateBody = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	if run := state.Issues[commented].Generation; run != generations[commented]+1 {
-		t.Fatalf("the record of %s is in run %d once rerun_child answered, want its next run, %d\nstate %s", commented, run, generations[commented]+1, stateBody)
-	}
-	t.Logf("row 8: rerun_child of %s after a comment at sequence %d answered %d %s; Dispatch shows it todo, and the record is in run %d",
-		commented, commentedAt, status, bytes.TrimSpace(body), state.Issues[commented].Generation)
-
-	// 9. A rerun held between its reading and its write, over which a person moves the child to
-	// icebox.
-	reached, release = hold.arm(t, statusWriteKey("rerun_child", iceboxed))
-	answer = sendHeld(t, d, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: iceboxed})
-	testwait.Receive(t, "rerun_child to hold its write of "+iceboxed, reached)
-	iceboxedAt := scratchIssueOf(t, baseURL, iceboxed).LastSeq
-	iced = movedByPerson(t, baseURL, iceboxed, "icebox")
-	release()
-	got = testwait.Receive(t, "the answer to rerun_child of "+iceboxed, answer)
-	if text := got.refused(t, "rerun_child of "+iceboxed, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, iceboxed) {
-		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s", text, iceboxed)
-	}
-	if shown := scratchIssueOf(t, baseURL, iceboxed); shown.Status != "icebox" || shown.LastSeq != iced.LastSeq {
-		t.Fatalf("Dispatch shows %s %s at sequence %d, want the person's icebox at %d kept", iceboxed, shown.Status, shown.LastSeq, iced.LastSeq)
-	}
-	state, stateBody = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	if run := state.Issues[iceboxed].Generation; run != generations[iceboxed] {
-		t.Fatalf("the record of %s is in run %d after its refused rerun, want run %d, the record taking nothing of the refused write\nstate %s",
-			iceboxed, run, generations[iceboxed], stateBody)
-	}
-	t.Logf("row 9: rerun_child of %s read at sequence %d, over a person's icebox at %d, answered %d %s", iceboxed, iceboxedAt, iced.LastSeq, got.status, bytes.TrimSpace(got.body))
-
-	// 10. A rerun held between its reading and its write, while the test stops the Dispatch process;
-	// then set_status while it is stopped. The rerun's write gets no answer, which settles nothing;
-	// set_status's read before its write fails, so it sends no write.
+	// 6. A set_status held between its reading and its write, while the test stops the Dispatch
+	// process; then set_status while it is stopped. The held write gets no answer, which settles
+	// nothing; the second set_status's read before its write fails, so it sends no write.
 	address := strings.TrimPrefix(baseURL, "http://")
-	reached, release = hold.arm(t, statusWriteKey("rerun_child", unreached))
-	answer = sendHeld(t, d, "/legion/v1/children/rerun", api.ChildRequest{GrantID: architectGrant(), Issue: unreached})
-	testwait.Receive(t, "rerun_child to hold its write of "+unreached, reached)
-	unreachedAt := scratchIssueOf(t, baseURL, unreached).LastSeq
+	unreachedRead := scratchIssueOf(t, baseURL, unreached)
+	reached, release := hold.arm(t, statusWriteKey("set_status", unreached))
+	answer := sendHeld(t, d, "/legion/v1/issues/status",
+		api.IssueStatusRequest{GrantID: controllerGrant(), Issue: unreached, Status: "todo", ExpectedSequence: unreachedRead.LastSeq})
+	testwait.Receive(t, "set_status to hold its write of "+unreached, reached)
 	downAt := scratchIssueOf(t, baseURL, waiting).LastSeq
 	scratch.stop()
 	release()
-	got = testwait.Receive(t, "the answer to rerun_child of "+unreached, answer)
-	// The rerun's own read of the child, just before its held write, leaves the daemon's Dispatch
+	got := testwait.Receive(t, "the answer to set_status of "+unreached, answer)
+	// The route's own read of the issue, just before its held write, leaves the daemon's Dispatch
 	// client an idle keep-alive connection when the test stops Dispatch. Where the write goes out on
-	// that pooled connection before the client's read loop has seen Dispatch close it, Go's transport
-	// does not send a PATCH whose bytes it wrote again, and the write fails on the closed connection
-	// (EOF, connection reset by peer, server closed idle connection) rather than at a dial that is
-	// refused. Either way the write got no answer, at the stopped Dispatch's address, and the daemon
-	// answers it as a write that may have landed.
-	wantStoppedDispatch(t, "rerun_child of "+unreached+" with Dispatch stopped", got.refused(t, "rerun_child of "+unreached+" with Dispatch stopped",
-		http.StatusBadGateway, "DISPATCH_FAILED"), unreached, "todo", unreachedAt, address)
-	t.Logf("row 10: rerun_child of %s with Dispatch stopped answered %d %s", unreached, got.status, bytes.TrimSpace(got.body))
-	// By now the closed connection is gone from the client's pool, so set_status's read of the issue
-	// before its write dials afresh and the dial is refused.
+	// that pooled connection before the client's read loop has seen Dispatch close it, the write
+	// fails on the closed connection (EOF, connection reset by peer, server closed idle connection)
+	// rather than at a dial that is refused. Either way the write got no answer, at the stopped
+	// Dispatch's address, and the daemon answers it as a write that may have landed.
+	wantStoppedDispatch(t, "set_status of "+unreached+" with Dispatch stopped", got.refused(t, "set_status of "+unreached+" with Dispatch stopped",
+		http.StatusBadGateway, "DISPATCH_FAILED"), unreached, "todo", unreachedRead.LastSeq, address)
+	t.Logf("row 6: set_status of %s held while Dispatch stopped answered %d %s", unreached, got.status, bytes.TrimSpace(got.body))
+	// By now the closed connection is gone from the client's pool, so the second set_status's read of
+	// the issue before its write dials afresh and the dial is refused.
 	status, body = setStatus(controllerGrant(), waiting, "backlog", downAt)
 	wantRefusedConnection(t, "set_status of "+waiting+" with Dispatch stopped", refusedAs(t, "set_status of "+waiting+" with Dispatch stopped",
 		status, body, http.StatusBadGateway, "DISPATCH_FAILED"), waiting, "backlog")
-	t.Logf("row 10: set_status of %s with Dispatch stopped answered %d %s", waiting, status, bytes.TrimSpace(body))
+	t.Logf("row 6: set_status of %s with Dispatch stopped answered %d %s", waiting, status, bytes.TrimSpace(body))
 	scratch.start()
-	if shown := scratchIssueOf(t, baseURL, unreached); shown.Status != "done" || shown.LastSeq != unreachedAt {
-		t.Fatalf("Dispatch, started again, shows %s %s at sequence %d, want it done at %d with no write since", unreached, shown.Status, shown.LastSeq, unreachedAt)
+	if shown := scratchIssueOf(t, baseURL, unreached); shown.Status != unreachedRead.Status || shown.LastSeq != unreachedRead.LastSeq {
+		t.Fatalf("Dispatch, started again, shows %s %s at sequence %d, want it %s at %d with no write since",
+			unreached, shown.Status, shown.LastSeq, unreachedRead.Status, unreachedRead.LastSeq)
 	}
 	if shown := scratchIssueOf(t, baseURL, waiting); shown.Status != "icebox" || shown.LastSeq != downAt {
 		t.Fatalf("Dispatch, started again, shows %s %s at sequence %d, want it icebox at %d with no write since", waiting, shown.Status, shown.LastSeq, downAt)
 	}
-	t.Logf("row 10: Dispatch, started again at %s, answers and shows %s done at %d and %s icebox at %d, neither write in it", baseURL, unreached, unreachedAt, waiting, downAt)
+	t.Logf("row 6: Dispatch, started again at %s, answers and shows %s %s at %d and %s icebox at %d, neither write in it",
+		baseURL, unreached, unreachedRead.Status, unreachedRead.LastSeq, waiting, downAt)
 
-	// 11. One line per status write, with its caller, and its code or error where it did not land or
+	// 7. One line per status write, with its caller, and its code or error where it did not land or
 	// its answer settled nothing.
 	text := logs.String()
 	kinds := []string{statusWriteLandedLine, statusWriteNotLandedLine, statusWriteUnsettledLine}
 	byKind := make(map[string]map[statusWriteLine][]map[string]any, len(kinds))
 	for _, kind := range kinds {
 		byKind[kind] = statusWriteLines(t, text, kind)
-		t.Logf("row 11: the daemon's lines %q:\n%s", kind, describeStatusWriteLines(byKind[kind]))
+		t.Logf("row 7: the daemon's lines %q:\n%s", kind, describeStatusWriteLines(byKind[kind]))
 	}
 	// only answers the lines of kind that name want, and whether they are one line that no line of
 	// another kind joins; where they are not, it records the failure.
@@ -451,20 +324,12 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		}
 		return lines, ok
 	}
-	for _, want := range []statusWriteLine{
-		{"set_status", waiting, "todo", controllerCaller, landedAt},
-		{"set_child_todo", first, "todo", architectCaller, firstAt},
-		{"rerun_child", commented, "todo", architectCaller, commentedAt},
-	} {
-		only(statusWriteLandedLine, want)
-	}
+	only(statusWriteLandedLine, statusWriteLine{"set_status", waiting, "todo", controllerCaller, landedAt})
 	for _, want := range []struct {
 		line        statusWriteLine
 		code, cause string
 	}{
 		{line: statusWriteLine{"set_status", waiting, "backlog", "operator", staleAt}, code: "ISSUE_CHANGED"},
-		{line: statusWriteLine{"set_child_todo", second, "todo", architectCaller, secondAt}, code: "ISSUE_CHANGED"},
-		{line: statusWriteLine{"rerun_child", iceboxed, "todo", architectCaller, iceboxedAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"set_status", waiting, "backlog", controllerCaller, downAt}, code: "DISPATCH_FAILED", cause: "connection refused"},
 	} {
 		lines, ok := only(statusWriteNotLandedLine, want.line)
@@ -477,26 +342,27 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 				want.line, code, logged, want.code, want.cause)
 		}
 	}
-	// The rerun of row 10 got no answer: its line is the one of a write whose outcome the daemon
-	// cannot tell, and its error names a failure at the stopped Dispatch's address with one of
-	// stoppedDispatchCauses, since it can meet the connection its own read left pooled (row 10 says
+	// The held set_status of row 6 got no answer: its line is the one of a write whose outcome the
+	// daemon cannot tell, and its error names a failure at the stopped Dispatch's address with one of
+	// stoppedDispatchCauses, since it can meet the connection its own read left pooled (row 6 says
 	// why).
-	stopped := statusWriteLine{"rerun_child", unreached, "todo", architectCaller, unreachedAt}
+	stopped := statusWriteLine{"set_status", unreached, "todo", controllerCaller, unreachedRead.LastSeq}
 	if lines, ok := only(statusWriteUnsettledLine, stopped); ok {
 		if code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"]); code != "DISPATCH_FAILED" || !failedAtStoppedDispatch(logged, address) {
 			t.Errorf("the line of the write %+v whose answer settled nothing names code %v and error %q, want DISPATCH_FAILED and an error naming %s and one of %q",
 				stopped, code, logged, address, stoppedDispatchCauses)
 		}
 	}
-	// Rows 1, 2, 3 and 6 were refused before any write, so no line names their issues, and the
-	// controller's issue has the lines of rows 4, 5 and 10 alone.
+	// Rows 1, 2 and 5 were refused before any write, so no line names the other project's issue; the
+	// controller's first issue has the lines of rows 3, 4 and 6 alone, and its second the one line of
+	// row 6's held write.
 	named := map[string]int{}
 	for _, lines := range byKind {
 		for line, each := range lines {
 			named[line.issue] += len(each)
 		}
 	}
-	for issue, want := range map[string]int{foreign: 0, foreignChild: 0, waiting: 3} {
+	for issue, want := range map[string]int{foreign: 0, waiting: 3, unreached: 1} {
 		if named[issue] != want {
 			t.Errorf("the log holds %d status-write lines naming %s, want %d", named[issue], issue, want)
 		}

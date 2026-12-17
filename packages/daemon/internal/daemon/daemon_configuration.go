@@ -248,10 +248,10 @@ type overrides struct {
 	// the lane's goroutine, so a test can act while the daemon records a move that Dispatch may not
 	// show yet, and release the row by returning. nil, in production, tells no one.
 	beforeOutboxStatusWrite func(record.OutboxRow)
-	// statusWriteRead is api.Options.StatusWriteRead: told of each status write of set_status,
-	// release_children and rerun_child once the route holds the reading it writes at and before
-	// the write goes to Dispatch, on the route's goroutine, so a test can act on Dispatch between
-	// the two and release the write by returning. nil, in production, tells no one.
+	// statusWriteRead is api.Options.StatusWriteRead: told of each status write of set_status once
+	// the route holds the reading it writes at and before the write goes to Dispatch, on the route's
+	// goroutine, so a test can act on Dispatch between the two and release the write by returning.
+	// nil, in production, tells no one.
 	statusWriteRead func(ctx context.Context, route, issue string)
 	// dropConsumedEvent answers whether the workflow's handlers skip a fact the intake consumers
 	// delivered (workflowRuntime.consumerHandlers): the event is acknowledged and recorded as

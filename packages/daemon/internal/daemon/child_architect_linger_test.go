@@ -27,7 +27,7 @@ import (
 func TestAChildsArchitectFirstStartHeldByAParkIsQueuedWhenTheTreeReopens(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.architectTodo("release", childAt("todo", 2))
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
 		t.Fatalf("the released child stands at %s, want planning", got.Phase)
 	}

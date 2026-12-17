@@ -55,20 +55,17 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 	}
 }
 
-// childOpensUnderTheRoot files a child of the walk's issue in Dispatch (childInBacklog), has the
-// issue's architect set it todo (set_child_todo), and waits for Dispatch's echo of that write to
-// record the child in the issue's tree. An open child stops no phase of its parent midway, so the
-// issue must still stand where it stood; its next start waits for the child. It answers the
-// child's key.
+// childOpensUnderTheRoot files a child of the walk's issue in Dispatch, in triage
+// (childFiledInTriage), has the issue's architect set it todo there (architectSetsChildTodo), and
+// waits for the event of that todo to record the child in the issue's tree. An open child stops no
+// phase of its parent midway, so the issue must still stand where it stood; its next start waits
+// for the child. It answers the child's key.
 func (r *ownerStepsRig) childOpensUnderTheRoot() string {
 	t := r.t
 	t.Helper()
 	at := r.d.state().Issues[r.key].Phase
-	child := r.childInBacklog()
-	status, body := childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
-	if status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
-	}
+	child := r.childFiledInTriage()
+	r.architectSetsChildTodo(child)
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, child+" recorded in the tree of "+r.key, func() bool {
 		return r.d.state().Issues[child].Tree == r.key
 	})

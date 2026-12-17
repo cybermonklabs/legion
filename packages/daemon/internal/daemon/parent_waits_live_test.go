@@ -26,11 +26,11 @@
 // the real configuration, the real store and its migrations, the real HTTP API, the real claim
 // supervision and its worker stream, the real openWorkflow, the real JetStream consumers, the real
 // admission pass and the real outbox lanes. Facts enter only as production's do: Dispatch's issue
-// envelopes on the ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request
-// envelopes on the same stream for the opening and the merge of the child's pull request; the
-// daemon's own HTTP routes for each role's registration, readiness, grants, the architect's
-// set_child_todo and the implementer's completion; and the daemon's worker stream for the
-// implementer's and the tester's turns.
+// envelopes on the ENVOY_NOTIFICATIONS stream for the child's moves, the architect's own todo of it
+// in Dispatch among them, and GitHub's pull-request envelopes on the same stream for the opening
+// and the merge of the child's pull request; the daemon's own HTTP routes for each role's
+// registration, readiness, grants and the implementer's completion; and the daemon's worker stream
+// for the implementer's and the tester's turns.
 // The other runs also apply controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers, and the completions of the parent's
 // implementer and tester over the daemon's HTTP routes.
@@ -49,13 +49,12 @@
 // the proof acts as is driven over the daemon's own worker stream and HTTP routes. The root, its
 // pull request, its slot, its approved design gate and its implementer's and architect's claims
 // are seeded through the store, as every daemon test seeds its fixture. In the released-child
-// case, the daemon records the child from its release and envelope. The second run seeds the
-// child at merging, then drives GitHub's merge through the daemon to verifying and its real
-// checks close.
+// case, the daemon records the child from the envelope of its architect's own todo. The second run
+// seeds the child at merging, then drives GitHub's merge through the daemon to verifying and its
+// real checks close.
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -113,17 +112,18 @@ func TestParentWaitsLive(t *testing.T) {
 
 // newParentWaitsLive boots the daemon over the script's broker once seed has recorded the root as
 // seedGatedRoot records it, with its design gate approved and its architect's claim mid-launch too.
-// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in backlog under
-// the root, as an architect files a child it has not released: the board lists nothing at boot,
-// so the daemon has neither a record nor a mirror row of the child until its release.
+// Before the boot it files the child on the Dispatch stand-in alone, unlabelled in triage under
+// the root, as an architect's `dispatch create` files a child it has not set todo yet: the board
+// lists nothing at boot, so the daemon has neither a record nor a mirror row of the child until
+// its release.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
 	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
-	r.board.place(r.child, "backlog", r.key, false)
-	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
+	r.board.place(r.child, "triage", r.key, false)
+	r.note("seeded: %s on the Dispatch stand-in alone, triage under %s, unlabelled", r.child, r.key)
 	r.boot(nil)
 	return r
 }
@@ -142,17 +142,24 @@ func (r *parentWaitsLive) seed() {
 
 // publishIssue publishes Dispatch's own issue.updated event of key at status under parent, which
 // the daemon's consumer reads as it reads any issue event: the echo of the daemon's own write
-// (daemon true, the daemon's session its actor) or a person's move (daemon false). The board moves
-// with it, as Dispatch's board moves, and stores the event (publishDispatch), and each event
-// carries the next sequence.
+// (daemon true, the daemon's session its actor) or a person's move (daemon false)
+// (publishIssueBy).
 func (r *parentWaitsLive) publishIssue(key, status, parent string, daemon bool) {
 	r.t.Helper()
-	r.board.place(key, status, parent, false)
-	r.seq++
 	actor := map[string]string{"kind": "user", "id": "operator"}
 	if daemon {
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
+	r.publishIssueBy(actor, key, status, parent)
+}
+
+// publishIssueBy is publishIssue with the event's actor given: a session's own write in Dispatch
+// carries {"kind": "session", "id": <its session>}. The board moves with it, as Dispatch's board
+// moves, and stores the event (publishDispatch), and each event carries the next sequence.
+func (r *parentWaitsLive) publishIssueBy(actor map[string]string, key, status, parent string) {
+	r.t.Helper()
+	r.board.place(key, status, parent, false)
+	r.seq++
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
@@ -256,24 +263,16 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 		root.Architect.State, r.arch.session)
 }
 
-// Step 2. The architect sets the child todo with set_child_todo: the call writes todo to
-// Dispatch, and Dispatch's echo of that write records the child in the root's tree. The child is
+// Step 2. The architect sets the child todo in Dispatch itself, from triage, as `dispatch
+// issue-update` writes it, and Dispatch's event of that write, whose actor is the architect's
+// session, records the child in the root's tree; the daemon sets nothing of it back. The child is
 // open under the root, whose implementer is in the middle of its phase, and an open child stops no
 // phase under way: over liveSettle the root stays implementing in admission.active with its slot,
 // its implementer keeps its turn, no message reaches the implementer's role topic and the
 // architect gets no awaiting-children notice.
 func (r *parentWaitsLive) releaseStopsNothing() {
 	t := r.t
-	status, body := childrenTodo(r.d, r.arch.grant(), r.child)
-	if status != http.StatusOK {
-		t.Fatalf("set_child_todo of %s = %d %s, want 200", r.child, status, body)
-	}
-	r.note("drove POST /legion/v1/children/todo of %s by %s's architect: %d %s", r.child, r.key, status, bytes.TrimSpace(body))
-	if !r.board.wrote(r.child, "todo") {
-		t.Fatalf("the Dispatch stand-in took writes %+v, want the release's todo for %s", r.board.writes(), r.child)
-	}
-	r.note("read back: the Dispatch stand-in took the release's status write of %s to todo", r.child)
-	r.publishIssue(r.child, "todo", r.key, true)
+	r.publishIssueBy(map[string]string{"kind": "session", "id": r.arch.session}, r.child, "todo", r.key)
 	r.waitForState(r.child+" recorded in the tree of "+r.key, func(state api.State) bool {
 		return state.Issues[r.child].Tree == r.key
 	})
@@ -298,9 +297,12 @@ func (r *parentWaitsLive) releaseStopsNothing() {
 	if working := r.d.claim(r.imp.token); working.State != string(supervise.StateWorking) {
 		t.Fatalf("the implementer's claim is %s after the release, want it still working the turn it began", working.State)
 	}
+	if r.board.wrote(r.child, "triage") {
+		t.Fatalf("the daemon set %s back to triage (writes %+v), want its architect's todo to stand", r.child, r.board.writes())
+	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
-	r.note("read back over %s: %s stayed implementing in admission.active with its slot, nothing on %s, no %s notice, and the implementer's claim still working its turn",
-		liveSettle, r.key, topic, workflow.AwaitingChildrenNoticeKind)
+	r.note("read back over %s: %s stayed implementing in admission.active with its slot, nothing on %s, no %s notice, the implementer's claim still working its turn, and no triage written on %s",
+		liveSettle, r.key, topic, workflow.AwaitingChildrenNoticeKind, r.child)
 }
 
 // Step 3. From the turn it kept, the implementer writes its implement record and reports its

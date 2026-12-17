@@ -18,7 +18,8 @@ import (
 // The Shows of the four deletions of #9523 (plan v73's p-tree: the 72-hour linger, child
 // promotion, the accepted-ancestor hold and the mid-phase stop) that run on one daemon's
 // handlers, outbox and supervisor (childArchitectRig): a live root in implementing whose
-// implementer holds its phase's task, and a child its architect sets todo, which starts.
+// implementer holds its phase's task, and a child its architect sets todo in Dispatch, which
+// starts.
 
 // showRow is one outbox row as the tests below read it.
 type showRow struct {
@@ -54,12 +55,12 @@ func showRows(rig *childArchitectRig, keys ...string) []showRow {
 	return got
 }
 
-// childStarted is the child set todo by its architect's route (written) under the live root, its
-// first phase started and the rows that start queued run: its architect's and its planner's
-// claims are created.
+// childStarted is the child set todo in Dispatch by its architect (architectTodo) under the live
+// root, its first phase started and the rows that start queued run: its architect's and its
+// planner's claims are created.
 func childStarted(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.written("release", childAt("todo", 2))
+	rig.architectTodo("release", childAt("todo", 2))
 	rig.drain()
 	if got := readIssue(rig.t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
 		rig.t.Fatalf("the released child = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
@@ -193,7 +194,7 @@ func TestShowNoMidPhaseStopARunningParentKeepsItsStepWhenAChildStarts(t *testing
 		t.Fatalf("the root's implementer before the child = %+v, want working on its implementing task", before)
 	}
 
-	rig.written("release", childAt("todo", 2))
+	rig.architectTodo("release", childAt("todo", 2))
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
 		t.Fatalf("the released child stands at %s, want planning: the scenario needs it started under the running root", got.Phase)
 	}

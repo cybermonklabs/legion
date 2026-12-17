@@ -468,70 +468,45 @@ func TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt(t *t
 	}
 }
 
-// An unrecorded issue's admission event is prepared from Dispatch's view outside the fact lock,
-// and set_child_todo may record the issue before that view applies; its own view
-// may likewise follow an event that recorded it. A view never reaches a recorded issue: the event
-// it was prepared in place of applies as it was delivered, with its actor (here fenced below the
-// record), and the route's view, prepared in place of no event, applies nothing. Either way the
-// record stays as it was, and the issue's later events, each with its own actor, carry it on.
+// An unrecorded issue's admission event is prepared from Dispatch's view outside the fact lock, and
+// a later event of the issue, which Dispatch's outbox published first, may record the issue before
+// that view applies. A view never reaches a recorded issue: the event it was prepared in place of
+// applies as it was delivered, with its actor (here fenced below the record). The record stays as
+// it was, and the issue's later events, each with its own actor, carry it on.
 func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		releasedFirst bool
-	}{
-		{"an event's view, set_child_todo recording the issue first", true},
-		{"set_child_todo's view, an event recording the issue first", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			w, client, _, _ := repositoryRig(t, map[string]bool{})
-			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
-			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
-			apply := func(id string, fact intake.DispatchIssue) {
-				t.Helper()
-				if _, err := intake.ApplyFact(ctx, w.pool, "test", id, fact, engine, admission); err != nil {
-					t.Fatal(err)
-				}
-			}
-			atSix := dispatch.Issue{Key: "LEGION-308", Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 6}
-			var stale intake.DispatchIssue
-			if tc.releasedFirst {
-				// A session's backlog at sequence 7, whose own event the daemon has not yet read.
-				client.issue = dispatch.Issue{Key: "LEGION-308", Status: "backlog", Title: "new", Rank: "A", ResolvedRepo: "acme/widgets", LastSeq: 7}
-				handOver := intake.DispatchIssue{Key: "LEGION-308", Seq: 5, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
-				var err error
-				if stale, err = w.prepareRepository(ctx, handOver); err != nil {
-					t.Fatal(err)
-				}
-				released, err := w.prepareObserved(ctx, intake.ObservedIssue(atSix))
-				if err != nil {
-					t.Fatal(err)
-				}
-				apply("release", released)
-			} else {
-				var err error
-				if stale, err = w.prepareObserved(ctx, intake.ObservedIssue(dispatch.Issue{Key: "LEGION-308", Status: "todo", Title: "renamed", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 7})); err != nil {
-					t.Fatal(err)
-				}
-				client.issue = atSix
-				handOver := intake.DispatchIssue{Key: "LEGION-308", Seq: 6, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
-				event, err := w.prepareRepository(ctx, handOver)
-				if err != nil {
-					t.Fatal(err)
-				}
-				apply("handover", event)
-			}
-			before := recordedIssue(t, w, "LEGION-308")
-			if before == nil || before.LastDispatchSeq != 6 {
-				t.Fatalf("LEGION-308 = %+v, want it recorded at sequence 6", before)
-			}
-			apply("stale-view", stale)
-			after := recordedIssue(t, w, "LEGION-308")
-			if after.LastDispatchSeq != 6 || after.Status != before.Status || after.DispatchStatus != before.DispatchStatus || after.Title != before.Title {
-				t.Fatalf("LEGION-308 = %+v after the view prepared before it was recorded, want it as recorded: %+v", after, before)
-			}
-		})
+	ctx := context.Background()
+	w, client, _, _ := repositoryRig(t, map[string]bool{})
+	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
+	apply := func(id string, fact intake.DispatchIssue) {
+		t.Helper()
+		if _, err := intake.ApplyFact(ctx, w.pool, "test", id, fact, engine, admission); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The hand-over at sequence 6, prepared while Dispatch shows the issue todo there.
+	client.issue = dispatch.Issue{Key: "LEGION-308", Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 6}
+	handOver, err := w.prepareRepository(ctx, intake.DispatchIssue{Key: "LEGION-308", Seq: 6, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first delivery of the event at sequence 5, which Dispatch's outbox put off, prepared once
+	// a session's backlog at sequence 7, whose own event the daemon has not yet read, stands.
+	client.issue = dispatch.Issue{Key: "LEGION-308", Status: "backlog", Title: "new", Rank: "A", ResolvedRepo: "acme/widgets", LastSeq: 7}
+	stale, err := w.prepareRepository(ctx, intake.DispatchIssue{Key: "LEGION-308", Seq: 5, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply("handover", handOver)
+	before := recordedIssue(t, w, "LEGION-308")
+	if before == nil || before.LastDispatchSeq != 6 {
+		t.Fatalf("LEGION-308 = %+v, want it recorded at sequence 6", before)
+	}
+	apply("stale-view", stale)
+	after := recordedIssue(t, w, "LEGION-308")
+	if after.LastDispatchSeq != 6 || after.Status != before.Status || after.DispatchStatus != before.DispatchStatus || after.Title != before.Title {
+		t.Fatalf("LEGION-308 = %+v after the view prepared before it was recorded, want it as recorded: %+v", after, before)
 	}
 }
 

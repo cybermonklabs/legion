@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
@@ -27,7 +28,7 @@ import (
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
 // recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
+// waits in verifying, since the child in triage holds its close (Dispatch lists it open). A person
 // closes the root, which queues the close of its tree, and a person sets the root todo again. The
 // root's work merged, so that request starts the root's next change at generation 2 (D17 of the
 // done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
@@ -38,10 +39,10 @@ import (
 // starts: the rig relays no Dispatch event of it, and no controller tick runs until the test sends
 // one. That tick's read of Dispatch lists the open child under the root, and the root plans on,
 // since an open child holds a parent's next start and stops no phase under way. The architect's
-// release of the child then starts the child at implementing, the first step of the plan given for
-// it, carried to the child's generation from its start; no planner of the child runs. The control:
-// the same release of a child its owner gave no plan starts planning, the first of the project's
-// default steps, and runs no implementer.
+// own todo on the child in Dispatch, from triage, then starts the child at implementing, the first
+// step of the plan given for it, carried to the child's generation from its start; no planner of
+// the child runs. The control: the same todo on a child its owner gave no plan starts planning, the
+// first of the project's default steps, and runs no implementer.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,7 +59,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{},
 				func(r *ownerStepsRig) { r.tune = func(o *overrides) { o.controllerTicks = ticks } })
 			root, architect := r.key, r.token(claim.RoleArchitect)
-			child := r.childInBacklog()
+			child := r.childFiledInTriage()
 			var given *record.StoredPlan
 			if tc.given {
 				artifact := r.documentOf(child, "plan.md", planOf("implementer", "reviewer"))
@@ -113,10 +114,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
 
-			status, body := childrenTodo(r.d, r.worker(claim.RoleArchitect).grant(), child)
-			if status != http.StatusOK {
-				t.Fatalf("set_child_todo of %s = %d %s, want 200", child, status, body)
-			}
+			r.architectSetsChildTodo(child)
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
@@ -178,16 +176,43 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 	}
 }
 
-// childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
-// backlog, where an architect's set_child_todo takes it from. The daemon records nothing of it
-// until that write. It answers the child's key.
-func (r *ownerStepsRig) childInBacklog() string {
+// childFiledInTriage creates a child of the walk's issue in Dispatch, as a person, which Dispatch
+// creates in triage, where its architect's own todo takes it from (architectSetsChildTodo). The
+// daemon records nothing of it until that todo. It answers the child's key.
+func (r *ownerStepsRig) childFiledInTriage() string {
 	r.t.Helper()
-	var created createdIssue
+	var created struct {
+		createdIssue
+		Status string `json:"status"`
+	}
 	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
 		"parent": r.key}, http.StatusCreated, &created)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	if created.Status != "triage" {
+		r.t.Fatalf("Dispatch created the child %s of %s at %s, want triage", created.Key, r.key, created.Status)
+	}
 	return created.Key
+}
+
+// architectSetsChildTodo is the session of the walk's issue's architect setting child todo in
+// Dispatch itself, as `dispatch issue-update --status todo` writes it from triage (design row 14,
+// R35), and the relay of the issue.updated event Dispatch stores for that write, whose actor is
+// that session (relayIssueEvent).
+func (r *ownerStepsRig) architectSetsChildTodo(child string) {
+	t := r.t
+	t.Helper()
+	architect := r.worker(claim.RoleArchitect)
+	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+		"status": "todo", "actor": map[string]string{"kind": "session", "id": architect.session},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("%s's todo on %s in Dispatch = %d %s, want 200", architect.token, child, code, body)
+	}
+	var moved createdIssue
+	if err := json.Unmarshal(body, &moved); err != nil {
+		t.Fatalf("decode %s's todo on %s from %s: %v", architect.token, child, body, err)
+	}
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
+	t.Logf("%s set %s todo in Dispatch at sequence %d", architect.token, child, moved.LastSeq)
 }
 
 // storedPlan is the plan of issue at generation as the daemon's store holds it, nil for none.

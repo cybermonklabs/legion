@@ -172,7 +172,7 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		r.on(third)
 		r.walkReview(doneByChecksSprocketPull, doneByChecksSprocketHead)
 		thirdToItsMerge(r, third)
-		fifth := fifthSetBack(r, third)
+		fifth := fifthInVerifying(r, third)
 		thirdWaitsForTheFifth(r, third, fifth)
 		firstThroughItsNextChange(r, first, look)
 		if got := r.d.state().Issues[second]; got.Phase != phase.Done {
@@ -584,15 +584,13 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
-// verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. The daemon starts an architect of the child's own, which each notice of
+// fifthInVerifying is the fifth issue, a child a person files under the third once the third waits
+// in verifying, walked from its first phase to its merge, its pull request approved and signed off
+// by the tree's architect. The daemon starts an architect of the child's own, which each notice of
 // the child reaches while it holds its role: the close-waits of the child's entry into verifying
-// among them. Then the tree's architect writes done on the child, while its check after the merge
-// has no pass: Dispatch takes the done of an architect of an issue above the child, the daemon
-// sets it back, and the child stays in verifying with the status testing. The architect that wrote
-// the done, the third's, is told why. It answers the fifth issue's key.
-func fifthSetBack(r *doneByChecksRig, third string) string {
+// among them. The child waits in verifying, its check after the merge with no pass. It answers the
+// fifth issue's key.
+func fifthInVerifying(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
 	r.on(third)
@@ -607,32 +605,15 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
 	r.awaitIssue(fifth, "its merge", inVerifying)
-	toldOn := func(key string) int {
-		count := 0
-		for _, notice := range r.architectNotices(key, "close-waits") {
-			if strings.Contains(notice.Payload, fifth) {
-				count++
-			}
-		}
-		return count
-	}
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close-waits notice of "+fifth+"'s entry into verifying to its own architect",
-		func() bool { return toldOn(fifth) > 0 })
-	before := toldOn(third)
-	architect := r.worker(claim.RoleArchitect)
-	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
-	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
-	r.awaitIssue(fifth, "the architect's done", inVerifying)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
-		func() bool { return toldOn(third) > before })
-	var status string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
-		var err error
-		status, err = r.dispatchStatus(fifth)
-		return err == nil && status == "testing"
-	})
-	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
-		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
+		func() bool {
+			for _, notice := range r.architectNotices(fifth, "close-waits") {
+				if strings.Contains(notice.Payload, fifth) {
+					return true
+				}
+			}
+			return false
+		})
 	return fifth
 }
 
@@ -1113,13 +1094,24 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	r.awaitIssue(root, "the child's move to icebox", inPhase(phase.Done))
 }
 
-// fileChild is c's session filing a child of the walk's issue in Dispatch, as a role's `dispatch
-// create` files one, and a person moving it to backlog, where Dispatch files it elsewhere: only a
-// person or the controller moves a child, and the daemon sets back an agent session's status write
-// on a child it does not record (workflow's recordChildUnderLiveTree). It answers the child's key.
-// Dispatch takes the create only from an architect it names on the walk's issue or above it, so
-// the create waits for Dispatch to name c's session (awaitHolds).
+// fileChild is c's session filing a child of the walk's issue in Dispatch (fileTriageChild), and a
+// person moving it to backlog, where Dispatch files it elsewhere: only a person or the controller
+// moves a child there. It answers the child's key.
 func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
+	t := r.t
+	t.Helper()
+	key := r.fileTriageChild(c, title)
+	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	t.Logf("a person moved %s to backlog", key)
+	return key
+}
+
+// fileTriageChild is c's session filing a child of the walk's issue in Dispatch, as a role's
+// `dispatch create` files one, which Dispatch creates in triage: a child nobody has started and no
+// person or controller has parked. It answers the child's key. Dispatch takes the create only from
+// an architect it names on the walk's issue or above it, so the create waits for Dispatch to name
+// c's session (awaitHolds).
+func (r *doneByChecksRig) fileTriageChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
 	r.awaitHolds(c)
@@ -1136,11 +1128,18 @@ func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	if err := json.Unmarshal(body, &filed); err != nil || filed.Key == "" {
 		t.Fatalf("decode %s's child of %s %s: %v", c.token, r.key, body, err)
 	}
-	if filed.Status != "backlog" {
-		r.person(http.MethodPatch, "/api/v1/issues/"+filed.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	if filed.Status != "triage" {
+		t.Fatalf("%s's child %s of %s was filed at %s, want triage", c.token, filed.Key, r.key, filed.Status)
 	}
-	t.Logf("%s filed %s under %s after the boot, and a person moved it to backlog", c.token, filed.Key, r.key)
+	t.Logf("%s filed %s under %s after the boot, in triage", c.token, filed.Key, r.key)
 	return filed.Key
+}
+
+// architectTodo is c's session, the architect managing child, setting child todo in Dispatch
+// itself (design row 14, R35), as `dispatch issue-update --status todo` writes it (sessionStatus).
+func (r *doneByChecksRig) architectTodo(c *stepClaimant, child string) {
+	r.t.Helper()
+	r.sessionStatus(child, c, "todo")
 }
 
 // documentVersions is how many versions issue's document of slug holds in Dispatch, 0 for none.

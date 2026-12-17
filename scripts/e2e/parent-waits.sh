@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The live proof that a parent starts no phase while a Dispatch child of it is open, and that an
 # open child stops no phase already under way (dispatch://INFRA-3320's check k14, R9 to R12): a
-# root implementing in its slot, whose architect sets a child under it todo with set_child_todo
-# (POST /legion/v1/children/todo), keeps its phase, its slot and its implementer's turn, and no
-# message reaches the implementer; the implementer's completion of the phase is taken, and the root
+# root implementing in its slot, whose architect sets a child under it todo in Dispatch itself,
+# from triage, keeps its phase, its slot and its implementer's turn, no message reaches the
+# implementer, and the daemon sets no triage back on the child; the implementer's completion of
+# the phase is taken, and the root
 # then stands in awaiting_children holding the start of testing, in admission.blocked naming the
 # child and not in admission.active, and its architect gets one awaiting-children notice; and once
 # the child's pull request has merged and the child is done, the root stands in testing again, and
@@ -67,16 +68,15 @@
 # caught up. Once the read answers again, that pass applies a person's history-only round trip,
 # which holds the parent's next start, or keeps the close over the daemon's own testing and the
 # parent's work.
-# Three more runs read mirror-only todos through the actual controller's HTTP source recovery.
+# Two more runs read mirror-only todos through the actual controller's HTTP source recovery.
 # A failed after-merge check starts a real next change and its marked todo request; a passing read
 # ends that change and the real checks close commits while later status writes stay unrun.
 # The marked todo keeps the close and parent's work, and holds no next start, before and after
 # native delivery and across later admission passes with no reading. After the native identity
 # sweep, a non-status comment raises the reading sequence but its consumed status source still
 # keeps that work and holds no next start.
-# A person's subsequent away-and-back todo, a fresh unmarked todo after a real close, and the
-# architect's actual rerun_child todo before its route applies must each hold the parent's next
-# start.
+# A person's subsequent away-and-back todo, and a fresh unmarked todo after a real close, must each
+# hold the parent's next start.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
@@ -98,14 +98,14 @@
 # localhost or ::1 with exit 2, before it builds or starts anything. The broker is the run's own: a
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own. Each test gets a fresh broker and JetStream store, stopped on any exit;
-# one built driver binary runs the nineteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
+# one built driver binary runs the eighteen tests. PARENT_WAITS_EVIDENCE_DIR (default a fresh
 # directory under TMPDIR, or /tmp when unset, kept and printed) keeps the transcript, plus each
 # test's broker, daemon and driver logs under released-child/, close-before-echo/,
 # testing-echo-before-close/, late-testing-echo/, reopen-before-close-echo/, closed-root-child/,
 # restart-late-testing-echo/, restart-caught-up-listing/, restart-person-move/,
 # restart-person-roundtrip/, equal-sequence-todo/, held-boot-listing/, held-retry-listing/,
-# held-listing-person/, retry-after-close-person/, retry-after-close-echo/, stale-marked-todo/,
-# unmarked-mirror-todo/ and rerun-before-apply/. It needs no kube context, no tmux, no agent and no
+# held-listing-person/, retry-after-close-person/, retry-after-close-echo/, stale-marked-todo/ and
+# unmarked-mirror-todo/. It needs no kube context, no tmux, no agent and no
 # GitHub, so it runs in a Legion pod, in CI and on a devbox alike. Ten negative controls each change
 # the daemon and run the whole script; the separate retry, held-person, retry keep-rule,
 # applied-reopen and todo source controls are in docs/parent-waits.md.
@@ -323,14 +323,6 @@ begin unmarked-mirror-todo
   live_daemon_proof 'parent waits unmarked mirror todo' parent-waits-unmarked-todo \
     TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive \
     "$parent_waits_evidence/unmarked-mirror-todo" '' "$parent_waits_driver"
-)
-pass
-
-begin rerun-before-apply
-(
-  live_daemon_proof 'parent waits rerun before apply' parent-waits-rerun-todo \
-    TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive \
-    "$parent_waits_evidence/rerun-before-apply" '' "$parent_waits_driver"
 )
 pass
 run_end

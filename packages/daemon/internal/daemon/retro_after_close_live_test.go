@@ -71,7 +71,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -331,14 +330,14 @@ func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 
 // ---- the steps -----------------------------------------------------------------------------------
 
-// grandchild-closed (A1): T's architect sets child C todo and C's first phase starts; C's planner
-// runs C into implementing; C's architect files grandchild G and sets it todo, and G's first phase
-// starts; C's implementer pushes a head and ends its turn; a person closes G, since an architect
-// writes no status on a child and the daemon sets such a write back. An open child stops no worker
-// in the middle of its phase and holds only the parent's next start, so C stands in implementing
-// through G's run and its close, and its implementer is idle for the close of step 2. G's retro
-// agent gets one task after the close, whose text holds each clause of R2 and names T's
-// architect's role topic, not C's; the retro completes with a plan rating; G's status stays done.
+// grandchild-closed (A1): T's architect sets child C todo in Dispatch and C's first phase starts;
+// C's planner runs C into implementing; C's architect files grandchild G and sets it todo, and G's
+// first phase starts; C's implementer pushes a head and ends its turn; a person closes G, since
+// Dispatch takes no done from an architect on a child. An open child stops no worker in the middle
+// of its phase and holds only the parent's next start, so C stands in implementing through G's run
+// and its close, and its implementer is idle for the close of step 2. G's retro agent gets one
+// task after the close, whose text holds each clause of R2 and names T's architect's role topic,
+// not C's; the retro completes with a plan rating; G's status stays done.
 func (r *retroLive) grandchildClosed() {
 	c, g := r.newKey(), r.newKey()
 	r.child = c
@@ -1578,30 +1577,20 @@ func (r *retroLive) person(key, status, parent string, handed bool) {
 	r.publishIssue(userActor, key, status, parent, r.links.of(key), handed)
 }
 
-// echo publishes the event of the daemon's own status write on key as Dispatch delivers it.
-func (r *retroLive) echo(key string) {
-	r.t.Helper()
-	r.board.mu.Lock()
-	issue := r.board.issues[key]
-	r.board.mu.Unlock()
-	r.publishIssue(map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, key, issue.status, issue.parent, r.links.of(key), issue.handed)
-}
-
-// releaseBy is by's set_child_todo of each of keys, one call per child, as POST
-// /legion/v1/children/todo with a grant by's session buys now, and the daemon's write of todo to
-// each child echoed back as Dispatch delivers it.
+// releaseBy is by's own todo of each of keys in Dispatch, from triage, as `dispatch issue-update
+// --status todo` writes it: the event of each write as Dispatch delivers it, the issue as the
+// board holds it and by's session its actor. Dispatch takes an architect's todo on a child only
+// from triage, and the stand-in does not judge it, so a key the board shows elsewhere fails here.
 func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	r.t.Helper()
 	for _, key := range keys {
-		if status, body := by.post("/legion/v1/children/todo", api.ChildRequest{GrantID: by.grant(), Issue: key}); status != http.StatusOK {
-			r.fail("set_child_todo of %s by %s's architect = %d %s, want 200", key, by.issue, status, strings.TrimSpace(body))
+		r.board.mu.Lock()
+		issue := r.board.issues[key]
+		r.board.mu.Unlock()
+		if issue.status != "triage" {
+			r.fail("%s's architect set %s todo from %q, want triage: Dispatch takes its todo on a child from triage alone", by.issue, key, issue.status)
 		}
-	}
-	for _, key := range keys {
-		if !r.board.wrote(key, "todo") {
-			r.fail("the release wrote no todo of %s to the Dispatch stand-in", key)
-		}
-		r.echo(key)
+		r.publishIssue(map[string]string{"kind": "session", "id": by.session}, key, "todo", issue.parent, r.links.of(key), issue.handed)
 	}
 }
 
