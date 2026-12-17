@@ -185,6 +185,8 @@ export function ArtifactHeader({
             <h2
               className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
+              // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+              key={nameTiming === undefined ? "unmarked" : "marked"}
             >
               {artifact.name}
             </h2>

@@ -171,6 +171,8 @@ test("with RUM off, presses start their loads, a document address records its ta
   // The List records nothing; the Board records a press, and a load on reload.
   await page.goto(`/projects/${seeded.project}`);
   await expect(page.getByRole("button", { exact: true, name: "Board" })).toBeVisible();
+  // No record must arrive: a load's reads end 1,500 ms after its last one, so 4 s past the List's
+  // draw is longer than any record this page could start would take to be written.
   await page.waitForTimeout(4_000);
   expect(await recordCount(page)).toBe(0);
   await page.getByRole("button", { exact: true, name: "Board" }).click();
@@ -190,6 +192,8 @@ test("with RUM off, presses start their loads, a document address records its ta
   const outlinePage = await outline.newPage();
   await outlinePage.goto(`/issues/${seeded.issue}`);
   await expect(outlinePage.locator("[data-issue-page]")).toBeVisible();
+  // No record must arrive: a load's reads end 1,500 ms after its last one, so 4 s past the new
+  // page's draw is longer than any record a tab load there could take to be written.
   await outlinePage.waitForTimeout(4_000);
   expect(await recordCount(outlinePage)).toBe(0);
   await outline.close();

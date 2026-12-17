@@ -29,6 +29,7 @@ import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { usePageAddress } from "../../lib/page-address";
 import {
   cardHoverBorder,
   selectedCardBorder,
@@ -496,13 +497,10 @@ export function IssueBoard({
   // the page must keep working meanwhile.
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
+  const { pathname } = usePageAddress();
   // A press opens the Board without moving the address (the List and Board share it).
   useEffect(
-    () =>
-      startFirstLoad(
-        { kind: "board", lanes, project },
-        firstLoadTrigger(window.location.pathname, true)
-      ),
+    () => startFirstLoad({ kind: "board", lanes, project }, firstLoadTrigger(pathname, true)),
     []
   );
   useEffect(() => {

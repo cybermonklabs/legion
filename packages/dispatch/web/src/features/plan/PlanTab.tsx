@@ -127,6 +127,8 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
           // The tab's first screen is the plan document's first words; a plan with none paints
           // this line in their place (`lib/first-load.ts`).
           elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+          key={markEmpty ? "marked" : "unmarked"}
           label="Plan tasks empty state"
           message="This plan marks no tasks."
         />
@@ -148,6 +150,7 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
  * approval beside it and, under it, each `plan_task` of the plan with the requirements it serves
  * and the tasks it needs. An issue with no plan document shows the command that makes one.
  */
+// jscpd:ignore-start - the Plan and Verification tabs take the same props from the page's role panel (`RoleDocumentPanel`) and say a missing document in their own words
 export function PlanTab({
   artifact,
   children,
@@ -160,6 +163,7 @@ export function PlanTab({
   documentHasWords?: boolean;
   issueKey: string;
 }): ReactNode {
+  // jscpd:ignore-end
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">

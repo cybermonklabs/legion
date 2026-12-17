@@ -508,6 +508,8 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
           // The tab's first screen is the Verification document's first words; a document with
           // none paints this line in their place (`lib/first-load.ts`).
           elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+          key={markEmpty ? "marked" : "unmarked"}
           label="Verification checks empty state"
           message="This Verification document marks no checks."
         />
@@ -530,6 +532,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
  * renders, so this panel owns only what the checks say. An issue with no Verification document
  * shows the command that makes one.
  */
+// jscpd:ignore-start - the Plan and Verification tabs take the same props from the page's role panel (`RoleDocumentPanel`) and say a missing document in their own words
 export function VerificationTab({
   artifact,
   children,
@@ -542,6 +545,7 @@ export function VerificationTab({
   documentHasWords?: boolean;
   issueKey: string;
 }): ReactNode {
+  // jscpd:ignore-end
   if (artifact === undefined) {
     return (
       <div data-testid="verification-empty">

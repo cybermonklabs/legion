@@ -264,15 +264,12 @@ export function DrawnTurns({
   return shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);
     if (kept !== undefined) return kept;
-    const turn = <ConversationTurn {...turnProps(item)} />;
     const element = (
       <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
         {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
-        {index === 0 ? (
-          <TurnFirstScreen.Provider value="issue-panel-content">{turn}</TurnFirstScreen.Provider>
-        ) : (
-          turn
-        )}
+        <TurnFirstScreen.Provider value={index === 0 ? "issue-panel-content" : undefined}>
+          <ConversationTurn {...turnProps(item)} />
+        </TurnFirstScreen.Provider>
       </HeldUntilNear>
     );
     elements.set(item.id, element);

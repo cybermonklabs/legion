@@ -10,23 +10,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 
-import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
@@ -34,6 +28,7 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
 import {
@@ -282,7 +277,9 @@ function SpecDocument({
       : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
   // The tab's first screen is the spec's first words; a spec with none paints its requirements'
-  // empty state in their place (`lib/first-load.ts`).
+  // empty state in their place (`lib/first-load.ts`). Element Timing reports an element only if it
+  // carries its mark when it paints, so the empty state is drawn anew once the editor says the
+  // spec holds no words (`key`).
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div className="space-y-4">
@@ -298,6 +295,7 @@ function SpecDocument({
       {live && requirements?.length === 0 ? (
         <EmptyState
           elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
+          key={documentHasWords === false ? "marked" : "unmarked"}
           label="Requirements empty state"
           message="This spec marks no requirements."
         />
@@ -323,16 +321,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const landing = useItemLanding(route, issue.data);
   // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
   // the record reads its first screen from the active tab panel, which the new outline page does
-  // not draw. A change of tab or issue stops the record before and starts the next; an address
-  // replaced on the same tab keeps it.
-  useEffect(
-    () =>
-      startFirstLoad(
-        { issueKey: route.key, kind: "issue", tab: activeTab },
-        firstLoadTrigger(window.location.pathname)
-      ),
-    [route.key, activeTab]
-  );
+  // not draw. The record starts once the issue's read has answered, as the tab is only known then
+  // (a document's address names Spec or Artifacts by the issue's documents); it measures from its
+  // navigation or press all the same, and counts every read since. A change of tab or issue stops
+  // the record before and starts the next; an address replaced on the same tab keeps it.
+  const { pathname } = usePageAddress();
+  const answered = issue.data !== undefined || issue.isError;
+  useEffect(() => {
+    if (!answered) return;
+    return startFirstLoad(
+      { issueKey: route.key, kind: "issue", tab: activeTab },
+      firstLoadTrigger(pathname)
+    );
+  }, [answered, route.key, activeTab]);
   // Keep the margin's opening reads with the document while this page still waits to mount it:
   // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
   // error or an item landing has no document to wait for.
@@ -522,37 +523,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section>
-        <h1
-          className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
-          {...{ elementtiming: PAGE_ERROR }}
-        >
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        elementTiming={PAGE_ERROR}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => {
+          void issue.refetch();
+          void state.refetch();
+        }}
+      />
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {
