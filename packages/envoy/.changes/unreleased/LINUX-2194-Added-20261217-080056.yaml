@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-infra consumer-age` serves, for each durable that a `--consumer <stream>/<durable>` flag
+  names, the age of the oldest message that the durable has not acknowledged, as the Prometheus
+  gauge `envoy_consumer_oldest_unacked_age_seconds{stream,consumer}`, and
+  `envoy_consumer_age_read_ok{stream,consumer}`, which is 1 after a good read and 0 after a
+  refused or failed one. A failed read serves no age, so a probe that cannot read never reads as
+  a clean 0. It reads the durable's acknowledgement floor and filters, and for each filter the
+  first stored message above the floor (`$JS.API.STREAM.MSG.GET` with `next_by_subj`); with no
+  such message the age is 0. It runs as the read-only service kind `consumer-age`.
+time: 2026-12-17T08:00:56Z
+custom:
+    Issue: LINUX-2194
