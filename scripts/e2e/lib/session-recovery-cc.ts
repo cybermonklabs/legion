@@ -25,6 +25,13 @@ export async function claudeRecovery(
     model.release(marker);
     await proof.once(first, marker);
     await proof.once(stopped, stoppedToken);
+    emit({
+      kind: "scenario-complete",
+      host,
+      scenario: "held-model-step",
+      id: first,
+      whileStopped: stopped,
+    });
   }
   const token = `recovery-rename-${crypto.randomUUID()}`;
   const id = await proof.send(`/rename ${token}`);

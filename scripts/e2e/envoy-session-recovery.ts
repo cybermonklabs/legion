@@ -143,9 +143,8 @@ if (
   );
 const root = resolve(import.meta.dir, "../..");
 const temporary = process.env.TMPDIR;
-const upstream = process.env.ANTHROPIC_BASE_URL;
-if (!temporary || !upstream || !process.env.LEGION_TEST_PG_DSN)
-  throw new Error("TMPDIR, ANTHROPIC_BASE_URL and the pod's LEGION_TEST_PG_DSN are required");
+if (!temporary || !process.env.LEGION_TEST_PG_DSN)
+  throw new Error("TMPDIR and the pod's LEGION_TEST_PG_DSN are required");
 const omp = process.env.SESSION_DELIVERY_OMP ?? "/opt/omp/bin/omp";
 if (!omp.startsWith("/") || !existsSync(omp))
   throw new Error("SESSION_DELIVERY_OMP must name the real absolute Oh My Pi executable");
@@ -220,17 +219,133 @@ try {
   mkdirSync(stack);
   for (const directory of ["model-events", "cache", "screenshots"])
     mkdirSync(join(evidence, directory));
-  // Claude's deferred MCP tools need ToolSearch during setup. Later steps answer locally.
+  // A content block of a Messages request or of the stand-in's answer.
+  type Block = { type: string; text?: string; name?: string; input?: Record<string, unknown> };
+  type Message = { role: string; content: string | Block[] };
+  // A tool a Messages request offers, with the fields of its input.
+  type Tool = { name: string; input_schema?: { properties?: Record<string, unknown> } };
+  // One streamed answer of `blocks` under the model the request named. A tool call stops the
+  // message for tool_use, so the host runs the tool and sends its result in its next request.
+  const answer = (model: unknown, blocks: readonly Block[]) => {
+    const id = `msg_${crypto.randomUUID()}`;
+    const events: ({ type: string } & Record<string, unknown>)[] = [
+      {
+        type: "message_start",
+        message: {
+          id,
+          type: "message",
+          role: "assistant",
+          model,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 5, output_tokens: 1 },
+        },
+      },
+    ];
+    for (const [index, block] of blocks.entries()) {
+      const call = block.type === "tool_use";
+      events.push(
+        {
+          type: "content_block_start",
+          index,
+          content_block: call
+            ? { type: "tool_use", id: `toolu_${id}_${index}`, name: block.name, input: {} }
+            : { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index,
+          delta: call
+            ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+            : { type: "text_delta", text: block.text },
+        },
+        { type: "content_block_stop", index }
+      );
+    }
+    events.push(
+      {
+        type: "message_delta",
+        delta: {
+          stop_reason: blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn",
+          stop_sequence: null,
+        },
+        usage: { output_tokens: 1 },
+      },
+      { type: "message_stop" }
+    );
+    return new Response(
+      events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+      { headers: { "Content-Type": "text/event-stream" } }
+    );
+  };
+  // The stack's setup prompt (`setup_prompt` in envoy-session-delivery.sh): the subscription tool
+  // and its topics, then the role tool and its role.
+  const setupPrompt =
+    /Call (\w+) with topics (\[[^\n]*?\])\. Then call (\w+) with role "([^"]+)"\./;
+  // The stand-in's next step of the setup turn, as a model takes it: the subscription call, then
+  // the role call, then "ok". Oh My Pi may offer a tool under its name with a leading "_", and maps
+  // a call back by the name it offered. Claude Code may offer its MCP tools only as deferred, and a
+  // call of a deferred tool before ToolSearch loads its schema fails, so a tool the request does
+  // not offer is searched for first, once.
+  const setupStep = (
+    tools: readonly Tool[],
+    messages: readonly Message[],
+    [, subscribe, topics, roleSet, role]: RegExpExecArray
+  ): Block[] => {
+    const bare = (name = "") => name.replace(/^_+/, "");
+    const calls = messages.flatMap((message) =>
+      message.role === "assistant" && Array.isArray(message.content)
+        ? message.content.filter((block) => block.type === "tool_use")
+        : []
+    );
+    const step = [
+      { tool: subscribe, input: { topics: JSON.parse(topics) } },
+      { tool: roleSet, input: { role } },
+    ].find(({ tool }) => !calls.some((call) => bare(call.name) === tool));
+    if (step === undefined) return [{ type: "text", text: "ok" }];
+    const offered = tools.find((tool) => bare(tool.name) === step.tool);
+    if (offered !== undefined)
+      return [
+        {
+          type: "tool_use",
+          name: offered.name,
+          // Every Oh My Pi tool takes a one-line intent beside its own fields.
+          input:
+            offered.input_schema?.properties?.i === undefined
+              ? step.input
+              : { i: "Following the run's setup", ...step.input },
+        },
+      ];
+    const query = `select:${step.tool}`;
+    const searchable = tools.some((tool) => tool.name === "ToolSearch");
+    if (
+      searchable &&
+      !calls.some((call) => call.name === "ToolSearch" && call.input?.query === query)
+    )
+      return [{ type: "tool_use", name: "ToolSearch", input: { query } }];
+    // A request that offers neither the tool nor ToolSearch is another of the host's own requests
+    // over the conversation. After a search that left the tool unoffered, the setup turn ends
+    // here, and the stack's wait for the subscription fails.
+    if (searchable)
+      emit({
+        kind: "model-setup-refused",
+        tool: step.tool,
+        offered: tools.map(({ name }) => name),
+      });
+    return [{ type: "text", text: "ok" }];
+  };
+  // The model of every host session: a stand-in, which reads no key and logs no request.
   const model = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
     async fetch(request) {
       const url = new URL(request.url);
-      const text = await request.text();
-      type Block = { type: string; text?: string };
-      const parsed = JSON.parse(text || "{}");
-      const messages = ownMessages(parsed) as { role: string; content: string | Block[] }[];
+      if (url.pathname === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
+      if (url.pathname !== "/v1/messages") return new Response(null, { status: 404 });
+      const parsed = JSON.parse((await request.text()) || "{}");
+      const messages = ownMessages(parsed) as Message[];
       let input = "";
       for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
@@ -239,31 +354,19 @@ try {
           input = message.content;
           break;
         }
-        if (message.content.some((block: Block) => block.type === "tool_result")) continue;
+        if (message.content.some((block) => block.type === "tool_result")) continue;
         input = message.content
-          .filter((block: Block) => block.type === "text")
-          .map((block: Block) => block.text ?? "")
+          .filter((block) => block.type === "text")
+          .map((block) => block.text ?? "")
           .join("\n");
         if (input) break;
       }
-      if (
-        /Call (\w+) with topics (\[[^\n]*?\])\. Then call (\w+) with role "([^"]+)"\./.test(input)
-      ) {
-        const headers = new Headers(request.headers);
-        for (const name of ["host", "content-length", "connection", "accept-encoding"])
-          headers.delete(name);
-        const answer = await fetch(upstream.replace(/\/$/, "") + url.pathname + url.search, {
-          method: request.method,
-          headers,
-          body: text,
-        });
-        const outgoing = new Headers(answer.headers);
-        for (const name of ["content-encoding", "content-length", "transfer-encoding"])
-          outgoing.delete(name);
-        return new Response(answer.body, { status: answer.status, headers: outgoing });
-      }
-      if (url.pathname === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
-      if (url.pathname !== "/v1/messages") return new Response(null, { status: 404 });
+      const setup = setupPrompt.exec(input);
+      if (setup)
+        return answer(
+          parsed.model,
+          setupStep(Array.isArray(parsed.tools) ? parsed.tools : [], messages, setup)
+        );
       const marker = /hold-evidence-([a-z0-9-]+)/.exec(input)?.[1];
       if (marker && !existsSync(join(evidence, "model-events", `${marker}.ended`))) {
         let hold = modelHolds.get(marker);
@@ -275,37 +378,7 @@ try {
         await hold.promise;
         writeFileSync(join(evidence, "model-events", `${marker}.ended`), `${Date.now()}\n`);
       }
-      const id = `msg_${crypto.randomUUID()}`;
-      const response = [
-        {
-          type: "message_start",
-          message: {
-            id,
-            type: "message",
-            role: "assistant",
-            model: parsed.model,
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: 5, output_tokens: 1 },
-          },
-        },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
-        { type: "content_block_stop", index: 0 },
-        {
-          type: "message_delta",
-          delta: { stop_reason: "end_turn", stop_sequence: null },
-          usage: { output_tokens: 1 },
-        },
-        { type: "message_stop" },
-      ];
-      return new Response(
-        response
-          .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-          .join(""),
-        { headers: { "Content-Type": "text/event-stream" } }
-      );
+      return answer(parsed.model, [{ type: "text", text: "ok" }]);
     },
   });
   stopModel = () => model.stop(true);
@@ -337,6 +410,10 @@ try {
   // check after the session reads gone, one horizon after its last heartbeat; twice the horizon
   // leaves room for the checks' pace.
   const boundMs = 2 * goneHorizonMs;
+  // The stack refuses to start without a model key file, and hands its sessions the key it holds.
+  // Their only model is the stand-in, which reads none, so the file holds a placeholder.
+  const modelKey = join(evidence, "model-key");
+  writeFileSync(modelKey, "stand-in\n", { mode: 0o600 });
   const harness = Bun.spawn(
     [
       "setsid",
@@ -359,6 +436,7 @@ try {
         SESSION_DELIVERY_LIVE_WINDOW: "10s",
         SESSION_DELIVERY_GONE_HORIZON: `${goneHorizonMs / 1000}s`,
         SESSION_DELIVERY_REAP_INTERVAL: "1s",
+        SESSION_DELIVERY_MODEL_KEY_FILE: modelKey,
         ANTHROPIC_BASE_URL: model.url.origin,
       },
       stdout: Bun.file(join(evidence, "stack.log")),

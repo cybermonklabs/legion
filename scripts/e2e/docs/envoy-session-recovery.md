@@ -173,7 +173,8 @@ The negative control of the stop-open-accept step runs `stop-open-accept` agains
 Both controls run by hand, and neither is part of `all`.
 
 Run from the authoritative checkout.
-`TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
+`TMPDIR` and the loopback `LEGION_TEST_PG_DSN` must be available as for `--serve`.
+The run needs no model gateway and reads no key: it hands the stack a placeholder key file, whose key only the driver's stand-in model receives.
 `LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
 `LEGION_TEST_CODEX_SHARED_BINARY` is required for `all`, `open-accept-recovery`, `codex-shared`, `codex-shared-recovery-slash` and both controls and must name the real absolute published 0.173.0 executable, as `packages/claude-envoy/scripts/check-codex-shared.sh` installs it with its integrity pins; the fixture requires `codex --version` to print `codex-cli 0.173.0`.
 No copy of a sessions database is needed: the stack creates and drops its own database.
@@ -205,8 +206,11 @@ Omitting the selection selects `all`.
 `codex-shared-recovery-slash` runs only `shared-recovery-slash`, the case of the open-accept-recovery step's negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
 
-The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
-Later responses are local; explicit conditions release held steps, never a readiness sleep.
+The driver's stand-in answers every model request of Oh My Pi and Claude Code, so the run sends nothing to a model provider.
+It answers the stack's setup prompt as a model does: a call of the subscription tool with the prompt's topics, then a call of the role tool with its role, each under the name the request offers the tool and with Oh My Pi's one-line intent where the tool's input takes one, and then `ok`.
+Where Claude Code offers the tool only as deferred, the stand-in first calls `ToolSearch` with `select:<tool>`.
+A tool that its search leaves unoffered ends the setup turn with a `model-setup-refused` record naming the tools the request offered, and the stack's wait for the subscription fails.
+Every other answer is `ok`; explicit conditions release held steps, never a readiness sleep.
 The model never reads a key or logs requests.
 The Oh My Pi wrapper removes only `--no-ui`.
 Neither resumed host receives an extra prompt.
@@ -253,6 +257,7 @@ The five cases that end the app server add each process the fixture ended and Di
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.
+The held-model-step reproduction's `scenario-complete` record (host `cc`, scenario `held-model-step`) names the held Send and the Send sent while the host was stopped.
 The `accept-dropped` `scenario-complete` record includes the session, the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
 The evidence directory also keeps stack/build/process logs, model-step markers and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
