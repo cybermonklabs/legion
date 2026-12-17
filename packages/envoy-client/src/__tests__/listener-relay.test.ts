@@ -18,7 +18,7 @@
 
 import { describe, expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   frame,
@@ -523,13 +523,13 @@ describe("a relay socket", () => {
   test("an upgrade the listener never answers is dropped after 20 s, logged, and tried again", async () => {
     // A path that takes the connection and never answers the upgrade holds the socket connecting
     // with no close: unbounded, the session would receive nothing and say nothing until restarted.
-    const connections: number[] = [];
+    let connections = 0;
     const silent = Bun.listen({
       hostname: "127.0.0.1",
       port: 0,
       socket: {
         open: () => {
-          connections.push(Date.now());
+          connections += 1;
         },
         data: () => undefined,
       },
@@ -538,30 +538,49 @@ describe("a relay socket", () => {
     const logs: string[] = [];
     // Never traded or checked: the listener here answers nothing, so any token will do.
     const token = fixtureSecret("relay");
-    const relay = new ListenerRelay({
-      url: `http://127.0.0.1:${silent.port}`,
-      session: "ses_a",
-      credential: {
-        scheme: "DPoP",
-        headers: async () => ({ Authorization: `DPoP ${token}`, DPoP: "a-proof" }),
-        secret: () => token,
-      },
-      outage: { refused: () => undefined },
-      log: (line) => logs.push(line),
-    });
-    started.push(() => relay.close());
-    await until(
-      () => connections.length >= 2,
-      30_000,
-      () =>
-        `the relay made ${connections.length} connection(s) in 30 s to a listener that never answers its upgrade, and logged ${JSON.stringify(logs)}`
-    );
-    // The 20 s deadline is the logged line below; the gap only shows it was waited out.
-    expect((connections[1] ?? 0) - (connections[0] ?? 0)).toBeGreaterThanOrEqual(20_000);
-    expect(logs).toEqual([
-      "the listener's relay socket for ses_a could not be opened: the upgrade was not answered within 20 s; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
-    ]);
-  }, 45_000);
+    let asks = 0;
+    // The upgrade's deadline and the wait before the next open are timers on Bun's fake clock, and
+    // the socket is real. The clock moves a millisecond a turn up to the deadline, so a deadline
+    // that ran out sooner would have its close told by then, and stands while the row waits for
+    // the close; the next open asks for its headers inside the timer that starts it, so the row
+    // reads that wait to the millisecond.
+    jest.useFakeTimers();
+    try {
+      const relay = new ListenerRelay({
+        url: `http://127.0.0.1:${silent.port}`,
+        session: "ses_a",
+        credential: {
+          scheme: "DPoP",
+          headers: async () => {
+            asks += 1;
+            return { Authorization: `DPoP ${token}`, DPoP: "a-proof" };
+          },
+          secret: () => token,
+        },
+        outage: { refused: () => undefined },
+        log: (line) => logs.push(line),
+      });
+      started.push(() => relay.close());
+      await turnsUntil("the relay's first connection", () => connections === 1);
+      for (let elapsed = 0; elapsed < 19_999; elapsed += 1) {
+        jest.advanceTimersByTime(1);
+        await turn();
+      }
+      expect({ logs, connections }).toEqual({ logs: [], connections: 1 });
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the unanswered upgrade's end", () => logs.length > 0);
+      expect(logs).toEqual([
+        "the listener's relay socket for ses_a could not be opened: the upgrade was not answered within 20 s; it is tried again in 1000 ms, the wait doubling to a minute while it fails",
+      ]);
+      jest.advanceTimersByTime(999);
+      expect(asks).toBe(1);
+      jest.advanceTimersByTime(1);
+      expect(asks).toBe(2);
+      await turnsUntil("the relay's second connection", () => connections === 2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("a subject it does not carry closes that subscription alone, logged once", async () => {
     const server = standIn();
