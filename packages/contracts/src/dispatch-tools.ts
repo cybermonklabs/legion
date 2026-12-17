@@ -2260,9 +2260,11 @@ export const dispatchToolSpecs = [
             "answered or resolved ask has no turn: whatever turn says, a reply under it reaches the " +
             "Inbox of each person who asked, answered or replied in its thread, so write one there " +
             "only to answer what a person asked there, or with your own question, a disagreement, a " +
-            "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
-            "program to read, never an acknowledgement or a status update nobody asked for. Write " +
-            "to another agent by Envoy, not there; a record line keeps any mention its form names. " +
+            "fact a person needs to decide or act or a record line a skill fixes for a program to " +
+            "read, never an acknowledgement, a status update nobody asked for or a correction of your " +
+            "earlier words that nobody would act on wrongly now: fix that comment with dispatch " +
+            "edit-comment instead. Write to another agent by Envoy, not there; a record line keeps " +
+            "any mention its form names. " +
             "human does not apply to an approval request a newer version moved: it stays with you " +
             "until dispatch request-approval hands it back at the current version."
         )
