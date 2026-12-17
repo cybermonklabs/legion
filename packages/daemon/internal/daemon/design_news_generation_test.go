@@ -276,36 +276,32 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 // holder took version 7 of a document the new tree has approved only to version 4, and the news of
 // versions 5, 6 and 7 of it would never be owed.
 //
-// No flow of this daemon leaves such a copy standing where an adoption can take the issue: the two
-// routes take a member that never started a phase, or the tree of a root that never ran (workflow's
-// AdoptionRefusal). So the copy is written through the claim store, as a confirmed prompt's is, and
-// the adoption is the real one, an architect's release applied through admission. The rule is held
-// at the read all the same, since nothing else stands between a copy and the row of an issue
-// another tree took.
+// No flow of this daemon leaves such a copy standing where an adoption can take the issue: the
+// one route takes the tree of a root that never ran (workflow's AdoptionRefusal). So the copy is
+// written through the claim store, as a confirmed prompt's is, and the adoption is the real one,
+// admission's sweep of a queued root a person made a child of the tree. The rule is held at the
+// read all the same, since nothing else stands between a copy and the row of an issue another tree
+// took.
 func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
-	const closedRoot, member = "LEGION-900", "LEGION-901"
+	const queued = "LEGION-901"
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	// The closed tree: its root finished, on its third generation, and a member that never started
-	// a phase.
-	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3,
-		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
-	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: member, Tree: closedRoot, Parent: record.ParentOf(closedRoot), Phase: phase.Admitted, Generation: 1,
+	// A root that never ran, queued under its own tree, which a person made a child of the tree.
+	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Title: queued, Tree: queued, Parent: record.ParentOf(pathRoot), Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1})
 	st, ok := r.sup.deps.Store.(*store.Store)
 	if !ok {
 		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
 	}
-	holder := supervise.Claim{Token: mustClaimToken(t, closedRoot, claim.RoleArchitect), Project: "legion", Tree: closedRoot,
-		Issue: closedRoot, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}
-	// The copy as the render wrote it in the tree the issue left: the member on generation 1, its
-	// tree's root on generation 3.
-	copied := []byte(`{"task":"Read the design.","items":[{"issue":"` + member + `","audience":"holder","step":"spec",` +
-		`"artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":3}]}`)
+	holder := supervise.Claim{Token: mustClaimToken(t, queued, claim.RoleArchitect), Project: "legion", Tree: queued,
+		Issue: queued, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}
+	// The copy as the render wrote it in the tree the issue left: the issue on generation 1, as its
+	// own tree's root.
+	copied := []byte(`{"task":"Read the design.","items":[{"issue":"` + queued + `","audience":"holder","step":"spec",` +
+		`"artifact":"artifact-900","from":null,"to":7,"generation":1,"tree_generation":1}]}`)
 	at := time.Now().UTC()
 	confirmed := supervise.Delivery{ID: "outbox:900", Task: "Read the design.\n\nThe approved design changed.", QueuedAt: at,
 		News: copied, Carried: copied, ConfirmedAt: at}
@@ -313,20 +309,20 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 
-	applyFact(t, r.pool, "api", "release-"+member, intake.ChildAdoption{Tree: pathRoot,
-		Children: []intake.AdoptedChild{{Issue: member, Parent: pathRoot}}}, r.engine, r.admission)
-	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 2 {
-		t.Fatalf("%s = %+v after the release, want generation 2 in the tree of %s: the adoption this case is about never happened", member, adopted, pathRoot)
+	applyFact(t, r.pool, "dispatch", "moved-"+queued, intake.DispatchIssue{Key: queued, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: queued, Parent: pathRoot, Rank: "D", HandedOver: true}, r.engine, r.admission)
+	if adopted := readIssue(t, r.pool, queued); adopted.Tree != pathRoot || adopted.Generation != 2 {
+		t.Fatalf("%s = %+v after the sweep, want generation 2 in the tree of %s: the adoption this case is about never happened", queued, adopted, pathRoot)
 	}
-	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
+	r.wantUntold("after the adoption, the credit of the tree the issue left standing", queued)
 
 	final := confirmed
 	final.Ran = true
 	if err := st.PutDelivery(r.ctx, holder.Token, final); err != nil {
 		t.Fatalf("record that the old tree's turn ran: %v", err)
 	}
-	if rows := r.toldRows(member); rows != 0 {
-		t.Errorf("the told table holds %d rows of %s after the old tree's turn ended, want none: its credit folds into no row of the tree that took the issue", rows, member)
+	if rows := r.toldRows(queued); rows != 0 {
+		t.Errorf("the told table holds %d rows of %s after the old tree's turn ended, want none: its credit folds into no row of the tree that took the issue", rows, queued)
 	}
-	r.wantUntold("after the old tree's turn ended", member)
+	r.wantUntold("after the old tree's turn ended", queued)
 }

@@ -122,8 +122,7 @@ func RunsAgain(issue Issue) bool {
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
 // nothing there, and while such a merge stands each start of a phase worker moves the working copy
 // to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
-// its first step takes no plan of an earlier generation (workflow's planFirstStep), and another
-// tree's release does not take it (workflow's closedTreesMember).
+// and its first step takes no plan of an earlier generation (workflow's planFirstStep).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -511,20 +510,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 		above = append(above, root)
 	}
 	return above
-}
-
-// OwnsUnder says whether the architect of architectIssue, an issue of tree, owns target, an issue
-// of the same tree, for a move of target into or out of the workflow. members is the tree's
-// records (Store.TreeIssues). The tree root's architect owns every issue of its tree. A
-// sub-architect owns only the issues under its own issue through their recorded parents
-// (Ancestors), and not its own issue: an architect above it moves that issue, as one set it todo.
-// A chain that leaves the tree, or loops back on itself, ends at the root, so only the root's
-// architect owns an issue on such a chain.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's

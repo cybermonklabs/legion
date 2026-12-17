@@ -56,7 +56,7 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 
 	stored := issueRecord(t, pool, member)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.AdoptMember(ctx, tx, *stored, root, intake.AdoptedChild{Issue: member, Parent: liveRoot, Status: "done"})
+		return engine.moveIntoTree(ctx, tx, *stored, root, intake.AdoptedChild{Issue: member, Parent: liveRoot})
 	})
 	if got := issueRecord(t, pool, member); got.Tree != liveRoot || got.Generation != 4 {
 		t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 4", got.Tree, got.Generation, liveRoot)

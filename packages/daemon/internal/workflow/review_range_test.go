@@ -730,7 +730,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		member := issueRecord(t, pool, "LEGION-208")
 		member.Status = "todo"
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.AdoptMember(ctx, tx, *member, root, intake.AdoptedChild{Issue: "LEGION-208", Parent: "LEGION-300", Status: "todo"})
+			return engine.moveIntoTree(ctx, tx, *member, root, intake.AdoptedChild{Issue: "LEGION-208", Parent: "LEGION-300"})
 		})
 		if got := issueRecord(t, pool, "LEGION-208").Tree; got != "LEGION-300" {
 			t.Fatalf("the adopted issue stands in tree %s, want LEGION-300", got)

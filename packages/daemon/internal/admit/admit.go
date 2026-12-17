@@ -343,8 +343,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
 // the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
 // handler runs first: it records every live-tree child, leaving admission to record only a
-// still-unrecorded root or orphan. A release's adoption of children it cannot adopt
-// (adoptChildren) is the one fact admission refuses. A Dispatch issue fact's Reread is written
+// still-unrecorded root or orphan. A Dispatch issue fact's Reread is written
 // first (applyReread), before anything of the fact itself is recorded or promoted. The entry
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). Every fact, that one included, ends at endPass: the project's admission
@@ -581,15 +580,12 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
-// release's adoption.
+// applyFact is Apply's work, and reports the issues whose slots it released. No fact of
+// admission's is refused, so its refusal is nil.
 func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
 	if owed, ok := fact.(intake.OwedPass); ok {
 		released, err := a.applyOwedPass(ctx, tx, owed)
 		return released, nil, err
-	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)
