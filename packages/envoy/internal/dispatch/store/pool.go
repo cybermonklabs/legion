@@ -570,6 +570,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     legion-state-events.
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
+//   - key-fill: the key fill (api.RunKeyFill), on the embeddings fill's goroutine and reservation
+//     once that fill's loop returns, so the two names share one caller.
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill followed by the BM25 counts fill, sequentially
 //     under one reservation and lease (api.RunSearchItemsFill, api.RunBM25CountsFill).

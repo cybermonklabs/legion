@@ -65,8 +65,9 @@ func (c rlsPolicyCall) equal(other rlsPolicyCall) bool {
 // security on and not forced (the table's owner, which the release before this one runs as, meets
 // no policy) and exactly the three policies slice 1a's migrations make, read from pg_policy:
 // viewer, permissive, for all commands, to dispatch_app alone, using and checking the table's rule
-// wrapper over the columns the list names while its class is not live (a live class's viewer
-// predicate is its flip slice's, which TestEachTableHoldsItsSlicesPolicy holds); other_roles,
+// wrapper over the columns the list names while its viewer policy is not live (a live viewer
+// predicate, its class's flip slice's or that of a table of RowSecurityLiveTables, is the one
+// TestEachTableHoldsItsSlicesPolicy holds); other_roles,
 // permissive, for all commands, to public, using and checking not dispatch_request_role(); and
 // limited_reader, restrictive, for select, to LimitedReaderRole, using the table's limited wrapper
 // over the same columns. Each table of class N has row security off and no policy. An entry with
@@ -185,7 +186,7 @@ func rowSecurityPolicyProblems(held rlsCatalogTable, entry RowSecurityTable, by 
 		}
 	}
 	args := rlsRegistryArgs(entry.Args)
-	live := RowSecurityClassLive[entry.Class]
+	live := RowSecurityLive(by)
 	viewerCall := rlsPolicyCall{function: rule, args: args}
 	otherCall := rlsPolicyCall{negated: true, function: "dispatch_request_role"}
 	limitedCall := rlsPolicyCall{function: limited, args: args}
@@ -216,8 +217,8 @@ func rowSecurityPolicyProblems(held rlsCatalogTable, entry RowSecurityTable, by 
 			problems = append(problems, fmt.Sprintf("policy %s names the roles %v, want %s alone", want.name, policy.roles, want.role))
 		}
 		if live && want.name == "viewer" {
-			// A live class's viewer predicate is its flip slice's, which
-			// TestEachTableHoldsItsSlicesPolicy holds to store.RowSecurityLivePolicies.
+			// A live viewer predicate is its slice's, which TestEachTableHoldsItsSlicesPolicy
+			// holds to store.RowSecurityLivePolicies.
 			continue
 		}
 		problems = append(problems, rlsExpressionProblems(want.name, "using", policy.using, &want.using)...)
@@ -637,10 +638,11 @@ func TestTheLivePredicateKeepsEveryOtherSchema(t *testing.T) {
 }
 
 // TestEachTableHoldsItsSlicesPolicy: every policy of a table of schema public is the one its slice
-// makes. A table whose class RowSecurityClassLive does not mark live calls slice 1a's wrapper of its
-// class or table (RowSecurityRuleOf) in its viewer policy, using and with check, and its limited
-// wrapper in its limited_reader policy; a table whose class is live holds, in its viewer policy, the
-// predicate RowSecurityLivePolicies records for it, compared as normalizedPredicate prints both.
+// makes. A table whose viewer policy is not live (RowSecurityLive: its class is not live, nor is it
+// one of RowSecurityLiveTables) calls slice 1a's wrapper of its class or table (RowSecurityRuleOf)
+// in its viewer policy, using and with check, and its limited wrapper in its limited_reader policy;
+// a table whose viewer policy is live holds, in it, the predicate RowSecurityLivePolicies records
+// for it, compared as normalizedPredicate prints both.
 // Every wrapper the catalog holds is one plain SQL function (language sql, not security definer,
 // stable, parallel safe) whose body is `select true`, of a class or table the registry names, named
 // in RowSecurityWrapperDrops with a slice that exists (slice 11 for every limited wrapper), and
@@ -728,12 +730,12 @@ func TestEachTableHoldsItsSlicesPolicy(t *testing.T) {
 		if by != table {
 			label = fmt.Sprintf("%s (class %s, its parent %s's)", table, entry.Class, by)
 		}
-		if RowSecurityClassLive[entry.Class] {
+		if RowSecurityLive(by) {
 			want, listed := RowSecurityLivePolicies[by]
 			viewer, hasViewer := held.policies["viewer"]
 			switch {
 			case !listed:
-				t.Errorf("%s: its class is live (store.RowSecurityClassLive), but store.RowSecurityLivePolicies holds no predicate for %s", label, by)
+				t.Errorf("%s: its viewer policy is live (store.RowSecurityLive), but store.RowSecurityLivePolicies holds no predicate for %s", label, by)
 			case !hasViewer:
 				t.Errorf("%s: it holds no policy named viewer", label)
 			default:
@@ -766,13 +768,18 @@ func TestEachTableHoldsItsSlicesPolicy(t *testing.T) {
 				expression = policy.check
 			}
 			if call, ok := readPolicyCall(expression); !ok || call.negated || call.function != want.wrapper {
-				t.Errorf("%s: its class is not live (store.RowSecurityClassLive), but policy %s's %s expression is %q; until its flip slice it calls slice 1a's wrapper %s", label, want.policy, want.clause, expression, want.wrapper)
+				t.Errorf("%s: its viewer policy is not live (store.RowSecurityLive), but policy %s's %s expression is %q; until its flip slice it calls slice 1a's wrapper %s", label, want.policy, want.clause, expression, want.wrapper)
 			}
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(RowSecurityLivePolicies)) {
-		if entry, ok := RowSecurityClasses[table]; !ok || !RowSecurityClassLive[entry.Class] {
-			t.Errorf("store.RowSecurityLivePolicies holds a predicate for %s, whose class is not live (store.RowSecurityClassLive)", table)
+		if _, ok := RowSecurityClasses[table]; !ok || !RowSecurityLive(table) {
+			t.Errorf("store.RowSecurityLivePolicies holds a predicate for %s, whose viewer policy is not live (store.RowSecurityLive)", table)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(RowSecurityLiveTables)) {
+		if entry, ok := RowSecurityClasses[table]; !ok || RowSecurityClassLive[entry.Class] {
+			t.Errorf("store.RowSecurityLiveTables names %s, which store.RowSecurityClasses does not class or whose class is live already: the flip slice that makes a class live removes its tables from RowSecurityLiveTables", table)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wrappers)) {
@@ -805,19 +812,64 @@ func rlsLimitedDropSlice(name string) string {
 	return drop
 }
 
-// rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it
-// names: <UTC>_row_security_<table>.up.sql.
+// rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the name
+// after row_security_: <UTC>_row_security_<table>.up.sql, or a flip slice's
+// <UTC>_row_security_<table>_keys.up.sql and slice 11's <UTC>_row_security_<table>_limited.up.sql
+// (rlsMigrationTable reads which).
 var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
+
+// rlsKeyMigration is the name of a key migration, its group 1 the table it names:
+// <UTC>_rls_key_<table>.up.sql.
+var rlsKeyMigration = regexp.MustCompile(`^[0-9]{14}_rls_key_([a-z0-9_]+)\.up\.sql$`)
+
+// rlsFlipStatements are the statement forms a flip slice's one-table row-security migration may
+// hold beside rowSecurityStatements' ("How every slice runs", item 15): a foreign key or a check
+// added not valid, the validation of a constraint, and `alter column … set not null`, each on the
+// table its name names. Group 1 is the table's schema, empty where the statement names none, and
+// group 2 the table.
+var rlsFlipStatements = []*regexp.Regexp{
+	keyForeignKey,
+	regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+add\s+constraint\s+` +
+		rowSecurityIdentifier + `\s+check\s*\(.*\)\s+not\s+valid$`),
+	regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+validate\s+constraint\s+` +
+		rowSecurityIdentifier + `$`),
+	regexp.MustCompile(`(?is)^alter\s+table\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+alter\s+column\s+` +
+		rowSecurityIdentifier + `\s+set\s+not\s+null$`),
+}
+
+// rlsMigrationTable reads the name after row_security_ of a one-table row-security migration: the
+// table it names, and whether it is the table's first such migration (its row security and three
+// policies) rather than a flip slice's (_keys) or slice 11's (_limited). A name that is itself a
+// classed table is that table's first migration, so request_keys is a table, not request's flip.
+func rlsMigrationTable(name string) (table string, first bool) {
+	if _, classed := RowSecurityClasses[name]; classed {
+		return name, true
+	}
+	for _, suffix := range []string{"_keys", "_limited"} {
+		if base, cut := strings.CutSuffix(name, suffix); cut {
+			if _, classed := RowSecurityClasses[base]; classed {
+				return base, false
+			}
+		}
+	}
+	return name, true
+}
 
 // TestEveryOneTableMigrationIsItsShape: the slice line count ("How every slice runs", item 1)
 // leaves out every migration named *_row_security_*.sql or *_rls_key_*.sql, so a file of either
 // name holds no code. Each embedded migration named *_row_security_*.sql is
-// <UTC>_row_security_<table>.up.sql and holds only the statements rowSecurityStatements reads
-// (`alter table … enable row level security`, `create policy … on …` and `alter policy … on …`),
-// each on the table its name names, in schema public (meaning_vectors's on meaning_vectors_default
-// too); no embedded migration is named *_rls_key_*.sql, a shape no slice holds yet; and there is one
-// such file for each table of RowSecurityClasses not in class N, meaning_vectors and
-// meaning_vectors_default sharing one.
+// <UTC>_row_security_<table>.up.sql, or <table>_keys or <table>_limited for a flip slice's and slice
+// 11's, and holds only the statements rowSecurityStatements reads (`alter table … enable row level
+// security`, `create policy … on …` and `alter policy … on …`), and in a flip slice's or slice
+// 11's those rlsFlipStatements reads (constraints added not valid, their validation, `set not
+// null`), each on the table its name names, in schema public (meaning_vectors's on
+// meaning_vectors_default too); there is one first such file for each table of RowSecurityClasses
+// not in class N, meaning_vectors and meaning_vectors_default sharing one. Each embedded migration
+// named *_rls_key_*.sql is <UTC>_rls_key_<table>.up.sql and holds only the key statements
+// keyStatementOf reads (`alter table … add column … text`, the table's key trigger, and foreign keys
+// added not valid to a key column main holds), each on the table its name names, a table classed
+// in a class with policies; one that adds a column names a table of keyFills, whose fill keys the
+// rows stored before it.
 func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -825,33 +877,40 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	named := map[string]string{}
-	var files int
+	var files, keyFiles int
 	for _, entry := range entries {
 		name := entry.Name()
 		if key, _ := path.Match("*_rls_key_*.sql", name); key {
-			t.Errorf("%s is a key migration (*_rls_key_*.sql), which the slice line count leaves out and whose shape this test does not hold yet: no slice before the first key slice adds one", name)
+			keyFiles++
+			checkKeyMigrationShape(t, name)
 			continue
 		}
 		if oneTable, _ := path.Match("*_row_security_*.sql", name); !oneTable {
 			continue
 		}
-		files++
 		match := rlsOneTableMigration.FindStringSubmatch(name)
 		if match == nil {
 			t.Errorf("%s matches *_row_security_*.sql, which the slice line count leaves out, but is not named <UTC>_row_security_<table>.up.sql", name)
 			continue
 		}
-		table := match[1]
-		if other, ok := named[table]; ok {
-			t.Errorf("%s and %s both name the table %s", other, name, table)
+		table, first := rlsMigrationTable(match[1])
+		if first {
+			files++
+			if other, ok := named[table]; ok {
+				t.Errorf("%s and %s both name the table %s", other, name, table)
+			}
+			named[table] = name
 		}
-		named[table] = name
 		if classed, ok := RowSecurityClasses[table]; !ok || classed.Class == RowSecurityNone {
 			t.Errorf("%s names the table %s, which store.RowSecurityClasses does not put in a class with policies", name, table)
 		}
 		tables := []string{table}
 		if table == "meaning_vectors" {
 			tables = append(tables, "meaning_vectors_default")
+		}
+		forms := rowSecurityStatements
+		if !first {
+			forms = append(slices.Clone(rowSecurityStatements), rlsFlipStatements...)
 		}
 		sql, err := migrationFiles.ReadFile("migrations/" + name)
 		if err != nil {
@@ -863,14 +922,16 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 		}
 		for _, statement := range statements {
 			var groups []string
-			for _, form := range rowSecurityStatements {
+			for _, form := range forms {
 				if groups = form.FindStringSubmatch(statement); groups != nil {
 					break
 				}
 			}
 			switch {
-			case groups == nil:
+			case groups == nil && first:
 				t.Errorf("%s holds %q, which is none of `alter table … enable row level security`, `create policy … on …` and `alter policy … on …`", name, statement)
+			case groups == nil:
+				t.Errorf("%s holds %q, which is no row-security statement, constraint added not valid, validation or `set not null`", name, statement)
 			case groups[1] != "" && foldedIdentifier(groups[1]) != "public":
 				t.Errorf("%s holds %q, on a table of schema %s, not public", name, statement, foldedIdentifier(groups[1]))
 			case !slices.Contains(tables, foldedIdentifier(groups[2])):
@@ -880,6 +941,9 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 	}
 	if files == 0 {
 		t.Fatal("the embedded migrations hold no file named *_row_security_*.sql, so this test checks nothing")
+	}
+	if keyFiles == 0 {
+		t.Fatal("the embedded migrations hold no file named *_rls_key_*.sql, so this test checks no key migration")
 	}
 	var policied int
 	var unmigrated []string
@@ -893,8 +957,45 @@ func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
 		}
 	}
 	if want := policied - 1; files != want {
-		t.Errorf("the embedded migrations hold %d files named *_row_security_*.sql, want %d: one for each of the %d tables store.RowSecurityClasses puts in a class with policies, meaning_vectors and meaning_vectors_default sharing one; tables with no file: %s",
+		t.Errorf("the embedded migrations hold %d first files named *_row_security_*.sql, want %d: one for each of the %d tables store.RowSecurityClasses puts in a class with policies, meaning_vectors and meaning_vectors_default sharing one; tables with no file: %s",
 			files, want, policied, strings.Join(unmigrated, ", "))
+	}
+}
+
+// checkKeyMigrationShape holds the embedded key migration name to its shape
+// (TestEveryOneTableMigrationIsItsShape), naming the file in each error.
+func checkKeyMigrationShape(t *testing.T, name string) {
+	t.Helper()
+	match := rlsKeyMigration.FindStringSubmatch(name)
+	if match == nil {
+		t.Errorf("%s matches *_rls_key_*.sql, which the slice line count leaves out, but is not named <UTC>_rls_key_<table>.up.sql", name)
+		return
+	}
+	table := match[1]
+	if classed, ok := RowSecurityClasses[table]; !ok || classed.Class == RowSecurityNone {
+		t.Errorf("%s names the table %s, which store.RowSecurityClasses does not put in a class with policies", name, table)
+	}
+	sql, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	statements := pgmigrate.Statements(string(sql))
+	if len(statements) == 0 {
+		t.Errorf("%s holds no statement", name)
+	}
+	addsColumn := false
+	for _, statement := range statements {
+		on, adds, problem := keyStatementOf(statement)
+		switch {
+		case problem != "":
+			t.Errorf("%s holds %q: %s", name, statement, problem)
+		case on != table:
+			t.Errorf("%s holds %q, on the table %s, where its name names %s", name, statement, on, table)
+		}
+		addsColumn = addsColumn || adds
+	}
+	if addsColumn && !slices.Contains(KeyFillTables(), table) {
+		t.Errorf("%s adds a key column to %s, which no fill of store's keyFills keys, so its rows stored before it would stay unkeyed", name, table)
 	}
 }
 

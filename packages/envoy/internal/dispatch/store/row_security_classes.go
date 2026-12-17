@@ -230,9 +230,30 @@ func RowSecurityRuleOf(table string) (rule, limited string, ok bool) {
 	return "dispatch_rule_" + suffix, "dispatch_limited_rule_" + suffix, true
 }
 
-// RowSecurityLivePolicies is, for each table whose class RowSecurityClassLive marks live, its viewer
-// policy's predicate as its flip slice writes it. Empty in slice 1a.
-var RowSecurityLivePolicies = map[string]string{}
+// RowSecurityLivePolicies is, for each table whose viewer policy holds its stored-key predicate
+// (RowSecurityLive), that predicate as Postgres prints it back (pg_get_expr), which
+// TestEachTableHoldsItsSlicesPolicy compares with the catalog's as normalizedPredicate prints both.
+var RowSecurityLivePolicies = map[string]string{
+	// The owner form, the session owning its own row: a row keyed by a project the viewer sees, or
+	// a row of no project to a full member and to the session itself
+	// (migrations/20261217062943_row_security_agent_sessions.up.sql).
+	"agent_sessions": `((project_key = ANY (( SELECT dispatch_viewer_projects() AS dispatch_viewer_projects)::text[])) OR ((project_key IS NULL) AND (( SELECT dispatch_viewer_open() AS dispatch_viewer_open) OR (ARRAY[('session:'::text || id)] && ( SELECT dispatch_viewer_parties() AS dispatch_viewer_parties)))))`,
+}
+
+// RowSecurityLiveTables is each table whose viewer policy holds its stored-key predicate while
+// its class is not live yet: a table a key slice makes in its keyed form, which no release before
+// reads under another rule (agent_sessions, slice 2k). The flip slice that makes its class live
+// removes its entry.
+var RowSecurityLiveTables = map[string]bool{
+	"agent_sessions": true,
+}
+
+// RowSecurityLive says whether the viewer policy of table, a table of RowSecurityClasses, holds
+// its stored-key predicate: its class is live (RowSecurityClassLive), or it is one of
+// RowSecurityLiveTables.
+func RowSecurityLive(table string) bool {
+	return RowSecurityClassLive[RowSecurityClasses[table].Class] || RowSecurityLiveTables[table]
+}
 
 // RowSecurityTableDrops is each classed table a removal slice drops, by the slice that drops it: no
 // release reads pull_request_texts (rm1); slice 6 stops reading the three session tables (rm2); slices
@@ -549,6 +570,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"broadcasts": {RowSecurityBroadcasts, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, target_project_keys text[], held by trigger on the copies' insert; the reader sees every target", "", "id, author"},
 
 	// S: a session's rows.
+	"agent_sessions":                 {RowSecuritySessions, "the session's own row (slice 2k): the one project a proven token holds the session to, or none; made in its stored-key form, the owner form with the session as its row's owner, so store.RowSecurityLiveTables marks its viewer policy live before class S's flip slice 6", "", "id"},
 	"delivery_session_group_members": {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
 	"session_owners":                 {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); flip slice 6 keys it by project_key, owner, parties, held by FK (session_id, project_key) to agent_sessions (id, project_key), checked where the key is set; trigger copies owner, parties", "", "session_id"},
 	"session_projects":               {RowSecuritySessions, "slice 1a's policies admit every row (the class wrapper is select true); slice rm2 drops the table", "", "session_id"},
@@ -633,6 +655,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issue_facts_computed":            {RowSecurityWithheld, "per-project bookkeeping of the Legion facts consumer, so a row names a project key", "", ""},
 	"issue_resolved_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", ""},
 	"issue_sessions_fill":             {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", ""},
+	"key_fills":                       {RowSecurityWithheld, "a key fill's cursor: the keyset of the last row it keyed, an issue key or a session id among them (slice 2k)", "", ""},
 	"meaning_vectors_fill":            {RowSecurityWithheld, "the fill's cursor: an item's kind and id", "", ""},
 	"meaning_vectors_owner_repairs":   {RowSecurityWithheld, "the kind and owner id of the item whose meaning vectors a worker owes a repair of", "", ""},
 	"priority_members_fill":           {RowSecurityWithheld, "the fill's cursor: the issue key it reached", "", ""},

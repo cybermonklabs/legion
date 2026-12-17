@@ -402,6 +402,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
+	// The session's own row: the project its token holds it to and its token's list
+	// (recordSessionProject), written once per session and token.
+	s.recordSessionProject(r.Context(), actor)
 	return actor, false, nil
 }
 

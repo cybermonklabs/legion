@@ -20,6 +20,9 @@ type agentResponse struct {
 	envoy.Session
 	OpenAsks     int     `json:"open_asks"`
 	LastActivity *string `json:"last_activity"`
+	// Project is the one project the session's proven credential holds it to (agent_sessions,
+	// recordSessionProject), absent for a session held to none.
+	Project string `json:"project,omitempty"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -102,6 +105,30 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
+// agentProjects reads the project each session's own row holds (agent_sessions), for the sessions
+// that hold one.
+func (s *server) agentProjects(ctx context.Context, sessionIDs []string) (map[string]string, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select id, project_key from agent_sessions where id = any($1::text[]) and project_key is not null
+	`, sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query agent projects: %w", err)
+	}
+	defer rows.Close()
+	projects := make(map[string]string)
+	for rows.Next() {
+		var sessionID, project string
+		if err := rows.Scan(&sessionID, &project); err != nil {
+			return nil, fmt.Errorf("scan agent projects: %w", err)
+		}
+		projects[sessionID] = project
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent projects: %w", err)
+	}
+	return projects, nil
+}
+
 // listAgents is readable by any authenticated caller: a session picks a target by the
 // capabilities it advertises. Sending to a session without an issue needs the person scope
 // (its route's OAuthScopes), since it writes to someone else's conversation. The list is
@@ -161,6 +188,11 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
+	projects, err := s.agentProjects(r.Context(), sessionIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
@@ -176,6 +208,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 			Session:      session,
 			OpenAsks:     openAsks[session.SessionID],
 			LastActivity: lastActivity,
+			Project:      projects[session.SessionID],
 		})
 	}
 	return rows, true
