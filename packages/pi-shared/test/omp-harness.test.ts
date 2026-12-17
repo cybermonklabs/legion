@@ -119,25 +119,28 @@ test("a transcript's entries of one custom type carry the moment the host wrote 
 /**
  * A relay frame over a NATS connection whose `answer` makes the outcome of each request, numbered
  * from 1, recording each request's subject and timeout, what the row had left when the request
- * was made (`timeLeft()`), and the header set it was sent with. `asks` counts the reads of
- * `stopped.error`: at this head the send's wait reads it once at each ask while the run goes on,
- * so two reads after the ask that sent are two asks after it. `end` makes the run's end what the
- * next read finds. A row that proves a frame is not sent again counts the requests the rig was
- * sent (`sent`), which a resend fails; `asks` only says when that count is read.
+ * was made (`timeLeft()`) and at the send's last read of `stopped.error` before it, and the header
+ * set it was sent with. `asks` counts the reads of `stopped.error`: at this head the send's wait
+ * reads it once at each ask while the run goes on, so two reads after the ask that sent are two
+ * asks after it. `end` makes the run's end what the next read finds. A row that proves a frame is
+ * not sent again counts the requests the rig was sent (`sent`), which a resend fails; `asks` only
+ * says when that count is read.
  */
 function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Array }>) {
   const sent: {
     readonly subject: string;
     readonly timeout: number | undefined;
     readonly left: number;
+    readonly leftAtAsk: number;
   }[] = [];
   const headerSets: Map<string, string>[] = [];
   let asks = 0;
+  let leftAtAsk = Number.NaN;
   let ended: unknown;
   const frame: RelayFrame = {
     connection: {
       request: (subject, _payload, options) => {
-        sent.push({ subject, timeout: options?.timeout, left: timeLeft() });
+        sent.push({ subject, timeout: options?.timeout, left: timeLeft(), leftAtAsk });
         return answer(sent.length);
       },
     },
@@ -154,6 +157,7 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
     stopped: {
       get error() {
         asks += 1;
+        leftAtAsk = timeLeft();
         return ended;
       },
     },
@@ -184,14 +188,14 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
     Array(3).fill(deliverSubject("ses_relay"))
   );
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
-  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when it was made,
-  // which the rig reads a moment after the send read it.
-  for (const { timeout, left } of rig.sent) {
+  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send read it,
+  // which is after the ask that sent read `stopped.error` and before the rig's request read the
+  // row's clock, however long the send took between the two.
+  for (const { timeout, left, leftAtAsk } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
-    expect(
-      Math.abs((timeout ?? 0) - Math.floor(left)),
-      `timeout ${timeout}, left ${left}`
-    ).toBeLessThanOrEqual(1);
+    const read = `timeout ${timeout}, left at the ask ${leftAtAsk}, left at the request ${left}`;
+    expect(timeout ?? 0, read).toBeLessThanOrEqual(Math.floor(leftAtAsk));
+    expect(timeout ?? 0, read).toBeGreaterThanOrEqual(Math.floor(left));
   }
   expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual(
     Array(3).fill({
