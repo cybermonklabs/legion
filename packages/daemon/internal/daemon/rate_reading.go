@@ -27,13 +27,14 @@ import (
 // for, one github_rate_reading line (githubrate.Write): GitHub's used count, limit and reset of the
 // installation's REST core counter and of its GraphQL counter, the daemon's own answered calls on
 // each since that counter's reset, by the code path that made them (githubrate.Counter), and the
-// GraphQL points of those calls, measured and bounded, by the same paths. A pass runs as the
-// workflow starts, and each next one when githubrate.Next says it is due after the last: an
-// Interval later, or BeforeReset before the earliest reset the reading holds of any installation,
-// which is how the last minute of each counter's hour is read. GitHub budgets each installation,
-// not each program, so every installation an App has is read, whichever project the daemon
-// serves; the own counts are calls, not GitHub's units, so the used count less them is no measure
-// of anyone else's use.
+// GraphQL points of those calls, measured and bounded, by the same paths. An installation on an
+// owner no repository of the project is on gets an informational line instead
+// (rateReadingNoRepository). A pass runs as the workflow starts, and each next one when
+// githubrate.Next says it is due after the last: an Interval later, or BeforeReset before the
+// earliest reset the reading holds of any installation, which is how the last minute of each
+// counter's hour is read. GitHub budgets each installation, not each program, so the counters are
+// the whole installation's, other programs' calls included; the own counts are calls, not GitHub's
+// units, so the used count less them is no measure of anyone else's use.
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation

@@ -810,8 +810,8 @@ type Reading struct {
 // GraphQLPoints is set, graphql_points_own, the GraphQL points those own calls measured, and where
 // GraphQLPointsBound is set, graphql_points_bound, the point bound of those it could not measure,
 // each by caller kind. A failed reading carries its error instead of the counters and their
-// points, held to ErrorLimit bytes (errorText), so a pass still writes one line for each
-// installation listed; it names the installation's permissions all the same, since the list named
+// points, held to ErrorLimit bytes (errorText), so a pass still writes a line for each
+// installation it reads; it names the installation's permissions all the same, since the list named
 // them whatever the reading did after it. A line that names no installation, a failed or empty
 // list's, names no permissions; one that does names them as an object, {} where the list named
 // none. Where AppJWT is set, every line ends with app_jwt_own, the program's calls under the App's

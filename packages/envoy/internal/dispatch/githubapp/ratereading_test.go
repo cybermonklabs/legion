@@ -218,7 +218,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers three
+// A client built without a Counter reads as before and counts nothing: its OwnCalls answers four
 // empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
