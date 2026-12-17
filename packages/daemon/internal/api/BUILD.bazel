@@ -529,7 +529,6 @@ go_test_part(
         ]),
     ],
     deadline = 60,
-    # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so they start
     # none of api_test's servers, and a pass of them may be reused.
@@ -559,7 +558,6 @@ go_test_part(
     env = {
         "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :api_export_data)",
     },
-    # repository reads it), so its cache key does not change when that variable does.
     env_inherit = [],
     services = [],
     # Its own tags, not api_test's: no x86_64, so it runs in test-arm64.

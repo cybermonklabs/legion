@@ -49,7 +49,6 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    # TestDockerCancellationRemovesOnlyItsOwnedContainer runs in tools_docker_test below.
     args = [
         "-test.skip",
         anchored(["TestDockerCancellationRemovesOnlyItsOwnedContainer"]),

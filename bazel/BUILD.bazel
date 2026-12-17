@@ -16,7 +16,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The src of //:gazelle_test.
 exports_files(
     ["gazelle-diff.sh"],
     visibility = ["//:__pkg__"],

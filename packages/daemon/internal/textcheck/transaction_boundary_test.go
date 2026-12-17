@@ -163,7 +163,7 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 	fset := token.NewFileSet()
 	loaded, err := g.load(fset, sources, overlay)
 	if err != nil || len(loaded) < len(expected) {
-		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages, %d with errors", len(loaded), len(expected), 0)
+		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages", len(loaded), len(expected))
 		if err != nil {
 			summary += ": " + err.Error()
 		}
@@ -841,7 +841,7 @@ func TestTheBoundaryGuardRefusesALoadOfNoPackage(t *testing.T) {
 	if lines != nil {
 		t.Fatalf("the guard over no package listed %v, want nil", lines)
 	}
-	if want := fmt.Sprintf("UNKNOWN: loaded 0 of %d packages, 0 with errors", len(expected)); err == nil || err.Error() != want {
+	if want := fmt.Sprintf("UNKNOWN: loaded 0 of %d packages", len(expected)); err == nil || err.Error() != want {
 		t.Fatalf("the guard over no package = %v, want %q", err, want)
 	}
 }
