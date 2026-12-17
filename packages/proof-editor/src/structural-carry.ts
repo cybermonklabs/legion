@@ -1110,6 +1110,7 @@ class Carry {
           clock,
           key: text,
           length: text.length,
+          marks: marksKey(marks),
           node: { kind: "text", marks, text },
           own: this.own.has(client),
         });

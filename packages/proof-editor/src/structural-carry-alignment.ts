@@ -27,13 +27,14 @@ export const WILDCARD = "";
  */
 export const ALIGNMENT_BOUND = 1_000_000;
 
-/** A character or inline node of a unit as it stood before the transaction. */
+/** A character or inline node of a unit as it stood before the transaction; a character's marks. */
 export interface UnitToken {
   readonly key: string;
   readonly client: number;
   readonly clock: number;
   readonly length: number;
   readonly own: boolean;
+  readonly marks?: string;
 }
 
 /**
@@ -171,16 +172,17 @@ export function explainLogged<Logged extends LoggedPlace>(
   // The logged characters that share a window, a content and marks pair with the replacer's fresh
   // characters equal to them there only where the two counts agree: equal fresh characters carry
   // no sign of which one copies a logged character, so one the replacer typed beside its copy of
-  // it leaves the window to explain nothing. So does a character around the place with the logged
-  // one's content: the alignment may have paired it with the copy of the logged character, and
-  // the equal character it leaves over may be another's.
+  // it leaves the window to explain nothing. So does a character around the place equal to the
+  // logged one in content and marks: the alignment may have paired it with the copy of the logged
+  // character, and the equal character it leaves over may be another's.
   const windows = new Map<
     string,
     { from: number; to: number; content: string; marks: string; logged: Logged[] }
   >();
   for (const { character, gap, hi, lo } of placed) {
     const { content, marks } = character;
-    if (unit.slice(Math.max(lo, 0), hi + 1).some(({ key: each }) => each === content)) continue;
+    const around = unit.slice(Math.max(lo, 0), hi + 1);
+    if (around.some((token) => token.key === content && token.marks === marks)) continue;
     const from = before[gap] + 1;
     const to = after[gap];
     const id = `${from} ${to} ${content} ${marks}`;
