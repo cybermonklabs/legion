@@ -308,13 +308,26 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     return false;
   }
   if (base !== INTENT) return false;
-  const checked = source.fn("checkedNewline", 3);
+  const checked = source.fn("checkedNewline", 4);
   source.seam(checked, "const { intent } = plan;", "before-derived intent");
   source.enter(checked, "intent(plan.intent)");
   formNames.push(...names(checked));
   source.one(
     source.nodes(checked.body).filter((node) => source.ts.isTemplateExpression(node) && node.head.text === OWN_LINE),
     "checkedNewline: the own-line blank-line form names"
+  );
+  source.markReturn(
+    source.seam(
+      checked,
+      `if (
+        (intent.kind === "lift" || intent.kind === "remove") &&
+        followsOpenHtml(text, before.raw, intent.item)
+      ) {
+        return { caret, end: caret, start: caret, text: "" };
+      }`,
+      "empty item after an open HTML block"
+    ),
+    'note("X1")'
   );
   source.markReturn(
     source.seam(
@@ -327,15 +340,14 @@ function instrument(source: CopySource, formNames: string[]): boolean {
     ),
     "form(name, failed)"
   );
-  source.seam(checked, `if (refusal(intent, sublistSplit, afterOpenHtml, failed, plain, first.raw, empties) !== undefined) {
+  source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, empties) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
-  const refusal = source.fn("refusal", 8);
+  const refusal = source.fn("refusal", 7);
   // A plan that misplaces a block takes no refusal: the key throws `unlisted`'s error, whose own
   // observation then names this guard.
   source.markReturn(source.seam(refusal, "if (failed.some(({ failure }) => failure.misplaced)) return undefined;", "misplaced plan"), 'guard("misplaced plan", failed)');
   for (const [guard, path] of [
-    ['if (afterOpenHtml) return "laterBlock";', "X1"],
     ['if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";', "X3"],
     ['if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";', "X4"],
     ['if (failed.every(({ failure }) => failure.keptTabBox)) return "keptTabBox";', R2_KEPT_BYTES],
