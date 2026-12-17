@@ -46,6 +46,7 @@ import {
   connectedDot,
   documentEditor,
   documentTransport,
+  openSpec,
   placeCaret,
   selectTextIn,
 } from "./editor";
@@ -589,6 +590,15 @@ test("holding j from a placed thread over the threads of four more documents dra
   try {
     const page = await alice.newPage();
     const rooms = watchRooms(page);
+    // Each document whose own read the page sends: the column reads a document only once the
+    // selection has stood still on it.
+    const documentReads: string[] = [];
+    page.on("request", (request: Request) => {
+      const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
+      if (request.method() === "GET" && read !== null) {
+        documentReads.push(decodeURIComponent(read[1]));
+      }
+    });
     await page.clock.install();
     await holdReadMarks(page);
     await page.goto("/");
@@ -625,6 +635,10 @@ test("holding j from a placed thread over the threads of four more documents dra
         })
         .toContain("A reply in document");
     }
+    expect(
+      documentReads.filter((id) => id !== byThread.get(first)),
+      "a document read for a row the walk passed over"
+    ).toEqual([]);
     expect(walked()).toEqual([]);
     await page.clock.resume();
     const last = order.at(-1) ?? "";
@@ -2008,7 +2022,8 @@ interface RetainedDecision extends DecisionFixture {
 interface RetainedOptions {
   /** Answered by alice with the session's comment under it, so it is a Reply row. */
   answered?: boolean;
-  /** Asked on an issue the session made, so its header names the session. */
+  /** Asked by the session, which makes the issue and writes the document whose block asks it, so
+   *  its header names the session. */
   authored?: boolean;
   /** The document's text, in place of `retiredContent`'s. */
   content?: string;
@@ -2033,10 +2048,11 @@ async function seedRetainedDecision(
     { project, title: "Retained questions" },
     authored ? authoredBySession() : {}
   );
-  const created = await createIssueArtifact(issue.key, {
-    content: content ?? retiredContent(blockId, far),
-    name: "retained-questions.md",
-  });
+  const created = await createIssueArtifact(
+    issue.key,
+    { content: content ?? retiredContent(blockId, far), name: "retained-questions.md" },
+    authored ? authoredBySession() : {}
+  );
   const { artifactId, askId } = await indexedDecision(blockId);
   if (answered) {
     await answerAsk(askId, { expected_edited_at: null, selected: ["Ledger first"] });
@@ -2192,7 +2208,10 @@ test("a retired document whose current text cannot be read says so and keeps the
 /** The column's answer to a decision in a retired document whose facts could not be read: the
  *  question alone, with the retirement and the failure said, nothing to answer, and no room. */
 async function expectUnreadableDecision(pane: Locator, rooms: () => string[]): Promise<void> {
-  const fallback = pane.locator("[data-inbox-pane-fallback]");
+  // A Reply row's own fall-back, the thread alone, stands inside this one.
+  const fallback = pane
+    .locator("[data-inbox-pane-fallback]")
+    .filter({ hasText: "This question's facts could not be read." });
   await expect(fallback.getByText("This question's facts could not be read.")).toBeVisible();
   await expect(fallback).toContainText("This document is retired.");
   await expect(fallback).toContainText(DECISION_QUESTION);
@@ -2503,23 +2522,32 @@ async function expectNothingToActOn(pane: Locator): Promise<void> {
   );
 }
 
-// SLOW(>=2s): a decision seeded and its document retired, its readiness refused, its press watched
-// past its fall-back's draw.
+// SLOW(>=2s): a decision of each row seeded and its document retired, its readiness refused, each
+// press watched past its fall-back's draw.
 test("a decision in a retired document whose readiness read fails sends no measured mark for its press", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    const seeded = await seedRetiredDecision(page, "unmarked-order");
+    const setup = await alice.newPage();
+    const question = await seedRetiredDecision(setup, "unmarked-order");
+    const reply = await seedRetiredDecision(setup, "unmarked-reply", { answered: true });
     const landing = await seedLanding();
-    const rooms = watchRooms(page);
-    await failReadiness(page);
-    const marks = await pressWithMarks(page, landing, seeded.row);
-    await expectUnreadableDecision(inboxPane(page), rooms);
-    // A mark of the fall-back's draw would come within frames of that draw.
-    await pause(1_000);
-    expect(await marks()).toEqual([]);
+    // A Reply row's column holds the press's open, which the fall-back's thread would complete.
+    for (const seeded of [question, reply]) {
+      const page = await alice.newPage();
+      const rooms = watchRooms(page);
+      await failReadiness(page);
+      const marks = await pressWithMarks(page, landing, seeded.row);
+      await expectUnreadableDecision(inboxPane(page), rooms);
+      // A mark of the fall-back's draw would come within frames of that draw.
+      await pause(1_000);
+      expect(
+        await marks(),
+        `a mark sent from the ${seeded === reply ? "Reply" : "question"} row`
+      ).toEqual([]);
+      await page.close();
+    }
   } finally {
     await alice.close();
   }
@@ -2547,42 +2575,75 @@ test("a decision in a retired document sends one measured mark, whose column hol
   }
 });
 
-// SLOW(>=2s): a decision seeded and its document retired, its readiness held past the settle and
-// the grace while its room is tried, then let go and watched 3 s more.
+// SLOW(>=2s): a decision seeded for each refusal and its document retired, its readiness held past
+// the settle and the grace while its room is tried, then let go and watched 3 s more.
 test("a retired decision whose readiness is held while its refused room is tried shows nothing to act on and sends no mark, then completes with one mark and tries the room no more", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    const seeded = await seedRetiredDecision(page, "refused-order");
+    const setup = await alice.newPage();
     const landing = await seedLanding();
-    const rooms = watchRooms(page);
-    const releaseReadiness = await holdGets(page, READINESS);
-    const marks = await pressWithMarks(page, landing, seeded.row);
-    const pane = inboxPane(page);
-    await expect
-      .poll(() => rooms().length, {
-        message: "SETUP: the page tries the retired document's room while its readiness is held",
-      })
-      .toBeGreaterThan(0);
-    // Past the settle timer and the read grace, a fallback built over the held readiness would show.
-    await pause(PAST_SETTLE_AND_GRACE_MS);
-    await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
-    await expectNothingToActOn(pane);
-    expect(await marks()).toEqual([]);
+    // The server refuses a retired document's socket. A refusal of the live text read that admits
+    // the room fails the document itself, which takes the base's fall-back but for a decision
+    // whose readiness is still out.
+    for (const refused of ["socket", "admission"] as const) {
+      const seeded = await seedRetiredDecision(
+        setup,
+        refused === "socket" ? "refused-order" : "refused-admission",
+        { project: refused === "socket" ? "RETIRED" : "RETADMIT" }
+      );
+      const page = await alice.newPage();
+      const rooms = watchRooms(page);
+      const releaseReadiness = await holdGets(page, READINESS);
+      const liveText = (url: URL) =>
+        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
+        !url.searchParams.has("blocks");
+      let admissionRefused: Promise<unknown> | undefined;
+      if (refused === "admission") {
+        await page.route(liveText, (route) =>
+          route.request().method() === "GET"
+            ? route.fulfill({
+                json: { code: "DOCUMENT_RETIRED", error: "The document was retired." },
+                status: 409,
+              })
+            : route.fallback()
+        );
+        admissionRefused = page.waitForResponse(
+          (response) => liveText(new URL(response.url())) && response.status() === 409
+        );
+      }
+      const marks = await pressWithMarks(page, landing, seeded.row);
+      const pane = inboxPane(page);
+      if (admissionRefused === undefined) {
+        await expect
+          .poll(() => rooms().length, {
+            message: "SETUP: the page tries the retired document's room with its readiness held",
+          })
+          .toBeGreaterThan(0);
+      } else {
+        await admissionRefused;
+      }
+      // Past the settle timer and the read grace, a fallback built over the held readiness would
+      // show.
+      await pause(PAST_SETTLE_AND_GRACE_MS);
+      await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+      await expectNothingToActOn(pane);
+      expect(await marks()).toEqual([]);
 
-    releaseReadiness();
-    await expect(retiredContext(pane, seeded.blockId, seeded.askId)).toBeVisible();
-    const mark = await onlyMark(marks);
-    expect(mark.notice).toBe(true);
-    expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
-    const tried = rooms().length;
-    // Longer than the first reconnect's 2 s spread, in which a page still holding the room
-    // would try it again.
-    await pause(3_000);
-    expect(rooms(), "a room tried after the question completed").toHaveLength(tried);
-    await expect(pane.locator(".ProseMirror")).toHaveCount(0);
+      releaseReadiness();
+      await expect(retiredContext(pane, seeded.blockId, seeded.askId)).toBeVisible();
+      const mark = await onlyMark(marks);
+      expect(mark.notice).toBe(true);
+      expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
+      const tried = rooms().length;
+      // Longer than the first reconnect's 2 s spread, in which a page still holding the room
+      // would try it again.
+      await pause(3_000);
+      expect(rooms(), "a room tried after the question completed").toHaveLength(tried);
+      await expect(pane.locator(".ProseMirror")).toHaveCount(0);
+      await page.close();
+    }
   } finally {
     await alice.close();
   }
@@ -2659,6 +2720,9 @@ test("a retired decision's readiness answer let go after the reader moved to a l
     const page = await alice.newPage();
     const retiredOne = await seedRetiredDecision(page, "stale-retired");
     const live = await seedDecision("stale-live");
+    // The Inbox lands on a row of no document, so no readiness answer is held before the retired
+    // one's read: the live one's own answer, read first, would serve a read the two shared.
+    const landing = await seedLanding();
     const held = await holdComputedGets(
       page,
       `**/api/v2/artifacts/${retiredOne.artifactId}/blocks/${retiredOne.blockId}/readiness*`
@@ -2666,8 +2730,8 @@ test("a retired decision's readiness answer let go after the reader moved to a l
     const cancelled = watchCancelledReadiness(page, retiredOne);
     await enableOpenMarks(page);
     await holdReadMarks(page);
-    await page.goto(`/?item=${encodeURIComponent(live.row)}`);
-    await expect(page.locator(`[data-inbox-row="${live.row}"]`)).toHaveAttribute(
+    await page.goto(`/?item=${encodeURIComponent(landing)}`);
+    await expect(page.locator(`[data-inbox-row="${landing}"]`)).toHaveAttribute(
       "data-inbox-selected",
       "true"
     );
@@ -2695,6 +2759,42 @@ test("a retired decision's readiness answer let go after the reader moved to a l
     await expect(pane.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
     expect(mark.notice).toBe(false);
     expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a retired and a live decision seeded, both readiness reads refused, the retired
+// document's present read held across the move to the live one.
+test("a retired decision's present read let go after the reader moved to a live decision, both readiness reads refused, draws nothing there: the live one takes the base's path and shows no notice", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const retiredOne = await seedRetiredDecision(page, "header-retired");
+    const live = await seedDecision("header-live");
+    const landing = await seedLanding();
+    await failReadiness(page);
+    // The read a failed readiness read asks whether the retired document is retired.
+    const releaseRetired = await holdGets(page, `**/api/v1/artifacts/${retiredOne.artifactId}`);
+    const asked = page.waitForRequest(`**/api/v1/artifacts/${retiredOne.artifactId}`);
+    await holdReadMarks(page);
+    await page.goto(`/?item=${encodeURIComponent(landing)}`);
+    await selectInboxRow(page, retiredOne.row);
+    await asked;
+    await selectInboxRow(page, live.row);
+    const pane = inboxPane(page);
+    const liveCard = pane
+      .locator(`[data-dispatch-ask-block="${live.blockId}"]`)
+      .getByRole("radio", { exact: true, name: "Ledger first" });
+    await expect(liveCard).toBeVisible();
+
+    releaseRetired();
+    // The retired document's answer, taken for the live one's, would draw within this.
+    await pause(500);
+    await expectNotRetired(pane);
+    await expect(liveCard).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -2732,8 +2832,8 @@ async function watchLiveDecision(page: Page, askId: string) {
   };
 }
 
-// SLOW(>=2s): a decision seeded in a document retired while its writable readiness, computed
-// before, is held, then selected again.
+// SLOW(>=2s): a decision seeded and drawn live and writable, its document retired while it is
+// selected, then selected again with each readiness read after the retirement held.
 test("a decision whose writable readiness was computed before its document was retired is not drawn live and writable once selected again", async ({
   browser,
 }) => {
@@ -2748,28 +2848,28 @@ test("a decision whose writable readiness was computed before its document was r
       `**/api/v2/artifacts/${seeded.artifactId}/blocks/${seeded.blockId}/readiness*`,
       true
     );
-    const cancelled = watchCancelledReadiness(page, seeded);
     await holdDocument(page, seeded.artifactId);
     await holdReadMarks(page);
     await page.goto(`/?item=${encodeURIComponent(landing)}`);
     await selectInboxRow(page, seeded.row);
     const computed = await computedSnapshot(held);
     expect(JSON.parse(computed.body.toString()).admission).toMatchObject({ state: "writable" });
-    await retireDocument(page, seeded);
-    await selectInboxRow(page, landing);
     held.release();
-    await expect
-      .poll(() => computed.delivered || cancelled(), {
-        message: "the writable answer lands, or its read was given up",
-      })
-      .toBe(true);
+    const pane = inboxPane(page);
+    await expect(
+      earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
+    ).toBeVisible();
+    await retireDocument(page, seeded);
+    // The retirement's event marks the writable answer stale and reads the readiness again; that
+    // read, and each after it, stays held.
+    await computedSnapshot(held, 1);
+    await selectInboxRow(page, landing);
 
     await live.reset();
     await selectInboxRow(page, seeded.row);
     // The read again stays held a while, in which an answer the page kept would be drawn.
     await pause(500);
     held.releaseRefreshes();
-    const pane = inboxPane(page);
     await expect(pane).toContainText("This document is retired.");
     await expect(pane).toContainText(DECISION_QUESTION);
     expect(await live.seen(), "the decision drawn live and writable once selected again").toBe(
@@ -2803,7 +2903,12 @@ test("a decision in a retired document that a raised schema admits read-only dra
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const seeded = await seedRetiredDecision(page, "raised-order");
+    const seeded = await seedRetainedDecision("raised-order");
+    // Retired from a page of its own: a page loaded before the routes below reads the readiness
+    // again on the retirement's event, with its own schema, which the watch would take.
+    const retiring = await alice.newPage();
+    await retireDocument(retiring, seeded);
+    await retiring.close();
     const readiness = watchRetiredReadiness(page, {
       artifact: seeded.artifactId,
       block: seeded.blockId,
@@ -2836,7 +2941,7 @@ test("a resolved decision in a retired document of a closed issue draws its reso
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const seeded = await seedRetainedDecision("resolved-order", { project: "RETRESOLVED" });
+    const seeded = await seedRetainedDecision("resolved-order", { project: "RESOLVED" });
     await resolveAsk(
       seeded.askId,
       { kind: "resolved", reason: "Decided in the review." },
@@ -3012,7 +3117,9 @@ for (const malformed of ["empty question", "empty option", "second option list"]
           ? new RegExp(`^ask block "${blockId}" has an empty question$`)
           : malformed === "empty option"
             ? new RegExp(`^ask block "${blockId}" has (an empty option|an option without a label)$`)
-            : new RegExp(`^ask block "${blockId}" has `)
+            : new RegExp(
+                `^ask block "${blockId}", asking "${DECISION_QUESTION.replace("?", "\\?")}", holds a second bullet list `
+              )
       );
       const page = await alice.newPage();
       await retireDocument(page, seeded);
@@ -3244,6 +3351,12 @@ test("a decision answered after its document was retired shows the stored answer
     const opened = await openRetiredEarly(page, fixture);
     const { early, pane } = opened;
     await expect(early.locator("[data-ask-record]")).toContainText("Ledger first");
+    // The block's header holds the state the ask stores, not the open state the retired block's
+    // own attributes still record.
+    await expect(early.locator("[data-ask-header]:has([data-dispatch-ask-pill])")).toHaveAttribute(
+      "data-ask-state",
+      "answered"
+    );
     await expectNoSourceAction(page, early);
     await early.getByRole("button", { name: "Change answer" }).click();
     const options = [...(stored.options ?? []).map((option) => option.label), "Other"];
@@ -3593,11 +3706,15 @@ for (const failure of [
       const retiredHeaders = watchRetiredHeaders(page, seeded.artifactId);
       const closed =
         failure === "document socket closes abnormally" ? await failDocumentSockets(page) : () => 0;
+      let readinessReads = 0;
       if (
         failure === "readiness read aborts" ||
         failure === "document and header reads answer 500"
       ) {
-        await page.route(READINESS, (route) => route.abort());
+        await page.route(READINESS, (route) => {
+          readinessReads += 1;
+          return route.abort();
+        });
       }
       if (failure === "document and header reads answer 500") {
         await page.route(`**/api/v1/artifacts/${seeded.artifactId}`, (route) =>
@@ -3633,11 +3750,14 @@ for (const failure of [
           earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
         ).toBeVisible();
       } else if (failure === "document and header reads answer 500") {
+        // The base's path for a document it cannot open: the question's own card, in no block.
         await expect(
           pane
-            .locator("[data-inbox-pane-fallback]")
+            .locator(`[data-ask-card="${seeded.askId}"]`)
             .getByRole("radio", { exact: true, name: "Ledger first" })
         ).toBeVisible();
+        await expect(pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"]`)).toHaveCount(0);
+        await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
       } else {
         await expect(
           pane
@@ -3645,6 +3765,18 @@ for (const failure of [
             .getByRole("radio", { exact: true, name: "Ledger first" })
         ).toBeVisible();
         await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+      }
+      if (failure === "readiness read aborts") {
+        // The readiness read fails for good once it and its two retries have aborted
+        // (`queryRetry`); only then does the column ask the document's present read whether it is
+        // retired.
+        await expect
+          .poll(() => readinessReads, {
+            message: "SETUP: the readiness read and its retries abort",
+          })
+          .toBeGreaterThanOrEqual(3);
+        // That read, and a failure taken for retirement drawn from its answer, come within this.
+        await pause(500);
       }
       await expectNotRetired(pane);
       const headers = retiredHeaders();
@@ -3680,8 +3812,8 @@ test("an anchored thread whose document socket closes abnormally is not taken fo
   }
 });
 
-// SLOW(>=2s): a decision seeded, its document edited live in another page with the settlement of
-// the edit held off, then retired and opened.
+// SLOW(>=2s): a decision seeded, its document edited live in another page that keeps typing until
+// the document is retired, then opened.
 test("a retired document's context shows the current text a live edit left unsettled, labels no older version current, and shows the question's current state", async ({
   browser,
 }) => {
@@ -3697,6 +3829,13 @@ test("a retired document's context shows the current text a live edit left unset
       "The current question and its eligible actions remain available."
     );
     await editor.keyboard.insertText(` ${words}`);
+    // The room settles a settle delay after its last keystroke, and at once when its last page
+    // leaves, so the writer keeps typing with its page open until the retirement has committed:
+    // from then on no settlement writes a version of the document.
+    let typing = true;
+    const keystrokes = (async () => {
+      while (typing) await editor.keyboard.type(".");
+    })();
     await expect
       .poll(
         async () => {
@@ -3706,12 +3845,11 @@ test("a retired document's context shows the current text a live edit left unset
         { message: "SETUP: the live room holds the edit, still unsettled" }
       )
       .toBe(true);
-    await sql(
-      `delete from doc_settlements_pending where artifact_id = ${sqlLiteral(seeded.artifactId)}`
-    );
-    await editor.close();
     const page = await alice.newPage();
     await retireDocument(page, seeded);
+    typing = false;
+    await keystrokes;
+    await editor.close();
     const text = await getArtifactText(seeded.artifactId);
     expect(text.unsettled, "SETUP: the retired document's current text is unsettled").toBe(true);
     expect(text.markdown).toContain(words);
@@ -3838,12 +3976,18 @@ function watchLiveEvent(page: Page, type: string): Promise<void> {
 }
 
 // SLOW(>=2s): two decisions of two documents seeded, the first pressed with its readiness held and
-// left by keyboard for the second.
+// left by keyboard for the second, the row next to it.
 test("a decision left by keyboard while its readiness is held draws nothing, its read is cancelled, and the next decision opens its own room and sends the one mark, holding its own question and controls", async ({
   browser,
 }) => {
   const first = await seedDecision("race-first");
-  const next = await seedDecision("race-next", true);
+  // A question row too, so the pane that holds the first's readiness read stays drawn and moves to
+  // the next block's read, which is what cancels the first's. Its question is its own, so whatever
+  // of the first it drew would show.
+  const next = await seedRetainedDecision("race-next", {
+    content: retainedContent(decisionLines("race-next", EDITED_QUESTION)),
+    project: "RACENEXT",
+  });
   const landing = await seedLanding();
   const alice = await asUser(browser, "alice");
   try {
@@ -3872,12 +4016,12 @@ test("a decision left by keyboard while its readiness is held draws nothing, its
     releaseFirst();
     const mark = await onlyMark(() => marksOf(next.row));
     await expect(pane.locator(`[data-inbox-decision="${first.askId}"]`)).toHaveCount(0);
-    await expect(pane.getByRole("radio")).toHaveCount(0);
+    await expect(pane).not.toContainText(DECISION_QUESTION);
     expect(rooms()).toEqual([next.artifactId]);
     expect(await marksOf(first.row)).toEqual([]);
-    expect(mark.questions).toContain(DECISION_QUESTION);
-    expect(mark.buttons).toContain("Change answer");
-    expect(mark.radios).toEqual([]);
+    expect(mark.questions).toContain(EDITED_QUESTION);
+    expect(mark.questions).not.toContain(DECISION_QUESTION);
+    expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
   } finally {
     await alice.close();
   }
@@ -3913,8 +4057,10 @@ for (const change of ["edits", "answers"] as const) {
           { as: "agent" }
         );
       } else {
+        const { ask: current } = await getAsk(seeded.askId);
         await answerAsk(seeded.askId, {
-          expected_edited_at: null,
+          expected_answer_at: current.answer?.at,
+          expected_edited_at: current.edited_at,
           selected: ["Mirrors first"],
           text: "Changed in another tab.",
         });
@@ -3989,7 +4135,8 @@ test("a decision whose block is edited after its early form drew follows the new
   }
 });
 
-// SLOW(>=2s): a decision seeded and opened with its readiness held until its document placed it.
+// SLOW(>=2s): a decision seeded and opened with its readiness held until its document placed it
+// and the reader drafted an answer in the placed card.
 test("a decision whose readiness answers after its document placed it keeps its placed card and draws no early form", async ({
   browser,
 }) => {
@@ -4004,13 +4151,22 @@ test("a decision whose readiness answers after its document placed it keeps its 
     await selectInboxRow(page, seeded.row);
     const pane = inboxPane(page);
     const card = pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"] [data-ask-card]`);
-    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
+    await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    const box = card.locator("[data-ask-answer]");
+    await box.fill("Ledger first, the mirrors after.");
+    await box.evaluate((field) => {
+      if (!(field instanceof HTMLTextAreaElement)) throw new Error("the answer box is no textarea");
+      field.setSelectionRange(2, 6, "backward");
+    });
     const answered = page.waitForResponse(READINESS);
     releaseReadiness();
     await answered;
-    // A form the late answer drew would stand within frames of it.
+    // A form the late answer drew, or a card it put in place of the placed one, would stand within
+    // frames of it.
     await pause(500);
-    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
+    await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
+    await expect(box).toHaveValue("Ledger first, the mirrors after.");
+    expect(await caretOf(box)).toEqual({ caret: [2, 6, "backward"], focused: true });
     await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
     expect(await sawEarly()).toBe(false);
   } finally {
@@ -4065,14 +4221,20 @@ for (const answered of [false, true]) {
       await paneScroller(page).hover();
       await page.mouse.wheel(0, 40);
       if (answered) await early.getByRole("button", { exact: true, name: "Write a reply" }).click();
+      // The far decision's own footer, which placement moves into its block: once placed, the
+      // near decision's card draws an answer box of its own.
+      const footer = pane.locator(`[data-inbox-decision-footer="${seeded.far}"]`);
       const field = answered
-        ? pane.getByRole("textbox", { exact: true, name: "Reply" })
-        : pane.locator("[data-ask-answer]");
+        ? footer.getByRole("textbox", { exact: true, name: "Reply" })
+        : footer.locator("[data-ask-answer]");
       await field.fill("Ledger first, the mirrors after.");
       await field.evaluate((box) => {
         if (!(box instanceof HTMLTextAreaElement)) throw new Error("the box is no textarea");
         box.setSelectionRange(2, 6, "backward");
       });
+      await expect
+        .poll(() => inColumn(field), { message: "SETUP: the box holding the caret stands in view" })
+        .toBe(true);
       const before = await farQuestionOffset(page);
       const scrolls = await recordScroll(page);
 
@@ -4138,10 +4300,50 @@ test("a decision's readiness is read and its early form drawn before the paused 
   }
 });
 
+/** Deletes decision block `blockId` from the document `page`'s editor holds, as a person does: a
+ *  selection from the end of the text before the block to the end of its last option, then
+ *  Backspace. An agent's write may not remove an open decision's block (`INVALID_ASK_BLOCK`); a
+ *  person's edit in the editor may. */
+async function deleteDecisionBlock(page: Page, blockId: string): Promise<void> {
+  const editor = documentEditor(page);
+  await editor.focus();
+  await editor.evaluate((root, id) => {
+    const block = root.querySelector(`[data-dispatch-ask-block="${CSS.escape(id)}"]`);
+    if (block === null) throw new Error(`the editor holds no block ${id}`);
+    const editable: Text[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node instanceof Text && node.parentElement?.isContentEditable === true) {
+        editable.push(node);
+      }
+    }
+    const before = editable
+      .filter(
+        (node) =>
+          !block.contains(node) &&
+          (node.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      )
+      .at(-1);
+    const last = editable.filter((node) => block.contains(node)).at(-1);
+    if (before === undefined || last === undefined) {
+      throw new Error(`block ${id} has no text before it or none of its own`);
+    }
+    const range = document.createRange();
+    range.setStart(before, before.length);
+    range.setEnd(last, last.length);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, blockId);
+  await page.keyboard.press("Backspace");
+}
+
 // Ruling Q2's case: the drawn document lacks the block the readiness served, the case the base
 // draws as the document with no card. The block is deleted after its early form drew, with the
 // Inbox's own refresh held so the row stays where the reader has it.
-// SLOW(>=2s): a decision seeded and drawn early, its block deleted, then its document let go.
+// SLOW(>=2s): a decision seeded and drawn early, its block deleted in the spec's editor, then its
+// document let go.
 test("a decision whose drawn document lacks the block its readiness served shows the document with no card, as the base does, and its early form does not stay", async ({
   browser,
 }) => {
@@ -4149,16 +4351,17 @@ test("a decision whose drawn document lacks the block its readiness served shows
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const reported = watchLiveEvent(page, "artifact.version");
     await holdComputedGets(page, "**/api/v1/inbox", true, true);
     const { pane, release } = await openEarlyDecision(page, seeded);
-    await editArtifact(
-      seeded.artifactId,
-      { ops: [{ block: seeded.blockId, op: "delete" }] },
-      { as: "agent" }
-    );
-    await reported;
-    expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(DECISION_QUESTION);
+    const editor = await alice.newPage();
+    await openSpec(editor, seeded.issueKey, DECISION_QUESTION);
+    await deleteDecisionBlock(editor, seeded.blockId);
+    await expect
+      .poll(async () => (await getArtifactText(seeded.artifactId)).markdown, {
+        message: "SETUP: the person's edit removes the decision block from the stored text",
+      })
+      .not.toContain(`#${seeded.blockId}`);
+    await editor.close();
 
     release();
     await expect(pane.locator('[data-document-drawn="true"]')).toBeVisible();
@@ -4187,11 +4390,13 @@ interface ReadTarget {
 
 /** Seeds `kind` with three unread replies of the session's, long enough with `long` that the
  *  newest stands below the column's foot once placed, and short enough without it that every
- *  reply stands in view. */
+ *  reply stands in view. A decision opened from its Reply row is `answered`: an open one waits on
+ *  her and has no Reply row, and alice's answer, with the session's replies under it, makes one. */
 async function seedReadTarget(
   page: Page,
   kind: "spec-comment" | "decision" | "decision-reply" | "retired-decision",
-  long: boolean
+  long: boolean,
+  answered: boolean
 ): Promise<ReadTarget> {
   const bodies = Array.from({ length: 3 }, (_, index) =>
     long ? longReply(index + 1) : `Reply ${index + 1} about the order.`
@@ -4208,8 +4413,10 @@ async function seedReadTarget(
     };
   }
   const retained =
-    kind === "retired-decision" ? await seedRetainedDecision("read-retired") : undefined;
-  const seeded = retained ?? (await seedDecision(`read-${kind}`, kind === "decision-reply"));
+    kind === "retired-decision"
+      ? await seedRetainedDecision("read-retired", { answered })
+      : undefined;
+  const seeded = retained ?? (await seedDecision(`read-${kind}`, answered));
   const replies = [];
   for (const body of bodies) {
     replies.push(await createComment(seeded.issueKey, { ask_id: seeded.askId, body }, asSession()));
@@ -4249,7 +4456,21 @@ for (const [kind, row] of [
       try {
         const page = await alice.newPage();
         const below = placement === "moves it below the fold";
-        const target = await seedReadTarget(page, kind, below);
+        const target = await seedReadTarget(
+          page,
+          kind,
+          below,
+          kind === "decision-reply" || row === "Reply"
+        );
+        // An open decision waits on its reader, so the server lists it in her Waiting on you and
+        // never in her unread replies (`myRepliesOwner` in `api/replies.go`), the one set a read
+        // mark watches (`useMarkThreadRead`): the base sends it no mark at all.
+        const marksNothing = row === "question";
+        if (!below && kind !== "spec-comment") {
+          // A decision's card under its section heading holds its question, its options and its
+          // thread, which a 720 px window cuts at its foot: a taller one shows the whole card.
+          await page.setViewportSize({ height: 1000, width: 1280 });
+        }
         const landing = await seedLanding();
         const newest = `:is([data-inbox-thread-turn="${target.newest.id}"], [data-inbox-ask-reply="${target.newest.id}"])`;
         await page.addInitScript(() => {
@@ -4340,6 +4561,12 @@ for (const [kind, row] of [
 
         const shownAt = Date.now();
         await expose(true);
+        if (!below && kind === "spec-comment") {
+          // The reader wheels before the placement lands, so what keeps the newest reply where
+          // they read it is the placement's hold on their turn, not its section's scroll.
+          await paneScroller(page).hover();
+          await page.mouse.wheel(0, 40);
+        }
         // Half a dwell shown before the placement lands, which the mark's dwell must not count short.
         await pause(Math.floor(DWELL_MS / 2));
         release();
@@ -4348,7 +4575,14 @@ for (const [kind, row] of [
         expect((await exposure()).shown, "SETUP: where the placement leaves the newest reply").toBe(
           !below
         );
-        if (!below) {
+        if (marksNothing) {
+          // Two dwells shown, in which no mark may come.
+          await pause(2 * DWELL_MS);
+          await pane.locator(newest).scrollIntoViewIfNeeded();
+          // A dwell and 150 ms with the newest reply scrolled to, in which no mark may come either.
+          await pause(DWELL_MS + 150);
+          expect(marks, "a mark of a decision that waits on its reader").toEqual([]);
+        } else if (!below) {
           await expect.poll(() => marks.length, { timeout: 10_000 }).toBe(1);
           expect(marks[0].at - shownAt).toBeGreaterThanOrEqual(DWELL_MS);
           expect(marks[0].readThrough).toBe(target.newest.created_at);

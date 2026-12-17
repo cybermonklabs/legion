@@ -1,0 +1,36 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:45:37.463769968 +0000
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts	2026-12-17 17:45:37.466769966 +0000
+@@ -4238,8 +4238,33 @@
+       const before = await farQuestionOffset(page);
+       const scrolls = await recordScroll(page);
+ 
++      await page.evaluate(() => {
++        const log: string[] = [];
++        Reflect.set(window, "__w24calls", log);
++        const scroller = document.querySelector("[data-inbox-pane-scroller]") as HTMLElement;
++        const stack = () => (new Error().stack ?? "").split("\n").slice(2, 7).join(" | ");
++        const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop") as PropertyDescriptor;
++        Object.defineProperty(scroller, "scrollTop", {
++          configurable: true,
++          get() { return desc.get?.call(this); },
++          set(value) { log.push(`set scrollTop ${value} ${stack()}`); desc.set?.call(this, value); },
++        });
++        for (const name of ["scrollTo", "scrollBy", "scroll"] as const) {
++          const original = scroller[name].bind(scroller) as (...args: unknown[]) => void;
++          Object.assign(scroller, { [name]: (...args: unknown[]) => { log.push(`${name} ${JSON.stringify(args)} ${stack()}`); original(...args); } });
++        }
++        const intoView = Element.prototype.scrollIntoView;
++        Element.prototype.scrollIntoView = function (...args: unknown[]) {
++          log.push(`scrollIntoView ${this.tagName} ${JSON.stringify(args)} ${stack()}`);
++          return intoView.apply(this, args as []);
++        };
++        scroller.addEventListener("scroll", () => log.push(`scroll event ${scroller.scrollTop} at ${Math.round(performance.now())}`));
++        const active = document.activeElement;
++        log.push(`styles behavior=${getComputedStyle(scroller).scrollBehavior} active=${active?.tagName} margin=${active === null ? "" : getComputedStyle(active).scrollMarginBottom} padding=${getComputedStyle(scroller).scrollPaddingBottom} max=${scroller.scrollHeight - scroller.clientHeight} top=${scroller.scrollTop} client=${scroller.clientHeight}`);
++      });
+       release();
+       await expect(placedDecision(pane, "far-order", seeded.far)).toBeVisible();
++      console.log("W24CALLS", JSON.stringify(await page.evaluate(() => Reflect.get(window, "__w24calls"))));
+       await expect(pane.locator("[data-inbox-pane-early]")).toHaveCount(0);
+       await expect
+         .poll(async () => Math.abs((await farQuestionOffset(page)) - before))
