@@ -44,6 +44,9 @@ type crashFixture struct {
 	// storeDown is set once fail_repair_store has let the store keep a repair's record and answered
 	// it with an error; the store refuses every append after it.
 	storeDown bool
+	// takeSynced is set once a sync that carries a take commits while fail_evidence_after_take or
+	// hold_evidence_after_take is set; those faults hit only the evidence syncs after it.
+	takeSynced bool
 }
 
 func (c *crashFixture) event(kind string, fields map[string]any) {
@@ -59,11 +62,12 @@ func (c *crashFixture) event(kind string, fields map[string]any) {
 }
 
 // control serves one request of the fixture: arm_pipe holds the reader before its next syscall for
-// good; fail_evidence, hold_evidence, hold_take and hold_response set the journal fault, and
-// release_response lets the sync hold_response held commit; hold_after_take holds the journal's
-// writer once the store has appended a batch that carries a take; probe_pipe answers how many bytes
-// wait in Claude Code's stdout pipe, and snapshot_pipe also copies them with tee(2), which leaves
-// them in the pipe, once the armed reader waits.
+// good; fail_evidence, hold_evidence, fail_evidence_after_take, hold_evidence_after_take, hold_take
+// and hold_response set the journal fault, and release_response lets the sync hold_response held
+// commit; hold_after_take holds the journal's writer once the store has appended a batch that
+// carries a take; probe_pipe answers how many bytes wait in Claude Code's stdout pipe, and
+// snapshot_pipe also copies them with tee(2), which leaves them in the pipe, once the armed reader
+// waits.
 func (c *crashFixture) control(conn net.Conn) {
 	defer conn.Close()
 	var req struct {
@@ -82,9 +86,9 @@ func (c *crashFixture) control(conn net.Conn) {
 			c.armed, c.entered, c.release = true, false, make(chan struct{})
 		}
 		c.mu.Unlock()
-	case "fail_evidence", "hold_evidence", "hold_take", "hold_after_take":
+	case "fail_evidence", "hold_evidence", "fail_evidence_after_take", "hold_evidence_after_take", "hold_take", "hold_after_take":
 		c.mu.Lock()
-		c.fault = req.Op
+		c.fault, c.takeSynced = req.Op, false
 		c.mu.Unlock()
 	case "hold_response":
 		c.mu.Lock()
@@ -208,11 +212,12 @@ func crashEvidence(kind JournalKind) bool {
 	return false
 }
 
-// Sync fails or holds an append that carries evidence while the fault says so, holds for good an
-// append that carries a take while hold_take is set or a lost-row repair's record while hold_repair
-// is set, holds an append that carries a model answer's record until release_response while
-// hold_response is set, and otherwise syncs and copies the file whole to durable-<dev>-<ino>.jsonl:
-// the image a restore after a power loss or a kill under fault keeps.
+// Sync fails or holds an append that carries evidence while the fault says so, and with
+// fail_evidence_after_take or hold_evidence_after_take only once a sync that carried a take has
+// committed; holds for good an append that carries a take while hold_take is set or a lost-row
+// repair's record while hold_repair is set, holds an append that carries a model answer's record
+// until release_response while hold_response is set, and otherwise syncs and copies the file whole
+// to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or a kill under fault keeps.
 func (f *crashFile) Sync() error {
 	info, err := f.Stat()
 	if err != nil {
@@ -238,7 +243,7 @@ func (f *crashFile) Sync() error {
 	}
 	c := f.owner
 	c.mu.Lock()
-	fault, answered := c.fault, c.answered
+	fault, answered, afterTake := c.fault, c.answered, c.takeSynced
 	c.mu.Unlock()
 	phase := "append"
 	if f.rewrite {
@@ -253,11 +258,12 @@ func (f *crashFile) Sync() error {
 		"bytes": len(data),
 		"added": added,
 	}
-	if hasEvidence && fault == "fail_evidence" {
+	if hasEvidence && (fault == "fail_evidence" || fault == "fail_evidence_after_take" && afterTake) {
 		c.event("sync_failed", fields)
 		return errors.New("the crash fixture fails this sync")
 	}
-	if hasEvidence && fault == "hold_evidence" || hasTake && fault == "hold_take" || hasRepair && fault == "hold_repair" {
+	if hasEvidence && (fault == "hold_evidence" || fault == "hold_evidence_after_take" && afterTake) ||
+		hasTake && fault == "hold_take" || hasRepair && fault == "hold_repair" {
 		path := filepath.Join(c.dir, "uncommitted.jsonl")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			return err
@@ -278,6 +284,11 @@ func (f *crashFile) Sync() error {
 		return err
 	}
 	f.synced, f.rewrite = info.Size(), false
+	if hasTake && (fault == "fail_evidence_after_take" || fault == "hold_evidence_after_take") {
+		c.mu.Lock()
+		c.takeSynced = true
+		c.mu.Unlock()
+	}
 	fields["image"] = image
 	c.event("sync_committed", fields)
 	return nil

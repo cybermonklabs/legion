@@ -4617,62 +4617,105 @@ def send_timing(c, input_uuid, words):
     return dict(input=input_uuid, request=request, marks=marks)
 
 
-def taken_incomplete_cut(c, control=None, events=1):
-    """A person's Send Claude Code takes, whose first model answer reaches Claude Code as far as its
-    first events (message_start alone by default), which the capture records, before the kill: no
-    output of the turn. The restart, from a transcript restored without the Send, takes it with its
-    turn incomplete. In a generation traced 'stdio' the fact send_timing says when Claude Code read,
-    echoed and wrote the Send against its model request and the journal's take; where no take comes
-    while the answer stalls, the answer goes on, so send_timing shows when it then comes."""
+# How soon after a stalled Send's model request its take may come from its row: Claude Code writes
+# the row up to 64 ms after that request, so the read the request starts can miss it, and the next
+# read comes one 1 s read gap later, before the take's record is synced.
+TAKE_FROM_ROW_BOUND = 1.5
+
+
+def stalled_take(c, events):
+    """stalled-take-start and stalled-take-delta: a person's Send whose model answer reaches Claude
+    Code as far as its first events (message_start alone, or through the first block's delta) and
+    then stalls for good. Claude Code has written the Send's row by then and shows no line of it on
+    stdout until the first block ends. The journal takes the Send within TAKE_FROM_ROW_BOUND of the
+    model request, while the answer still stalls, and the Send is answered taken; once the answer
+    goes on, the transcript holds one row of it. A bridge that takes a started Send only at its echo
+    fails the claim: its take comes once the answer goes on."""
+    c.prepare(trace='stdio')
     c.new_attempt()
     c.stall = (c.token, threading.Event(), events)
     wire = c.send()
-    wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
-    handover = max(r['seq'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('uuid') == c.uuid)
-    wait_for(lambda: any(r.get('kind') == 'response' and not r.get('auxiliary') and r['seq'] > handover for r in records(c.journal)),
-             "the capture's record of the answer", 30)
-    taken = lambda: any(r.get('kind') == 'take' and r.get('uuid') == c.uuid for r in records(c.journal))
-    held = True
+    take_of = lambda: next((r for r in records(c.journal) if r.get('kind') == 'take' and r.get('uuid') == c.uuid), None)
     try:
-        wait_for(taken, "the Send's take record", 30)
-    except TimeoutError:
-        held = False
-        c.stall[1].set()
+        wait_for(lambda: any(e.get('event') == 'provider_stalled' for e in records(c.d / 'timeline.jsonl')[-80:]), "the answer's stall", 60)
+        wait_for(c.own, "the Send's row in the transcript while its answer stalls", 10)
         try:
-            wait_for(taken, "the Send's take record once its answer went on", 30)
+            take = wait_for(take_of, "the Send's take while its answer stalls", 10)
+            stalled = True
         except TimeoutError:
-            pass
-    if c.traced:
-        prime = next(r['uuid'] for r in records(c.journal) if r.get('kind') == 'handover' and r.get('id') == 'prime')
-        c.fact(send_timing=send_timing(c, c.uuid, c.token), prime_timing=send_timing(c, prime, 'CRASH_FIXTURE_BASELINE'))
-    setup(held, f"the journal held no take of the Send in 30 s while its answer stalled after {events} event(s)")
-    outputs = [r for r in records(c.journal) if r.get('kind') == 'output' and r['seq'] > handover]
-    setup(not outputs, f'the journal holds output of the turn before the kill: {outputs}')
+            stalled = False
+            c.stall[1].set()
+            take = wait_for(take_of, "the Send's take once its answer went on", 30)
+    finally:
+        c.stall[1].set()
+        c.stall = None
+    timing = send_timing(c, c.uuid, c.token)
+    after = round(instant(take['at']) - timing['request'], 3)
+    answer = c.answer(wire, 30)
+    turn_ends(c, c.token)
+    rows = [r for _, r in c.native_rows() if r.get('type') == 'user' and r.get('uuid') == c.uuid]
+    c.fact(send_timing=timing, stalled_take=dict(events=events, take=take, seconds_after_request=after, while_stalled=stalled,
+                                                 answer=answer, rows=len(rows)))
+    require(stalled and after <= TAKE_FROM_ROW_BOUND,
+            f"the journal took the Send {after} s after its model request, from its {take.get('evidence')}"
+            f"{'' if stalled else ', once its answer went on'}; want within {TAKE_FROM_ROW_BOUND} s, while the answer stalls")
+    require(taken(answer), 'the Send was not answered taken: ' + repr(answer))
+    require(len(rows) == 1, f"the transcript holds {len(rows)} rows of the Send")
+
+
+def taken_incomplete_cut(c, window, control=None):
+    """A person's Send whose turn calls Bash, the tool's result held so the turn never ends, and whose
+    take's sync commits before the journal fault: window 'failed' fails every later sync that carries
+    a record of what Claude Code did with it (fail_evidence_after_take), 'held' holds the first of
+    them in flight (hold_evidence_after_take), while the capture's records of the model's answers are
+    synced. The kill follows the tool effect and that sync's fault; the restart gets the journal the
+    store held and the transcript from before the Send."""
+    c.new_attempt()
+    c.tool = True
+    c.hold_tool_result = True
     try:
-        answer = c.answer(wire, 5)
-    except (socket.timeout, OSError):
-        answer = None
-    c.fact(stalled_answer=answer)
+        c.control(('fail' if window == 'failed' else 'hold') + '_evidence_after_take')
+        wire = c.send()
+        seams = lambda: records(c.g / 'seams.jsonl')
+        took = wait_for(lambda: next((e for e in seams() if e.get('event') == 'sync_committed' and
+                                      any(x.get('kind') == 'take' and x.get('uuid') == c.uuid for x in e.get('added') or [])), None),
+                        "the take's committed sync", 60)
+        shared = [x for x in took['added'] if x.get('kind') in EVIDENCE and x.get('kind') != 'take' and names_target(c, x)]
+        setup(not shared, "the take's sync also committed the turn's later records: " + json.dumps(shared))
+        wait_for(lambda: c.effects() == 1, 'the Bash effect outside the transcript', 60)
+        fault = 'sync_failed' if window == 'failed' else 'sync_held'
+        hit = wait_for(lambda: next((e for e in seams() if e.get('event') == fault and
+                                     any(x.get('kind') == 'output' and names_target(c, x) for x in e.get('added') or [])), None),
+                       f"the output record's {fault}", 60)
+        try:
+            live = c.answer(wire, 5)
+        except (socket.timeout, OSError):
+            live = None
+        take = next(x for x in took['added'] if x.get('kind') == 'take' and x.get('uuid') == c.uuid)
+        durable = c.crash()
+        coverage_preconditions(c, durable, take=take.get('evidence'))
+        c.fact(**{f'cut_{window}' + ('_control' if control else ''): dict(
+            take=take, fault=dict(event=fault, kinds=[x.get('kind') for x in hit['added']]), live_answer=live, effects=c.effects())})
+    finally:
+        c.tool = c.hold_tool_result = False
     c.restore_projects(c.baseline)
-    c.crash()
-    c.stall[1].set()
-    c.stall = None
     c.start(control=control)
     taken_claim(c, STOPPED_TURN_TEXT, [])
+    require(c.effects() == 1, f'the Bash effect ran {c.effects()} times')
 
 
-def taken_incomplete(c, events=1):
-    """taken-incomplete: a take the journal holds, a model answer the capture forwarded after the
-    hand-over and no output of the turn: the restart replays nothing and takes the Send with its
-    turn incomplete, and Dispatch reads that the session stopped before the turn finished, that it
-    may have started tools Legion could not record, and that the restarted history lacks the Send.
-    events is how many events of the answer reach Claude Code before it stalls. Control
+def taken_incomplete(c, window):
+    """taken-incomplete-failed and taken-incomplete-held: a take the journal holds, a model answer
+    the capture forwarded after the hand-over, and no output, observed row or row of the turn: the
+    restart replays nothing, runs no tool again, and takes the Send with its turn incomplete, and
+    Dispatch reads that the session stopped before the turn finished, that it may have started tools
+    Legion could not record, and that the restarted history lacks the Send. Control
     turn-ended-always: a report that says the turn reached its own result."""
-    c.prepare(trace='stdio')
-    taken_incomplete_cut(c, events=events)
+    c.prepare()
+    taken_incomplete_cut(c, window)
     refuted(c, 'turn-ended-always', 'a report of a take with its turn incomplete says the turn ended only where the journal holds '
             "the turn's own result", 'Taken by the session; the session stopped before this turn finished',
-            lambda: taken_incomplete_cut(c, 'turn-ended-always', events))
+            lambda: taken_incomplete_cut(c, window, 'turn-ended-always'))
 
 
 def taken_unsaved_cut(c, control=None):
@@ -4712,6 +4755,69 @@ def taken_unsaved(c):
     taken_unsaved_cut(c)
     refuted(c, 'held-take-incomplete', 'a restart takes a taken attempt whole where the restored transcript holds its row',
             'the restart takes the Send from the row the start wrote back', lambda: taken_unsaved_cut(c, 'held-take-incomplete'))
+
+
+def lose_repair_write(c):
+    """Fails the next start's own append of the lost rows: after the launcher's restore and before the
+    bridge starts, the restored transcript's path points at its copy on the filled /dev/shm
+    (lose_writes), so the repair's write fails with ENOSPC, as on a full disk, while a read of the
+    path reads the restored rows. Answers lose_writes' record once the start placed it."""
+    lost = {}
+
+    def place():
+        lost.update(lose_writes(c, 'shm'))
+        return dict(repair_write_fault=lost['target'])
+    c.after_restore.append(place)
+    return lost
+
+
+def taken_unsaved_owed_cut(c, control=None):
+    """taken-unsaved's cut, then a restart whose own repair of the turn's lost rows fails to write, so
+    the repair stays owed and recovery meets the turn's output record, which names Bash, durable
+    with no row of the turn in the transcript."""
+    c.new_attempt()
+    c.tool = True
+    lost = lose_writes(c, 'shm')
+    try:
+        answer = c.answer(c.send())
+        turn_ends(c, c.token)
+    finally:
+        kept_writes(c, lost)
+        c.tool = False
+    outputs = [r for r in records(c.journal) if r.get('kind') == 'output' and names_target(c, r)]
+    setup(not c.own(), "the Send's row reached the transcript")
+    setup(any('Bash' in (r.get('tool_names') or []) for r in outputs), 'no output record of the turn names Bash: ' + json.dumps(outputs))
+    c.crash()
+    fault = lose_repair_write(c)
+    try:
+        c.start(control=control)
+        repair = [l for l in c.stderr().splitlines() if 'lost row' in l]
+        c.fact(**{'owed_cut' + ('_control' if control else ''): dict(answer=answer, outputs=outputs, repair=repair, fault=dict(fault))})
+        require(any('the repair stays owed' in l and 'no space left on device' in l for l in repair),
+                "the start's repair of the lost rows did not fail its write and stay owed: " + json.dumps(repair))
+        taken_claim(c, UNSAVED_TURN_TEXT, ['Bash'])
+        require(not c.own(), "the Send's row is in the transcript")
+        require(c.effects() == 1, f'the Bash effect ran {c.effects()} times')
+    finally:
+        if fault:
+            kept_writes(c, fault)
+
+
+def taken_unsaved_owed(c):
+    """taken-unsaved-owed: the turn shows a Bash call and reaches its own result, every transcript
+    write of the turn fails, and at the restart the repair's own write of the lost rows fails too,
+    so the repair stays owed. The restart replays nothing and takes the Send with its turn
+    incomplete, and Dispatch reads that its transcript record was not saved, that it may have
+    started Bash, and that the restarted history lacks the Send. A journal sync fault cannot build
+    this cut: the turn's observed rows ride in the batch of its output record (outputwire.go), so a
+    fault that loses the rows loses the record that names Bash. Control turn-ended-never: a report
+    that says the session stopped before the turn finished though the journal holds its own
+    result."""
+    c.prepare()
+    taken_unsaved_owed_cut(c)
+    refuted(c, 'turn-ended-never', "a report of a take with its turn incomplete says the turn ended where the journal holds the turn's "
+            'own result', 'Taken by the session; its transcript record was not saved. It may have started these tools: Bash.',
+            lambda: taken_unsaved_owed_cut(c, 'turn-ended-never'))
 
 
 
@@ -4756,10 +4862,12 @@ ROWS = {
     'running-turn': running_turn,
     'steady-traffic': traffic,
     'lost-write-probe': lost_write_probe,
-    'taken-incomplete': taken_incomplete,
-    'taken-incomplete-block': lambda c: taken_incomplete(c, 3),
-    'taken-incomplete-stop': lambda c: taken_incomplete(c, 4),
+    'stalled-take-start': lambda c: stalled_take(c, 1),
+    'stalled-take-delta': lambda c: stalled_take(c, 3),
+    'taken-incomplete-failed': lambda c: taken_incomplete(c, 'failed'),
+    'taken-incomplete-held': lambda c: taken_incomplete(c, 'held'),
     'taken-unsaved': taken_unsaved,
+    'taken-unsaved-owed': taken_unsaved_owed,
 }
 for _fixture in OWNED_FIXTURES:
     for _variant in (None, 'interrupted', 'unanswered'):
@@ -4786,8 +4894,8 @@ for _name, (_fixture, _variant, _control, _act, _claim, _rule) in OWNED_CONTROLS
     ROWS[_name] = lambda c, f=_fixture, v=_variant, b=_control, a=_act, k=_claim, r=_rule: refuted(
         c, b or a, r, f'the R claim {k}', lambda: owned(c, f, v, control=b, claim=k, act=a))
 # The rows that run a generation under strace, the witness of each write of Claude Code's that
-# lose_writes fails, or of when Claude Code read, echoed and wrote a Send (send_timing).
-TRACED_ROWS = {'lost-write-probe', 'taken-unsaved'} | {name for name in ROWS if name.startswith(('owned-', 'taken-incomplete'))}
+# lose_writes fails, or of when Claude Code read and wrote a Send (send_timing).
+TRACED_ROWS = {'lost-write-probe', 'taken-unsaved', 'stalled-take-start', 'stalled-take-delta'} | {name for name in ROWS if name.startswith('owned-')}
 # The control binaries a row starts, each built from controls/<name>.patch, on the row's bridge or,
 # as <name>@seam, on the test binary where the control needs a seam of the helper.
 CONTROLS = {
@@ -4827,7 +4935,7 @@ CONTROLS = {
 }
 CONTROLS.update({name: (spec[2],) for name, spec in OWNED_CONTROLS.items() if spec[2]})
 CONTROLS.update({name: ('turn-ended-always',) for name in ROWS if name.startswith('taken-incomplete')})
-CONTROLS.update({'taken-unsaved': ('held-take-incomplete',)})
+CONTROLS.update({'taken-unsaved': ('held-take-incomplete',), 'taken-unsaved-owed': ('turn-ended-never',)})
 
 # The rows that need a fault no release path reaches run on the bridge's test binary with
 # crashfixture_test.go.txt's seams; each names its seams and why no release path reaches the fault.
@@ -4865,6 +4973,14 @@ SEAM_ROWS = {
                                'of them at the kill; ' + HELD_READER),
     'taken-before-answer': ('hold_after_take', "the bridge answers a take in the journal writer's pass that appended its record, "
                             'so no outside act places a kill after the store holds the take and before the answer'),
+    'taken-incomplete-failed': ('fail_evidence_after_take', "the take's sync commits and every later sync of the turn's records "
+                                "fails while the capture's records are synced: Claude Code shows its echo and its first answer line back "
+                                'to back, so no outside kill falls between the take and the output record, and no outside act fails one '
+                                "sync of the journal's file and not another"),
+    'taken-incomplete-held': ('hold_evidence_after_take', "the take's sync commits and the next sync of the turn's records is in "
+                              'flight at the kill: Claude Code shows its echo and its first answer line back to back, so no outside kill '
+                              "falls between the take and the output record, and a release bridge's sync ends long before any outside "
+                              'kill can be placed in it'),
 }
 
 
