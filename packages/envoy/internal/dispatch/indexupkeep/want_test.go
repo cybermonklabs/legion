@@ -121,6 +121,16 @@ func (h *harness) record() {
 	h.pause(false)
 }
 
+// timed records a duration of one second for each rebuild and the cleanup of each of tables, as a
+// pass reads them after each has run once, so the room cut leaves a want room beside a due cycle.
+func (h *harness) timed(tables ...string) {
+	h.t.Helper()
+	for _, table := range tables {
+		h.exec(`update index_upkeep set rebuild_seconds = 1 where table_name = $1`, "public."+table)
+		h.exec(`update index_upkeep_tables set cleanup_seconds = 1 where table_name = $1`, "public."+table)
+	}
+}
+
 // noOlderTransaction waits until no backend of the server but the caller's own holds a transaction
 // ID below below: the tests that judge a horizon read against a transaction ID can tell the cases
 // apart only while the transactions they open are the oldest the server runs. Background work can
@@ -310,6 +320,7 @@ func TestAWantGoesBeforeACyclesRebuildAndAlternatesWithIt(t *testing.T) {
 	h.graphTable("wq_due", true, "a", "all")
 	h.graphTable("wq_want", false, "a", "all")
 	h.record()
+	h.timed("wq_due", "wq_want")
 	wanted := h.want("wq_want")
 	h.noOlderTransaction(wanted)
 	h.passAndSettle()
@@ -390,6 +401,7 @@ func TestAStreamOfWantsCannotStarveADueCycle(t *testing.T) {
 	h.graphTable("st_due", true, "a", "all")
 	h.graphTable("st_want", false, "a")
 	h.record()
+	h.timed("st_due", "st_want")
 	for pass := 1; pass <= 8; pass++ {
 		h.noOlderTransaction(h.want("st_want"))
 		h.passAndSettle()
@@ -532,6 +544,7 @@ func TestAWantedRebuildTakesTheRebuildGuards(t *testing.T) {
 	h.graphTable("wg_due", true, "a")
 	h.graphTable("wg_want", false, "all")
 	h.record()
+	h.timed("wg_due", "wg_want")
 	wanted := h.want("wg_want")
 	h.noOlderTransaction(wanted)
 	h.pause(true)
@@ -734,6 +747,7 @@ func TestAWantedRebuildRestartsNoCycle(t *testing.T) {
 	h.graphTable("rw_due", true, "a", "all")
 	h.graphTable("rw_want", false, "a")
 	h.record()
+	h.timed("rw_due", "rw_want")
 	h.noOlderTransaction(h.want("rw_want"))
 	h.passAndSettle()
 	// The second want commits before the cycle's rebuild, so no wait of the test's falls inside the
@@ -808,12 +822,12 @@ func TestARefusedCycleKeepsItsGuardAsWhatHeldIt(t *testing.T) {
 	}
 }
 
-// TestWantsAlternateUntilHalfTheDeadlineThenWait (cf-want): with a cycle deadline of 10 h, room for
-// the unrecorded remainder, a want and a cycle of three graphs take turns while the cycle has been
-// due for less than 5 h. Once it has been due for 5 h 1 min, the cycle takes every turn though the
-// room cut would still admit the want: its two other graphs and its cleanup go before a pending
-// want, which the pass logs held once, naming the cycle and the cut half_deadline; the want's
-// rebuild follows the cycle's end.
+// TestWantsAlternateUntilHalfTheDeadlineThenWait (cf-want): with a cycle deadline of 10 h and each
+// statement's duration recorded at 1 s, a want and a cycle of three graphs take turns while the
+// cycle has been due for less than 5 h. Once it has been due for 5 h 1 min, the cycle takes every
+// turn though the room cut would still admit the want: its two other graphs and its cleanup go
+// before a pending want, which the pass logs held once, naming the cycle and the cut half_deadline;
+// the want's rebuild follows the cycle's end.
 func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	// Not parallel: each want has priority only while no older transaction runs on the server.
 	h := newHarness(t, Config{})
@@ -821,6 +835,7 @@ func TestWantsAlternateUntilHalfTheDeadlineThenWait(t *testing.T) {
 	h.graphTable("hd_due", true, "a", "b", "all")
 	h.graphTable("hd_want", false, "a")
 	h.record()
+	h.timed("hd_due", "hd_want")
 	h.noOlderTransaction(h.want("hd_want"))
 	h.passAndSettle()
 	h.passAndSettle()
@@ -879,57 +894,98 @@ func TestACycleWhoseOwnCleanupIsCancelledStartsAgainPastTheWindow(t *testing.T) 
 	}
 }
 
-// TestAWantThatLeavesTheCycleNoRoomWaits (cf-want): with a cycle deadline of 1 h, a cycle due now
-// with two graphs whose record holds rebuilds of 900 s each and a cleanup of 900 s has 2,700 s left.
-// A want whose graph's recorded rebuild took 1,200 s would end the cycle past its deadline, so the
-// first pass, though the turn is the want's, starts the cycle's rebuild and logs the want held with
-// the cut deadline_room and the remainder; a want whose graph took 600 s fits, and the first pass
-// starts it.
+// TestAWantThatLeavesTheCycleNoRoomWaits (cf-want): a cycle due now of two graphs, a and all, whose
+// rebuilds the record holds at 900 s each, and a want of a one-graph table. In each row the first
+// pass, though the turn is the want's, starts the cycle's rebuild and logs the want held, with its
+// cut, where the cut applies:
+//   - no room: deadline 1 h, the cleanup at 900 s, so 2,700 s are left, and the want's 1,200 s
+//     would end the cycle past its deadline: held, deadline_room, the remainder 45m0s and the
+//     want's 20m0s;
+//   - room: the same with the want's 600 s, which fits: the want's rebuild starts;
+//   - unrecorded: deadline 100 h, the cleanup unrecorded, as before a table's first cleanup, and the
+//     want's 600 s: held, unrecorded, naming the cleanup, though any duration under 99 h for it
+//     would leave room;
+//   - the want unrecorded: deadline 100 h, the cleanup at 900 s and the want's graph unrecorded:
+//     held, unrecorded, naming the want's rebuild;
+//   - rebuilt: deadline 1 h, the cleanup at 900 s, and the cycle has rebuilt graph a, so 1,800 s are
+//     left and the want's 1,500 s fits: the want's rebuild starts;
+//   - the cycle's own table: deadline 50 min, the cleanup at 900 s, and the want is of the due table
+//     itself, whose graph a the cycle has not rebuilt: the want's rebuild of that graph is a step of
+//     the cycle, so no cut holds it, though 2,700 s and its 900 s pass 50 min, and it starts first,
+//     naming the want's transaction ID.
 func TestAWantThatLeavesTheCycleNoRoomWaits(t *testing.T) {
 	// Not parallel: each want has priority only while no older transaction runs on the server.
 	for _, row := range []struct {
-		name      string
-		wantTook  int
-		firstWant bool
+		name     string
+		deadline time.Duration
+		cleanup  bool   // the cycle's cleanup recorded at 900 s
+		wantTook int    // public.dr_want_a's recorded rebuild, 0 for none
+		rebuilt  bool   // the cycle has rebuilt public.dr_due_a
+		wanted   string // the wanted table
+		start    string // the first pass's rebuild
+		forWant  bool   // that rebuild is the want's
+		cut      string // the held line's cut, "" for no hold
+		detail   []string
 	}{
-		{"no room", 1200, false},
-		{"room", 600, true},
+		{"no room", time.Hour, true, 1200, false, "dr_want", "public.dr_due_a", false, "deadline_room", []string{"remaining", "45m0s", "want_took", "20m0s"}},
+		{"room", time.Hour, true, 600, false, "dr_want", "public.dr_want_a", true, "", nil},
+		{"unrecorded", 100 * time.Hour, false, 600, false, "dr_want", "public.dr_due_a", false, "unrecorded", []string{"unrecorded", "cleanup public.dr_due"}},
+		{"the want unrecorded", 100 * time.Hour, true, 0, false, "dr_want", "public.dr_due_a", false, "unrecorded", []string{"unrecorded", "rebuild public.dr_want_a"}},
+		{"rebuilt", time.Hour, true, 1500, true, "dr_want", "public.dr_want_a", true, "", nil},
+		{"the cycle's own table", 50 * time.Minute, true, 0, false, "dr_due", "public.dr_due_a", true, "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := newHarness(t, Config{})
-			h.upkeep = h.buildWith(Config{Tables: named(t, "public.dr_due", "public.dr_want"), CycleDeadline: time.Hour})
+			h.upkeep = h.buildWith(Config{Tables: named(t, "public.dr_due", "public.dr_want"), CycleDeadline: row.deadline})
 			h.graphTable("dr_due", true, "a", "all")
 			h.graphTable("dr_want", false, "a")
 			h.record()
 			h.exec(`update index_upkeep set rebuild_seconds = 900 where table_name = 'public.dr_due'`)
-			h.exec(`update index_upkeep_tables set cleanup_seconds = 900 where table_name = 'public.dr_due'`)
-			h.exec(`update index_upkeep set rebuild_seconds = $1 where index_name = 'public.dr_want_a'`, row.wantTook)
-			h.noOlderTransaction(h.want("dr_want"))
+			if row.cleanup {
+				h.exec(`update index_upkeep_tables set cleanup_seconds = 900 where table_name = 'public.dr_due'`)
+			}
+			if row.wantTook > 0 {
+				h.exec(`update index_upkeep set rebuild_seconds = $1 where index_name = 'public.dr_want_a'`, row.wantTook)
+			}
+			if row.rebuilt {
+				h.exec(`update index_upkeep_tables set rebuilt = '{public.dr_due_a}', last_rebuild_at = now(), cycle_due_at = now()
+					where table_name = 'public.dr_due'`)
+			}
+			wanted := h.want(row.wanted)
+			h.noOlderTransaction(wanted)
 			h.passAndSettle()
-			started := h.started(StatementRebuild)
+			started := h.linesWhere(LineStarted, "statement", string(StatementRebuild))
 			held := h.lines(LineWantHeld)
-			if row.firstWant {
-				if !slices.Equal(started, []string{"public.dr_want_a"}) || len(held) != 0 {
-					t.Errorf("with the want's 600 s fitting the cycle's room the first pass started %q and held %q, want the wanted rebuild and no hold",
-						started, held)
+			var target, xidField string
+			if len(started) == 1 {
+				target, _ = horizontest.Field(started[0], "index")
+				xidField, _ = horizontest.Field(started[0], "wanted_xid")
+			}
+			if row.forWant {
+				if target != row.start || xidField != strconv.FormatUint(wanted, 10) || len(held) != 0 {
+					t.Errorf("the first pass started %q and held %q, want the wanted rebuild of %s, naming the want's transaction ID %d, and no hold",
+						started, held, row.start, wanted)
 				}
 				return
 			}
-			if !slices.Equal(started, []string{"public.dr_due_a"}) {
-				t.Fatalf("with the want's 1,200 s leaving the cycle's 2,700 s no room before its deadline the first pass started %q, "+
-					"want the cycle's rebuild", started)
+			if target != row.start || xidField != "" {
+				t.Fatalf("the first pass started %q, want the cycle's rebuild of %s", started, row.start)
 			}
-			if len(held) != 1 || h.field(held[0], "cut") != "deadline_room" || h.field(held[0], "remaining") != "45m0s" ||
-				h.field(held[0], "want_took") != "20m0s" {
-				t.Errorf("the want-held lines are %q, want one with the cut deadline_room, the remainder 45m0s and the want's 20m0s", held)
+			matches := len(held) == 1 && h.field(held[0], "cut") == row.cut
+			for i := 0; matches && i < len(row.detail); i += 2 {
+				got, _ := horizontest.Field(held[0], row.detail[i])
+				matches = got == row.detail[i+1]
+			}
+			if !matches {
+				t.Errorf("the want-held lines are %q, want one with the cut %s and %q", held, row.cut, row.detail)
 			}
 		})
 	}
 }
 
 // TestARebuildAndACleanupRecordTheirDurations (cf-want): a cycle's rebuild and its cleanup, each
-// seen to end by its process, record their durations, which a later cut reads; before them the
-// record holds none.
+// seen to complete by its process, record their durations in seconds, each its end line's duration
+// to the millisecond, which a later cut reads; before them the record holds none.
 func TestARebuildAndACleanupRecordTheirDurations(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -949,10 +1005,24 @@ func TestARebuildAndACleanupRecordTheirDurations(t *testing.T) {
 	}
 	h.passAndSettle()
 	h.passAndSettle()
-	if cleaned := h.cleaned("rd"); len(cleaned) != 1 {
-		t.Fatalf("the cycle's cleanups are %q, want one completed", cleaned)
+	cleaned := h.cleaned("rd")
+	rebuilt := h.linesWhere(LineRebuild, "index", "public.rd_a")
+	if len(cleaned) != 1 || len(rebuilt) != 1 {
+		t.Fatalf("the cycle's cleanups are %q and its rebuilds %q, want one of each, completed", cleaned, rebuilt)
 	}
-	if rebuild, cleanup := read(); rebuild == nil || *rebuild <= 0 || cleanup == nil || *cleanup <= 0 {
-		t.Errorf("after the cycle the record holds the rebuild's duration %v and the cleanup's %v, want each above 0", rebuild, cleanup)
+	rebuild, cleanup := read()
+	for _, statement := range []struct {
+		what     string
+		recorded *float64
+		line     string
+	}{{"rebuild", rebuild, rebuilt[0]}, {"cleanup", cleanup, cleaned[0]}} {
+		logged, err := time.ParseDuration(h.field(statement.line, "duration"))
+		if err != nil {
+			t.Fatalf("the %s's end line names the duration %q: %v", statement.what, h.field(statement.line, "duration"), err)
+		}
+		if statement.recorded == nil || (time.Duration(*statement.recorded*float64(time.Second))-logged).Abs() > time.Millisecond {
+			t.Errorf("after the cycle the record holds the %s's duration %v s, want its end line's %s to the millisecond", statement.what,
+				statement.recorded, logged)
+		}
 	}
 }

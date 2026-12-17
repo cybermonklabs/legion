@@ -176,7 +176,7 @@ type rebuildEnd struct {
 	started      time.Time
 	outcome      Outcome
 	err          error
-	took         *time.Duration // nil: the end was found, so its duration is unknown
+	took         *time.Duration // nil: the end was found, so no process saw its run
 	horizon      uint64         // the snapshot xmin the rebuild read before its REINDEX; 0: unknown
 	// newOID and newFilenode are the index a pass saw the rebuild build, for an end a later pass
 	// found; 0 where no pass saw it.
@@ -186,9 +186,10 @@ type rebuildEnd struct {
 // endRebuild records a rebuild's end and logs its line. Every line names the OID the rebuild
 // started from and, where the index's name now names another, the OID it produced; an end that
 // swapped nothing names none. A completed rebuild, observed or found, is recorded by
-// recordCompletion. A failure holds the cycle as a failure; a cancel, a termination or a restart
-// holds it as a cancel, unless a give-way or the near-limit cancel recorded since the start says
-// more; none of them changes the index's horizon.
+// recordCompletion, with its duration (recordedSeconds). A failure holds the cycle as a failure; a
+// cancel, a termination or a restart holds it as a cancel, unless a give-way or the near-limit
+// cancel recorded since the start says more; none of them changes the index's horizon or its
+// duration.
 func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	oidAfter, sizeAfter, readErr := u.indexNow(ctx, end.index)
 	var produced any = ""
@@ -199,9 +200,9 @@ func (u *Upkeep) endRebuild(ctx context.Context, end rebuildEnd) {
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
 		recordErr = u.recordCompletion(ctx, end, oidAfter, sizeAfter)
-		if end.took != nil && recordErr == nil {
-			recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = $2 where index_name = $1`,
-				end.index, end.took.Seconds())
+		if recordErr == nil {
+			recordErr = u.exec(ctx, "record the duration of "+end.index, `update public.index_upkeep set rebuild_seconds = `+recordedSeconds+`
+				where index_name = $1`, end.index, tookSeconds(end.took), end.started)
 		}
 	case OutcomeFailure:
 		recordErr = errors.Join(u.clearRebuildStart(ctx, end.index),
@@ -307,6 +308,22 @@ func duration(took *time.Duration) []any {
 		return []any{"duration", "unknown"}
 	}
 	return []any{"duration", *took}
+}
+
+// recordedSeconds is the duration a completed statement's record keeps, $2 and $3 its took
+// (tookSeconds) and its start: the run its process saw, or, for a completion a later pass found, the
+// time from its start to now. A pass decides a found end only once its backend has gone, so that is
+// above the run by at most the time to that pass, and the room cut that reads it can only cut
+// earlier for it.
+const recordedSeconds = `coalesce($2::float8, extract(epoch from clock_timestamp() - $3::timestamptz)::float8)`
+
+// tookSeconds is took in seconds, nil for an end a later pass found.
+func tookSeconds(took *time.Duration) *float64 {
+	if took == nil {
+		return nil
+	}
+	seconds := took.Seconds()
+	return &seconds
 }
 
 // errorFields is a line's sqlstate and error, where err holds one.
@@ -416,18 +433,19 @@ type cleanupEnd struct {
 }
 
 // endCleanup records a cycle cleanup's end and logs its line. A completed cleanup, observed or
-// found, completes the cycle; any other end leaves the cleanup owed, so it runs again at the next
-// pass that admits it, a failure holding the cycle as a failure and a cancel, a termination or a
-// restart as a cancel, unless a give-way recorded since the start says more. Its index scans are
-// the last progress sample's where that sample followed the index phase, and unknown otherwise.
+// found, completes the cycle and records its duration (recordedSeconds); any other end leaves the
+// cleanup owed, so it runs again at the next pass that admits it, a failure holding the cycle as a
+// failure and a cancel, a termination or a restart as a cancel, unless a give-way recorded since the
+// start says more. Its index scans are the last progress sample's where that sample followed the
+// index phase, and unknown otherwise.
 func (u *Upkeep) endCleanup(ctx context.Context, end cleanupEnd) {
 	var recordErr error
 	switch end.outcome {
 	case OutcomeCompleted, OutcomeCompletedFound:
 		recordErr = u.completeCycle(ctx, end.table)
-		if end.took != nil && recordErr == nil {
-			recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = $2
-				where table_name = $1`, end.table, end.took.Seconds())
+		if recordErr == nil {
+			recordErr = u.exec(ctx, "record the duration of "+end.table+"'s cleanup", `update public.index_upkeep_tables set cleanup_seconds = `+
+				recordedSeconds+` where table_name = $1`, end.table, tookSeconds(end.took), end.started)
 		}
 	case OutcomeFailure:
 		recordErr = errors.Join(u.clearCleanupStart(ctx, end.table),

@@ -84,23 +84,18 @@ func CycleTakesEveryTurn(dueAt, now time.Time, deadline time.Duration) bool {
 	return now.Sub(dueAt) >= deadline/2
 }
 
-// UnrecordedRebuild and UnrecordedCleanup are what a rebuild and a cleanup with no recorded run count
-// as, from runs on a copy of a 1,707,929-row partition graph with 8 CPUs: a REINDEX INDEX
-// CONCURRENTLY at 44 GB and 4 workers took 2,043 to 2,095 s, and the cleanup after one partition's
-// share of 150k changes a day took 1,532 s. Once a statement of the record has run, its own
-// duration replaces them.
-const (
-	UnrecordedRebuild = 2100 * time.Second
-	UnrecordedCleanup = 1550 * time.Second
-)
-
-// Expected is a statement's expected duration: its last recorded duration in seconds, or unrecorded
-// where none is recorded.
-func Expected(seconds *float64, unrecorded time.Duration) time.Duration {
-	if seconds == nil {
-		return unrecorded
+// Remainder is the sum of statements' durations, each its last recorded duration in seconds, and
+// whether each of them has one: a statement with none has no duration the upkeep can count on, and
+// a cut that guessed one could let wants push a cycle past its deadline.
+func Remainder(seconds ...*float64) (time.Duration, bool) {
+	var sum time.Duration
+	for _, s := range seconds {
+		if s == nil {
+			return 0, false
+		}
+		sum += time.Duration(*s * float64(time.Second))
 	}
-	return time.Duration(*seconds * float64(time.Second))
+	return sum, true
 }
 
 // WantLeavesRoom reports whether a wanted rebuild expected to take want can start without pushing a

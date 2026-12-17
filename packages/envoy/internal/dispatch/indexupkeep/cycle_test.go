@@ -154,18 +154,27 @@ func TestACycleTakesEveryTurnFromHalfItsDeadline(t *testing.T) {
 	}
 }
 
-// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a rebuild with no recorded duration counts as
-// 2,100 s and a cleanup as 1,550 s, and a recorded one as its seconds; a want fits while the time
-// left to the cycle's deadline covers the cycle's remainder and the want, the two equal included,
-// and not a second less.
+// TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish: a remainder is the sum of its statements'
+// recorded seconds, and unknown while any of them has none, whatever the others hold; a want fits
+// while the time left to the cycle's deadline covers the cycle's remainder and the want, the two
+// equal included, and not a second less.
 func TestAWantLeavesRoomOnlyWhereTheCycleCanStillFinish(t *testing.T) {
 	t.Parallel()
-	if rebuild, cleanup := Expected(nil, UnrecordedRebuild), Expected(nil, UnrecordedCleanup); rebuild != 2100*time.Second || cleanup != 1550*time.Second {
-		t.Errorf("unrecorded, a rebuild counts as %s and a cleanup as %s, want 35m0s and 25m50s", rebuild, cleanup)
-	}
-	seconds := 2043.5
-	if got := Expected(&seconds, UnrecordedRebuild); got != 2043500*time.Millisecond {
-		t.Errorf("Expected(2043.5 s) = %s, want 34m3.5s", got)
+	at := func(s float64) *float64 { return &s }
+	for _, row := range []struct {
+		name    string
+		seconds []*float64
+		sum     time.Duration
+		known   bool
+	}{
+		{"each recorded", []*float64{at(2043.5), at(1532)}, 3575500 * time.Millisecond, true},
+		{"nothing left", nil, 0, true},
+		{"a cleanup unrecorded", []*float64{at(2043.5), nil}, 0, false},
+		{"a rebuild unrecorded beside recorded ones", []*float64{nil, at(1), at(1)}, 0, false},
+	} {
+		if sum, known := Remainder(row.seconds...); sum != row.sum || known != row.known {
+			t.Errorf("%s: Remainder = %s, %t, want %s, %t", row.name, sum, known, row.sum, row.known)
+		}
 	}
 	now := cycleDue.Add(4 * time.Hour)
 	for _, row := range []struct {

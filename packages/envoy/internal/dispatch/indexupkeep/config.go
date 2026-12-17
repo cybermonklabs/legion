@@ -28,7 +28,9 @@ type Config struct {
 	// again.
 	RestartWindow time.Duration
 	// CycleDeadline is how long after it became due a cycle may run before the overdue warning,
-	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup.
+	// which R11's alert matches, is logged at each pass; the cycle runs on to its cleanup. The want
+	// cuts read it too (wantCut): from half of it the cycle takes every turn, and a want starts only
+	// where its recorded duration leaves the cycle's recorded remainder room before it.
 	CycleDeadline time.Duration
 	// FailingAge is R11's telemetry age, from the gauge's last good reading or its first pass.
 	FailingAge time.Duration

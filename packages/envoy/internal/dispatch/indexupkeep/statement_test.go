@@ -66,7 +66,8 @@ func TestEachRebuildLineNamesTheOIDItStartedFromAndTheOIDItProduced(t *testing.T
 // upkeep's context ends while it runs, as a stopping server's does, runs on to its end and its
 // sender logs nothing of it; once its backend has ended, a new upkeep's pass finds it completed from
 // the index's OID, logs completed_found with both OIDs a read of pg_class gave and an unknown
-// duration, and the cycle goes on to the table's other graph.
+// duration, records as its duration the time from its start to that pass, an upper bound of its
+// run, and the cycle goes on to the table's other graph.
 func TestAFoundCompletionNamesBothOIDsAndAnUnknownDuration(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -89,6 +90,11 @@ func TestAFoundCompletionNamesBothOIDsAndAnUnknownDuration(t *testing.T) {
 	if lines := h.lines(LineRebuild); len(lines) != 0 {
 		t.Fatalf("the stopped sender logged %q, want nothing", lines)
 	}
+	started := h.rebuildStarted("found_a")
+	var least float64
+	if err := h.db.Pool.QueryRow(h.ctx, `select extract(epoch from clock_timestamp() - $1::timestamptz)::float8`, started).Scan(&least); err != nil {
+		t.Fatal(err)
+	}
 	successor := h.buildWith(config)
 	h.passOf(successor)
 	found := h.linesWhere(LineRebuild, "index", "public.found_a")
@@ -98,10 +104,31 @@ func TestAFoundCompletionNamesBothOIDsAndAnUnknownDuration(t *testing.T) {
 	if err := oidsNamed(found[0], before, after); err != nil {
 		t.Error(err)
 	}
+	var recorded *float64
+	var most float64
+	if err := h.db.Pool.QueryRow(h.ctx, `select rebuild_seconds, extract(epoch from clock_timestamp() - $1::timestamptz)::float8
+		from index_upkeep where index_name = 'public.found_a'`, started).Scan(&recorded, &most); err != nil {
+		t.Fatal(err)
+	}
+	if recorded == nil || *recorded < least || *recorded > most {
+		t.Errorf("after the found completion the record holds the duration %v s, want the time from its start to the successor's pass, "+
+			"between %.3f and %.3f s", recorded, least, most)
+	}
 	h.idle(successor)
 	if got := h.started(StatementRebuild); len(got) != 2 || got[1] != "public.found_all" {
 		t.Errorf("the starts are %q, want the cycle gone on to public.found_all", got)
 	}
+}
+
+// rebuildStarted is the start the record holds for public.<index>'s undecided rebuild.
+func (h *harness) rebuildStarted(index string) time.Time {
+	h.t.Helper()
+	var started time.Time
+	if err := h.db.Pool.QueryRow(h.ctx, `select rebuild_started_at from index_upkeep where index_name = $1 and rebuild_started_at is not null`,
+		"public."+index).Scan(&started); err != nil {
+		h.t.Fatal(err)
+	}
+	return started
 }
 
 // TestAReusedPidIsNotTakenForTheRebuildsBackend: a recorded rebuild whose backend's pid a live
@@ -323,9 +350,10 @@ func (h *harness) noWorkerRound(database string, round int) bool {
 // TestACleanupOutlivesItsWorkerAndIsFoundCompleted: a cycle cleanup whose sending upkeep's context
 // ends while it waits for its table's lock runs on once the lock is free and its sender logs
 // nothing of it; once its backend has ended, a new upkeep's pass finds the table's vacuum_count one
-// past the count at its start and no key holder, and logs completed_found with an unknown duration.
-// A cleanup whose backend is terminated after its sender's end leaves vacuum_count where it was: a
-// new upkeep's pass logs it unknown and runs the cleanup again, to its completion.
+// past the count at its start and no key holder, logs completed_found with an unknown duration, and
+// records as its duration the time from its start to that pass. A cleanup whose backend is
+// terminated after its sender's end leaves vacuum_count where it was: a new upkeep's pass logs it
+// unknown and runs the cleanup again, to its completion.
 func TestACleanupOutlivesItsWorkerAndIsFoundCompleted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, Config{})
@@ -351,12 +379,31 @@ func TestACleanupOutlivesItsWorkerAndIsFoundCompleted(t *testing.T) {
 	if lines := h.lines(LineCleanup); len(lines) != 0 {
 		t.Fatalf("the stopped sender logged %q, want nothing", lines)
 	}
+	var least float64
+	if err := h.db.Pool.QueryRow(h.ctx, `select extract(epoch from clock_timestamp() - cleanup_started_at)::float8 from index_upkeep_tables
+		where table_name = 'public.out'`).Scan(&least); err != nil {
+		t.Fatal(err)
+	}
+	var started time.Time
+	if err := h.db.Pool.QueryRow(h.ctx, `select cleanup_started_at from index_upkeep_tables where table_name = 'public.out'`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
 	successor := h.buildWith(config)
 	h.passOf(successor)
 	h.idle(successor)
 	found := h.linesWhere(LineCleanup, "table", "public.out")
 	if len(found) != 1 || h.field(found[0], "outcome") != string(OutcomeCompletedFound) || h.field(found[0], "duration") != "unknown" {
 		t.Fatalf("the successor logged %q, want one completed_found line with an unknown duration", found)
+	}
+	var recorded *float64
+	var most float64
+	if err := h.db.Pool.QueryRow(h.ctx, `select cleanup_seconds, extract(epoch from clock_timestamp() - $1::timestamptz)::float8
+		from index_upkeep_tables where table_name = 'public.out'`, started).Scan(&recorded, &most); err != nil {
+		t.Fatal(err)
+	}
+	if recorded == nil || *recorded < least || *recorded > most {
+		t.Errorf("after the found completion the record holds the cleanup's duration %v s, want the time from its start to the successor's "+
+			"pass, between %.3f and %.3f s", recorded, least, most)
 	}
 
 	h.owe("out")

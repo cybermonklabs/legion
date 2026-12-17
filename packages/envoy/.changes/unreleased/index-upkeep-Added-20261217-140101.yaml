@@ -17,7 +17,9 @@ body: |-
   part of the server can want a rebuild of a named table's HNSW indexes (`store.WantIndexUpkeep`)
   and read the table's clean horizon (`store.IndexUpkeepCleanHorizon`): each rebuild records the
   snapshot xmin it read before its `REINDEX`, and a wanted table's rebuilds take turns with a due
-  cycle's until that cycle has been due for half `_CYCLE_DEADLINE`.
+  cycle's until that cycle has been due for half `_CYCLE_DEADLINE`, and only while the last
+  recorded durations of the wanted rebuild and of the cycle's statements left show room before
+  `_CYCLE_DEADLINE`: while one of them has none, the cycle goes first.
 time: 2026-12-17T14:01:01Z
 custom:
   Issue: INFRA-8789
