@@ -39,17 +39,20 @@ import { expect, type Page, type TestInfo, test } from "./test";
 
 /**
  * How soon Rewrite and Define show a person their words, measured where the person sees them: from
- * the key that pressed to the render that drew the words, on fresh asks whose record is about
+ * the key that pressed to the first frame that shows the words, on fresh asks whose record is about
  * 13,000 tokens. Each row presses `MODEL_AID_PRESSES` times (3 unless set) and prints each press's
  * first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that
  * showed words. With the stand-in model the stand-in must get each press's call within 1,000 ms of
  * the press, and the page draw its words within 1,000 ms of the stand-in's reply; with a model
- * group of the caller's own each row must meet its aid's bars. A failed press fails its row.
+ * group of the caller's own each row must meet its aid's bars. A failed press fails its row, and so
+ * does one that shows nothing within `PRESS_LIMIT_MS`, which the row records as timed out and
+ * prints with the others.
  *
- * Two rows are controls. One holds every read that can carry the words back by the bar and 5 s
+ * Three rows are controls. One holds every read that can carry the words back by the bar and 5 s
  * more, and passes only when the press shows its words and misses that bar, so the file passes
- * only where the bar can fail. The other draws words into a hidden element and shows them later,
- * and passes only when the measure counts them from the frame that shows them.
+ * only where the bar can fail. One draws words into a hidden element and shows them later, and
+ * passes only when the measure counts them from the frame that shows them. One shows nothing, and
+ * passes only when the press ends as a failed one that timed out.
  */
 
 // No row is tried again: a slow press measured again until it is fast is not what a person saw.
@@ -268,6 +271,27 @@ test("the control: words drawn hidden count from the frame that shows them", asy
   if (press.outcome !== "shown") return;
   expect(press.firstWordMs).toBeGreaterThanOrEqual(400);
   expect(press.wholeMs).toBeGreaterThanOrEqual(400);
+});
+
+// SLOW(>=2s): the press is given 2 s to show anything, and shows nothing.
+test("the control: a press that shows nothing within its limit ends as a failed press that timed out", async ({
+  page,
+}) => {
+  await page.setContent(
+    "<main><p data-words>Before</p><p data-whole hidden>Whole</p><p data-failed hidden></p></main>"
+  );
+  await armPress(page, undefined, {
+    failed: { selector: "[data-failed]" },
+    whole: "[data-whole]",
+    words: "[data-words]",
+  });
+  await page.keyboard.press("d");
+  // A Define whose model call stalls past the row's limit draws nothing, as this page does.
+  expect(await pressEnded(page, 2_000)).toEqual({
+    failedMs: 2_000,
+    outcome: "failed",
+    timedOut: true,
+  });
 });
 
 // SLOW(>=2s): MODEL_AID_PRESSES Rewrites, each of a fresh ask whose asking session answers its side

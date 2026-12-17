@@ -22,7 +22,8 @@ export interface AnswerWatch {
 
 /** One press as the page drew it. Times are milliseconds from the press's keydown; `pressedAt`
  *  and `wordsAt` are the epoch milliseconds of the keydown and of the first word's render, on the
- *  clock the stand-in model stamps its calls with. */
+ *  clock the stand-in model stamps its calls with. A press that showed neither its words nor a
+ *  failure within its limit is a failed one that timed out, at that limit. */
 export type Press =
   | {
       readonly outcome: "shown";
@@ -31,7 +32,7 @@ export type Press =
       readonly pressedAt: number;
       readonly wordsAt: number;
     }
-  | { readonly outcome: "failed"; readonly failedMs: number };
+  | { readonly outcome: "failed"; readonly failedMs: number; readonly timedOut?: true };
 
 /** The page's own record of the press it was armed for (`armPress`). */
 interface Stamps {
@@ -113,19 +114,29 @@ export async function armPress(
 }
 
 /** Waits for the armed press to end, in its words or its failure, for at most `timeoutMs`, and
- *  answers how it ended. */
+ *  answers how it ended: a press that shows neither by then ends as a failed one that timed out,
+ *  so the row goes on to its other presses and prints them all. */
 export async function pressEnded(page: Page, timeoutMs: number): Promise<Press> {
-  await page.waitForFunction(
-    () => {
-      const stamps = window.__modelAidPress;
-      return stamps?.wholeAt !== undefined || stamps?.failedAt !== undefined;
-    },
-    undefined,
-    { polling: 100, timeout: timeoutMs }
-  );
+  const ended = await page
+    .waitForFunction(
+      () => {
+        const stamps = window.__modelAidPress;
+        return stamps?.wholeAt !== undefined || stamps?.failedAt !== undefined;
+      },
+      undefined,
+      { polling: 100, timeout: timeoutMs }
+    )
+    .then(
+      () => true,
+      (error: unknown) => {
+        if (error instanceof Error && error.name === "TimeoutError") return false;
+        throw error;
+      }
+    );
   const stamps = await page.evaluate(() => window.__modelAidPress);
   const { failedAt, firstWordAt, pressAt, wholeAt } = stamps ?? {};
   if (pressAt === undefined) throw new Error("the armed press saw no keydown");
+  if (!ended) return { failedMs: timeoutMs, outcome: "failed", timedOut: true };
   if (failedAt !== undefined)
     return { failedMs: Math.round(failedAt - pressAt), outcome: "failed" };
   if (firstWordAt === undefined || wholeAt === undefined)
@@ -177,11 +188,13 @@ export async function reportFigures(
 ): Promise<void> {
   const lines = [
     `${label}: press | outcome | first word ms | whole ms`,
-    ...figures.presses.map((press, index) =>
-      press.outcome === "shown"
-        ? `${index + 1} | shown | ${press.firstWordMs} | ${press.wholeMs}`
-        : `${index + 1} | failed after ${press.failedMs} ms | - | -`
-    ),
+    ...figures.presses.map((press, index) => {
+      if (press.outcome === "shown") {
+        return `${index + 1} | shown | ${press.firstWordMs} | ${press.wholeMs}`;
+      }
+      const ended = press.timedOut ? "timed out, showing nothing" : "failed";
+      return `${index + 1} | ${ended} after ${press.failedMs} ms | - | -`;
+    }),
     `${label}: shown ${figures.shown}, failed ${figures.failed}; first word p50 ${figures.firstWord.p50} p90 ${figures.firstWord.p90}; whole p50 ${figures.whole.p50} p90 ${figures.whole.p90}`,
   ];
   console.log(lines.join("\n"));
