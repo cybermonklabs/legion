@@ -3,55 +3,89 @@
 // sign-in cookie), records each result and writes each handoff with the real `dispatch` command
 // (packages/envoy-client/bin/dispatch.ts), publishes each pull-request event as the normalized
 // `pull_request` envelope on the run's own NATS, the one path Dispatch's delivery intake reads,
-// and reads every envelope Dispatch's outbox publishes on `notifications.dispatch.issue.ACME-1.>`,
-// which holds the subject the Legion daemon's durable consumes (`notifications.dispatch.issue.>`).
+// reads every envelope Dispatch's outbox publishes on `notifications.dispatch.issue.ACME-1.>`,
+// which holds the subject the Legion daemon's durable consumes (`notifications.dispatch.issue.>`),
+// and reads what the check states settler stored with psql on the run's own database.
 //
 //   CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN=<token> \
 //     CHECK_STATES_PUBLISH_E2E_DATABASE_URL=<dsn> \
 //     [CHECK_STATES_PUBLISH_E2E_CASES=<case>[,<case>...]] \
 //     bun scripts/e2e/check-states-publish.ts <dispatch-url> <nats-url> <fake-github-url>
 //
+// The server withholds the check.state_changed event (the header of
+// packages/envoy/internal/dispatch/api/check_states.go says why): its settler stores each change
+// of a state in check_states, naming no event (event_seq 0), and deletes the marks of
+// check_states_owed it settled, but appends no check.state_changed in either form, and a `test`
+// handoff waits for no check state and stores no check_states_serial. So each case reads the state
+// the settler stored and finds no check.state_changed envelope. A release may append the event
+// again once its rollback target knows the type; then the cases that read the event's envelope and
+// the handoff's serial, and the handoff's wait for the states its tester's results changed, come
+// back in place of these.
+//
 // The issue is ACME-1, whose Verification document holds the two `before_merge` checks k1 and k2,
 // and whose one pull request, acme/app#70 on the branch legion/ACME-1, is at the head H1 and moves
-// to the head H2. Every check.state_changed payload the run reads is parsed with
-// CheckStateChangedEventPayloadSchema of packages/contracts, and a payload the schema refuses
-// fails the case that reads it.
+// to the head H2.
+//
+// "No envelope" is none in a window that ends at the envelope of a later event of ACME-1: a
+// comment the driver posts once it has read the state stored (the sentinel), in a case that writes
+// a test handoff too, since the handoff waits for no state. A build that appends the event commits
+// it in the transaction that stores the state, so its id is below that later event's, and the outbox
+// sends an issue's events to the issue's topic family one at a time in id order (planChains' chain
+// of ownerTopicKey, and sendChains, in packages/envoy/internal/dispatch/outbox/batch.go): its state
+// envelope comes first whatever the timing. The later envelope has 30 s to come, and a window it
+// does not end within them fails the case, since such a window shows nothing.
 //
 // The cases, in this order, each run alone or after the others: a case first brings the pull
 // request to the head it needs (opened at H1, then pushed from H1 to H2), once a run, and waits
-// for the states that publishes. CHECK_STATES_PUBLISH_E2E_CASES chooses them (a comma- or
-// space-separated list; every case when it is unset or empty); a name that is no case exits 2.
+// for the states of k1 and k2 stored there. CHECK_STATES_PUBLISH_E2E_CASES chooses them (a comma-
+// or space-separated list; every case when it is unset or empty); a name that is no case exits 2.
+// "Stored" below is the row of check_states of the check at the head, with the pull requests the
+// row of check_state_sets at that head names, read once ACME-1 owes no mark of check_states_owed,
+// within 30 s of the write.
 //   - open-head: the `opened` envelope at H1, then a fail of k1 recorded with `dispatch result`:
-//     one envelope of k1 at H1, no for fail, naming #70. The case then retracts that fail and reads
-//     k1 at H1 back to no for no_result, so the pass of former-head counts alone there;
+//     k1 at H1 stored no for fail, naming acme/app and [70], and no envelope. The case then
+//     retracts that fail: k1 at H1 stored no for no_result, and no envelope, so the pass of
+//     former-head counts alone there;
 //   - former-head: the `synchronize` envelope from H1 to H2, then a pass of k1 at H1, the head #70
-//     left: one envelope of k1 at H1, yes from the tester;
-//   - no-change: a pass of k2 at H2, which publishes one envelope, yes; then the same pass again,
-//     which publishes no envelope of k2 at H2 within 10 s;
-//   - test-handoff: a fail of k2 at H2, then at once `dispatch handoff-write --phase test`: the
-//     envelope of k2 at H2 comes before the `handoff.recorded` envelope, in the issue's log and on
-//     the bus, and GET /api/v1/handoffs/{id} of the handoff that envelope names carries
-//     check_states_serial equal to the serial of k2's envelope;
+//     left: k1 at H1 stored yes from the tester, and no envelope;
+//   - no-change: a pass of k2 at H2: stored yes from the tester, and no envelope; then the same pass
+//     again: stored as it was once its mark is settled, and no envelope. The case then retracts the
+//     two passes: k2 at H2 stored no for no_result, and no envelope, so the fail of test-handoff
+//     counts alone there;
+//   - test-handoff: a fail of k2 at H2, then at once `dispatch handoff-write --phase test`: it exits
+//     0 within 20 s with one new test handoff, whose check_states_serial is unset: the stored
+//     column null, and GET /api/v1/handoffs/{id} without that member; then k2 at H2 stored no for
+//     fail, and no envelope;
 //   - test-handoff-unsettled: the settler's lease of ACME-1 held on a connection of the driver's
 //     own (duty.Exclusive's two-key lock, the namespace "LOOP" and hashtext('check-states:ACME-1')),
-//     a pass of k1 at H2, then `dispatch handoff-write --phase test`: it exits 1 naming
-//     CHECK_STATES_UNSETTLED once the server's 30 s wait ends, and the issue holds no new test
-//     handoff; with the lease let go, the envelope of k1 at H2 comes, and a second `dispatch
-//     handoff-write --phase test` exits 0 with one new test handoff whose check_states_serial is
-//     that envelope's serial.
+//     a pass of k1 at H2, then `dispatch handoff-write --phase test`: it exits 0 within 20 s with
+//     one new test handoff whose check_states_serial is unset as in test-handoff, while k1 at H2 is
+//     still stored as it was before the pass and ACME-1 still owes the pass's mark: a test handoff
+//     waits for no check state. With the lease let go, k1 at H2 stored yes from the tester, and no
+//     envelope. A build whose test handoff waits for its issue's due marks fails it: there the
+//     handoff exits 1 naming CHECK_STATES_UNSETTLED once its 30 s wait ends.
+// Every state a case reads stored names no event (event_seq 0), which the case asserts after its
+// window. A no-envelope, event_seq or serial assertion that fails does not stop its case: the case
+// goes on through the retractions that leave the issue as the next case needs it, and its FAIL
+// line names each such failure. So a build that appends the event fails every case it lets reach
+// its window on its no-envelope assertion, and on no state an earlier case left; a build whose test
+// handoff also waits for its issue's due marks fails test-handoff-unsettled before its window, on
+// the handoff's exit code.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; a summary
-// follows, and the exit status is 1 when any case failed. A step outside the cases that fails (the
-// sign-in, the project, the fake GitHub's seed, the delivery intake's bind, the issue's seed)
-// exits 2 naming it.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+// follows, counting every check.state_changed envelope the run read, the setup's heads included,
+// and the exit status is 1 when any case failed or the run read any such envelope. A step outside
+// the cases that fails (the sign-in, the project, the fake GitHub's seed, the delivery intake's
+// bind, the issue's seed) exits 2 naming it.
 import { connect, StringCodec } from "nats";
-// By path: the root package does not depend on @legion/contracts. The namespace import defers
-// the schema lookup until a state payload arrives, so a base with no publisher or schema runs
-// the cases and fails their assertions. A missing schema still refuses any state payload.
-import * as issueContracts from "../../packages/contracts/src/dispatch-api-issues";
+import {
+  commandText,
+  type DispatchRun,
+  dispatchRunner,
+  printed,
+  runDatabase,
+  type Stored,
+} from "./check-states-publish-processes";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -92,14 +126,17 @@ if (unknown.length > 0) {
 }
 const chosen = new Set<string>(asked.length === 0 ? caseNames : asked);
 
-/** How long an envelope a write causes may take to come: the settle runs on the write's own
- *  notification, and the outbox publishes within its tick. */
+/** How long a case waits for the settler to store what a write changed and settle every mark
+ *  ACME-1 owes: a settle runs on the write's own notification, else on the sweep a second later. */
+const settleWaitMs = 30_000;
+/** How long the envelope that ends a window may take to come: the outbox publishes an event
+ *  within its tick of the event's commit. */
 const envelopeWaitMs = 30_000;
-/** How long a case listens past the first envelope it waited for, so that a second envelope of
- *  the same check and head, which would break "one envelope", has come by the time it counts. */
-const quietMs = 3_000;
-/** How long no-change listens for an envelope its second pass must not cause. */
-const noChangeMs = 10_000;
+/** How soon `dispatch handoff-write --phase test` exits after it starts: a test handoff waits for
+ *  no check state, so it answers within the 20 s the command waits on a write that answers nothing
+ *  before it asks again under the write's key (DISPATCH_WRITE_RETRY.silenceMs in
+ *  packages/envoy-client/src/dispatch-http.ts), as the server of legion-envoy-v37.0.0 answers it. */
+const handoffAtOnceMs = 20_000;
 /** How long the setup waits for the delivery intake to bind its durable after the server answers. */
 const intakeBindWaitMs = 60_000;
 const pollMs = 100;
@@ -114,11 +151,16 @@ const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
 /** The commit the default branch ends at, which heads no pull request. */
 const mainHead = "a0".repeat(20);
-/** duty.Exclusive's lease, a session-level two-key advisory lock: the namespace "LOOP"
- *  (duty's leaseNamespace, 0x4C4F4F50) and the hashtext of the lease's name, which for a settle
- *  of an issue is "check-states:" and the issue's key (api's checkStatesLeasePrefix). */
-const leaseNamespace = 0x4c4f4f50;
-const settlerLease = `check-states:${issue}`;
+
+/** The run's own database, read and locked with psql, and this checkout's `dispatch` command run
+ *  as the run's session (check-states-publish-processes.ts). */
+const { holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
+  issue,
+  note,
+  pollMs,
+  url: databaseUrl,
+});
+const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUrl });
 
 type Json = Record<string, unknown>;
 
@@ -126,14 +168,12 @@ const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
 /** One event of ACME-1 as an envelope of the outbox carried it: where it came in the order the
- *  run read the bus, the event's id in the issue's log, its type and payload, and for a
- *  check.state_changed event the payload as the contract's schema read it, or why it refused it. */
+ *  run read the bus, the event's id in the issue's log, its type and its payload. */
 interface Seen {
   readonly arrival: number;
   readonly id: number;
   readonly type: string;
   readonly payload: Json;
-  readonly refused?: string;
 }
 
 /** Every event of ACME-1 the bus carried, once each, in the order the run read them. */
@@ -153,20 +193,8 @@ void (async () => {
         continue;
       }
       seenIDs.add(id);
-      const type = String(event.type);
       const payload = (event.payload ?? {}) as Json;
-      if (type !== "check.state_changed") {
-        seen.push({ arrival: seen.length, id, payload, type });
-        continue;
-      }
-      let refused: string | undefined;
-      try {
-        const parsed = issueContracts.CheckStateChangedEventPayloadSchema.safeParse(payload);
-        if (!parsed.success) refused = parsed.error.message;
-      } catch (error) {
-        refused = error instanceof Error ? error.message : String(error);
-      }
-      seen.push({ arrival: seen.length, id, payload, refused, type });
+      seen.push({ arrival: seen.length, id, payload, type: String(event.type) });
     } catch (error) {
       process.stderr.write(
         `an envelope on ${message.subject} did not decode: ${error instanceof Error ? error.message : error}\n`
@@ -227,57 +255,6 @@ function issuePath(rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(issue)}${rest}`;
 }
 
-/** What one run of the `dispatch` command answered: its exit code and what it printed. */
-interface DispatchRun {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** This checkout's `dispatch` command. */
-const dispatchCommand = join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts");
-
-/** Runs the `dispatch` command with `argv` against the run's own server as the run's session,
- *  with `stdin` on its standard input, and answers its exit code and what it printed, whatever
- *  the code. It gets a home of its own and the variables that name its host, its session and the
- *  server, so no envoy.json, token file or session state of the caller's is read. */
-async function runDispatch(argv: readonly string[], stdin?: string): Promise<DispatchRun> {
-  const home = mkdtempSync(join(tmpdir(), "check-states-publish-cli-"));
-  try {
-    const child = Bun.spawn([process.execPath, dispatchCommand, ...argv], {
-      env: {
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: session,
-        DISPATCH_TOKEN: agentToken,
-        DISPATCH_URL: dispatchUrl,
-        HOME: home,
-        PATH: process.env.PATH ?? "",
-      },
-      stderr: "pipe",
-      stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-      stdout: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, stderr, stdout };
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
-}
-
-/** The command line `dispatch` with `argv`, as a FAIL line names it. */
-function commandText(argv: readonly string[]): string {
-  return `dispatch ${argv.join(" ")}`;
-}
-
-/** What a run printed, as one FAIL line carries it. */
-function printed(run: DispatchRun): string {
-  return `stdout ${JSON.stringify(run.stdout.trim())}, stderr ${JSON.stringify(run.stderr.trim())}`;
-}
-
 /** Records `verdict` of `check` at `commit` with `dispatch result`, as the tester: the run's
  *  session holds the tester role of ACME-1, and Dispatch stores the role its recording session
  *  holds on the issue. A pass states its negative control, which a `before_merge` pass needs. */
@@ -317,9 +294,12 @@ async function recordResult(
 const handoffBody = `${JSON.stringify({ summary: "The check states publish proof's test handoff." })}\n`;
 const handoffArgv = ["handoff-write", "--issue", issue, "--phase", "test", "--body-file", "-"];
 
-/** Writes the test handoff with `dispatch handoff-write`, its body on stdin. */
-function writeTestHandoff(): Promise<DispatchRun> {
-  return runDispatch(handoffArgv, handoffBody);
+/** Writes the test handoff with `dispatch handoff-write`, its body on stdin, and answers the run
+ *  and how long it took, in milliseconds. */
+async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }> {
+  const started = performance.now();
+  const run = await runDispatch(handoffArgv, handoffBody);
+  return { run, tookMs: performance.now() - started };
 }
 
 /** ACME-1's test handoffs, newest first, as GET /api/v1/issues/{key}/handoffs lists them. */
@@ -332,12 +312,43 @@ async function testHandoffs(): Promise<{ id: string; version: number }[]> {
   return listed.filter((handoff) => handoff.phase === "test");
 }
 
-/** The check_states_serial GET /api/v1/handoffs/{id} answers, read with the agent token. */
-async function handoffSerial(id: string): Promise<number | undefined> {
-  const handoff = (await asSession("GET", `/api/v1/handoffs/${encodeURIComponent(id)}`)) as {
-    check_states_serial?: number;
-  };
-  return handoff.check_states_serial;
+/** The one test handoff of ACME-1 that `before` does not hold; fails unless exactly one is new. */
+async function newTestHandoff(
+  before: readonly { id: string }[]
+): Promise<{ id: string; version: number }> {
+  const added = (await testHandoffs()).filter(
+    (handoff) => !before.some((old) => old.id === handoff.id)
+  );
+  if (added.length !== 1) {
+    throw new Error(`${issue} holds ${added.length} new test handoff(s), want 1`);
+  }
+  const [handoff] = added as [{ id: string; version: number }];
+  note(`${issue} holds one new test handoff, ${handoff.id} (version ${handoff.version})`);
+  return handoff;
+}
+
+/** Fails the case, going on (failLater), unless the handoff `id` leaves its check states serial
+ *  unset: its stored check_states_serial null, and GET /api/v1/handoffs/{id}, read with the agent
+ *  token, without the check_states_serial member, which a read leaves out for a null serial. */
+async function checkNoSerial(id: string): Promise<void> {
+  const stored = await sql(
+    `select coalesce(check_states_serial::text, 'null') from handoffs where id = '${id}'`
+  );
+  const read = (await asSession("GET", `/api/v1/handoffs/${encodeURIComponent(id)}`)) as Json;
+  const carried = Object.hasOwn(read, "check_states_serial")
+    ? `carries check_states_serial ${JSON.stringify(read.check_states_serial)}`
+    : "";
+  note(
+    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v1/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
+  );
+  if (stored !== "null") {
+    failLater(
+      `handoff ${id} stores check_states_serial ${stored === "" ? "nothing, having no row" : stored}, want null: this release stores no serial`
+    );
+  }
+  if (carried !== "") {
+    failLater(`GET /api/v1/handoffs/${id} ${carried}, want no such member`);
+  }
 }
 
 /** Publishes one normalized `pull_request` envelope of #70, the shape Envoy relays and the shape
@@ -381,18 +392,6 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   return subject;
 }
 
-/** The check.state_changed events of `check` at `head` read after the first `after`. */
-function statesOf(after: number, check: string, head: string): Seen[] {
-  return seen
-    .slice(after)
-    .filter(
-      (event) =>
-        event.type === "check.state_changed" &&
-        event.payload.check === check &&
-        event.payload.head === head
-    );
-}
-
 /** Waits, bounded, for `found` to answer an event from what the bus carried, and answers it. */
 async function awaitSeen(
   found: () => Seen | undefined,
@@ -406,86 +405,190 @@ async function awaitSeen(
   }
 }
 
-/** A state event in the words a case prints and compares. */
+/** A state event in the words a case prints. */
 function stateText(event: Seen): string {
   const p = event.payload;
-  const roles = Array.isArray(p.roles) && p.roles.length > 0 ? ` from ${p.roles.join(", ")}` : "";
-  return `${p.check} at ${String(p.head).slice(0, 12)} of ${p.repo} ${JSON.stringify(p.pull_requests)}: ${p.state}${p.reason === "" ? "" : ` for ${p.reason}`}${roles}, serial ${p.serial} (event ${event.id})`;
+  return `${p.check} at ${String(p.head).slice(0, 12)}: ${p.state}${p.reason ? ` for ${p.reason}` : ""}, serial ${p.serial} (event ${event.id}, arrival ${event.arrival + 1})`;
 }
 
-/** The one state event of `check` at `head` that `what` causes: it waits for the first, listens
- *  `quietMs` more, and fails unless exactly one came and the contract's schema reads it. */
-async function oneState(after: number, check: string, head: string, what: string): Promise<Seen> {
-  const first = await awaitSeen(() => statesOf(after, check, head)[0]);
-  if (first === undefined) {
+/** Posts a comment on ACME-1 as the session, the sentinel, and answers its comment.created
+ *  envelope, which ends the window of every case (storedWithNoEnvelope). A comment is in no table
+ *  a check state is computed from, so it marks nothing owed. */
+async function sentinel(what: string): Promise<Seen> {
+  const posted = (await asSession("POST", issuePath("/comments"), {
+    body: `The check states proof's sentinel after ${what}.`,
+  })) as Json;
+  const id = String(posted.id);
+  const end = await awaitSeen(() =>
+    seen.find((event) => event.type === "comment.created" && event.payload.id === id)
+  );
+  if (end === undefined) {
     throw new Error(
-      `no check.state_changed envelope of ${check} at ${head.slice(0, 12)} came within ${envelopeWaitMs / 1_000} s of ${what}`
+      `no comment.created envelope of the sentinel comment ${id} came within ${envelopeWaitMs / 1_000} s, so the window after ${what} has no end and shows nothing`
     );
   }
-  await Bun.sleep(quietMs);
-  const all = statesOf(after, check, head);
-  for (const event of all) note(`envelope: ${stateText(event)}`);
-  if (all.length !== 1) {
-    throw new Error(
-      `${all.length} check.state_changed envelopes of ${check} at ${head.slice(0, 12)} came after ${what}, want 1`
-    );
-  }
-  if (first.refused !== undefined) {
-    throw new Error(`CheckStateChangedEventPayloadSchema refuses the payload: ${first.refused}`);
-  }
-  return first;
+  return end;
 }
 
-/** Fails where the event's state, reason or roles are not what is wanted. */
-function want(event: Seen, state: string, reason: string, roles: readonly string[]): void {
-  const p = event.payload;
-  const got = `${p.state}/${p.reason}/${JSON.stringify(p.roles)}/${JSON.stringify(p.pull_requests)}/${p.repo}`;
-  const wanted = `${state}/${reason}/${JSON.stringify(roles)}/[${pullRequest}]/${repo}`;
-  if (got !== wanted) {
-    throw new Error(
-      `the envelope reads ${got} (state/reason/roles/pull requests/repo), want ${wanted}`
+/** Fails the case, going on (failLater), where a check.state_changed envelope of ACME-1 came after
+ *  the first `after`, by the time `end`, the envelope of a later event, came: the window a build
+ *  that appends the event always fills (the header says why). */
+function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
+  const states = seen.slice(after).filter((event) => event.type === "check.state_changed");
+  for (const event of states) note(`envelope: ${stateText(event)}`);
+  const window = `the ${end.type} envelope (event ${end.id}, arrival ${end.arrival + 1}) that ends the window`;
+  if (states.length > 0) {
+    failLater(
+      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${window}, want none: this release appends no check.state_changed`
     );
+    return;
   }
+  note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${window}`);
 }
 
-/** Waits for the first state event of each of k1 and k2 at `head` after `after`. */
-async function awaitHeadStates(after: number, head: string, what: string): Promise<void> {
-  for (const check of ["k1", "k2"]) {
-    const event = await awaitSeen(() => statesOf(after, check, head)[0]);
-    if (event === undefined) {
+/** A stored state in the words a case prints. */
+function storedText(check: string, head: string, stored: Stored | undefined): string {
+  if (stored === undefined) return `${check} at ${head.slice(0, 12)}: nothing stored`;
+  const roles = stored.roles.length > 0 ? ` from ${stored.roles.join(", ")}` : "";
+  return `${check} at ${head.slice(0, 12)} of ${stored.repo} ${JSON.stringify(stored.pull_requests)}: ${stored.state}${stored.reason === "" ? "" : ` for ${stored.reason}`}${roles}, event_seq ${stored.event_seq}`;
+}
+
+/** What a case compares of a stored state: state/reason/roles/pull requests/repository. */
+function storedKey(stored: Stored | undefined): string {
+  if (stored === undefined) return "nothing";
+  return `${stored.state}/${stored.reason}/${JSON.stringify(stored.roles)}/${JSON.stringify(stored.pull_requests)}/${stored.repo}`;
+}
+
+/** The state a case wants stored, in storedKey's words. */
+function wanted(state: string, reason: string, roles: readonly string[]): string {
+  return `${state}/${reason}/${JSON.stringify(roles)}/[${pullRequest}]/${repo}`;
+}
+
+/** Waits, bounded, until ACME-1 owes no mark and each check of `checks` at `head` is stored as
+ *  `accepts` takes it, and answers what is stored, in the order of `checks`. The marks are read
+ *  first: the settle that deletes the last one stores its states in the same transaction, so a
+ *  state read after it is the one that settle left. `want` says what `accepts` takes, in the error
+ *  a wait that runs out throws. */
+async function awaitStates(
+  head: string,
+  checks: readonly string[],
+  accepts: (stored: Stored | undefined) => stored is Stored,
+  want: string,
+  what: string
+): Promise<Stored[]> {
+  const deadline = Date.now() + settleWaitMs;
+  for (;;) {
+    const owed = await owedMarks();
+    const states: (Stored | undefined)[] = [];
+    for (const check of checks) states.push(await storedState(check, head));
+    const texts = checks.map((check, index) => storedText(check, head, states[index]));
+    if (owed === 0 && states.every(accepts)) {
+      for (const text of texts) note(`stored: ${text}`);
+      note(`${issue} owes no check states mark`);
+      return states;
+    }
+    if (Date.now() >= deadline) {
+      const read = texts.map((text, index) => `${text} (${storedKey(states[index])})`).join(", ");
       throw new Error(
-        `no check.state_changed envelope of ${check} at ${head.slice(0, 12)} came within ${envelopeWaitMs / 1_000} s of ${what}`
+        `${settleWaitMs / 1_000} s after ${what}, ${read}, and ${issue} owes ${owed} check states mark(s), want ${want} and none owed`
       );
     }
-    note(`envelope: ${stateText(event)}`);
+    await Bun.sleep(pollMs);
   }
+}
+
+/** Waits, bounded, until ACME-1 owes no mark and `check` at `head` is stored as `want`, and
+ *  answers what is stored (awaitStates). */
+async function awaitStored(
+  check: string,
+  head: string,
+  want: string,
+  what: string
+): Promise<Stored> {
+  const accepts = (stored: Stored | undefined): stored is Stored =>
+    stored !== undefined && storedKey(stored) === want;
+  return (await awaitStates(head, [check], accepts, want, what))[0] as Stored;
+}
+
+/** Fails the case, going on (failLater), unless `stored` names no event: event_seq 0, since this
+ *  release appends none. */
+function checkNamesNoEvent(check: string, head: string, stored: Stored): void {
+  if (stored.event_seq !== 0) {
+    failLater(
+      `${check} at ${head.slice(0, 12)} is stored with event_seq ${stored.event_seq}, want 0: this release appends no event for it to name`
+    );
+  }
+}
+
+/** `what`, a write, changed `check` at `head` to `want`: it is stored and ACME-1 owes no mark, no
+ *  check.state_changed envelope came in the window the sentinel ends, and the state names no
+ *  event. */
+async function storedWithNoEnvelope(
+  after: number,
+  check: string,
+  head: string,
+  want: string,
+  what: string
+): Promise<void> {
+  const stored = await awaitStored(check, head, want, what);
+  checkNoStateEnvelope(after, await sentinel(what), what);
+  checkNamesNoEvent(check, head, stored);
+}
+
+/** Waits, bounded, until ACME-1 owes no mark and both k1 and k2 are stored at `head`
+ *  (awaitStates). */
+async function awaitHeadStored(head: string, what: string): Promise<void> {
+  const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
+  await awaitStates(head, ["k1", "k2"], accepts, "both stored", what);
+}
+
+/** The checks of a test handoff the session wrote after a result, whose settle it does not wait
+ *  for: the run exited 0 within handoffAtOnceMs, ACME-1 holds exactly one new test handoff, and
+ *  that handoff's check states serial is unset. A build whose test handoff waits for its issue's
+ *  due marks exits 1 naming CHECK_STATES_UNSETTLED where they do not settle within its wait. */
+async function checkTestHandoff(
+  written: { run: DispatchRun; tookMs: number },
+  before: readonly { id: string }[]
+): Promise<void> {
+  const { run, tookMs } = written;
+  const took = `${Math.round(tookMs)} ms`;
+  if (run.code !== 0) {
+    throw new Error(
+      `${commandText(handoffArgv)} exited ${run.code} after ${took}, want 0 at once: a test handoff waits for no check state: ${printed(run)}`
+    );
+  }
+  note(`dispatch handoff-write --phase test exited 0 after ${took}: ${run.stdout.trim()}`);
+  if (tookMs >= handoffAtOnceMs) {
+    throw new Error(
+      `${commandText(handoffArgv)} exited 0 after ${took}, want within ${handoffAtOnceMs / 1_000} s: a test handoff waits for no check state`
+    );
+  }
+  await checkNoSerial((await newTestHandoff(before)).id);
 }
 
 let opened = false;
 let pushed = false;
 
-/** Opens #70 at H1 with the `opened` envelope, once a run, and waits for the first states of k1
- *  and k2 there. */
+/** Opens #70 at H1 with the `opened` envelope, once a run, and waits for the states of k1 and k2
+ *  stored there. */
 async function ensureOpened(): Promise<void> {
   if (opened) return;
   opened = true;
-  const after = seen.length;
   const subject = await publishPullRequest({
     action: "opened",
     head_sha: H1,
     updated_at: new Date(Date.now() - 120_000).toISOString(),
   });
   note(`published #${pullRequest}'s opened envelope at H1 ${H1.slice(0, 12)} on ${subject}`);
-  await awaitHeadStates(after, H1, "the opened envelope");
+  await awaitHeadStored(H1, "the opened envelope");
 }
 
 /** Pushes #70 from H1 to H2 with the `synchronize` envelope, once a run, after opening it, and
- *  waits for the first states of k1 and k2 at H2. */
+ *  waits for the states of k1 and k2 stored at H2. */
 async function ensurePushed(): Promise<void> {
   await ensureOpened();
   if (pushed) return;
   pushed = true;
-  const after = seen.length;
   const subject = await publishPullRequest({
     action: "synchronize",
     before: H1,
@@ -495,98 +598,36 @@ async function ensurePushed(): Promise<void> {
   note(
     `published #${pullRequest}'s synchronize envelope from H1 ${H1.slice(0, 12)} to H2 ${H2.slice(0, 12)} on ${subject}`
   );
-  await awaitHeadStates(after, H2, "the synchronize envelope");
+  await awaitHeadStored(H2, "the synchronize envelope");
 }
 
-/** The id of ACME-1's newest result of `check` at `commit` with `verdict`. */
-async function resultID(check: string, commit: string, verdict: string): Promise<string> {
+/** The ids of ACME-1's unretracted results of `check` at `commit` with `verdict`; fails where
+ *  there is none. */
+async function resultIDs(check: string, commit: string, verdict: string): Promise<string[]> {
   const body = (await asSession("GET", issuePath("/results"))) as {
-    checks: { block_id: string; results?: { id: string; commit_sha: string; verdict: string }[] }[];
+    checks: {
+      block_id: string;
+      results?: { id: string; commit_sha: string; verdict: string; retracted?: unknown }[];
+    }[];
   };
-  const found = body.checks
-    .find((block) => block.block_id === check)
-    ?.results?.find((result) => result.commit_sha === commit && result.verdict === verdict);
-  if (found === undefined) throw new Error(`${issue} holds no ${verdict} of ${check} at ${commit}`);
-  return found.id;
-}
-
-/** Runs one statement against the run's own database with psql and answers what it printed,
- *  rows bare and columns separated by `|` (`-tA`). */
-async function sql(statement: string): Promise<string> {
-  const child = Bun.spawn(
-    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { stderr: "pipe", stdout: "pipe" }
-  );
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`psql exited ${code}: ${stderr.trim()}`);
-  return stdout.trim();
-}
-
-/** The application_name of the connection that holds the settler's lease, by which the lock's
- *  holder is told from a settle's own lease connection in pg_locks. */
-const leaseHolderName = "check-states-publish-lease";
-/** How many sessions named `leaseHolderName` hold the settler's lease of ACME-1, which is the lock
- *  duty's leaseHeld reads (pg_locks' objsubid 2 for a two-key advisory lock). */
-const leaseHeldQuery = `select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-  where l.locktype = 'advisory' and l.granted and l.objsubid = 2
-    and l.classid = ${leaseNamespace}::oid and l.objid = hashtext('${settlerLease}')::oid
-    and a.application_name = '${leaseHolderName}'`;
-
-/** A connection of the driver's own that holds the settler's lease of ACME-1, as another
- *  process's settle holds it: one psql session, alive until `release`. */
-interface HeldLease {
-  release(): Promise<void>;
-}
-
-/** Takes the settler's lease of ACME-1 on a psql session of its own and answers once pg_locks
- *  shows that session holding it. It takes the lock with pg_advisory_lock, the waiting form of the
- *  pg_try_advisory_lock a settle takes, so a settle running at that moment ends first and the
- *  session holds the lease the moment it is free. The hold is read from pg_locks, by the
- *  session's application_name, rather than from what psql prints, which the driver discards. */
-async function holdSettlerLease(): Promise<HeldLease> {
-  const child = Bun.spawn(["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
-    env: { ...process.env, PGAPPNAME: leaseHolderName },
-    stderr: "pipe",
-    stdin: "pipe",
-    stdout: "ignore",
-  });
-  child.stdin.write(`select pg_advisory_lock(${leaseNamespace}, hashtext('${settlerLease}'));\n`);
-  await child.stdin.flush();
-  const deadline = Date.now() + 10_000;
-  while ((await sql(leaseHeldQuery)) !== "1") {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `psql ended before it held ${settlerLease}: ${await new Response(child.stderr).text()}`
-      );
-    }
-    if (Date.now() >= deadline) {
-      child.kill();
-      throw new Error(`the driver's psql session does not hold ${settlerLease} after 10 s`);
-    }
-    await Bun.sleep(pollMs);
+  const found = (body.checks.find((block) => block.block_id === check)?.results ?? [])
+    .filter(
+      (result) =>
+        result.commit_sha === commit && result.verdict === verdict && result.retracted == null
+    )
+    .map((result) => result.id);
+  if (found.length === 0) {
+    throw new Error(`${issue} holds no unretracted ${verdict} of ${check} at ${commit}`);
   }
-  note(`holding the settler's lease ${settlerLease} on a psql session of the driver's own`);
-  let released = false;
-  return {
-    async release() {
-      if (released) return;
-      released = true;
-      child.stdin.write(
-        `select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`
-      );
-      await child.stdin.end();
-      const code = await child.exited;
-      const left = await sql(leaseHeldQuery);
-      note(
-        `let the settler's lease go (psql exited ${code}; sessions of the driver holding it: ${left})`
-      );
-      if (left !== "0") throw new Error(`the driver's psql session still holds ${settlerLease}`);
-    },
-  };
+  return found;
+}
+
+/** Retracts each result of `ids` as the session, for `reason`. */
+async function retract(ids: readonly string[], what: string, reason: string): Promise<void> {
+  for (const id of ids) {
+    await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
+    note(`retracted ${what} (${id})`);
+  }
 }
 
 function note(line: string): void {
@@ -595,19 +636,32 @@ function note(line: string): void {
 
 const results: { name: string; ok: boolean }[] = [];
 
+/** The failures of the running case that let it go on: a check.state_changed envelope, a stored
+ *  event_seq or a handoff's serial, where this release differs from one that appends the event.
+ *  The case's later steps leave the issue as the next case needs it whatever these found, so a
+ *  build that appends fails each case on them, not on what an earlier case left. */
+let failures: string[] = [];
+
+function failLater(why: string): void {
+  note(`fails: ${why}`);
+  failures.push(why);
+}
+
 async function runCase(name: CaseName, body: () => Promise<void>): Promise<void> {
   if (!chosen.has(name)) return;
   console.log(`== ${name}`);
   const started = Date.now();
-  let failure: string | undefined;
+  failures = [];
   try {
     await body();
   } catch (error) {
-    failure = error instanceof Error ? error.message : String(error);
+    failures.push(error instanceof Error ? error.message : String(error));
   }
-  results.push({ name, ok: failure === undefined });
+  results.push({ name, ok: failures.length === 0 });
   const seconds = Math.round((Date.now() - started) / 1_000);
-  console.log(failure === undefined ? `ok ${name} (${seconds}s)` : `FAIL ${name}: ${failure}`);
+  console.log(
+    failures.length === 0 ? `ok ${name} (${seconds}s)` : `FAIL ${name}: ${failures.join("; ")}`
+  );
 }
 
 // --- setup ---------------------------------------------------------------------------------------
@@ -707,172 +761,122 @@ await runCase("open-head", async () => {
   await ensureOpened();
   const after = seen.length;
   await recordResult("k1", "fail", H1);
-  const event = await oneState(after, "k1", H1, "the fail of k1 at H1");
-  want(event, "no", "fail", []);
+  await storedWithNoEnvelope(after, "k1", H1, wanted("no", "fail", []), "the fail of k1 at H1");
   // The pass former-head records at H1 must count there alone, so this fail is retracted, and
-  // k1 at H1 reads no for no_result again.
+  // k1 at H1 is stored no for no_result again.
   const retractAfter = seen.length;
-  const id = await resultID("k1", H1, "fail");
-  await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, {
-    reason: "The proof's open-head case leaves k1 at H1 with no result.",
-  });
-  note(`retracted the fail of k1 at H1 (${id})`);
-  want(await oneState(retractAfter, "k1", H1, "the retraction"), "no", "no_result", []);
+  await retract(
+    await resultIDs("k1", H1, "fail"),
+    "the fail of k1 at H1",
+    "The proof's open-head case leaves k1 at H1 with no result."
+  );
+  await storedWithNoEnvelope(
+    retractAfter,
+    "k1",
+    H1,
+    wanted("no", "no_result", []),
+    "the retraction"
+  );
 });
 
 await runCase("former-head", async () => {
   await ensurePushed();
   const after = seen.length;
   await recordResult("k1", "pass", H1);
-  const event = await oneState(after, "k1", H1, "the pass of k1 at H1, the head #70 left");
-  want(event, "yes", "", ["tester"]);
+  await storedWithNoEnvelope(
+    after,
+    "k1",
+    H1,
+    wanted("yes", "", ["tester"]),
+    "the pass of k1 at H1, the head #70 left"
+  );
 });
 
 await runCase("no-change", async () => {
   await ensurePushed();
+  const yes = wanted("yes", "", ["tester"]);
   const after = seen.length;
   await recordResult("k2", "pass", H2);
-  want(await oneState(after, "k2", H2, "the first pass of k2 at H2"), "yes", "", ["tester"]);
+  await storedWithNoEnvelope(after, "k2", H2, yes, "the first pass of k2 at H2");
+  // The same pass again changes no state: its mark is settled, and the state stays as stored.
   const again = seen.length;
   await recordResult("k2", "pass", H2);
-  await Bun.sleep(noChangeMs);
-  const second = statesOf(again, "k2", H2);
-  for (const event of second) note(`envelope: ${stateText(event)}`);
-  if (second.length > 0) {
-    throw new Error(
-      `the same pass again published ${second.length} envelope(s) of k2 at H2 within ${noChangeMs / 1_000} s, want none`
-    );
-  }
-  note(`no envelope of k2 at H2 in the ${noChangeMs / 1_000} s after the same pass again`);
+  await storedWithNoEnvelope(again, "k2", H2, yes, "the same pass of k2 at H2 again");
+  // The fail test-handoff records at H2 must count there alone, so the two passes are retracted,
+  // and k2 at H2 is stored no for no_result again.
+  const retractAfter = seen.length;
+  await retract(
+    await resultIDs("k2", H2, "pass"),
+    "a pass of k2 at H2",
+    "The proof's no-change case leaves k2 at H2 with no result."
+  );
+  await storedWithNoEnvelope(
+    retractAfter,
+    "k2",
+    H2,
+    wanted("no", "no_result", []),
+    "the retractions"
+  );
 });
 
 await runCase("test-handoff", async () => {
   await ensurePushed();
+  const before = await testHandoffs();
   const after = seen.length;
   await recordResult("k2", "fail", H2);
-  const run = await writeTestHandoff();
-  if (run.code !== 0) {
-    throw new Error(`${commandText(handoffArgv)} exited ${run.code}, want 0: ${printed(run)}`);
-  }
-  note(`dispatch handoff-write --phase test: ${run.stdout.trim()}`);
-  const state = await awaitSeen(() => statesOf(after, "k2", H2)[0]);
-  const recorded = await awaitSeen(() =>
-    seen.slice(after).find((event) => event.type === "handoff.recorded")
+  await checkTestHandoff(await writeTestHandoff(), before);
+  await storedWithNoEnvelope(
+    after,
+    "k2",
+    H2,
+    wanted("no", "fail", []),
+    "the fail of k2 at H2 and the test handoff"
   );
-  if (state === undefined) {
-    throw new Error(
-      `no check.state_changed envelope of k2 at H2 came within ${envelopeWaitMs / 1_000} s of the fail of k2 at H2`
-    );
-  }
-  note(`envelope: ${stateText(state)} (read ${state.arrival + 1}th)`);
-  if (state.refused !== undefined) {
-    throw new Error(`CheckStateChangedEventPayloadSchema refuses the payload: ${state.refused}`);
-  }
-  if (recorded === undefined) {
-    throw new Error(`no handoff.recorded envelope came within ${envelopeWaitMs / 1_000} s`);
-  }
-  note(
-    `envelope: handoff.recorded of ${recorded.payload.handoff_id} (event ${recorded.id}, read ${recorded.arrival + 1}th)`
-  );
-  if (!(state.id < recorded.id && state.arrival < recorded.arrival)) {
-    throw new Error(
-      `k2's state event ${state.id} (read ${state.arrival + 1}th) does not come before handoff.recorded ${recorded.id} (read ${recorded.arrival + 1}th)`
-    );
-  }
-  const serial = await handoffSerial(String(recorded.payload.handoff_id));
-  note(`GET /api/v1/handoffs/${recorded.payload.handoff_id} carries check_states_serial ${serial}`);
-  if (serial !== state.payload.serial) {
-    throw new Error(
-      `the handoff's check_states_serial is ${serial}, want ${state.payload.serial}, the serial of k2's state event`
-    );
-  }
 });
 
 await runCase("test-handoff-unsettled", async () => {
   await ensurePushed();
   const before = await testHandoffs();
+  const prior = await storedState("k1", H2);
+  note(`stored before the pass: ${storedText("k1", H2, prior)}`);
   const after = seen.length;
   const lease = await holdSettlerLease();
   try {
     await recordResult("k1", "pass", H2);
-    const started = performance.now();
-    const first = await writeTestHandoff();
-    const elapsed = performance.now() - started;
+    await checkTestHandoff(await writeTestHandoff(), before);
+    const held = await storedState("k1", H2);
+    const owed = await owedMarks();
     note(
-      `the first dispatch handoff-write --phase test exited ${first.code} after ${Math.round(elapsed / 1_000)} s`
+      `once the test handoff was recorded, the lease still held: ${storedText("k1", H2, held)}; ${issue} owes ${owed} check states mark(s)`
     );
-    if (elapsed < 30_000) {
+    if (storedKey(held) !== storedKey(prior) || owed === 0) {
       throw new Error(
-        `the handoff answered after ${elapsed} ms, before the production 30-second fence elapsed`
+        `once the test handoff was recorded, with the settler's lease still held, k1 at H2 is stored as ${storedKey(held)} and ${issue} owes ${owed} mark(s), want ${storedKey(prior)} as before the pass and the pass's mark owed: the handoff shows nothing of a state it did not wait for`
       );
     }
-    const said = `${first.stdout}\n${first.stderr}`;
-    if (first.code !== 1 || !said.includes("CHECK_STATES_UNSETTLED")) {
-      throw new Error(
-        `${commandText(handoffArgv)} exited ${first.code}, want 1 naming CHECK_STATES_UNSETTLED: ${printed(first)}`
-      );
-    }
-    const between = await testHandoffs();
-    if (between.length !== before.length) {
-      throw new Error(
-        `${issue} holds ${between.length - before.length} new test handoff(s) after the refusal, want none`
-      );
-    }
-    const early = statesOf(after, "k1", H2);
-    if (early.length > 0) {
-      throw new Error(
-        `k1 at H2 was published while the settler's lease was held (${stateText(early[0] as Seen)}), so the hold kept nothing from settling`
-      );
-    }
-    note(`${issue} holds no new test handoff, and no state of k1 at H2 was published`);
+    note(
+      `${issue} holds the test handoff while k1 at H2 is stored as before the pass and its mark is owed`
+    );
   } finally {
     await lease.release();
   }
-  const state = await awaitSeen(() => statesOf(after, "k1", H2)[0]);
-  if (state === undefined) {
-    throw new Error(
-      `no check.state_changed envelope of k1 at H2 came within ${envelopeWaitMs / 1_000} s of the lease's release`
-    );
-  }
-  note(`envelope: ${stateText(state)}`);
-  if (state.refused !== undefined) {
-    throw new Error(`CheckStateChangedEventPayloadSchema refuses the payload: ${state.refused}`);
-  }
-  want(state, "yes", "", ["tester"]);
-  const second = await writeTestHandoff();
-  if (second.code !== 0) {
-    throw new Error(
-      `the second ${commandText(handoffArgv)} exited ${second.code}, want 0: ${printed(second)}`
-    );
-  }
-  note(`the second dispatch handoff-write --phase test: ${second.stdout.trim()}`);
-  const listed = await testHandoffs();
-  const added = listed.filter((handoff) => !before.some((old) => old.id === handoff.id));
-  if (added.length !== 1) {
-    throw new Error(`${issue} holds ${added.length} new test handoff(s), want 1`);
-  }
-  const [handoff] = added as [{ id: string; version: number }];
-  const serial = await handoffSerial(handoff.id);
-  note(
-    `GET /api/v1/handoffs/${handoff.id} (version ${handoff.version}) carries check_states_serial ${serial}`
+  await storedWithNoEnvelope(
+    after,
+    "k1",
+    H2,
+    wanted("yes", "", ["tester"]),
+    "the pass of k1 at H2, once the lease was let go"
   );
-  if (serial !== state.payload.serial) {
-    throw new Error(
-      `the handoff's check_states_serial is ${serial}, want ${state.payload.serial}, the serial of k1's state event`
-    );
-  }
 });
 
 // --- summary -------------------------------------------------------------------------------------
 
-const refused = seen.filter((event) => event.refused !== undefined);
-for (const event of refused) {
-  note(`event ${event.id}: CheckStateChangedEventPayloadSchema refuses it: ${event.refused}`);
-}
+const states = seen.filter((event) => event.type === "check.state_changed");
+for (const event of states) note(`envelope: ${stateText(event)}`);
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 console.log(
-  `summary: ${results.length - failed.length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}; ${seen.length} events of ${issue} read, ${copies} copies of one already read`
+  `summary: ${results.length - failed.length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}; ${seen.length} events of ${issue} read, ${states.length} of them check.state_changed (want none), ${copies} copies of one already read`
 );
 subscription.unsubscribe();
 await nats.close();
-process.exit(failed.length === 0 && refused.length === 0 ? 0 : 1);
+process.exit(failed.length === 0 && states.length === 0 ? 0 : 1);

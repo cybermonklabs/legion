@@ -122,6 +122,20 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
+The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
+It still expects the rows of the committed `conversation-kinds.frames.json`, the file whose SHA-256 the evidence must carry.
+Each expected row gets its own soft verdict live and after the reload, an absent row included, with no wait of its own, and the row attaches each phase's verdicts as `codex host frames, live` and `codex host frames, after a reload`.
+The run is a proof only when the page's own live socket carried exactly the evidence's frames and then its replay, less Dispatch's `relayedAt` stamp, with no end or refusal of the view, and the page then drew one row of each message it took and no other, with no body waiting for its parse and no uncaught error.
+A run short of that, or evidence that does not read, fails with an error that starts `invalid proof`, which is no result of the control.
+A merge base's own web runs the row from the head's copy of that spec and of `conversation-kinds.frames.json`:
+
+```bash
+cd packages/dispatch
+CODEX_BROWSER_HOST_FRAMES="$TMPDIR/merge-base-codex-frames.json" \
+  bun run e2e -- e2e/agent-codex-kinds.e2e.ts --project=chromium --workers 1
+```
+
 `DISPATCH_E2E_GITHUB_READ_THROUGH_URL=http://127.0.0.1:<port>/graphql` sends the GraphQL read of a GitHub line link's snippet from `e2e/fake-github.ts` to that loopback endpoint, in place of the fixture's `source_files`, and answers the endpoint's status and body.
 It is how a run reads real GitHub through the App with the dev sign-in still on: the endpoint, which its runner starts, holds the App's credential, and the read names its repository in its `owner` and `name` variables, so the endpoint can refuse any repository but the one it allows.
 The fake forwards no credential, still answers the installation lookup, the token mint and every other route from its fixture, and counts each forwarded read in `GET /__fixture/requests` as it counts its own.
@@ -213,6 +227,15 @@ not claim those checks ran.
 
 For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
 of CI that run its Bazel target must pass at the head to prove the change.
+
+Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
+(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
+read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
+modules (`:e2e_closure_srcs`) in the tree being built. A spec you add, remove or rename, or a
+module whose imports you change, needs no file written again. An import of a file outside
+`:e2e_closure_srcs` fails that build (a module under `e2e/__tests__/`, or a test file, is not in
+it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
+in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -333,8 +356,9 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
-job's browser half also use it because they run on the runner. On a machine
+name. dispatch-browser.yaml's visual, multiprocess and embedder jobs, and the
+Playwright targets that ci.yaml's test-x86_64 legs run on the host, also use
+it because they run on the runner. On a machine
 with a Postgres installation and no Docker, such as an issue pod or CI's shard
 and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
@@ -493,7 +517,7 @@ For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch
 `COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
 When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
-To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
+To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous and :e2e_cross_build_first_rollout in ci.yaml's test-x86_64 legs:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -504,6 +528,19 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
+The two cross-build targets run it under `e2e/own-network.sh`, in a network namespace of its own: on a machine where other containers start and stop, each one changes the host's addresses, Chromium then fails the page's waiting script downloads with `net::ERR_NETWORK_CHANGED`, and the page reloads itself under a row.
+A run by hand on such a machine does the same: `e2e/own-network.sh bun run e2e:multiprocess -- cross-build.multiprocess`.
+
+The namespace holds its loopback and one veth pair, and no address of the host's reaches it.
+It has no route off the machine and no DNS: the loopback carries every IP connection the rows make, where the harness's servers, its proxy and Chromium talk.
+The targets need nothing more, since Bazel hands them the built server and B's build is prepared before the namespace is made.
+A run by hand that builds the server itself (`e2e/run-server.sh` runs `go build` when `DISPATCH_E2E_SERVER_BIN` is unset) builds it in the namespace too, so its Go modules must already be in the module cache; one `go build ./cmd/dispatch` from `packages/envoy` on the host fills it.
+The veth pair is there because Chromium reads `navigator.onLine` as false with no link but the loopback; one end holds the fixed address `192.0.2.1/24` and neither end has an IPv6 address, so no address in the namespace changes.
+Each stack's Postgres is reached through a Unix socket, and Docker through its local Unix socket, which a network namespace does not change; a `DOCKER_HOST` on the host's TCP loopback would not reach the daemon from the namespace.
+Before the command the script prints the namespace it made, the caller's and each address in it, as lines that begin `own-network.sh:`, so a target's `test.log` shows, above its rows' results, the namespace they ran in.
+The script makes the namespace as the user who runs it, with util-linux's `unshare` (2.36 or later, for `--map-user`) and iproute2's `ip`, so the host must allow unprivileged user namespaces.
+While `kernel.apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04's AppArmor gives an unconfined program's new user namespace no capabilities, so the network namespace cannot be made; `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` lifts that, and each CI job that builds or tests runs it and fails unless an unprivileged user namespace then works (`.github/actions/setup-bazel`).
+Where the host refuses one, the script and its target fail with `unshare`'s error; they never run the rows on the host's network.
 
 The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
 
@@ -681,6 +718,8 @@ Every existing compatibility, migration, first-rollout, roll and rollback assert
 | Two-build route walks, both directions | First visit: document from the page process, entry bytes of that document's build from the asset process. |
 | Both focus rows | First page of the focused A or B tab. |
 | Given-pair rolls and applicable retention-pair rolls, both directions | Outgoing tab before the stop, plus a fresh survivor tab after it. The outgoing tab stays in its original document for every lazy-file and route assertion. |
+| Residuals R-1, R-2 | B's page against A's API, the context's first B page. Its entry chunk names B's build, and its document sockets open on A. |
+| Saved edits (c-pages, the root's test) | B's page against A's API, the context's first B page. The later pass against B's API loads B's entry from the context's cache, so it records no measurement. In both passes, before and after the prune's reload, its entry chunk names B's build and its document sockets open on that pass's server. |
 
 Later same-side navigations do not replace a first served measurement with a cached entry.
 The measured same-tab switches already install HTTP routes for their fault scenarios, including the retired tab's held label save before its reload.
