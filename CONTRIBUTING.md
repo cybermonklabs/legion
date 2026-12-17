@@ -38,7 +38,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 
-- A pull request labelled `priority` is enqueued as soon as it is approved and its run, which the approval starts, passes, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
+- A pull request labelled `priority` is enqueued as soon as it is approved, with GitHub's jump option (`enqueuePullRequest` with `jump: true`), which puts it at the front of the queue and rebuilds every merge group in progress; the identity needs the "Jump to the front of the queue" permission (`jump_merge_queue`).
   If GitHub refuses the jump, the pull request is enqueued without it and someone with that permission moves it to the front.
   The queue removes an entry that no longer merges onto the entries ahead of it.
   An entry whose own merge group fails stays while a later group that holds it can pass, since the queue's HEADGREEN grouping merges it with that group; otherwise the queue removes it.
