@@ -27,10 +27,11 @@ as this check.
 
 On a pull request, the gate job (.github/scripts/ci-targets/gate.py) decides beside `targets`
 whether the run tests at all, so a selection's `started` names the jobs its route would start, and
-the gate's record, gate.json in the run's ci-gate artifact, says whether they did: a run whose gate
-decided anything but `test` started no test job, and its inventory is empty, with the line that
-says why. A download without the ci-gate artifact reads such a run by its selection alone, and
-each leg it owes is then missing; `gh run download <run> -p ci-gate` adds the record.
+the gate's record, gate.json in the run's ci-gate-<attempt> artifact (one each attempt), says
+whether they did: the newest attempt's governs the legs that ran last, and a run whose gate decided
+anything but `test` started no test job, so its inventory is empty, with the line that says why. A
+download without the ci-gate artifacts reads such a run by its selection alone, and each leg it
+owes is then missing; `gh run download <run> -p 'ci-gate-*'` adds the records.
 """
 
 import json
@@ -179,11 +180,16 @@ def read_selection(directory, run_id):
 
 
 def gate_decision(directory, run_id):
-    """The decision of the run's pull-request gate, from <directory>/ci-gate/gate.json, or None
-    where the download holds no gate record (every route but a pull request's has none)."""
-    path = Path(directory) / GATE_ARTIFACT / GATE_FILE
-    if not path.exists():
+    """The decision of the run's pull-request gate, from the newest attempt's
+    <directory>/ci-gate-<attempt>/gate.json, or None where the download holds no gate record
+    (every route but a pull request's has none)."""
+    attempts = sorted((int(path.name.rsplit("-", 1)[1]), path) for path in Path(directory).glob(f"{GATE_ARTIFACT}-*")
+                      if path.name.rsplit("-", 1)[1].isdigit())
+    if not attempts:
         return None
+    path = attempts[-1][1] / GATE_FILE
+    if not path.exists():
+        raise Unreadable(f"{attempts[-1][1]} holds no {GATE_FILE}, so whether run {run_id} tested is unknown")
     try:
         gate = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:

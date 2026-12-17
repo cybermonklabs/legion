@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1587,7 +1588,8 @@ class Gate(unittest.TestCase):
         self.assertEqual({job: jobs[job]["needs"] for job in TEST_JOBS}, {job: ["gate", "targets"] for job in TEST_JOBS})
         self.assertEqual([step.get("run") or step.get("uses", "").split("@")[0] for step in gate["steps"]],
                          ["actions/checkout", ".github/scripts/ci-targets/gate.sh", "actions/upload-artifact"])
-        self.assertEqual(gate["steps"][2]["with"]["name"], "ci-gate")
+        self.assertEqual(gate["steps"][2]["with"]["name"], "ci-gate-${{ github.run_attempt }}")
+        self.assertNotIn("overwrite", gate["steps"][2]["with"])
         self.assertEqual(set(gate["outputs"]), {"tests", "decision", "check", "why"})
         tokened = [(name, step.get("id") or step.get("name")) for name, job in jobs.items()
                    for step in job.get("steps") or [] if "GH_TOKEN" in (step.get("env") or {})]
@@ -1638,37 +1640,55 @@ class Gate(unittest.TestCase):
     ROWS = None
 
     def step_outputs(self):
-        """Each row of gate_verdicts run through the real gate.py decide, as the gate step would: the
-        step outputs it appends to GITHUB_OUTPUT."""
+        """Each row run through the real gate.sh (pr-state.sh, gate.py decide, cancel-runs.sh) over
+        the stand-in GitHub that gate.test.sh uses (ci-targets/fake-gh.py), as the gate step runs:
+        the step outputs it appends to GITHUB_OUTPUT."""
         if Gate.ROWS is None:
-            head, other = HEAD_SHA, "e" * 40
-
-            def state(labels=(), review="APPROVED"):
-                return {"head": head, "labels": list(labels), "review_decision": review, "draft": False, "state": "OPEN"}
-
-            passed = {"verdicts": [{"run": 7, "conclusion": "success"}], "runs": []}
-            testing = {"verdicts": [], "runs": [{"id": 8, "status": "in_progress", "decision": "test"}]}
-            rows = [("push", head, False, state(), None), ("push", head, True, state(), None),
-                    ("push", other, False, state(), None), ("push", head, False, state([GATE.HELD_LABEL]), passed),
-                    ("push", head, False, state([GATE.HELD_LABEL]), GATE.NO_RUNS), ("held-label", head, False, state(), passed),
-                    ("held-label", head, False, state(), testing), ("push", head, False, state(review="REVIEW_REQUIRED"), None)]
+            head, other, held, me = HEAD_SHA, "e" * 40, GATE.HELD_LABEL, 900
+            # action, label, event head, draft, labels now, review now, other runs (id, status),
+            # verdicts (run, conclusion), records (run, decision).
+            rows = [("synchronize", None, head, False, [], "APPROVED", [], [], []),
+                    ("synchronize", None, head, True, [], "APPROVED", [], [], []),
+                    ("synchronize", None, other, False, [], "APPROVED", [], [], []),
+                    ("synchronize", None, head, False, [held], "APPROVED", [(7, "completed")], [(7, "success")], [(7, "test")]),
+                    ("synchronize", None, head, False, [held], "APPROVED", [], [], []),
+                    ("unlabeled", held, head, False, [], "APPROVED", [(7, "completed")], [(7, "success")], [(7, "test")]),
+                    ("unlabeled", held, head, False, [], "APPROVED", [(8, "in_progress")], [], [(8, "test")]),
+                    ("synchronize", None, head, False, [], "REVIEW_REQUIRED", [], [], [])]
             outputs = []
-            for kind, event_head, draft, read, runs in rows:
+            for action, label, event_head, draft, labels, review, others, verdicts, records in rows:
                 with tempfile.TemporaryDirectory(prefix="ci-route-gate-") as directory:
                     files = Path(directory)
-                    payload = {"action": "unlabeled" if kind == "held-label" else "synchronize",
-                               "pull_request": {"number": 42, "draft": draft, "head": {"sha": event_head}}}
-                    if kind == "held-label":
-                        payload["label"] = {"name": GATE.HELD_LABEL}
+                    fake = files / "fake"
+                    (files / "bin").mkdir()
+                    shutil.copy(SCRIPTS / "ci-targets/fake-gh.py", files / "bin/gh")
+                    (files / "bin/gh").chmod(0o755)
+                    for run, decision in records:
+                        (fake / "artifacts" / str(run) / "ci-gate-1").mkdir(parents=True)
+                        (fake / "artifacts" / str(run) / "ci-gate-1" / "gate.json").write_text(
+                            json.dumps({"run_id": str(run), "run_attempt": "1", "decision": decision}))
+                    fake.mkdir(exist_ok=True)
+                    (fake / "state.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {
+                        "headRefOid": head, "isDraft": draft, "state": "OPEN", "reviewDecision": review,
+                        "labels": {"totalCount": len(labels), "nodes": [{"name": name} for name in labels]}}}}}))
+                    mine = {"head_repository": {"full_name": "o/r"}, "pull_requests": [{"number": 42}], "run_attempt": 1}
+                    (fake / "runs.json").write_text(json.dumps({"workflow_runs": [
+                        {"id": run, "head_sha": head, "status": status, **mine}
+                        for run, status in [(me, "in_progress"), *others]]}))
+                    (fake / "checks.json").write_text(json.dumps({"check_runs": [
+                        {"app": {"id": 15368}, "status": "completed", "conclusion": conclusion,
+                         "details_url": f"https://github.com/o/r/actions/runs/{run}/job/1"} for run, conclusion in verdicts]}))
+                    payload = {"action": action, "pull_request": {"number": 42, "draft": draft,
+                                                                  "head": {"sha": event_head, "ref": "feature/x"}}}
+                    if label:
+                        payload["label"] = {"name": label}
                     (files / "event.json").write_text(json.dumps(payload))
-                    (files / "state.json").write_text(json.dumps(read))
-                    if runs is not None:
-                        (files / "runs.json").write_text(json.dumps(runs))
-                    subprocess.run([sys.executable, str(SCRIPTS / "ci-targets/gate.py"), "decide", "--event",
-                                    str(files / "event.json"), "--state", str(files / "state.json"), "--head-runs",
-                                    str(files / "runs.json"), "--out", str(files / "record")],
-                                   env={**os.environ, "GITHUB_OUTPUT": str(files / "output")}, check=True,
-                                   capture_output=True, text=True)
+                    subprocess.run(["bash", str(SCRIPTS / "ci-targets/gate.sh")], check=True, capture_output=True, text=True,
+                                   env={**os.environ, "PATH": f"{files / 'bin'}:{os.environ['PATH']}", "FAKE_DIR": str(fake),
+                                        "FAKE_CALLS": str(files / "calls"), "GH_TOKEN": "t", "GITHUB_REPOSITORY": "o/r",
+                                        "GH_RETRY_SECONDS": "0", "GITHUB_EVENT_PATH": str(files / "event.json"),
+                                        "GITHUB_RUN_ID": str(me), "GITHUB_RUN_ATTEMPT": "1", "RUNNER_TEMP": str(files),
+                                        "GITHUB_OUTPUT": str(files / "output"), "TMPDIR": str(files)})
                     outputs.append(dict(line.split("=", 1) for line in (files / "output").read_text().splitlines()))
             Gate.ROWS = outputs
         return Gate.ROWS
@@ -1689,40 +1709,56 @@ class Gate(unittest.TestCase):
         return needs
 
     def untested_passes(self, document):
-        """Each decision of a run that tests nothing, through the wiring, that starts a test job or
-        leaves a passing check named ci-ok."""
+        """Each decision of a run that tests nothing, through the wiring, that starts a test job,
+        leaves a passing check named ci-ok, or posts a failed check named ci-ok where no earlier
+        pass needs failing (a draft, an approval missing, another run testing the head, a hold over
+        no pass): only an older head and a hold over a pass may post a plain ci-ok, failed."""
         case = next(case for case in CASES if case.name == "pull request")
         step = next(step for step in document["jobs"]["ci-ok"]["steps"] if step.get("name") == "Judge every job of this run")
         faults = []
         for outputs in self.step_outputs():
-            if outputs["decision"] in ("test", "tested-before"):
+            decision = outputs["decision"]
+            if decision in ("test", "tested-before"):
                 continue
             needs = self.wired(document, outputs)
             context = {**case.context(document), "needs": needs}
             begun = {name for name, outcome in started(document, case, False, needs["gate"]["outputs"]["tests"]).items()
                      if outcome != "skipped"}
             if begun & WORK_JOBS:
-                faults.append((outputs["decision"], "starts", sorted(begun & WORK_JOBS)))
+                faults.append((decision, "starts", sorted(begun & WORK_JOBS)))
             name = interpolate(document["jobs"]["ci-ok"]["name"], Evaluator(context))
             env = {key: interpolate(value, Evaluator(context)) for key, value in step["env"].items()
                    if key in ("DECISION", "CHECK", "WHY")}
             judged = Verdict().verdict({job: "success" for job in EVERY_JOB - {"ci-ok"}}, decision=env["DECISION"],
                                        check=env["CHECK"], why=env["WHY"])
-            if name == "ci-ok" and judged.returncode == 0:
-                faults.append((outputs["decision"], "passes ci-ok"))
+            if name == "ci-ok":
+                if judged.returncode == 0:
+                    faults.append((decision, "passes ci-ok"))
+                elif not (decision == "stale" or decision == "held" and outputs["check"] == "ci-ok"):
+                    faults.append((decision, "posts a failed ci-ok"))
         return faults
 
     def test_the_gate_reaches_the_test_jobs_and_ci_ok_through_the_wiring(self):
-        self.assertEqual([outputs["decision"] for outputs in self.step_outputs()],
-                         ["test", "draft", "stale", "held", "held", "tested-before", "testing-now", "unapproved"])
+        self.assertEqual([(outputs["decision"], outputs["check"]) for outputs in self.step_outputs()], [
+            ("test", "ci-ok"), ("draft", GATE.NOT_TESTED["draft"]), ("stale", "ci-ok"), ("held", "ci-ok"),
+            ("held", GATE.NOT_TESTED["held"]), ("tested-before", "ci-ok"), ("testing-now", "ci-ok (run 8 tests this head)"),
+            ("unapproved", GATE.NOT_TESTED["unapproved"])])
         self.assertEqual(self.untested_passes(load(CI_TEXT)), [])
         # The controls: ci-ok's decision wired to an output the gate never writes lets a hold and an
-        # older head pass ci-ok; targets' tests wired to the selection starts every test job.
+        # older head pass ci-ok; targets' tests wired to the selection starts every test job; and
+        # ci-ok named and judged without the gate's check (the draft runs before the gate named
+        # it) posts a failed plain ci-ok for a draft, a hold over no pass, another run's test and
+        # a missing approval.
         verdictless = mutate(("decision: ${{ steps.gate.outputs.decision }}", "decision: ${{ steps.gate.outputs.verdict }}"))
         self.assertEqual(self.untested_passes(verdictless), [("stale", "passes ci-ok"), ("held", "passes ci-ok")])
         selectless = mutate(("tests: ${{ steps.gate.outputs.tests }}", "tests: ${{ steps.gate.outputs.test }}"))
         self.assertEqual({fault[0] for fault in self.untested_passes(selectless) if fault[1] == "starts"},
                          {"draft", "stale", "held", "testing-now", "unapproved"})
+        checkless = mutate(("(needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)')", "'ci-ok'"),
+                           ("CHECK: ${{ needs.gate.outputs.check }}", "CHECK: ''"))
+        self.assertEqual(self.untested_passes(checkless), [("draft", "posts a failed ci-ok"), ("held", "posts a failed ci-ok"),
+                                                          ("testing-now", "posts a failed ci-ok"),
+                                                          ("unapproved", "posts a failed ci-ok")])
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

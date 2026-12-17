@@ -117,11 +117,10 @@ jobs:
         run: .github/scripts/ci-targets/gate.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ci-gate
+          name: ci-gate-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-gate-record/gate.json
           if-no-files-found: error
           retention-days: 90
-          overwrite: true
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
   # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
   targets:

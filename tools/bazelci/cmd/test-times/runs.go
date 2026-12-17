@@ -187,19 +187,30 @@ func (l leg) unreported(results map[string]bool) []string {
 	return missing
 }
 
-// gateDecision is the decision of the run's pull-request gate, from <dir>/ci-gate/gate.json
-// (.github/scripts/ci-targets/gate.py), or "" where the download holds no gate record: every route
-// but a pull request's has none. A run whose gate decided anything but `test` started no test job,
-// whatever its selection's `started` says, since targets selects beside the gate
-// (.github/scripts/leg_selection.py holds the same rule). A record that is not JSON, or is another
-// run's, is an error.
+// gateDecision is the decision of the run's pull-request gate, from the newest attempt's
+// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py uploads one each attempt),
+// or "" where the download holds no gate record: every route but a pull request's has none. A run
+// whose gate decided anything but `test` started no test job, whatever its selection's `started`
+// says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the same
+// rule). A record that is missing from its artifact, is not JSON, or is another run's, is an error.
 func gateDecision(dir, id string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "ci-gate", "gate.json"))
-	if errors.Is(err, os.ErrNotExist) {
+	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
+	if err != nil {
+		return "", err
+	}
+	newest, name := 0, ""
+	for _, d := range dirs {
+		attempt, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "ci-gate-"))
+		if err == nil && attempt > newest {
+			newest, name = attempt, filepath.Base(d)
+		}
+	}
+	if name == "" {
 		return "", nil
 	}
+	data, err := os.ReadFile(filepath.Join(dir, name, "gate.json"))
 	if err != nil {
-		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json: %w", id, err)
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
 	}
 	var gate struct {
 		RunID    json.Number `json:"run_id"`
@@ -208,10 +219,10 @@ func gateDecision(dir, id string) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := decoder.Decode(&gate); err != nil {
-		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json: %w", id, err)
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
 	}
 	if gate.RunID.String() != id || gate.Decision == nil {
-		return "", fmt.Errorf("run %s: UNKNOWN: ci-gate/gate.json is no gate record of run %s", id, id)
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json is no gate record of run %s", id, name, id)
 	}
 	return *gate.Decision, nil
 }

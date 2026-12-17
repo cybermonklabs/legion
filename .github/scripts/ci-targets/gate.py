@@ -113,7 +113,7 @@ def read_head_runs(path):
     """pr-state.sh's read of the head's other runs: each plain ci-ok verdict at the head, one for
     each run of this pull request's ci.yaml (the newest attempt's: GitHub's `filter=latest`), with
     its conclusion (`verdicts`); and each other run of ci.yaml at the head with its status and its
-    gate decision, null where its ci-gate artifact of its current attempt holds none (`runs`).
+    gate decision, null where its current attempt's ci-gate-<attempt> artifact holds none (`runs`).
     Unread, it holds nothing and says so (`unread`): the gate then counts no pass and no run, and
     a hold fails the plain ci-ok, since a pass it could not read may stand at the head."""
     runs = read_json(path, "the head's other runs")
@@ -173,11 +173,13 @@ def decide_run(kind, event_head, draft, state, head_runs):
                 f"head exists, {head}, whose own run tests it")
     if HELD_LABEL in state["labels"]:
         passed = standing_pass(head_runs)
-        if passed or head_runs.get("unread"):
-            held_over = f"run {passed}'s pass" if passed else "any pass, which could not be read,"
-            return ("held", CHECK, head, passed, f"the merge window holds this pull request (label {HELD_LABEL}), so this "
-                    f"run ran no test, and its ci-ok fails so that {held_over} at {head} does not admit it to the "
-                    "queue while held; the merge-window check run names the holder")
+        going = [run["id"] for run in head_runs["runs"] if run["status"] != "completed"]
+        if passed or going or head_runs.get("unread"):
+            held_over = (f"run {passed}'s pass" if passed else f"the pass run {going[0]} could still post" if going
+                         else "any pass, which could not be read,")
+            return ("held", CHECK, head, passed or (going[0] if going else None), f"the merge window holds this pull "
+                    f"request (label {HELD_LABEL}), so this run ran no test, and its ci-ok fails so that {held_over} at "
+                    f"{head} does not admit it to the queue while held; the merge-window check run names the holder")
         return ("held", NOT_TESTED["held"], head, None, f"the merge window holds this pull request (label {HELD_LABEL}), "
                 "so this run ran no test; the merge-window check run names the holder")
     if kind == "held-label":

@@ -9,8 +9,8 @@
 # manifest (with the download that writes it), one that is not JSON or not one object, one of
 # another run, one that does not say it is complete, one with no legs, a started job with no leg,
 # and a leg with no labels. The manifests are written here as targets.py writes them. A pull
-# request's run whose gate record (ci-gate/gate.json) decided anything but `test` started no test
-# job and reads clean and empty; a record of another run, or not JSON, is refused.
+# request's run whose newest gate record (ci-gate-<attempt>/gate.json) decided anything but `test`
+# started no test job and reads clean and empty; a record of another run, not JSON, or missing, is refused.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -166,14 +166,15 @@ class Refusals(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
-    """A pull request's run whose gate (gate.json in its ci-gate artifact) decided that it tests
-    nothing started no test job, whatever its selection's `started` says: its inventory is empty."""
+    """A pull request's run whose gate (gate.json in its newest ci-gate-<attempt> artifact) decided
+    that it tests nothing started no test job, whatever its selection's `started` says: its
+    inventory is empty."""
 
-    def gated(self, decision, run_id="7", text=None):
-        manifest = Manifest(started=sorted(ALL), legs=ALL)
-        (manifest.dir / "ci-gate").mkdir()
-        (manifest.dir / "ci-gate" / "gate.json").write_text(
-            text if text is not None else json.dumps({"run_id": run_id, "run_attempt": "1", "decision": decision}))
+    def gated(self, decision, run_id="7", text=None, attempt=1, manifest=None):
+        manifest = manifest or Manifest(started=sorted(ALL), legs=ALL)
+        (manifest.dir / f"ci-gate-{attempt}").mkdir()
+        (manifest.dir / f"ci-gate-{attempt}" / "gate.json").write_text(
+            text if text is not None else json.dumps({"run_id": run_id, "run_attempt": str(attempt), "decision": decision}))
         return manifest
 
     def test_a_run_that_tests_nothing_reads_clean_and_empty(self):
@@ -190,9 +191,19 @@ class Gate(unittest.TestCase):
         # The control: without the gate record the same no-test run reads as every leg owed.
         self.assertEqual(len(Manifest(started=sorted(ALL), legs=ALL).legs()[0]), 4)
 
-    def test_a_gate_record_of_another_run_or_no_json_is_refused(self):
+    def test_the_newest_attempts_record_governs(self):
+        # An approval's re-run: attempt 1 tested nothing, attempt 2 tested; attempt 2's legs ran.
+        rerun = self.gated("test", attempt=2, manifest=self.gated("unapproved", attempt=1))
+        self.assertEqual(len(rerun.legs()[0]), 4)
+        held = self.gated("held", attempt=10, manifest=self.gated("test", attempt=9))
+        self.assertEqual(held.legs()[0], [])
+
+    def test_a_gate_record_of_another_run_no_json_or_none_is_refused(self):
+        empty = Manifest(started=sorted(ALL), legs=ALL)
+        (empty.dir / "ci-gate-1").mkdir()
         for manifest, want in ((self.gated("held", run_id="8"), "is no gate record of run 7"),
-                               (self.gated("held", text="{"), "cannot be read as JSON")):
+                               (self.gated("held", text="{"), "cannot be read as JSON"),
+                               (empty, "holds no gate.json")):
             with self.subTest(want):
                 with self.assertRaises(leg_selection.Unreadable) as raised:
                     manifest.legs()
