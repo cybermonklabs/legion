@@ -19,9 +19,14 @@
 -- restores the column with its default and the state check that admits stopped, which that release
 -- names and writes, stops again each task this migration recorded and no boot has moved, drops
 -- stopped_task_backlogs, and deletes this migration's version row, so the roll forward runs this
--- file again and records the same tasks. A task a boot already moved stays where its issue's backlog
--- left it, a state that release reads; the rows deleted stay deleted, since that release queues them
--- again where it stops a task. A repeated way back is safe.
+-- file again and records the same tasks. A task a boot already moved to backlog stays where that
+-- move left it, a state that release reads; the rows deleted stay deleted, since that release
+-- queues them again where it stops a task. Two things it cannot restore: a stopped task of an
+-- earlier run stays left, since this migration recorded none, and each task it stops again has
+-- the column's default, an empty stopped_reason, so that release names its stop with no reason
+-- ("…was stopped: "). A repeated way back is safe. A roll forward after a boot that moved every
+-- recorded issue records nothing, since the way back writes the state back only for a task the
+-- boot had not reached.
 --
 -- begin;
 -- alter table plan_tasks add column if not exists stopped_reason text not null default '';

@@ -109,13 +109,12 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
 // held notice on this task datum. The owner's escalation keeps the unknown origin, with its reason
 // on the issue's copy, read back, and the escalated issue keeps its slot under the rule of held
-// alone, so the way back keeps the copies of the three holds, each null held_from with it, and
-// the plan of the hold from admitted and of the escalated one, and gives each hold of no phase
+// alone, so the way back keeps the copies of the three holds, each null held_from with it, and the
+// plan of the hold from admitted, and gives each hold of no phase, the escalated one among them,
 // back the record the release before held of it, a hold with no plan rows, which that release's
-// writer takes as given. The roll forward, with no write of the release before between, writes
-// the held plans of one task again from the copies and knows the origin unknown again, and the
-// escalated task, whose rows the way back kept, stands as it stood. Its reason is read back
-// through the issue's copy.
+// writer takes as given. The roll forward, with no write of the release before between, writes the
+// held plans of one task again from the copies and knows the origin unknown again, the escalated
+// task's with it, whose reason is read back through the issue's copy.
 //
 // The fault it catches is an unknown origin read as the admitted of no act (its control:
 // record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
@@ -189,8 +188,8 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it", got, want)
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
-		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0", "LEGION-323 default held '' 0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the plan tasks after the way back = %q, want %q: the plans of the hold from admitted and of the escalated task stay, each hold of no phase has none", got, want)
+		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan tasks after the way back = %q, want %q: the plan of the hold from admitted stays, each hold of no phase has none", got, want)
 	}
 	if got := textRows(t, pool, `select count(*)::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
@@ -206,7 +205,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, unknown, record.Hold{}, phase.Held, record.TaskHeld, true)
 	assertLegacyHold(t, pool, admitted, record.Hold{From: phase.Admitted}, phase.Admitted, record.TaskHeld, false)
-	escalatedStands(false)
+	escalatedStands(true)
 }
 
 // The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that

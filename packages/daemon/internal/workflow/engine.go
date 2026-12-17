@@ -1512,10 +1512,11 @@ func leavesAPhase(role claim.Role) bool {
 	return claim.IsDeploymentRole(role)
 }
 
-// reportedRun resolves the completion's own run before consulting the claim's newer work.
+// reportedRun resolves the completion's own run before consulting the claim's newer work, and
+// answers its phase and the run (the zero Run where the claim names none).
 // Facts with no entry, or no stored run at that entry, keep RunOfClaim's discovery fallback.
 // The run's stored role determines its phase even if its plan has changed since its start.
-func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete) (phase.Phase, record.StepRef, error) {
+func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete) (phase.Phase, record.Run, error) {
 	var run record.Run
 	var ran bool
 	var err error
@@ -1523,22 +1524,22 @@ func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact i
 		if fact.Entry > 0 {
 			run, ran, err = e.store.RunOfEntry(ctx, tx, s.issue.Key, s.issue.Generation, token, fact.Role, fact.Entry)
 			if err != nil {
-				return "", run.Ref, err
+				return "", run, err
 			}
 		}
 		if !ran {
 			run, ran, err = e.store.RunOfClaim(ctx, tx, s.issue.Key, s.issue.Generation, token)
 			if err != nil {
-				return "", run.Ref, err
+				return "", run, err
 			}
 		}
 		if ran {
 			if at, known := run.Phase(); known {
-				return at, run.Ref, nil
+				return at, run, nil
 			}
 		}
 	}
-	return s.at(), run.Ref, nil
+	return s.at(), run, nil
 }
 
 // ranUnreported says whether the role of row, its row where issue's task stands, started its step
@@ -1744,13 +1745,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// reported is the phase this completion is of: the phase of the run its claim runs or last ran
 	// (reportedRun), which is the task's own where the run is open there and,
 	// for a run the task has moved on without, the phase of that run's place, which pastCompletion
-	// answers. At step, a completion is current only from the role of the running step
-	// (TaskScope.stepIsOf).
-	reported, ref, err := e.reportedRun(ctx, tx, s, fact)
+	// answers. At step, a completion is current only from the role of the running step or from the
+	// open run of the task's place (TaskScope.worksStep).
+	reported, run, err := e.reportedRun(ctx, tx, s, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	current := reported == at && s.stepIsOf(fact.Role)
+	current := reported == at && s.worksStep(run, fact.Role)
 	if !current {
 		if now, err := e.pastCompletion(ctx, tx, s, row, entry, fact); err != nil || now != nil {
 			return intake.Result{Refusal: now}, err
@@ -1863,7 +1864,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	if !current {
-		if err := e.reportEndedStep(ctx, tx, s, ref, fact.HandoffRecord); err != nil {
+		if err := e.reportEndedStep(ctx, tx, s, run.Ref, fact.HandoffRecord); err != nil {
 			return intake.Result{}, err
 		}
 		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
@@ -1885,7 +1886,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, nil
 	}
 	if lateAttestation {
-		return intake.Result{}, e.deliverLateAttestationReport(ctx, tx, s, row, ref)
+		return intake.Result{}, e.deliverLateAttestationReport(ctx, tx, s, row, run.Ref)
 	}
 	// Only this task's transition can name the completion's next worker. The scope ends before
 	// the fact's settlers run, which may start other work the completion merely made ready.
@@ -4390,10 +4391,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
 	// each open defect reported in this generation (carryReturn), which the start task of the phase
 	// it reaches names: the returned work takes them, and this generation's merge ends them (D7).
-	// A failed step's rerun of itself (Walk.reruns) counts no pass, no round and no pair, and tells
-	// no owner: its prompt carries the limit (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
+	// A failed step's rerun of itself (Walk.reruns) counts the task's pass, which tells each attempt
+	// of the step from the last in the completion's key (api/handoff.go), and no round, no pair, no
+	// hook and no notice: its prompt carries the limit
+	// (dispatch://INFRA-3570/comment/c8416581-2cac-492c-85ef-d7502c095c32).
 	rerun := w.reruns(row)
 	var carried []record.Defect
+	if movedBack && rerun {
+		if err := e.countRerunPass(ctx, tx, s); err != nil {
+			return err
+		}
+	}
 	if movedBack && !rerun {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
 			return err
@@ -4511,9 +4519,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		}
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
+	startReason := withChangeReasons(withCarried(reason, carried), changing)
+	if rerun {
+		reruns, err := e.store.StepReruns(ctx, tx, s.taskID, row.ToPlace, from)
+		if err != nil {
+			return err
+		}
+		startReason = withRerunLimit(startReason, w.Task, row.ToPlace.Position, reruns+2)
+	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(w)),
-			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
+			StartReason: startReason, StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: notice}); err != nil {
 		return err
 	}

@@ -361,7 +361,11 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
 	})
 
-	t.Run("a version that replaces the task default writes the node of a", func(t *testing.T) {
+	// The task default runs on the project's default steps, so a later version may change its text
+	// and nothing it started (plan.RunningChange); such a version writes the run's node again, as
+	// the owner's version 1 of the task default. A version that removes the running default is
+	// refused (TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask).
+	t.Run("a version that changes the text of the running task default writes its node again", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -371,9 +375,14 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		firstStep(t, pool, engine, root.Key)
 		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
 
-		mustTake(t, "version 1, which replaces default with a", apply(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "planner", "implementer", "reviewer"))))
-		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, ownersNode(1))
+		given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget, as the owner says.", "planner"))
+		given.Plan.Tasks[0].ID, given.Plan.Tasks[0].Steps = plan.DefaultTask, nil
+		mustTake(t, "version 1, which changes the text of default", apply(planID(root.Key, root.Generation, 1), given))
+		nodes := planWrites(t, pool, root.Key)
+		if len(nodes) != 2 || !reflect.DeepEqual(nodes[0], defaults) || nodes[1].Source != record.PlanSourceOwner ||
+			len(nodes[1].Tasks) != 1 || nodes[1].Tasks[0].ID != plan.DefaultTask {
+			t.Fatalf("the plan nodes of %s after version 1 = %+v, want the default node, then the owner's node of the task default", root.Key, nodes)
+		}
 	})
 
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {

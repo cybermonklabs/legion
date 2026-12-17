@@ -96,6 +96,47 @@ func TestALaterVersionChangesARunningTasksStepsThatHaveNotStartedAndItsNextAttem
 	})
 }
 
+// A later version may give the running step's next attempt another role of the same phase (design
+// row 2): task a, `implementer critic`, running at its critic's step, takes version 2,
+// `implementer checker`, each a role of the plan of the type review, which runs as step. The
+// critic's attempt runs on and is judged as the attempt it is, by the role of its own run: its fail
+// is taken and moves the task back to its implementer, and the implementer's pass starts the
+// checker at step 2.
+//
+// The fault it catches is a completion judged by the role the stored step names now, under which
+// the critic's report moves nothing and no checker ever starts, so the task stands at step 2 with
+// no worker (its control: TaskScope.worksStep answering the step's role alone).
+func TestARenameOfTheRunningStepsRoleTakesItsAttemptAndStartsTheNewRoleNext(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	givenAs := func(version int, review string) intake.PlanGiven {
+		given := ownersPlan(t, root.Key, root.Generation, version, givenTask(t, "Build the widget.", "implementer", review))
+		given.Plan.Roles = []plan.PlanRole{{Name: review, Type: plan.TypeReview, Prompt: "Review the change."}}
+		return given
+	}
+	mustTake(t, "version 1", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), givenAs(1, "critic")))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	reportsAtEntry(t, pool, engine, "implement-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	critic := roleEntryRowOf(t, pool, engine, root.Key, "critic")
+
+	mustTake(t, "version 2, which renames the running step's role", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 2), givenAs(2, "checker")))
+	if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+		t.Fatalf("task a after version 2 is %s at %+v, want running at step 2", task.State, task.Place)
+	}
+	reportsAtEntry(t, pool, engine, "review-1", root.Key, root.Generation, "critic", "fail", stepCommitX, critic.Entry)
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+
+	reportsAtEntry(t, pool, engine, "implement-2", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	starts := roleStartsOf(t, pool, root.Key, "checker")
+	if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, "Step 2 of 2: checker.") {
+		t.Fatalf("the checker's starts after the implementer's pass = %+v, want one whose task names step 2 as checker", starts)
+	}
+}
+
 // implementingTask is LEGION-208 at generation 1 with version 1 of its plan, task a,
 // `implementer tester`, running at its implementer's step: it answers the pool, the engine, the
 // issue's key and its generation.

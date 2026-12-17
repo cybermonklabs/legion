@@ -4570,6 +4570,12 @@ type Store interface {
 	// nothing (workflow's OpenUncountedRuns). False, and nothing written, where the place's latest
 	// run is open or ended.
 	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
+	// StepReruns is the count of the reruns of place on task at its generation since the place's
+	// last run there that was no rerun, a rerun being a run moved back from from whose task's run
+	// before it is of the place itself, so a return from a later step starts the count anew, each
+	// counted once whatever relaunches split it (Postgres.StepReruns): what the task of the next
+	// rerun names as its run (workflow's withRerunLimit).
+	StepReruns(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, from phase.Phase) (int64, error)
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)

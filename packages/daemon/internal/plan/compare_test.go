@@ -176,3 +176,50 @@ func TestARunningTaskTakesAChangeOfItsTextAndOfWhatHasNotStarted(t *testing.T) {
 		})
 	}
 }
+
+// A task of the project's default steps names no step in its block, in either version, wherever
+// it stands, so a later version that changes its text alone is taken at each place it can stand
+// (keepsStarted keeps the steps both versions name as they were). The control is the same task
+// given steps in the later version alone while it stands at step 2: what started cannot be read
+// from its block, so the change is refused.
+func TestARunningTaskOfTheDefaultStepsTakesAChangeOfItsText(t *testing.T) {
+	block := func(attributes map[string]string, text string) Block {
+		return Block{ID: "a", Type: TaskBlockType, Attributes: attributes, Text: text}
+	}
+	held := planOf(t, 1, block(map[string]string{}, "Text one."))
+	for at := 0; at <= 5; at++ {
+		if got := RunningChange(held, planOf(t, 2, block(map[string]string{}, "Text two.")), "a", at); got != nil {
+			t.Errorf("RunningChange of the text of a task of the default steps at step %d = %+v, want it taken", at, *got)
+		}
+	}
+	if got := RunningChange(held, planOf(t, 2, block(map[string]string{"steps": "implementer reviewer"}, "Text two.")), "a", 2); got == nil {
+		t.Error("RunningChange took steps given to a task of the default steps at step 2, want it refused")
+	}
+}
+
+// StepsChange says a task's steps are written anew where a later version names other steps for it
+// or defines otherwise a role one of its steps names: the stored step carries its role's type. A
+// version that keeps the steps and the roles changes none.
+func TestStepsChangeReadsTheRolesTheStepsName(t *testing.T) {
+	steps := func(words string) Plan {
+		return planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"steps": words}, Text: "Build and check."})
+	}
+	critic := func(p Plan, typ Type) Plan {
+		p.Roles = []PlanRole{{Name: "critic", Type: typ, Prompt: "Check the change."}}
+		return p
+	}
+	held := critic(steps("implementer critic"), TypeReview)
+	for _, tc := range []struct {
+		name string
+		next Plan
+		want bool
+	}{
+		{name: "the same steps and roles", next: critic(steps("implementer critic"), TypeReview)},
+		{name: "another step", next: critic(steps("implementer critic reviewer"), TypeReview), want: true},
+		{name: "the critic of another type", next: critic(steps("implementer critic"), TypeTesting), want: true},
+	} {
+		if got := StepsChange(held, tc.next, "a"); got != tc.want {
+			t.Errorf("StepsChange(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

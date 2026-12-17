@@ -70,10 +70,11 @@ type RegisteredTask struct {
 // RunningStep is the act a running task stands at once register_plan took the version, as the
 // record holds it when the route reads it then (takenAt, record.StoredPlan.Running): its kind,
 // `step`, `retro` or `merge`, its place, from 1 for a step of the task and 0 for the retro and the
-// merge, and the role whose agent works it. A later version takes a running task whose text alone
-// it changes, and the agent at work reads no new start of that task, so this is the agent the
-// owner sends a message to for a decision about the act that runs now. Every later start of the
-// task reads the new text.
+// merge, and the role whose agent works it. A later version can change a running task's text, its
+// steps that have not started, and who runs its running step's next attempt in the same phase,
+// never the attempt that runs (plan.RunningChange), and the agent at work reads no new start of
+// that task, so this is the agent the owner sends a message to for a decision about the act that
+// runs now. Every later start of the task reads the new text.
 type RunningStep struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`

@@ -74,8 +74,10 @@ func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 }
 
 // A name a key held stays that key's after a later version drops the key: version 1 names key k
-// tester, version 2 drops k and its step, which writes over the rows that showed k's name, and
-// version 3's tester step has no key. Version 3 is taken, and its tester gets a name of its own,
+// tester, version 2, given while task a runs its implementer's step 1, drops k and its step after
+// it (plan.RunningChange takes a change of steps that have not started), which writes over the rows
+// that showed k's name, and version 3's tester step has no key. Version 3 is taken, and its tester
+// gets a name of its own,
 // tester-2, read from the lasting record of the names keys held (record.KeyNames, plan_key_names),
 // since no plan_steps row shows k's name any more: the name tester stays key k's.
 func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
@@ -90,6 +92,7 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "tester"}) {
 		t.Fatalf("the agents of version 1 = %q, want key k named tester", got)
 	}
+	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 	before := planStandingOf(t, pool, engine, key, gen)
 	if got := storedAgentNames(t, before.plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "reviewer"}) {
 		t.Fatalf("the agents of version 2 = %q, want implementer and reviewer, and no row showing key k's name", got)

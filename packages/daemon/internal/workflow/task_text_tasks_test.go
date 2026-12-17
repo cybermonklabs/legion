@@ -358,9 +358,11 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
 }
 
-// A version that changes the text of one running task and the steps of another is refused whole
-// and writes nothing: while a and b run (twoRunning), a version that changes a's text and adds a
-// review to b's steps is refused with the one reason of b, and the plan, its versions, the issue
+// A version that changes the text of one running task and what another running task runs is
+// refused whole and writes nothing: while a and b run (twoRunning), a version that changes a's
+// text and gives b's running step 1 a role of another phase (the planner's step becomes a
+// tester's: plan.RunningChange keeps the running step's phase) is refused with the one reason of
+// b, and the plan, its versions, the issue
 // and the outbox stand as they stood, so the task a's implementer holds is sent with a's old text.
 //
 // The fault it catches is a refusal that writes part of the version (its control: planGiven writing
@@ -375,10 +377,10 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
-	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
+	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", []string{"tester:tb", "implementer:b"}, "Do c."))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("b")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the version that changes a's text and b's steps = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
+		t.Fatalf("the version that changes a's text and b's running step's phase = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
 	}
 	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
 	if !reflect.DeepEqual(after.plan, before.plan) || !slices.Equal(after.versions, before.versions) || !reflect.DeepEqual(after.issue, before.issue) ||
