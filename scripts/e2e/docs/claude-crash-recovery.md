@@ -233,8 +233,9 @@ The control `answer-before-take` of `taken-at-answer` runs on the test binary (`
 - `settle-result-before-final`: a person's Send of each tag-shaped body, which Claude Code echoes not, with every read failing: its turn's result names it alone with one turn, and Claude Code writes its `completed` state after that result, as `testdata/e6-soak-310.jsonl` shows of 2.1.310.
   It is answered taken on that result, after its take's record and well before any 30 s bound, and nothing later, its `completed` state or 35 s with nothing more, changes the take; the next model request holds it once.
 
-- `settle-final-no-result`: a `UserPromptSubmit` hook of the person's own settings answers `continue: false` on a person's Send, with every read failing: Claude Code makes no model call for it, reporting `stopped_by_hook`, which the bridge does not read as a block, its result names the Send alone with no turn, which decides nothing, and its final state follows.
-  Nothing more is sent, so no result follows that final state: 30 s after it the bridge answers the Send `undecided`, logging that no result named it within 30 s of its final state, and the next model request lacks it.
+- `settle-final-no-result`: `fold-refused-undecided`'s cut, with every read failing: the folded Send the person's hook drops gets a final state, and no result names it, since its turn never ran and nothing more is sent.
+  30 s after that final state the bridge answers the Send `undecided`, logging that no result named it within 30 s of its final state, and the next model request lacks it.
+  A hook that answers `continue: false` is no such case: Claude Code echoes that Send with its started state, which takes it.
 
 ## Negative controls
 
@@ -308,7 +309,7 @@ Each control removes the rule under test inside its row, after the row's claim p
 
 - `absence-not-taken`, in `fold-refused-undecided`, after a restart, with one more dropped fold: a frame no evidence decides by its bound is answered not taken, and the claim of `undecided` fails.
 
-- `final-waits-for-result`, in `settle-final-no-result`, after a restart: a frame with a final state waits for a result with no bound, so the stopped Send is not answered within 75 s of its turn's end, and the claim fails.
+- `final-waits-for-result`, in `settle-final-no-result`, after a restart: a frame with a final state waits for a result with no bound, so the dropped fold is not answered within 100 s, and the claim fails.
 
 ## Evidence and exit
 

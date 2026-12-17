@@ -4197,52 +4197,26 @@ def settle_result_before_final(c):
             'the Send is taken on its result at once, and the next request holds it once', lambda: cases_hold([case('local-command-stdout')]))
 
 
-CONTINUE_HOOK = '''import json, os, sys
-event = json.load(sys.stdin)
-prompt = event.get('prompt') or ''
-with open({runs!r}, 'a') as runs:
-    runs.write(json.dumps(dict(prompt=prompt[:300], pid=os.getpid())) + '\\n')
-for name in os.listdir({dir!r}):
-    if name.startswith('stop-') and name[len('stop-'):] in prompt:
-        print(json.dumps({{'continue': False, 'stopReason': 'CF_STOPPED_BY_HOOK'}}))
-'''
-
-
 def settle_final_no_result(c):
-    """settle-final-no-result: a UserPromptSubmit hook of the person's own settings answers
-    continue:false on a person's Send, with every read of the transcript failing: Claude Code
-    makes no model call for it (prompt_submit_outcome stopped_by_hook, which the bridge does not
-    read as a block), its result names it alone with no turn, which decides nothing, and its final
-    state follows. Nothing more is sent, so no result follows that final state: 30 s after it the
-    bridge answers the Send undecided, with that reason, and keeps it owned, and the next model
-    request lacks it. Then the same under final-waits-for-result."""
-    hooks = c.d / 'continue-hooks'
-    hooks.mkdir()
-    (c.d / 'continue-hook.py').write_text(CONTINUE_HOOK.format(runs=str(c.d / 'continue-hook-runs.jsonl'), dir=str(hooks)))
-    dump(c.config / 'settings.json', {'hooks': {'UserPromptSubmit': [{'hooks': [
-        {'type': 'command', 'command': 'python3 ' + shlex.quote(str(c.d / 'continue-hook.py'))}]}]}})
+    """settle-final-no-result: a person's Send folded into Claude Code's own turn, which a
+    UserPromptSubmit hook of the person's own settings drops at the fold (fold_case), with every
+    read of the transcript failing: the Send gets a final state, and no result names it, since its
+    turn never ran and nothing more is sent. 30 s after that final state the bridge answers it
+    undecided, with that reason, keeps it owned, and the next model request lacks it. Then the same
+    under final-waits-for-result. A hook that answers continue:false is no such producer: Claude
+    Code echoes that Send with its started state, which takes it."""
+    hooks = install_refusing_hook(c)
     c.prepare()
     receipts = Receipts(c, 'fixture-settle-final')
 
     def claim():
         place_read_fault(c)
-        c.new_attempt(marked=True, rehand=True)
-        (hooks / ('stop-' + c.token)).touch()
-        wire = c.send()
-        wait_for(lambda: journal_handover(c), "the Send's handover", 30)
-        wait_for(lambda: any(c.token in (r.get('prompt') or '') for r in records(c.d / 'continue-hook-runs.jsonl')), 'the hook runs on the Send', 30)
-        wait_for(c.idle, "the Send's turn ends", 60)
-        ended = time.time()
-        log = [l[-220:] for l in c.stderr().splitlines() if c.uuid in l or c.frame['id'] in l]
-        setup(any('alone with no turn' in l for l in log), "the Send's result did not name it alone with no turn: " + json.dumps(log))
-        answer = answer_or_pending(c, wire, 75)
-        waited = round(time.time() - ended, 3)
-        why = [l[-200:] for l in c.stderr().splitlines() if c.frame['id'] in l and 'is undecided' in l]
-        x = judged(c, 'a Send the hook stopped, with no result after its final state', answer, c.frame['content'],
-                   held_of=lambda body: held_anywhere(body, c.frame['content']))
-        x.update(waited_after_turn_s=waited, undecided_log=why)
-        if x['decision'] != 'undecided' or answer is None:
-            x['problems'].append(f'answered {answer} {waited} s after its turn ended, not undecided')
+        x = fold_case(c, 'a dropped fold with no result after its final state', hooks=hooks)
+        setup(x['removal'] and x['removal'][0]['reason'] == 'dropped_by_hook', "the transcript holds no hook's removal of the Send")
+        why = [l for l in x['log'] if 'is undecided' in l]
+        x['undecided_log'] = why
+        if x['decision'] != 'undecided' or x['answer'] is None:
+            x['problems'].append(f"answered {x['answer']}, not undecided")
         elif not any('no result named it within 30s of its final state' in l for l in why):
             x['problems'].append('undecided for another reason: ' + json.dumps(why))
         cases_hold([x])
@@ -4253,7 +4227,7 @@ def settle_final_no_result(c):
     Receipts(c, 'fixture-settle-final-control')
     probe(c, 'the restart')
     refuted(c, 'final-waits-for-result', 'a frame with a final state waits for a result with no bound',
-            'the Send is answered undecided 30 s after its final state', claim)
+            'the dropped fold is answered undecided 30 s after its final state', claim)
 
 
 ROWS = {
