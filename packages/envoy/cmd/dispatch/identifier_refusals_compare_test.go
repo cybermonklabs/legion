@@ -322,6 +322,10 @@ type identifierEffectSnapshot struct {
 	// row the snapshot reads names, where the snapshot reads no rows of the owner's table, read by the
 	// owner's key after the rows (identifierReadOwnerSeqs).
 	OwnerSeqs map[string]int64 `json:"-"`
+	// DecisionBlocks is, by "<artifact_id>/<block_id>" of each decision_keeps row the snapshot reads,
+	// its document's ref_key and issue_key and whether document_blocks holds that block, read after
+	// the rows (identifierReadDecisionBlocks).
+	DecisionBlocks map[string]identifierDecisionBlock `json:"-"`
 	// DocRows is the rows a document compaction writes, read after Unlisted
 	// (readIdentifierDocRows), by which the table guard names a compaction that wrote between two
 	// snapshots (identifierCompactionLandings); nil where none were read.
@@ -11595,6 +11599,14 @@ type identifierRequestEffectDelta struct {
 	// owner's last_seq as the window's after snapshot holds it or read beside it
 	// (identifierEffectSnapshot.OwnerSeqs), which the row's owed_seq is held to (judgeOwedSeqs).
 	OwnerSeqs map[string]int64
+	// DecisionBlocks is each decision_keeps row's document and block as the snapshots read them
+	// (identifierEffectSnapshot.DecisionBlocks): the closing snapshot's, which holds the row a keep
+	// writes, over the opening one's, which holds a row the window deleted. The table guard holds
+	// artifacts and document_blocks unchanged across a window that does not compare them, so each read
+	// is the document as the request found it; a window that changed either is named instead
+	// (identifierDecisionKeepProblems). A judge of a window's own rows reads a block node's address
+	// from it (identifierOwnDecisionBlocks).
+	DecisionBlocks map[string]identifierDecisionBlock `json:"-"`
 	// DeliveryChangesSeqBefore is the highest delivery_changes.seq the snapshot before the window
 	// held, which each change row a window judged on its own logs must pass
 	// (identifierDeliveryChangesOwn).
@@ -11748,6 +11760,11 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		}
 	}
 	d.OwnerSeqs = identifierOwnerSeqs(d.Tables["events"], after)
+	d.DecisionBlocks = maps.Clone(before.DecisionBlocks)
+	if d.DecisionBlocks == nil && after.DecisionBlocks != nil {
+		d.DecisionBlocks = map[string]identifierDecisionBlock{}
+	}
+	maps.Copy(d.DecisionBlocks, after.DecisionBlocks)
 	for _, name := range sortedMapKeys(before.Probes, after.Probes) {
 		old, lok := before.Probes[name]
 		next, rok := after.Probes[name]

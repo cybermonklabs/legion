@@ -211,6 +211,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 	if snap.OwnerSeqs, err = identifierReadOwnerSeqs(ctx, pool, snap); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
+	if snap.DecisionBlocks, err = identifierReadDecisionBlocks(ctx, pool, snap); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
 	unlisted, err := readUnlistedTableFingerprints(ctx, pool, tableSet)
 	if err != nil {
 		return identifierEffectSnapshot{}, err
@@ -292,6 +295,54 @@ func identifierReadOwnerSeqs(ctx context.Context, pool *pgxpool.Pool, snap ident
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("read the last_seq of the %s events rows name: %w", owner.table, err)
 		}
+	}
+	return out, nil
+}
+
+// identifierDecisionBlock is a decision_keeps row's document and block as a snapshot read them
+// beside the row: its artifact's ref_key and issue_key ("" for a project's document), and whether
+// document_blocks holds the row's block of that artifact.
+type identifierDecisionBlock struct {
+	RefKey, IssueKey string
+	Held             bool
+}
+
+// identifierReadDecisionBlocks reads, for each decision_keeps row of snap, its document's ref_key
+// and issue_key and whether document_blocks holds its block (identifierDecisionBlock), by
+// "<artifact_id>/<block_id>", so a keep's tuples from its block's node can be held to the address
+// its build forms from them (identifierOwnDecisionBlocks); nil where snap reads no decision_keeps
+// rows. A row whose artifact no artifacts row holds is left out, and the judge names it.
+func identifierReadDecisionBlocks(ctx context.Context, pool *pgxpool.Pool, snap identifierEffectSnapshot) (map[string]identifierDecisionBlock, error) {
+	keeps, read := snap.Rows["decision_keeps"]
+	if !read {
+		return nil, nil
+	}
+	var artifacts, blocks []string
+	for _, row := range keeps.Rows {
+		var artifact, block string
+		if json.Unmarshal(row["artifact_id"], &artifact) != nil || json.Unmarshal(row["block_id"], &block) != nil {
+			return nil, fmt.Errorf("read a decision_keeps row's artifact_id and block_id")
+		}
+		artifacts, blocks = append(artifacts, artifact), append(blocks, block)
+	}
+	rows, err := pool.Query(ctx, `SELECT k.artifact_id, k.block_id, a.ref_key, coalesce(a.issue_key, ''),
+			EXISTS (SELECT FROM document_blocks b WHERE b.artifact_id = a.id AND b.block_id = k.block_id)
+		FROM unnest($1::text[], $2::text[]) AS k(artifact_id, block_id) JOIN artifacts a ON a.id = k.artifact_id::uuid`, artifacts, blocks)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents and blocks of the decision_keeps rows: %w", err)
+	}
+	out := map[string]identifierDecisionBlock{}
+	for rows.Next() {
+		var artifact, block string
+		var found identifierDecisionBlock
+		if err := rows.Scan(&artifact, &block, &found.RefKey, &found.IssueKey, &found.Held); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan the document and block of a decision_keeps row: %w", err)
+		}
+		out[artifact+"/"+block] = found
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the documents and blocks of the decision_keeps rows: %w", err)
 	}
 	return out, nil
 }
