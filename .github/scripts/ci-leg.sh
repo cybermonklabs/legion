@@ -473,14 +473,8 @@ cmd_prepare() {
   if [ -n "$stack" ]; then
     build_envoy_stack "$stack"
   fi
-  # The tests that run the pinned Oh My Pi read its path from LEGION_TEST_OMP; it comes from
-  # Bazel's declared repository, never from a fetch of this leg's own. Whether the part needs it is
-  # the entry's env_inherit, which holds the variables its tests declare and those the rules their
-  # data reaches declare (a timed service test inherits its service's, so an attr query of the
-  # part's own rules would miss it). Oh My Pi has a linux-x64 build alone (//bazel/tools:omp is
-  # compatible with x86_64 alone), so only a test-x86_64 leg lays it out, as only that job installed
-  # it before; a test of another class that inherits the variable finds it unset there, as it did
-  # then.
+  # env_inherit, not an attr query of the part: a timed service test inherits its service's
+  # variables. Oh My Pi has a linux-x64 build alone.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
@@ -635,7 +629,6 @@ build_envoy_stack() {
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
 }
 
-# inherits <variable>: true when the entry's env_inherit holds the variable whole.
 inherits() {
   local name
   for name in "${inherited[@]}"; do
@@ -644,13 +637,8 @@ inherits() {
   return 1
 }
 
-# prepare_omp: lays out the Oh My Pi build that Bazel's declared repository holds
-# (//bazel/tools:omp: MODULE.bazel's @omp_linux_amd64, the release archive .omp-pin names, held to
-# the worker image's ARG OMP_SHA256 and read from the repository cache setup-bazel restored where
-# that cache holds its digest) at $RUNNER_TEMP/omp-<the sha256 its row names>, so the path names the
-# bytes and is their key in each test that inherits LEGION_TEST_OMP. It exports the variable to the
-# builds after it, and records it in leg/omp, from which each later subcommand exports it
-# (export_prepared). A failed build, and a row that names no sha256, fail the leg by name.
+# The layout's path names the archive's sha256, so it keys each test that inherits LEGION_TEST_OMP
+# by the pinned bytes, as install-omp's path did.
 prepare_omp() {
   local why="the part's env_inherit holds LEGION_TEST_OMP" base files binary row digest dir
   echo "ci-leg: $job leg $leg: laying out Oh My Pi from //bazel/tools:omp, since $why"

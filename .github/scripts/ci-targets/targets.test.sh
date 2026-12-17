@@ -1115,7 +1115,6 @@ class Legs(unittest.TestCase):
                          ["LEGION_TEST_CLAUDE", "LEGION_TEST_OMP"])
         self.assertEqual(graph.selection()["legs"]["test-arm64"]["1"]["env_inherit"], [])
 
-        # One part holding all four: each variable once, sorted.
         together = Graph(graph=fixture)
         self.assertEqual(together.select("group", event="merge_group").returncode, 0, together.stderr)
         entries = list(together.selection()["legs"]["test-x86_64"].values())
