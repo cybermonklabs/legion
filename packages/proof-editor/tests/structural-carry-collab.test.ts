@@ -1959,6 +1959,24 @@ describe("a letter Bob deleted beside tokens no alignment pairs stays deleted", 
       "bcbb",
       [`b (${SEED})`, "c (by human:alice, strong)", `b (${SEED})`, "b (by human:alice)"],
     ],
+    // Deleting the hard break merges the two texts, and y-prosemirror writes d again after c in
+    // the same transaction: the c Bob deleted beside it keeps the d written again as its
+    // neighbour, which places it before d.
+    [
+      "Bob deletes the last c, puts a hard break at the start, then deletes the break and the first c in one edit; Alice types c at the start and Tabs",
+      "cdc",
+      (view, unitId) => {
+        bobEdits(2, ["break", 0])(view, unitId);
+        const from = positionIn(view.state.doc, unitId, 0);
+        view.dispatch(view.state.tr.delete(from, from + 2));
+      },
+      [
+        (room, unitId) => typesAs(room.alice.view, unitId, 0, "c", "human:alice"),
+        alicePresses("Tab"),
+      ],
+      "cd",
+      ["c (by human:alice)", `d (${SEED})`],
+    ],
   ];
   for (const [edits, unitText, remove, replaces, text, looks] of ROWS) {
     for (const relay of ["sender", "room"] as const) {
@@ -3108,11 +3126,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             each !== null && aliceModel.includes(each) && !gone(each) && looks.get(each) === look
         );
       };
-      // v34's family of an equal neighbour: a letter Bob deleted may come back where a letter of its
-      // look stands beside its place, or between its place and the nearest letter he kept on
-      // either side, among the letters he kept and Alice's letters that reached him before her
-      // structural edit, in Alice's order.
+      // v34's family of an equal neighbour, for Bob and Alice alone: a letter Bob deleted may come
+      // back where a letter of its look stands beside its place, or between its place and the
+      // nearest letter he kept on either side, among the letters he kept and Alice's letters that
+      // reached him before her structural edit, in Alice's order.
       const equalNeighbour = (source: string): boolean => {
+        if (carolSees !== undefined || edits.some(({ kind }) => kind === "undo")) return false;
         const reached = (each: string) =>
           keptByBob.has(each) ||
           (via === "separate frames" && each.startsWith("a") && typedAfterOf(each) === undefined);
