@@ -495,6 +495,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	}
 	present := []targetCase{
 		{target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
 		{target: "/api/v1/search?q=" + word + "&keywords_only=true"},
 		{target: "/api/v1/search?q=" + word + "&project=VAULT"},
 		{target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
