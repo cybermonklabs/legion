@@ -77,6 +77,7 @@ fail() {
 }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || refuse 'Linux on x86-64 is required'
+# python3 runs lib/rig.sh's held-port.py and lib/loopback-dsn.sh's loopback-dsn.py.
 for tool in bun go git jq curl psql python3 tar sha256sum od; do
   command -v "$tool" >/dev/null || refuse "$tool is required"
 done
@@ -199,27 +200,8 @@ seam_copied=1
   >"$evidence/logs/seam-bridge.log" 2>&1 || fail "the seam bridge did not build; see logs/seam-bridge.log"
 rm -f -- "$seam_helper"
 seam_copied=''
-python3 - "$work/claude" "${wanted_pins[@]}" >"$evidence/logs/claude-fetch.log" 2>&1 <<'PY' || fail "Claude Code was not fetched; see logs/claude-fetch.log"
-# The native builds Legion's coverage runs list, from the registry, each held to the registry's
-# integrity and to the binary's own sha256.
-import base64, hashlib, io, json, os, sys, tarfile, urllib.parse, urllib.request
-pins = {"2.1.310": "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
-        "2.1.311": "86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada"}
-out = sys.argv[1]
-for version in sys.argv[2:]:
-    meta = json.load(urllib.request.urlopen("https://registry.npmjs.org/" + urllib.parse.quote("@anthropic-ai/claude-code-linux-x64", safe="") + "/" + version, timeout=60))
-    data = urllib.request.urlopen(meta["dist"]["tarball"], timeout=600).read()
-    algo, integrity = meta["dist"]["integrity"].split("-", 1)
-    assert base64.b64encode(hashlib.new(algo, data).digest()).decode() == integrity, "registry integrity of " + version
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        binary = archive.extractfile("package/claude").read()
-    assert hashlib.sha256(binary).hexdigest() == pins[version], "binary sha256 of " + version
-    path = os.path.join(out, "claude-" + version)
-    with open(path, "wb") as written:
-        written.write(binary)
-    os.chmod(path, 0o755)
-    print("claude", version, pins[version])
-PY
+bun "$root/scripts/e2e/claude-crash-recovery/fetch-claude.ts" "$work/claude" "${wanted_pins[@]}" \
+  >"$evidence/logs/claude-fetch.log" 2>&1 || fail "Claude Code was not fetched; see logs/claude-fetch.log"
 claude_pins='{}'
 for pin in "${wanted_pins[@]}"; do
   binary=$work/claude/claude-$pin

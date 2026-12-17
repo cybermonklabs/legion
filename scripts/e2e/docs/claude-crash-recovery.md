@@ -6,7 +6,7 @@
   It checks that the restart hands the Send over again only on the model-response capture's proof that the restored context lacks it and every row descending from it, takes it from a row, a fold or a descendant that survives, keeps it owed while the transcript cannot be read, and otherwise leaves it undecided, with a tool effect that never runs twice.
   Manual: `legion claude-bridge` built from the checkout for every row that needs no injected fault, and the daemon's `internal/claudebridge` test binary with seams for the rest; the launcher's keeper; the role plugins and the claude-envoy server beside Claude Code, with an Envoy listener on NATS; a local stand-in for the Messages API; no daemon and no Dispatch.
 
-Run from the checkout on Linux x86-64 with go, git, bun, python3, sha256sum, curl, HTTPS to `registry.npmjs.org` and a writable, absolute `TMPDIR` of 36 characters at most, since the bridge's inbox socket lies up to 71 bytes below it.
+Run from the checkout on Linux x86-64 with go, git, bun, sha256sum, curl, HTTPS to `registry.npmjs.org` and a writable, absolute `TMPDIR` of 36 characters at most, since the bridge's inbox socket lies up to 71 bytes below it.
 `LEGION_TEST_PG_DSN` names the PostgreSQL server that holds the session table, and `LEGION_TEST_NATS_URL` the NATS server the listener uses; a build Job's sidecars set both.
 
 ```bash
@@ -43,19 +43,19 @@ The copy runs the launcher's keeper of a Claude Code session in a start's order:
 It also reads one row of the table, and writes one as a save that held those bytes would leave it.
 
 Each negative control that changes the bridge is a patch in `claude-crash-recovery/controls/`.
-For each one a row given needs (`fixture.py --controls-for <rows>`), the script applies the patch, builds the bridge that row runs on, `control-<name>.test` for a seam row or `legion-<name>` for a release row, reverts the patch and checks that the package's files are as they were.
+For each one a row given needs (`fixture.ts --controls-for <rows>`), the script applies the patch, builds the bridge that row runs on, `control-<name>.test` for a seam row or `legion-<name>` for a release row, reverts the patch and checks that the package's files are as they were.
 A control that needs a seam of the helper is built as `control-<name>.test` for a release row too, and that row runs its control's generations on it.
 
 It builds the Envoy listener and `fixturebuckets` from `packages/envoy`, provisions the NATS server with the buckets a listener copies, and starts the listener on it with a token of its own.
 It builds the claude-envoy plugin from the checkout with `packages/claude-envoy/scripts/build.ts`, after `bun install`.
 
-`claude-crash-recovery/fetch-claude.py` fetches `@anthropic-ai/claude-code-linux-x64` 2.1.310 and 2.1.311 from the npm registry, checks each tarball against the registry's integrity value and each `claude` binary against its pinned SHA-256, and refuses either on a mismatch.
+`claude-crash-recovery/fetch-claude.ts` fetches `@anthropic-ai/claude-code-linux-x64` 2.1.310 and 2.1.311 from the npm registry, checks each tarball against the registry's integrity value and each `claude` binary against its pinned SHA-256, and refuses either on a mismatch.
 These are the releases `coverage-versions.json` lists, the only ones a restart replays a hand-over to.
-Where a row given runs a generation under strace (`fixture.py --traced <rows>`), `claude-crash-recovery/fetch-strace.sh` fetches Debian's strace and the libraries it needs as the Job's account, checked against apt's signed index, and runs it through the system's loader, so a traced program inherits no library path of strace's.
+Where a row given runs a generation under strace (`fixture.ts --traced <rows>`), `claude-crash-recovery/fetch-strace.sh` fetches Debian's strace and the libraries it needs as the Job's account, checked against apt's signed index, and runs it through the system's loader, so a traced program inherits no library path of strace's.
 
 ## How a row runs
 
-`claude-crash-recovery/fixture.py` runs each row once under each native, as a case of its own: its own Claude configuration directory, session and local Messages provider.
+`claude-crash-recovery/fixture.ts` runs each row once under each native, as a case of its own: its own Claude configuration directory, session and local Messages provider.
 Claude Code runs with `claudelaunch.Argv`'s command line for the implementer: the plugin root and the implementer's `legion`, `superpowers` and `compound-engineering` plugins as `--plugin-dir`, the MCP document `claudelaunch.MCPConfig` gives, whose one server is claude-envoy's `dist/envoy-channel.js` under bun, and a system prompt file.
 Its environment names the listener, its token and the NATS server, so the server registers the session and connects to the bridge's inbox, and the session table, so the bridge's journal store writes each record to its row.
 It also runs with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0`, and the bridge's capture forwards its model calls to the provider.
@@ -392,14 +392,14 @@ An `owned-…-ctl-…` row is a control of its own: it runs its fixture with the
 
 - For the pre-gap-head control, run `owned-late30,owned-persistent` with the new fixture against the product before the gap writer.
   The driver must exit 1 on `owned-late30`'s behavioral assertions, not on a build or setup error.
-  Then `fixture.py --gap-head-results <evidence> --head <pre-gap-head>` checks each pin's actual failures: no gap row exists, and the next request lacks the lost blocks while keeping the later Send and its answer.
+  Then `fixture.ts --gap-head-results <evidence> --head <pre-gap-head>` checks each pin's actual failures: no gap row exists, and the next request lacks the lost blocks while keeping the later Send and its answer.
   For `owned-persistent` the checker records the restored shape: with the older-checkpoint/missing-parent shape the resumed-request comparison must fail; without that shape the row must pass and the checker reports no killed control.
-  Copy only `fixture.py` from the combined head; the bridge and every other product file remain those of the pre-gap head.
+  Copy only the fixture (`claude-crash-recovery/*.ts`) and its driver, `claude-crash-recovery.sh`, from the combined head; the bridge and every other product file remain those of the pre-gap head.
 
 ## Evidence and exit
 
 The script prints its work directory, which holds the binaries, and keeps it.
-The evidence directory holds `head.txt`, `tools.sha256` (the binaries, the natives, the fixture's files and the claude-envoy server), `envoy-listener.log`, `summary.txt` (each row's facts, from `claude-crash-recovery/summarize.py`), and `native-<version>/` for each native.
+The evidence directory holds `head.txt`, `tools.sha256` (the binaries, the natives, the fixture's files and the claude-envoy server), `envoy-listener.log`, `summary.txt` (each row's facts, from `claude-crash-recovery/summarize.ts`), and `native-<version>/` for each native.
 That holds `inputs.json` (every binary's SHA-256 and each row's bridge) and `summary.json`, and a directory per row with `result.json`, `timeline.jsonl` (every step, model request and answer, with monotonic and wall times), each generation's `g<n>.stderr`, `g<n>.seams/` (the keeper's log, and in a seam row the helper's log of each sync and pipe act and each committed image) and `g<n>.config/` (the configuration directory at the kill), and the transcript snapshots.
 `result.json` holds the outcome and the failing assertion; the row's bridge, `legion claude-bridge` or `bridge.test`, and for a seam row the seams and why no release path reaches its fault; the helper's seams it used; for each generation its binary, processes, capture, the launcher's restore (the files it restored and what was placed after it), the claude-envoy server under Claude Code and the listener's sessions, the restart lines and the journal at the kill; the row's facts; and each control's outcome.
 The script prints one `PASS` or `FAIL` line for each row and native, with the row's bridge.

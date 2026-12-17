@@ -61,7 +61,7 @@ interface HandoffSample {
  * Send to handoff: a cohort of 20 person's Sends with no fault, the capture on, the journal in the
  * file and the store. Each is measured from the browser's click on Send to the bridge's handoff to
  * Claude Code: the write of its line to Claude Code's stdin, which a sampler of that pipe sees
- * (claude-served-rows/stdin-sampler.py), or, where Claude Code read the line within the
+ * (claude-served-rows/stdin-sampler.ts), or, where Claude Code read the line within the
  * sampler's millisecond, the bridge's reading of its echo, a later time. The bridge writes the line
  * only once its handover record is durable and its client has recorded the handoff in Dispatch
  * (decision 1(a)). Every sample is counted; the p90 is at most 1 s. Beside it, as diagnosis:

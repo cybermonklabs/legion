@@ -5,14 +5,14 @@
 # packages/daemon/internal/claudebridge for the build alone), each over its own journal store, so
 # its own connection, as a bridge holds, against a PostgreSQL this run starts: PostgreSQL 16 behind
 # pgbouncer in transaction mode, the production session store's major version and connection
-# settings, fetched as PGDG packages (claude-served-rows/fetch-postgres.py). At each factor of
+# settings, fetched as PGDG packages (claude-served-rows/fetch-postgres.ts). At each factor of
 # --base the copies play one turn of a real served session's journal (claude-served-rows/
 # load-turn.jsonl) every --period-ms, and the run records commits per turn and the store's commit
 # times. A limit the store or the host meets at a count is a result, kept in summary.json.
 #
 # usage: bash scripts/e2e/claude-served-load.sh --out <dir> --base <n> [--factors 1,5,10]
 #          [--turns 40] [--period-ms 4951] [--processes 4]
-# Needs Linux on x86-64 with go, python3, dpkg-deb, dpkg-query, jq and HTTPS to apt.postgresql.org
+# Needs Linux on x86-64 with go, bun, xz, dpkg-deb, dpkg-query, jq and HTTPS to apt.postgresql.org
 # and the release's own archive; never CI. Exit status: 0 every factor ran, 1 a step failed, 2 a
 # refused input.
 set +x
@@ -67,7 +67,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$out/logs"
 echo "== fetch"
-python3 "$root/scripts/e2e/claude-served-rows/fetch-postgres.py" "$work/pkg" >"$out/logs/fetch.log" 2>&1 ||
+bun "$root/scripts/e2e/claude-served-rows/fetch-postgres.ts" "$work/pkg" >"$out/logs/fetch.log" 2>&1 ||
   fail "PostgreSQL 16 and pgbouncer were not fetched; see logs/fetch.log"
 pkg=$work/pkg/root
 export LD_LIBRARY_PATH=$pkg/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
@@ -76,7 +76,7 @@ bouncer=$pkg/usr/sbin/pgbouncer
 [[ -x $pg_bin/postgres && -x $bouncer ]] || fail "the packages hold no postgres or pgbouncer binary"
 note "$(tr '\n' ';' <"$out/logs/fetch.log")"
 
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true)'; }
 pg_port=$(free_port) bouncer_port=$(free_port)
 
 echo "== store"

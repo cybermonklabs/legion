@@ -198,26 +198,9 @@ else
 fi
 plugin_manifest=$(jq -c '{name, version, daemonApiVersion: .legion.daemonApiVersion}' "$plugin_dir/package.json")
 note "plugin $plugin: $plugin_manifest; the head's contract $head_contract"
-python3 - "$pin" "$work/claude/claude" >"$evidence/logs/claude-fetch.log" 2>&1 <<'PY' || fail "Claude Code $pin was not fetched; see logs/claude-fetch.log"
-# The native build the worker image pins, from the registry, held to the registry's integrity and
-# to the binary's own sha256.
-import base64, hashlib, io, json, os, sys, tarfile, urllib.parse, urllib.request
-pins = {"2.1.310": "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
-        "2.1.311": "86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada"}
-version, out = sys.argv[1], sys.argv[2]
-meta = json.load(urllib.request.urlopen("https://registry.npmjs.org/" + urllib.parse.quote("@anthropic-ai/claude-code-linux-x64", safe="") + "/" + version, timeout=60))
-data = urllib.request.urlopen(meta["dist"]["tarball"], timeout=600).read()
-algo, integrity = meta["dist"]["integrity"].split("-", 1)
-assert base64.b64encode(hashlib.new(algo, data).digest()).decode() == integrity, "registry integrity"
-with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-    binary = archive.extractfile("package/claude").read()
-assert hashlib.sha256(binary).hexdigest() == pins[version], "binary sha256"
-with open(out, "wb") as written:
-    written.write(binary)
-os.chmod(out, 0o755)
-print("claude", version, pins[version])
-PY
-claude_bin=$work/claude/claude
+bun "$root/scripts/e2e/claude-crash-recovery/fetch-claude.ts" "$work/claude" "$pin" >"$evidence/logs/claude-fetch.log" 2>&1 ||
+  fail "Claude Code $pin was not fetched; see logs/claude-fetch.log"
+claude_bin=$work/claude/claude-$pin
 claude_version=$("$claude_bin" --version)
 claude_sha256=$(sha256sum "$claude_bin" | cut -d' ' -f1)
 legion_sha256=$(sha256sum "$work/bin/legion" | cut -d' ' -f1)
@@ -347,22 +330,58 @@ cp -a "$plugin_dir" "$cdir/plugin"
 # The stub Oh My Pi from lib/pane-stub.py and the two plugin manifests its boot gate reads,
 # pi-legion's declaring the head's contract (lib/pane-rig.sh's).
 gate_plugins=$cdir/home/.omp/plugins/node_modules/@sjawhar
-python3 -c 'import sys; print("#!/usr/bin/env python3"); print("INSTRUCTIONS = " + repr(sys.argv[1]))' \
-  "$cdir/stub/instructions.json" >"$cdir/stub/omp"
+bun -e '
+  const path = process.argv[1];
+  const quote = path.includes("\x27") && !path.includes("\x22") ? "\x22" : "\x27";
+  const escape = (c) => {
+    if (c === quote || c === "\\") return "\\" + c;
+    if (c === "\t") return "\\t";
+    if (c === "\n") return "\\n";
+    if (c === "\r") return "\\r";
+    if (c === " " || !/[\p{C}\p{Z}]/u.test(c)) return c;
+    const code = c.codePointAt(0);
+    const [prefix, width] = code <= 0xff ? ["x", 2] : code <= 0xffff ? ["u", 4] : ["U", 8];
+    return "\\" + prefix + code.toString(16).padStart(width, "0");
+  };
+  console.log("#!/usr/bin/env python3");
+  console.log("INSTRUCTIONS = " + quote + Array.from(path, escape).join("") + quote);
+' "$cdir/stub/instructions.json" >"$cdir/stub/omp"
 cat "$root/scripts/e2e/lib/pane-stub.py" >>"$cdir/stub/omp"
 chmod 0755 "$cdir/stub/omp"
 mkdir -p "$gate_plugins/pi-legion" "$gate_plugins/pi-envoy"
-python3 -c 'import json, os, sys
-package = json.load(open(sys.argv[1], encoding="utf-8"))
-legion = dict(package.get("legion", {}))
-legion["daemonApiVersion"] = int(sys.argv[3])
-for skills in legion.get("skills") or []:
-    os.makedirs(os.path.join(os.path.dirname(sys.argv[2]), skills), exist_ok=True)
-json.dump({"name": package["name"], "version": package["version"], "legion": legion}, open(sys.argv[2], "w", encoding="utf-8"))
+bun -e '
+  import { mkdirSync, writeFileSync } from "node:fs";
+  import { dirname, resolve } from "node:path";
+  const [source, target, contract] = process.argv.slice(1);
+  const dumps = (value) => {
+    if (Array.isArray(value)) return "[" + value.map(dumps).join(", ") + "]";
+    if (value !== null && typeof value === "object") {
+      return "{" + Object.entries(value).map(([key, item]) => dumps(key) + ": " + dumps(item)).join(", ") + "}";
+    }
+    const text = JSON.stringify(value);
+    if (text === undefined) throw new TypeError("no JSON for " + String(value));
+    return text.replace(/[\x7f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  };
+  const pkg = await Bun.file(source).json();
+  if (!/^\s*[+-]?\d+\s*$/.test(contract)) throw new Error("the contract " + contract + " is no integer");
+  const legion = { ...("legion" in pkg ? pkg.legion : {}), daemonApiVersion: Number(contract) };
+  for (const skills of legion.skills || []) mkdirSync(resolve(dirname(target), skills), { recursive: true });
+  writeFileSync(target, dumps({ name: pkg.name, version: pkg.version, legion }));
 ' "$root/packages/pi-legion/package.json" "$gate_plugins/pi-legion/package.json" "$head_contract"
-python3 -c 'import json, sys
-package = json.load(open(sys.argv[1], encoding="utf-8"))
-json.dump({"name": package["name"], "version": package["version"]}, open(sys.argv[2], "w", encoding="utf-8"))
+bun -e '
+  import { writeFileSync } from "node:fs";
+  const [source, target] = process.argv.slice(1);
+  const dumps = (value) => {
+    if (Array.isArray(value)) return "[" + value.map(dumps).join(", ") + "]";
+    if (value !== null && typeof value === "object") {
+      return "{" + Object.entries(value).map(([key, item]) => dumps(key) + ": " + dumps(item)).join(", ") + "}";
+    }
+    const text = JSON.stringify(value);
+    if (text === undefined) throw new TypeError("no JSON for " + String(value));
+    return text.replace(/[\x7f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  };
+  const pkg = await Bun.file(source).json();
+  writeFileSync(target, dumps({ name: pkg.name, version: pkg.version }));
 ' "$root/packages/pi-envoy/package.json" "$gate_plugins/pi-envoy/package.json"
 cli=$work/bin/legion
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$pane_path" LEGION_E2E_RUN="$work" \

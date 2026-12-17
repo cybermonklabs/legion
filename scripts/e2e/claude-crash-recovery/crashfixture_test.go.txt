@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.py. It wires two of
+// crashFixture is the bridge side of scripts/e2e/claude-crash-recovery/fixture.ts. It wires two of
 // Config's test seams to a control socket the fixture drives: journalFile, which fails or holds the
 // journal's syncs and keeps a copy of each image a sync committed, and pipeRead, which holds the
 // bridge's reader of Claude Code's stdout before its syscall and copies the unread pipe; and it

@@ -7,7 +7,7 @@ A Job cannot run thousands of Claude Codes, and the row measures the store, whic
 
 ## The store
 
-It starts its own PostgreSQL, never a shared one: PostgreSQL 16 behind pgbouncer, both fetched as PGDG packages for the host's Debian or Ubuntu release and unpacked with no root ([`claude-served-rows/fetch-postgres.py`](../claude-served-rows/fetch-postgres.py)).
+It starts its own PostgreSQL, never a shared one: PostgreSQL 16 behind pgbouncer, both fetched as PGDG packages for the host's Debian or Ubuntu release and unpacked with no root ([`claude-served-rows/fetch-postgres.ts`](../claude-served-rows/fetch-postgres.ts)).
 Its settings are the production session store's: `max_connections` 2000 and `idle_in_transaction_session_timeout` 300000 on the server, and a transaction-mode pooler with 52 server connections for the (database, login) pair, 10000 client connections, `max_prepared_statements` 1000 and `server_lifetime` 3600.
 Memory and CPU are the Job's, not the production instance's; `summary.json` holds the server's own settings as it read them.
 

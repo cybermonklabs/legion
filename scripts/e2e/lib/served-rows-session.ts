@@ -584,7 +584,7 @@ export class Session {
     return reports;
   }
 
-  /** Starts claude-served-rows/stdin-sampler.py on the running Claude Code's stdin, and gives
+  /** Starts claude-served-rows/stdin-sampler.ts on the running Claude Code's stdin, and gives
    *  the file of its readings: a rise in the bytes waiting there is a write of the bridge's. */
   sampleStdin(): string {
     const claude = this.claude();
@@ -592,8 +592,8 @@ export class Session {
     const path = join(this.evidence, `stdin-${this.id.slice(0, 8)}-${this.generation}.jsonl`);
     Bun.spawn(
       [
-        "python3",
-        join(this.stack.root, "scripts/e2e/claude-served-rows/stdin-sampler.py"),
+        this.stack.bun,
+        join(this.stack.root, "scripts/e2e/claude-served-rows/stdin-sampler.ts"),
         String(claude.pid),
       ],
       {

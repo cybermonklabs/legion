@@ -15,5 +15,11 @@
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["**/*.ts", "../*.ts", "../../../packages/pi-shared/src/omp-host.d.ts"]
+  "include": [
+    "**/*.ts",
+    "../*.ts",
+    "../claude-crash-recovery/*.ts",
+    "../claude-served-rows/*.ts",
+    "../../../packages/pi-shared/src/omp-host.d.ts"
+  ]
 }
