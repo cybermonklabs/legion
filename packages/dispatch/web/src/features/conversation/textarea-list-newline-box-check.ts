@@ -9,9 +9,11 @@ import {
   numberedMarker,
   opensWithBlockOpener,
   opensWithBox,
+  quotedBlankLine,
   TASK_BOX_WIDTH,
   taskBoxState,
 } from "./textarea-list-marker";
+import { bytesKeptAcross } from "./textarea-list-newline-bytes";
 import { caretPlaced } from "./textarea-list-newline-caret-check";
 import type {
   Failure,
@@ -186,14 +188,21 @@ function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
 }
 
 /** Whether `edit` is one the intent names beside the lines it writes: the blank line a removal
- *  puts in after the emptied line (`blankLines`), or the bullet a split whose emptied marker line
- *  would read as a thematic break gives an item of its list in place of the marker's one byte. */
+ *  puts in after the emptied line (`blankLines`), as the key writes one there (`quotedBlankLine`),
+ *  or the bullet a split whose emptied marker line would read as a thematic break gives an item of
+ *  its list in place of the marker's one byte. */
 function namedEdit({ before, names, text }: ByteRule, edit: SourceEdit): boolean {
   const { intent, item } = names;
   if (intent.kind === "remove") {
+    const start = lineStart(text, item.at);
     const blankAfter = text.indexOf("\n", item.at) + 1;
+    const head = markerAt(text, item.at);
     return (
-      edit.start === edit.end && edit.start === blankAfter && intent.blankLines.includes(edit.start)
+      edit.start === edit.end &&
+      edit.start === blankAfter &&
+      intent.blankLines.includes(edit.start) &&
+      head !== undefined &&
+      edit.text === quotedBlankLine(text, start, head)
     );
   }
   return (
@@ -222,8 +231,9 @@ function namedEdit({ before, names, text }: ByteRule, edit: SourceEdit): boolean
  *  further, or left where it stood, passes where both readings read it as the key's plan does.
  *  The intent's own blank line after a removal and bullets (`namedEdit`), with `before`, the box's
  *  reading of `text`, are allowed too. The blank lines of the forms after the plain form are blank
- *  by construction. Literal code and HTML inside the affected items keep their values by check
- *  1's readings, which leave out the columns a list key writes. */
+ *  by construction. The words of the paragraph a split cuts keep their bytes by a rule of their
+ *  own (`matchSplitWords`). Literal code and HTML inside the affected items keep their values by
+ *  check 1's readings, which leave out the columns a list key writes. */
 export function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
@@ -460,11 +470,50 @@ function splitWordsKept(
   return { keeps, tagged: afterWords ? tagged : undefined };
 }
 
+/** Whether a split that cuts `block` at `cut` keeps its bytes in `left`, the split item's block on
+ *  its first line, and `rest`, the new item's words, past the unchecked box the new item takes
+ *  where `box` (`bytesKeptAcross`); a block other than a paragraph is not judged here. */
+function splitBytesKept(
+  check: CheckOne,
+  block: ReadBlock,
+  cut: number,
+  left: ReadBlock | undefined,
+  rest: ReadBlock | undefined,
+  box: boolean
+): boolean {
+  const node = check.leafOf(block);
+  if (node?.type !== "paragraph") return true;
+  let quotes = 0;
+  for (let holder = block.holder; holder !== undefined; holder = holder.holder) {
+    if (holder.kind === "blockquote") quotes++;
+  }
+  const span = (each: ReadBlock | undefined) => {
+    if (each === undefined) return undefined;
+    const leaf = check.leafOf(each);
+    const words = leaf?.type === "paragraph" ? leaf.children : [];
+    return { span: [each.at, each.end] as const, words };
+  };
+  return bytesKeptAcross({
+    box,
+    cut,
+    left: span(left),
+    nodes: node.children,
+    quotes,
+    rest: span(rest),
+    text: check.text,
+    words: [block.at, block.end],
+    written: check.written,
+  });
+}
+
 /** Check 1 on `block`, the paragraph a split cuts (`SplitIntent`). In a split at the start the
  *  split item keeps it whole, as its first block. In any other, its words with their marks, links
  *  and atoms stand across the split item and the item the split adds, those before the intent's
  *  `cut` in the split item and the others in the new item, a new item's unchecked box aside
- *  (`wordsAfterNewBox`, `splitWordsKept`). The new item's own words stand on lines before the
+ *  (`wordsAfterNewBox`, `splitWordsKept`). In either, its bytes stand as they did but for what the
+ *  split writes at its cut and what GFM's reading asks it to change there (`splitBytesKept`), but
+ *  where the split leaves an inline HTML tag alone on a line, which GFM reads as an HTML block
+ *  there, and the readings alone judge it. The new item's own words stand on lines before the
  *  first block that stood after the paragraph: a block the split moves into the new item, or a
  *  later one it would take in. They need not stand before where the paragraph's end goes, as a
  *  task's new box after blank lines does not. */
@@ -486,6 +535,7 @@ function matchSplitWords(
       first === undefined ||
       first.kind !== block.kind ||
       !sameRuns(wordsOf(check, first), wordsOf(check, block)) ||
+      !splitBytesKept(check, block, block.at, undefined, first, false) ||
       !take(matched, first)
     ) {
       return failure(names.item, "the split item does not keep its words", block);
@@ -516,6 +566,10 @@ function matchSplitWords(
     (rest !== undefined && !take(matched, rest))
   ) {
     return failure(names.item, "the split paragraph's words are not kept", block);
+  }
+  const tag = tagged !== undefined || (left !== undefined && left.kind !== block.kind);
+  if (!tag && !splitBytesKept(check, block, split.cut, left, rest, split.box)) {
+    return failure(names.item, "the split paragraph's bytes are not kept", block);
   }
   if (tagged !== undefined) take(matched, tagged);
   if (left !== undefined) matched.images.set(block, left);
@@ -729,20 +783,38 @@ function comparedBlocks(check: CheckOne, matched: Matched): BoxRead {
   return { compared: [...compared], gone: matched.gone, home, kind: "read", priors };
 }
 
-/** Whether a block of the form starts on the line that a removal of `item` empties, its marker's
- *  line, at or past where that marker stood: the removal leaves that line its holders' prefix and
- *  blanks alone. */
-function emptiedLineHolds({ after, place, written }: CheckOne, item: ReadBlock): boolean {
-  const at = place(item.at);
-  const line = lineStart(written, at);
-  return after.some((block) => block.at >= at && lineStart(written, block.at) === line);
+/** Whether a block of the form starts on a line that a removal of `item` writes, from the start of
+ *  its marker's line to the start of the line after it, the blank lines it puts there included:
+ *  the removal leaves those lines its holders' prefix and blanks alone, so the only blocks that
+ *  start there are those that stood before its marker on its line, the items, quote and
+ *  definition that hold it. */
+function removalWritesBlock(
+  { after, before, form, place, text, written }: CheckOne,
+  item: ReadBlock
+): boolean {
+  const start = lineStart(text, item.at);
+  const next = lineEndAt(text, item.at) + 1;
+  const from = start === 0 ? 0 : place(start - 1) + 1;
+  const to = next > text.length ? written.length : place(next);
+  const holders = before.filter(
+    (block) => block.at < item.at && lineStart(text, block.at) === start
+  );
+  return after.some(
+    (block) =>
+      block.at >= from &&
+      block.at < to &&
+      !holders.some((holder) =>
+        holder.kind === "blockquote" ? block.kind === "blockquote" : form.startsAt(holder) === block
+      )
+  );
 }
 
 /** Check 1 on each block of `before` in order, as the intent places it (`placements`): a block the
- *  intent takes away stands nowhere in the form, and the line a removal empties holds no block,
- *  or the plan errs (`misplaced`), and any other block's holder has an image, which holds that
- *  block's image, as the item a split names (`matchSplitItem`), the paragraph it cuts
- *  (`matchSplitWords`) or any other block (`matchBlock`) has it. The first failure, or none. */
+ *  intent takes away stands nowhere in the form, and a removal writes no block on the lines it
+ *  writes (`removalWritesBlock`), or the plan errs (`misplaced`), and any other block's holder has
+ *  an image, which holds that block's image, as the item a split names (`matchSplitItem`), the
+ *  paragraph it cuts (`matchSplitWords`) or any other block (`matchBlock`) has it. The first
+ *  failure, or none. */
 function matchPlacements(
   check: CheckOne,
   matched: Matched,
@@ -755,8 +827,12 @@ function matchPlacements(
       if (check.form.startsAt(block) !== undefined) {
         return failure(item, "a block the intent takes away stands", block);
       }
-      if (block === item && check.names.intent.kind === "remove" && emptiedLineHolds(check, item)) {
-        const reason = "a block stands on the line the removal empties";
+      if (
+        block === item &&
+        check.names.intent.kind === "remove" &&
+        removalWritesBlock(check, item)
+      ) {
+        const reason = "a block stands on a line the removal writes";
         return { ...failure(item, reason, block), misplaced: true };
       }
       matched.gone.add(block);

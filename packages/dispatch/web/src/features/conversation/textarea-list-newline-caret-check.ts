@@ -170,8 +170,13 @@ export function caretPlaced(check: CaretForm): Failure | undefined {
 
 /** The item the newline key acts on from the start of `inner`, the mark that `place`, the place of
  *  a caret before the key, stands in, where the mark's words hold nothing but blanks before that
- *  place: the editor's caret stands before the mark there (`newlineItem`). Undefined elsewhere. */
+ *  place, and no hard break of spaces, after which the editor's caret stands, also at the end of
+ *  the break's line: the editor's caret stands before the mark there (`newlineItem`). Undefined
+ *  elsewhere. */
 function markStart(text: string, place: number, inner: Mark): NewlineItem | undefined {
+  const before = text.slice(inner.wordsStart, place);
+  const lineEnded = place === lineEndAt(text, place) ? `${before}\n` : before;
+  if (/ {2,}\r?\n/.test(lineEnded)) return undefined;
   return /^\s*$/u.test(codeBetween(text, inner.wordsStart, place))
     ? newlineItem(text, inner.start)
     : undefined;
@@ -224,8 +229,8 @@ function afterBox(text: string, located: NewlineItem, boxEnd: number): boolean {
  *  names, of the blocks `names` holds of the box's reading of `text`, the text before the key, is
  *  the one the newline key acts on for the caret before the key, `caret` (`newlineItem`). A box
  *  intent stands only where the key acts right after the box for that caret (`afterBox`), and a
- *  split nowhere the caret stands right after a box that asks for a task (`boxAsksTask`), where the
- *  key makes that task. For a split, the marker the key writes stands `lead` characters into its
+ *  split nowhere the key acts right after a box that asks for a task (`boxAsksTask`), where it
+ *  makes that task. For a split, the marker the key writes stands `lead` characters into its
  *  line, which for a split inside the words is what goes before a new marker of the item's list
  *  (`lead`), for a split at the end of the words, whose new marker line holds none, what goes
  *  before such a marker (`newLead`), and for a split at the start `lead`, or what stands before the
@@ -245,8 +250,8 @@ export function intentFault(text: string, names: Named, caret: number): string |
       : `the caret stands at ${caret}, not right after the intent's box at ${boxEnd}`;
   }
   if (intent.kind !== "split") return undefined;
-  const { head, lead, newLead, nodes, offset } = located;
-  if (offset === head.wordsStart + TASK_BOX_WIDTH && boxAsksTask(text, head, nodes)) {
+  const { head, lead, newLead, nodes } = located;
+  if (boxAsksTask(text, head, nodes) && afterBox(text, located, head.wordsStart + TASK_BOX_WIDTH)) {
     return `the key makes the task the box asks for at the caret ${caret}, not a split`;
   }
   const start = lineStart(text, head.at);

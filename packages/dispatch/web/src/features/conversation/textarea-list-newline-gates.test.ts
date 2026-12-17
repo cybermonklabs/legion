@@ -2,11 +2,12 @@
  * The newline key's one contract judges a plan against the caret before the key and the caret it
  * leaves, not only by what the result reads as: the item the intent names is the one the caret
  * stands in, a box intent stands only right after its box, the words are cut where that caret
- * splits them, the new marker stands at its lead with the padding the key writes there, and the
- * caret the key leaves stands where the intent puts it. A plan that errs in any of them is the
- * plan's own error, so the contract throws rather than write it or change nothing, also where the
- * key's own plan changes nothing: after an open HTML block, or where a kept tab box would become
- * words.
+ * splits them, the new marker stands at its lead with the padding the key writes there, the caret
+ * the key leaves stands where the intent puts it, a removal writes nothing on the lines it writes
+ * but its blank lines, and a split keeps the bytes of the words it cuts but for what it writes at
+ * the cut. A plan that errs in any of them is the plan's own error, so the contract throws rather
+ * than write it or change nothing, also where the key's own plan changes nothing: after an open
+ * HTML block, or where a kept tab box would become words.
  */
 
 import { expect, test } from "bun:test";
@@ -129,11 +130,13 @@ for (const [text, caret, plan, carets] of [
 // line holds no words and the split item's padding where it leads that item's words, a kept box's
 // whose words open below included: a plan whose cut and edits agree with each other elsewhere, as
 // `- on` / `- e two` for a caret after `one`, or a cut after a link that holds a hard break where
-// words follow the link and the caret stands before the break, whose marker stands a column off
-// where both readings still read the same list, or one column left of its holder's content, where
-// the new item leaves that holder, or at the label's width, or whose marker takes one more space
-// or a tab, errs, and so does a split right after a box glued to its words, where the key makes
-// the task the box asks for: the contract throws.
+// words follow the link and the caret stands before the break, or a cut before a link from a caret
+// after the hard break its words open with, where the editor's caret stands after that break,
+// whose marker stands a column off where both readings still read the same list, or one column
+// left of its holder's content, where the new item leaves that holder, or at the label's width,
+// or whose marker takes one more space or a tab, errs, and so does a split where the key makes the
+// task a box asks for, right after the box glued to its words or past the blanks a link right
+// after it opens with: the contract throws.
 for (const [name, text, caret, plan, reason] of [
   [
     "a cut one letter early",
@@ -294,6 +297,58 @@ for (const [name, text, caret, plan, reason] of [
     5,
     splitPlan(0, 2, 5, [{ end: 5, start: 5, text: "\n- " }], 8),
     "makes the task",
+  ],
+  [
+    "a split from a caret past the blanks of a link right after a box, where the key makes the task",
+    "- [x][  \n  a](u)",
+    7,
+    splitPlan(
+      0,
+      2,
+      5,
+      [
+        { end: 4, start: 4, text: "\\" },
+        { end: 5, start: 5, text: "\n- " },
+      ],
+      10
+    ),
+    "makes the task",
+  ],
+  [
+    "a cut before the link from a caret after the hard break its words open with, after a box",
+    "- [x][  \n  a](u)",
+    8,
+    splitPlan(
+      0,
+      2,
+      5,
+      [
+        { end: 4, start: 4, text: "\\" },
+        { end: 5, start: 5, text: "\n- " },
+      ],
+      10
+    ),
+    "none of the caret's cuts",
+  ],
+  [
+    "a split at the start from a caret after the hard break a link's words open with",
+    "- [  \n  a](u)",
+    5,
+    {
+      caret: 6,
+      edits: [{ end: 2, start: 2, text: "\n- " }],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 2,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 2,
+      },
+    },
+    "none of the caret's cuts",
   ],
 ] as const) {
   test(`the newline contract throws on a split that errs in its intent: ${name}`, () => {
@@ -527,19 +582,238 @@ for (const [name, text, caret, plan] of [
   });
 }
 
-// A removal that writes words on the line it empties errs, even where every form changes a later
-// block too: that is no reason to change nothing, and the contract throws.
-test("the newline contract throws on a removal that writes words on the line it empties", () => {
-  const plan: NewlinePlan = {
-    caret: 6,
-    edits: [
-      { end: 4, start: 4, text: "\n" },
-      { end: 6, start: 4, text: "x" },
-      { end: 7, start: 7, text: "\n" },
-    ],
-    intent: { blankLines: [4, 7], item: 4, kind: "remove" },
-  };
-  expect(() => checkedNewline("- y\n- \n- x", plan, 6)).toThrow("no passing form");
+// A removal writes only the blank lines it names, as the key writes them, and the line it empties,
+// which keeps its holders' prefix and blanks alone. A plan that writes words or other block syntax
+// on any of those lines, in one edit or in the key's three, errs, even where every form changes a
+// later block too: that is no reason to change nothing, and the contract throws.
+const REMOVAL: NewlinePlan["intent"] = { blankLines: [4, 7], item: 4, kind: "remove" };
+for (const [name, text, at, plan] of [
+  [
+    "words on the emptied line",
+    "- y\n- \n- x",
+    6,
+    {
+      caret: 6,
+      edits: [
+        { end: 4, start: 4, text: "\n" },
+        { end: 6, start: 4, text: "x" },
+        { end: 7, start: 7, text: "\n" },
+      ],
+      intent: REMOVAL,
+    },
+  ],
+  [
+    "words between the blank lines, in one edit",
+    "- y\n- \n- x",
+    6,
+    { caret: 4, edits: [{ end: 6, start: 4, text: "\nx\n" }], intent: REMOVAL },
+  ],
+  [
+    "words before the item's place on the emptied line",
+    "- y\n- \n- x",
+    6,
+    {
+      caret: 7,
+      edits: [
+        { end: 4, start: 4, text: "\nx" },
+        { end: 6, start: 4, text: "x" },
+        { end: 7, start: 7, text: "\n" },
+      ],
+      intent: REMOVAL,
+    },
+  ],
+  [
+    "a line of words after the emptied one",
+    "- y\n- \n- x",
+    6,
+    {
+      caret: 5,
+      edits: [
+        { end: 4, start: 4, text: "\n" },
+        { end: 6, start: 4, text: "\nx" },
+        { end: 7, start: 7, text: "\n" },
+      ],
+      intent: REMOVAL,
+    },
+  ],
+  ...(["x\n", "\nx", "# h\n", "\n> "] as const).map(
+    (blank) =>
+      [
+        `${JSON.stringify(blank)} in place of the blank line after the emptied one`,
+        "- y\n- \n- x",
+        6,
+        {
+          caret: 5,
+          edits: [
+            { end: 4, start: 4, text: "\n" },
+            { end: 6, start: 4, text: "" },
+            { end: 7, start: 7, text: blank },
+          ],
+          intent: REMOVAL,
+        },
+      ] as const
+  ),
+  [
+    "words between the blank lines of a numbered list, in one edit",
+    "1. y\n2. \n3. x",
+    8,
+    {
+      caret: 5,
+      edits: [{ end: 8, start: 5, text: "\nx\n" }],
+      intent: { blankLines: [5, 9], item: 5, kind: "remove" },
+    },
+  ],
+  [
+    "words in the quoted blank line after the emptied one",
+    "> - y\n> - \n> - x",
+    10,
+    {
+      caret: 10,
+      edits: [
+        { end: 6, start: 6, text: ">\n" },
+        { end: 10, start: 8, text: "" },
+        { end: 11, start: 11, text: "> x\n" },
+      ],
+      intent: { blankLines: [6, 11], item: 8, kind: "remove" },
+    },
+  ],
+] as const) {
+  test(`the newline contract throws on a removal that writes on a line it writes: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, at)).toThrow("no passing form");
+  });
+}
+
+// A split keeps the bytes of the words it cuts but for what it writes at the cut and what GFM's
+// reading asks it to change there. A plan that respells a mark the reading needs no respelling
+// of, respells the outer of two marks it writes side by side, puts a backslash before a character
+// the split leaves beside no delimiter it writes, or writes another empty link, writes bytes the
+// key never writes, though both readings read it as the key's plan: the contract throws.
+for (const [name, text, at, caret, cut, edits] of [
+  ["emphasis respelled", "- *x ** b*", 7, 13, 7, [{ end: 8, start: 2, text: "_x \\*\\*_\n-  *" }]],
+  [
+    "emphasis in a link respelled",
+    "- [*x ** a** y*](u) b",
+    6,
+    16,
+    6,
+    [{ end: 11, start: 3, text: "_x_ ](u)\n- [*\\*\\* a*\\" }],
+  ],
+  [
+    "the outer emphasis respelled for the inner one",
+    "- **x * a* y** b",
+    5,
+    10,
+    5,
+    [{ end: 6, start: 2, text: "_*x*_\n-  **\\" }],
+  ],
+  [
+    "the outer emphasis respelled for the inner one, closed at the cut",
+    "- **x * a* y** b",
+    9,
+    14,
+    10,
+    [{ end: 11, start: 2, text: "_*x * a*_\n-  *" }],
+  ],
+  [
+    "a backslash before a literal star no delimiter touches",
+    "- **x * a* y** b",
+    9,
+    15,
+    10,
+    [{ end: 11, start: 3, text: "_x \\* a_*\n-  *" }],
+  ],
+  [
+    "a backslash before a literal run past the new item's first word",
+    "- **  \n  a**",
+    4,
+    9,
+    4,
+    [{ end: 11, start: 2, text: "\\*\\*\n- \\\n  a\\*\\" }],
+  ],
+  [
+    "a backslash before literal tildes past the new item's first word",
+    "- ~~  \n  a~~",
+    4,
+    9,
+    4,
+    [{ end: 11, start: 2, text: "\\~\\~\n- \\\n  a\\~\\" }],
+  ],
+  [
+    "backslashes inside a word the cut does not touch",
+    "- a_b_c d",
+    8,
+    13,
+    8,
+    [{ end: 7, start: 3, text: "\\_b\\_c \n-" }],
+  ],
+  [
+    "emphasis respelled in the split item",
+    "- *x y* z",
+    5,
+    10,
+    5,
+    [{ end: 5, start: 2, text: "_x_ \n- *" }],
+  ],
+  [
+    "emphasis respelled in the new item",
+    "- *x y* z",
+    5,
+    10,
+    5,
+    [{ end: 7, start: 4, text: "* \n- _y_" }],
+  ],
+  [
+    "strong inside emphasis respelled",
+    "- ***Zeda***",
+    6,
+    15,
+    6,
+    [{ end: 11, start: 3, text: "__Z__*\n- *__eda__" }],
+  ],
+  ["a second empty link", "- a  \n  b", 6, 19, 8, [{ end: 8, start: 8, text: "[]()[]()\n- " }]],
+] as const) {
+  test(`the newline contract throws on a split that writes bytes the key never writes: ${name}`, () => {
+    expect(() => checkedNewline(text, splitPlan(0, 2, cut, edits, caret), at)).toThrow(
+      "bytes are not kept"
+    );
+  });
+}
+
+// A task's split escapes nothing in the new item's words past its first word either.
+test("the newline contract throws on a task's split that escapes a literal run it leaves alone", () => {
+  const edits = [{ end: 15, start: 6, text: "\\*\\*\n- [ ] \\\n  a\\*\\" }];
+  const plan = splitPlan(0, 2, 8, edits, 17, { box: true });
+  expect(() => checkedNewline("- [x] **  \n  a**", plan, 8)).toThrow("bytes are not kept");
+});
+
+// Where the split cuts a strikethrough right inside a strikethrough, one strike stands on each side
+// and the inner one's own delimiters go, as GFM reads no run of four tildes as two strikes; the
+// contract writes that plan. Any other mark beside or inside a strike keeps its delimiters: a plan
+// that drops an emphasis there throws.
+for (const [text, at, caret, written] of [
+  ["- ~~w ~~x y~~ z~~", 5, 10, "~~w~~\n-  ~~x y z~~"],
+  ["- ~~w ~~x y~~ z~~", 9, 12, "~~w x~~\n-  ~~y z~~"],
+] as const) {
+  test(`the newline contract writes a split of a strike inside a strike as one strike: ${text} at ${at}`, () => {
+    const plan = splitPlan(0, 2, at, [{ end: 17, start: 2, text: written }], caret);
+    expect(checkedNewline(text, plan, at)).toEqual({ caret, end: 17, start: 2, text: written });
+  });
+}
+test("the newline contract throws on a split that drops an emphasis beside a strike", () => {
+  const plan = splitPlan(0, 2, 5, [{ end: 15, start: 2, text: "~~w~~\n-  ~~x y z~~" }], 10);
+  expect(() => checkedNewline("- ~~w *x y* z~~", plan, 5)).toThrow("no passing form");
+});
+
+// A mark that holds nothing but a hard break before the cut cannot be written there with no words:
+// the split item keeps the break alone, and the contract writes the key's plan.
+test("the newline contract writes a split that leaves a mark's break alone in the split item", () => {
+  const edits = [{ end: 14, start: 7, text: "\\\n  []()\n- ***" }];
+  expect(checkedNewline("- ***x ***\\\n  y*** b", splitPlan(0, 2, 14, edits, 21), 14)).toEqual({
+    caret: 21,
+    end: 14,
+    start: 7,
+    text: "\\\n  []()\n- ***",
+  });
 });
 
 // Where a split moves a task's `[\t]` box to a column where GFM reads it as words, the key keeps

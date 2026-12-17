@@ -119,6 +119,15 @@ function blanksKept(
   return lost.slice(at).every((run, index) => drops(run, at + index));
 }
 
+/** `runs` with each strikethrough right inside a strikethrough read as one, as the Proof editor
+ *  holds a mark once, and as a split writes it where it cuts the outer one (`bytesKeptAcross`). */
+function strikeOnce(runs: readonly Run[]): Run[] {
+  const strike = nodeReading({ children: [], type: "delete" });
+  const pattern = strike.replace(/[{}]/g, "\\$&");
+  const twice = new RegExp(`${pattern}(?:\\+${pattern})+`, "g");
+  return runs.map((run) => ({ ...run, marks: run.marks.replace(twice, strike) }));
+}
+
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in
  *  the new item, are `whole`, the runs of the paragraph it cut, the first `cut` of them in the
  *  split item and the others in the new item, but for the blanks at the cut (`blankRun`): there
@@ -126,13 +135,15 @@ function blanksKept(
  *  marks, in their order, a blank that is words on the side of the cut it stood on
  *  (`blanksKept`). A hard break with nothing but blanks after it in the paragraph goes too, as the
  *  editor's split leaves it alone at the end of an item's words, where GFM reads it as no words
- *  and Markdown cannot write it. Every other run keeps its character or atom and its marks. */
+ *  and Markdown cannot write it. A strikethrough right inside a strikethrough reads as one
+ *  (`strikeOnce`). Every other run keeps its character or atom and its marks. */
 export function keptAcross(
-  whole: readonly Run[],
-  left: readonly Run[],
-  rest: readonly Run[],
+  wholeRuns: readonly Run[],
+  leftRuns: readonly Run[],
+  restRuns: readonly Run[],
   cut: number
 ): boolean {
+  const [whole, left, rest] = [wholeRuns, leftRuns, restRuns].map(strikeOnce);
   const split = [...left, ...rest];
   let head = 0;
   while (
