@@ -54,19 +54,28 @@ async function pauseClock(page: Page): Promise<void> {
   await page.clock.pauseAt(Date.now() + 1000);
 }
 
-/** Spends a paused clock a millisecond at a time until `locator` matches `count` elements. A
- *  page whose clock is paused draws no answer of its own accord: TanStack batches every query's
- *  delivery on a zero-delay page timer, and a paused clock fires no timer at all. A millisecond
- *  of page time fires those and leaves the dwell's second, which is what the rows below hold
- *  still, as good as unspent: a page that needs thirty of these steps to draw has spent 30 ms. */
-async function drawn(locator: Locator, count: number): Promise<void> {
+/** Spends a paused clock `step` milliseconds at a time, one by default, until `locator` matches
+ *  `count` elements. A page whose clock is paused draws no answer of its own accord: TanStack
+ *  batches every query's delivery on a zero-delay page timer, and a paused clock fires no timer at
+ *  all. A millisecond of page time fires those and leaves the dwell's second, which is what the
+ *  rows below hold still, as good as unspent: a page that needs thirty of these steps to draw has
+ *  spent 30 ms. */
+async function drawn(locator: Locator, count: number, step = 1): Promise<void> {
   await expect
     .poll(async () => {
-      await locator.page().clock.runFor(1);
+      await locator.page().clock.runFor(step);
       return locator.count();
     }, PROBE)
     .toBe(count);
 }
+
+/** How long React holds a route back after its loading view was drawn, once the route's code has
+ *  loaded: react-dom 19 reveals it no sooner than 300 ms after that view, on a page timer (the
+ *  Suspense reveal throttle, `globalMostRecentFallbackTime + 300` in its work loop). Under a paused
+ *  clock a page reached by `goto` into a lazy route stays its loading view through any number of
+ *  millisecond steps unless something re-renders it, so a row waiting on such a page while it arms
+ *  nothing the row holds still spends the throttle whole at each step. */
+const LAZY_ROUTE_REVEAL_MS = 300;
 
 function commentTurn(page: Page, commentId: string): Locator {
   return page.locator(`[data-turn="comment:${commentId}"]`);
@@ -1152,7 +1161,9 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     const issueLink = page
       .getByRole("table", { name: "Project issues table" })
       .getByRole("link", { name: issue.key, exact: true });
-    await drawn(issueLink, 1);
+    // The projects page is a lazy route, held back for React's reveal throttle, and it arms
+    // nothing this row holds still: the dwell is the issue page's, armed after the goto below.
+    await drawn(issueLink, 1, LAZY_ROUTE_REVEAL_MS);
     await expect(issueLink).toBeVisible();
 
     await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
