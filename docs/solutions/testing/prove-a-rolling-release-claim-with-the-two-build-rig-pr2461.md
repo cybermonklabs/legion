@@ -18,7 +18,7 @@ related_issues:
 - A claim that Dispatch's previous release and this head can share one database and one NATS during a roll is proven on real processes of both builds, with the rig this repository already has, not with a pair of pods or a hand-built old binary.
 - Build the previous release with `bash packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>` (`--resolve` prints the tag and commit without building). Then run `DISPATCH_PREVIOUS_BUILD=<dir> go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch` from `packages/envoy`.
 - The script resolves the newest `legion-envoy-v*` tag in the base's history, so resolve it again after every merge of main: the previous release moves.
-- Add a new compatibility case as a test under the `twobuild` tag, so CI's `dispatch-two-builds` job runs it on every change that job's filter selects.
+- Add a new compatibility case as a test under the `twobuild` tag, so the Bazel target `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` runs it wherever a change reaches it.
 
 ## Evidence
 

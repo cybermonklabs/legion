@@ -2710,7 +2710,7 @@ it sends a request answered `no route for <METHOD> <path>` again after 1, 2 and 
 its live socket, refused `INVALID_FRAME`, closes and reconnects with the backoff of a lost socket (`web/src/api/live-socket.ts`);
 it offers a reload once every live process serves one build that is not the page's (`web/src/features/shell/DeploymentResilience.tsx`);
 it keeps each write it has not seen confirmed, and it leaves a draft or held write it cannot read untouched, so typing survives a change of version, but for a damaged entry and another person's entry (`web/src/features/writes/tab-storage.ts`, `judgeEntry`).
-A sign-out is the exception: it clears every record the person's page stored, readable or not, since the person leaving a shared browser chose to.
+A sign-out is the exception: it clears every draft and held write the tab keeps that names the person, readable or not, since the person leaving a shared browser chose to.
 
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
 
@@ -2749,6 +2749,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older process ignores that header and returns `409 AGENT_HISTORY_NO_ANSWER` in the same case.
   The page reads both answers as unavailable history (`web/src/features/agent-view/useAgentStream.ts`).
   Valid history pages keep their existing response.
+
 - **Response members.**
   A new member is optional to every reader but a browser page: a `dispatch` command or Legion daemon of build N+1 works when build N answers without it.
   A member is removed only once no such reader still running reads it.
@@ -3879,7 +3880,7 @@ A release boots on a database a later release filled, since a fill records the v
 That is the same row a development database leaves when it ran another branch's edit, and refusing it is what this check is for.
 A production database is created once and booted by every later release, so a rollback onto it to a release it ran, and a rolling update over it, still boot: a later release applies no version the earlier one holds, and leaves each row's applied text as it was.
 A fill records the file of the build that boots, not the text the database ran, so an edited text a database ran before the runners recorded identities is not detected: the first boot of this runner records its own file's identity for that version, and refuses nothing.
-The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser step starts the previous release first for the same reason (`packages/dispatch/e2e/harness-listeners.ts`).
+The two-build tests build their database the same way, in production's order: the previous release migrates it from empty, then this tree migrates it forward, and the previous release boots on that (`laneDatabase`, `cmd/dispatch/twobuild_harness_test.go`); the browser harness starts B first for the same reason when `DISPATCH_E2E_BINARY_B` names an earlier build (`packages/dispatch/e2e/harness-listeners.ts`).
 So a pull request that edits a migration the previous release holds, with its replaces line, keeps that lane green, as it keeps production booting (`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration`, whose control is a database the pull request's tree migrated from empty, which the previous release refuses).
 
 Every row a runner before this one wrote has a null name, so a database's first boot of this runner fills each one with the identity this runner records of its file, and refuses none.
