@@ -5,7 +5,7 @@ import type { Page, Response } from "../../../packages/dispatch/node_modules/@pl
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
-import type { LiveView } from "./served-rows-view";
+import type { LiveView, RowState } from "./served-rows-view";
 
 /** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
  *  Dispatch's history reads the page made. */
@@ -414,8 +414,9 @@ export async function padAfterLeaf(
  * them; writes go on, and LATER, a later Send of the same Claude Code, is written, naming as its
  * parent a row the failed write took. The session is then killed whole and restarted, and the
  * start's repair writes LOST and its answer back (REPAIRED) from the bridge's observed-row
- * records, labelled as Legion's. Before the restart LOST's card shows its held or not-saved text
- * and never Delivered; the live page's order then is kept as a fact only, since the live session
+ * records, labelled as Legion's. Before the restart, by 15 s past the bridge's 30 s bound from
+ * LOST's take, LOST's card shows its held or not-saved text, and it never reads Delivered at any
+ * read; the live page's order then is kept as a fact only, since the live session
  * before a restart is the R2 reduction the root accepted. A reload, and, once later turns push
  * them past the first page, a fetch of earlier history and Dispatch's transcript read each show
  * Q, A, LOST, its answer and LATER once, in order; the repaired answer's identity is the one the
@@ -433,8 +434,9 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   await waitFor("Q's turn to end", () => session.turnsEnded() >= 2, 60_000, 100);
   await sleep(3000);
   const kept = session.failTranscriptWrites();
+  let lostSent: { id: string; answeredAt: number } | undefined;
   try {
-    await view.send(`R row LOST: reply with ${lost}.`);
+    lostSent = await view.send(`R row LOST: reply with ${lost}.`);
     await ctx.answeredAndDrawn(view, lost);
     await waitFor("LOST's turn to end", () => session.turnsEnded() >= 3, 60_000, 100);
     await sleep(3000);
@@ -455,7 +457,32 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   };
   await view.shot("r-live");
   const liveLostId = (await answers(view.page)).find((row) => row.text.includes(lost))?.id ?? null;
-  const lostCards = await view.rows(lost);
+  // LOST's take rests on its echo and no sync can cover its missing row. Until the bridge says so
+  // the card only waits for the row's sync (spec "The settlement point"); the bridge says so at
+  // its bound, 30 s after the take (`expireSyncWait`, "no sync of the transcript covered its row
+  // within 30s of its take"), and only then can the card read "Taken by the session; its
+  // transcript record is not saved yet". So the card is read until it shows held or not-saved
+  // text, up to 15 s past that bound, and every read is kept to judge Delivered.
+  const lostTakeAt = session.lines(new RegExp(`Envoy delivery ${lostSent?.id} is taken`))[0]?.at;
+  const lostReads: { at: number; cards: RowState[] }[] = [];
+  const showsHeldOrUnsaved = (cards: RowState[]) =>
+    cards.some((card) =>
+      card.notices.some((n) => n.startsWith("Held:") || n.includes("not saved"))
+    );
+  await view
+    .until(
+      "LOST's card to show its held or not-saved text",
+      async () => {
+        const cards = await view.rows(lost);
+        lostReads.push({ at: Date.now(), cards });
+        return showsHeldOrUnsaved(cards);
+      },
+      Math.max(1000, (lostTakeAt ?? lostSent?.answeredAt ?? Date.now()) + 45_000 - Date.now())
+    )
+    .catch(() => false);
+  const lostCards = lostReads.at(-1)?.cards ?? [];
+  const lostAttempt = lostSent === undefined ? undefined : await ctx.dispatch.latest(lostSent.id);
+  await view.shot("r-lost-card");
   const lostRowsBefore = conversationRows(session.transcript(), lost).length;
   await session.relaunch("crash");
   const repaired = await waitFor(
@@ -541,6 +568,17 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   ctx.facts.lostAnswerId = lostAnswerId;
   ctx.facts.liveLostId = liveLostId;
   ctx.facts.lostCards = lostCards;
+  ctx.facts.lostCardReads = {
+    sentAt: lostSent?.answeredAt,
+    takenAt: lostTakeAt,
+    reads: lostReads.length,
+    first: lostReads[0]?.at,
+    last: lostReads.at(-1)?.at,
+    deliveredAt: lostReads.find((read) =>
+      read.cards.some((card) => card.text.includes("Delivered"))
+    )?.at,
+  };
+  ctx.facts.lostAttempt = lostAttempt;
   ctx.facts.liveInOrder = onceInOrder(live.sends) && onceInOrder(live.answers);
   ctx.facts.standInIds = standInIds;
   ctx.facts.historyHolds = tokens.map((t) => histories.some((body) => body.includes(t)));
@@ -548,13 +586,10 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     lostRowsBefore,
   });
   check(
-    lostCards.length > 0 &&
-      lostCards.some((card) =>
-        card.notices.some((n) => n.startsWith("Held:") || n.includes("not saved"))
-      ) &&
-      !lostCards.some((card) => card.text.includes("Delivered")),
+    showsHeldOrUnsaved(lostCards) &&
+      !lostReads.some((read) => read.cards.some((card) => card.text.includes("Delivered"))),
     "before the restart LOST's card shows its held or not-saved text, never Delivered",
-    { lostCards }
+    { lostCards, reads: ctx.facts.lostCardReads, lostAttempt }
   );
   check(
     repaired !== undefined &&
