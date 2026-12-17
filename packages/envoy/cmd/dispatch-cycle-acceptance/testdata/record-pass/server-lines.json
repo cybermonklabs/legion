@@ -59,7 +59,6 @@
       "fields": {
         "table": "public.embeddings",
         "statement": "rebuild",
-        "call": "false",
         "index": "public.embeddings_cosine_ask_part",
         "guard": "load",
         "busy_cores": "18.4",
@@ -75,7 +74,6 @@
       "fields": {
         "table": "public.embeddings",
         "statement": "rebuild",
-        "call": "false",
         "index": "public.embeddings_cosine_ask_part",
         "workers": "4",
         "memory": "44GB",
@@ -108,7 +106,6 @@
       "fields": {
         "table": "public.embeddings",
         "statement": "rebuild",
-        "call": "false",
         "index": "public.embeddings_cosine_issue",
         "workers": "4",
         "memory": "44GB",
@@ -141,7 +138,6 @@
       "fields": {
         "table": "public.embeddings",
         "statement": "rebuild",
-        "call": "false",
         "index": "public.embeddings_cosine_message_block",
         "workers": "4",
         "memory": "44GB",
@@ -174,7 +170,6 @@
       "fields": {
         "table": "public.embeddings",
         "statement": "cleanup",
-        "call": "false",
         "backend": "21000@2026-12-23T02:12:50Z"
       }
     },
@@ -184,8 +179,6 @@
       "msg": "dispatch: index upkeep cleanup",
       "fields": {
         "table": "public.embeddings",
-        "call": "false",
-        "verbose": "false",
         "outcome": "completed",
         "index_scans": "1",
         "phase": "performing final cleanup",
