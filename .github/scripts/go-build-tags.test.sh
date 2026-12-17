@@ -251,24 +251,34 @@ check "six required sets need no more listings than the 32 possible tag choices"
   "$(is "$cost" '6 True')"
 
 # vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
-# <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
+# <root>/step.sh, the script the go_vet_darwin test of bazel/go/defs.bzl runs for that directory:
+# the last argument its with_tools_test hands checkout.sh, after Bazel's make-variable expansion
+# ($$ to $) and its Bourne shell tokenization, which take off skylib's shell.quote.
 vet_fixture() {
   local root=$1
   mkdir -p "$root/.github/scripts" "$root/deep/module"
   cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
   PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root/step.sh" <<'PY'
 import ast
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 source = ast.parse(Path(sys.argv[1]).read_text())
 function = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "go_vet_darwin")
-steps = []
-scope = {"native": SimpleNamespace(package_name=lambda: "deep/module"), "step_test": lambda **step: steps.append(step)}
+tests = []
+scope = {
+    "native": SimpleNamespace(package_name=lambda: "deep/module"),
+    # @bazel_skylib//lib:shell.bzl's quote.
+    "shell": SimpleNamespace(quote=lambda s: "'" + s.replace("'", "'\\''") + "'"),
+    "sh_binary": lambda **binary: None,
+    "with_tools_test": lambda **test: tests.append(test),
+}
 exec(compile(ast.Module(body=[function], type_ignores=[]), sys.argv[1], "exec"), scope)
 scope["go_vet_darwin"]("fixture")
-command = steps[0]["command"]
-Path(sys.argv[2]).write_text(command[-1].replace("$$", "$"))
+words = shlex.split(tests[0]["args"][-1].replace("$$", "$"))
+assert len(words) == 1, "the vet script reaches bash -c as %d words, not one" % len(words)
+Path(sys.argv[2]).write_text(words[0])
 PY
 }
 

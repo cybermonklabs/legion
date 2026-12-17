@@ -980,7 +980,7 @@ Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if uns
 The refusal harness and the three server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
-They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
+They run on the linked server alone and need a Postgres and `DISPATCH_TEST_DATABASE_URL`: `forced_order_linked_test` starts its own PostgreSQL server (its `services`), which gives it that variable.
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The v2.15.3 target runs hooktest, `./internal/bus/`, `./consumernames/` and listener; listener's row holds `dedupe.reset`.
@@ -989,6 +989,7 @@ The v2.10.29 target runs hooktest and `./consumernames/` alone: the session cons
 `forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon`, with no `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
 When `go.mod` moves to a nats-server with no hooks, both unversioned runs fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
+Each target, the refusal harness among them, runs the script with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`) in the sandbox, in a copy of the files the target declares: go reads modules from the declared module tree alone (`@go_module_proxy`, which also holds the 2.15.3 and 2.10.29 releases through `bazel/tools/nats-server-modules`), and its module and build caches are the test's own, so a run reaches no network and compiles from an empty cache, and Bazel reuses the result until a declared file changes.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
