@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The relay decides once per call how acme's requests reach GitHub (D6), from two inputs the line
+// The relay decides once per call how acme's requests reach GitHub, from two inputs the line
 // names: marked, acme's hosts.yml carries the airlock's marker, and armed, the role's launch named
 // the keeper's mirror. Unarmed, it goes direct at once, the marker notwithstanding. Armed, it goes
 // direct-fallback at once where the keeper's latest attempt failed; where the keeper has recorded
