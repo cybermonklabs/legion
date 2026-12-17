@@ -5,6 +5,7 @@ import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { keptEntries } from "./kept-text";
+import { addsParking, scratchOf } from "./parking";
 import type { KeptRow, PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
@@ -67,7 +68,8 @@ export interface PendingSync {
    * first writable one, and each later writable one after a read-only one, restores the stored
    * rows, judging each against this document, so a row that builds on what the server took
    * meanwhile applies and a row that parks is kept and marked. A read-only one restores none and
-   * drops none: only the person's Discard removes a row this page cannot send.
+   * drops none: only the person's Discard, or Apply to this document once the store holds the new
+   * rows, removes a row this page cannot send.
    */
   synced(): Promise<void>;
   /**
@@ -117,73 +119,6 @@ function equals(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
-function covers(
-  ranges: readonly { clock: number; len: number }[],
-  clock: number,
-  len: number
-): boolean {
-  let cursor = clock;
-  const end = clock + len;
-  for (const range of ranges) {
-    if (range.clock > cursor) {
-      return false;
-    }
-    cursor = Math.max(cursor, range.clock + range.len);
-    if (cursor >= end) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Whether applying an update added a parked delete that the live document did not already hold. */
-function addsPendingDeletes(before: Uint8Array | null, after: Uint8Array | null): boolean {
-  if (after === null) {
-    return false;
-  }
-  if (before === null) {
-    return true;
-  }
-  const beforeDeletes = Y.decodeUpdateV2(before).ds.clients;
-  const afterDeletes = Y.decodeUpdateV2(after).ds.clients;
-  for (const [client, afterRanges] of afterDeletes) {
-    const beforeRanges = beforeDeletes.get(client) ?? [];
-    for (const range of afterRanges) {
-      if (!covers(beforeRanges, range.clock, range.len)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** A copy of `doc` to test restored rows on, so the live document never takes a row that parks. */
-function scratchOf(doc: Y.Doc): Y.Doc {
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-  return scratch;
-}
-
-/**
- * Applies a restored row to `scratch` and says whether it parked something the scratch did not
- * already park: a missing client, or a delete of items it does not hold, which is what a row typed
- * against a history the server rebuilt since does. yjs 13.6.32 exposes parked structs and deletes
- * only through these `StructStore` internals. `encodeStateAsUpdate` carries the live document's
- * own parked structs and deletes into the scratch, so only what the row adds counts.
- */
-function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
-  const beforeMissing = new Set(scratch.store.pendingStructs?.missing.keys() ?? []);
-  const beforeDeletes = scratch.store.pendingDs;
-
-  Y.applyUpdate(scratch, update);
-
-  const afterMissing = scratch.store.pendingStructs?.missing;
-  const addsMissingClient = [...(afterMissing?.keys() ?? [])].some(
-    (client) => !beforeMissing.has(client)
-  );
-  return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
-}
-
 /**
  * Whether a local transaction is the editor's repair of the document, not an edit. y-prosemirror
  * (1.3.7, `sync-plugin.js`) deletes an element or text it cannot build with the editor's schema
@@ -217,7 +152,7 @@ function unsavedEntries(
   );
   return keptEntries(rows).map((entry) => ({
     from: entry.from,
-    text: entry.runs.length === 0 ? undefined : entry.runs.join("\n"),
+    text: entry.summary.insertsText ? entry.summary.insertedText : undefined,
     to: entry.to,
   }));
 }

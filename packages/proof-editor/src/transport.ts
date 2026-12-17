@@ -36,7 +36,7 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[]): void {
   }
 }
 
-export { type KeptEntry, keptEntries } from "./kept-text";
+export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export {
   openPendingEdits,
   type PendingEdits,
@@ -106,7 +106,8 @@ export interface ConnectionCallbacks {
    * refuses a socket whose count is below the document's: the document was deleted after this
    * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
    * document's to store. `undefined` when that answer carried none, a server of the build
-   * before; the socket then sends none and the server admits it as before.
+   * before; the socket then sends none, and a server that checks the count holds it to 0, so it
+   * is refused once the document has been deleted.
    */
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
