@@ -32,7 +32,6 @@ type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
  * no loader and a loader for any other key.
  */
 export const ROUTE_LOADERS = {
-  answers: () => import("./features/answers/AnswersPage").then((module) => module.AnswersPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
@@ -71,6 +70,7 @@ const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
  */
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   inbox: InboxPage,
+  answers: RouteRedirect,
   replies: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,
