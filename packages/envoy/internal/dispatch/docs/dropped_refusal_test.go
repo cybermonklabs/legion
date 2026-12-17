@@ -40,7 +40,8 @@ func storedRowsOf(t *testing.T, database *store.Store, artifactID string, client
 // requireNothingOfAliceStored fails unless no stored update of the document holds anything alice
 // typed, and then that, once the refused instance's close has run, alice's socket is ended and a
 // browser that opens the document next loads the text the store holds, which holds neither of
-// her keystrokes.
+// her keystrokes. That browser is a page of this build, which read the document's text after the
+// refusal was lifted and so carries the document's count of deletes (connectCurrentPage).
 func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	t.Helper()
 	artifactID := parked.artifactID
@@ -55,7 +56,7 @@ func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	if strings.Contains(stored, refusedKeystrokeText) || strings.Contains(stored, laterKeystrokeText) {
 		t.Fatalf("the store renders %q, which holds a keystroke of alice's", stored)
 	}
-	connectWithScope(t, parked.serverURL, artifactID, "bob", "read-write", stored)
+	connectCurrentPage(t, parked.database, parked.serverURL, artifactID, "bob", "read-write", stored)
 }
 
 // A room whose browser update the gate refused, for the delete or for the closed issue, holds an
