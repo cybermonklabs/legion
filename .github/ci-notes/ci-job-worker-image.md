@@ -46,7 +46,7 @@ The contracts context also excludes the two generated OpenAPI documents and two 
 The worker image generates them from the committed schema entries in its plugin stage before packing.
 
 The reads below found no image build from the root context that reads either kind of file.
-The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
+The worker Dockerfile's go-build and go stages build `./cmd/legion`, Envoy's `./cmd/cipher` and tools' `./moves/cmd/legion-carry`, its go-deps stage compiles the packages of those three closures outside the workspace's own modules, its go-notices stage runs go-licenses over the same three, and no stage runs `go test` or `go vet`.
 `go build` compiles no `_test.go` file into a binary.
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
@@ -331,11 +331,11 @@ Run 37187574912 confirmed the metadata logging even with `provenance: false` and
 
 ## Why only main writes the layer cache
 
-The layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
+The build step's layer cache is the GitHub Actions cache under the image's own `worker-image` scope.
 The Envoy listener's build (`release-envoy-listener.yaml`, the default scope) therefore never replaces its index.
-Every build reads it, but only a build on main writes it.
+Every build of this workflow reads it, but only a build on main writes it.
 `release.yaml` calls this workflow on main pushes.
-Off main, `cache-to` is empty, which passes no `--cache-to`.
+Off main, both `cache-to` lines are empty, which passes no `--cache-to`.
 
 A branch's build, a dispatch of worker-image.yaml off main, reads the entries main wrote and writes none.
 GitHub never lets a main run restore another branch's entries, so neither can put a layer into the attested release build.
@@ -349,13 +349,60 @@ That exceeded the repository's limit, so main evicted its own entries.
 The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
 `ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
 
+The same build on main also writes a second cache, every stage's layers (`mode=max`) to a registry, which only the image target reads ([its section](#why-the-image-target-reads-mains-layer-cache)).
+This build never reads that one.
+
 ## The image target beside the build
 
 The image target `//packages/daemon:worker_image` runs the same build as the build step (the
 context, the Dockerfile, the platform, the four build arguments) with no output, and its data hold
 every file the build copies, so the change that reached it is the one a release build builds.
 worker-image.yaml runs no Bazel: its build step stays the image's published build, whose
-provenance, metadata and cache settings guard what a release pins.
+provenance, metadata and cache settings guard what a release pins. The target reads the registry
+cache that build writes on main and writes none.
+
+## Why the image target reads main's layer cache
+
+Without a cache source the target ran every step in every merge group.
+In the merge group of run 49956000510 its build ran all 199 steps, none of them cached, and Bazel timed the target at 738 s; it took 679, 647 and 571 s in runs 49956005393, 49940964109 and 49934986365.
+Its longest steps in that log were the tar stage's source build and test suite (547.5 s), the go stage (477.4 s), gopls (404.9 s), runtime-base's packages (353.0 s), go-licenses (231.6 s), textsearch-build's packages and build (223.8 s and 71.8 s) and the module download (183.8 s), each in a stage whose inputs change with a pin or a module file.
+
+A cache of the final image's layers alone does not serve those stages.
+[Job 154036263279 of run 49971799417](https://github.com/cybermonklabs/legion/actions/runs/49971799417/job/154036263279), a release build on main reading the `mode=min` Actions cache on 2026-12-17, served 101 of its 201 steps and still ran the module download (38.3 s), go-licenses (38.4 s), the plugin stage's workspace install (24.3 s) and the go stage (172.0 s).
+So the build on main writes every stage's layers (`mode=max`) to `ghcr.io/cybermonklabs/legion/worker-image-cache:main`, and the target's command names that reference in `--cache-from type=registry,ref=…`.
+The registry and not the Actions cache holds it, because a `mode=max` export there takes room the other caches need: at 2026-12-17T08:04:11Z the repository's Actions cache held 44,267,715,456 bytes in 1,049 entries against its 50 GB limit (`gh api repos/cybermonklabs/legion/actions/cache/usage`; [the cache footprint](ci-caches.md#the-cache-footprint-on-main-and-the-storage-limit)), and past the limit GitHub evicts the entries read least recently.
+The package is public, so the target pulls it with no login and needs no token: no credential reaches the test leg.
+
+BuildKit keys each step by its instruction, its parent's key and the content of each file it copies or binds, so a step whose key the cache holds is served, and a changed step and every step after it run.
+So a broken stage cannot ride a cache hit: the change that breaks it changes its key.
+The go stage links the run's commit, so its binaries differ on every commit, and every runtime step from their copy on runs again, the final probe among them.
+A cache that cannot be read, a tag that does not exist yet among them, makes the build run its steps with no error.
+
+Only main's build writes the tag: `cache-to` is empty off main, as for the Actions cache, and the attested build never reads the registry cache, so no layer of it can reach a release.
+The package's write permission is the repository's, though, so a workflow of another branch that declares `packages: write` could push the tag, as it could push a `sha-` tag ([the kept image's section](#why-the-build-keeps-the-image-its-commits-tag-already-names)).
+Such a push could serve a merge group's target a layer its change did not build; it reaches no published image.
+
+## Why the Go build is three cached stages
+
+The go stage links `LEGION_REVISION`, which differs on every commit, so a cache that served it nothing still compiled every package on every commit.
+At main 9dad594168d9 that was 1,471 packages outside the workspace's own modules, the standard library's among them, and the 133 workspace packages of `./cmd/legion`.
+goimage-job timed the go stage's three builds outside Docker on 2026-12-17, at that commit, in two build pods of 4 CPUs each.
+A build with an empty `GOCACHE` took 228.5, 218.7 and 180.1 s.
+The dependency packages alone took 165.0 and 120.6 s and left a 1,196,950 KiB cache.
+With that cache in place the three builds took 118.2, 108.8 and 47.9 s.
+With those builds' own 1,180 new entries (249,446 KiB) added as well, the stamped builds took 14.3 s, the link alone.
+All of them produced byte-identical binaries: a cache entry is named by the hash of every input of its action.
+
+So the build is four stages.
+go-deps-list writes the sorted import paths of those dependency packages, from `go list -deps` of the three binaries.
+go-deps copies that list onto go-modules, which holds no source of this checkout, and compiles it into Go's default cache, so a commit reruns it only when the list or a module file changes.
+go-build runs the three builds without the stamp on a writable mount of go-deps' cache and keeps in `/gocache` only the entries they add, so it reruns only when a file go-source copies changes.
+The go stage copies those entries into a writable mount of go-deps' cache and builds with the stamp, so it compiles nothing and links.
+Of main's 150 first-parent commits to 9dad594168d9, 77 changed a Go file, `go.work` or a module file the image builds from (other than a test file, a testdata file or `packages/envoy/infra`), and 99 changed a file go-source copies, which takes `packages/daemon` whole, its `docker` directory among it, less what the `.dockerignore` drops; the other 51 link alone.
+
+go-build takes its entries by name, comparing the files under the cache before and after its builds.
+A build that reads an entry whose mtime is an hour old or more sets its mtime (go1.27.3 `src/cmd/go/internal/cache/cache.go`, `markUsed`, line 364, with `mtimeInterval` at line 348), and a file whose mtime changes in a layer is copied into that layer whole.
+A cache copied into go-build's layer, rather than mounted, would put all of go-deps' cache into that layer on a build of main whose go-deps came from an older build.
 
 ## Why the image has a GitHub attestation
 

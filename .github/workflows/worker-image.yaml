@@ -219,7 +219,12 @@ jobs:
           push: ${{ inputs.publish }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+          # The second line is the registry cache the image target reads, which this build never
+          # reads.
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-mains-layer-cache
+          cache-to: |
+            ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+            ${{ github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/{0}/worker-image-cache:main,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', github.repository) || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
           labels: |
