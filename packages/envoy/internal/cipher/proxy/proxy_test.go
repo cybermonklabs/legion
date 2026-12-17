@@ -1494,12 +1494,14 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 // come, the values are read again before the signed call or the swapped token leaves. An AWS key
 // or a Slack token whose grant the release checks refused while the body was held is refused
 // there, and the service is sent nothing: an IAM query call carries its action in the body, so the
-// command would otherwise choose the action after the refusal. A key whose grant is still live is
-// read again and its call leaves signed. The rows move the clock by a literal ten minutes while
-// the body is held.
+// command would otherwise choose the action after the refusal. A Limited post is held to the
+// channels that second read lists, so a channel the project's owner took off while the body was
+// held is refused. A key whose grant is still live is read again and its call leaves signed. The
+// rows move the clock by a literal ten minutes while the body is held.
 //
-// The named revert: proxy-held-body-not-read-again, which signs and swaps with the values the call
-// started with.
+// The named reverts: proxy-held-body-not-read-again, which signs and swaps with the values the
+// call started with, and proxy-held-post-old-channels, which holds a post to the channels the
+// call started with.
 func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) {
 	const (
 		tenMinutes = 10 * time.Minute
@@ -1510,6 +1512,21 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		t.Helper()
 		request := awsRequest(t, http.MethodPost, "https://"+boundHost+"/", iamBody, "iam", false, "Content-Type", slackForm)
 		return sendHeldOpen(t, r.client(awsKeyPlaceholder), request, iamHead, iamBody[len(iamHead):])
+	}
+	slackHeld := func(t *testing.T, r *rig, channel string) (func(), <-chan heldAnswer) {
+		t.Helper()
+		post := postTo(channel)
+		request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+slackPostPath, strings.NewReader(post))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+limitedPlaceholder)
+		request.Header.Set("Content-Type", slackJSON)
+		head := `{"channel":"`
+		return sendHeldOpen(t, r.client(limitedPlaceholder), request, head, post[len(head):])
+	}
+	limitedTo := func(expires time.Time, channels ...string) requests.AirlockSecret {
+		return requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: channels, Expires: expires}
 	}
 	refusedAndUnsent := func(t *testing.T, r *rig, got heldAnswer) {
 		t.Helper()
@@ -1540,23 +1557,36 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 		fake := fakeClock()
 		r := newRuledRig(t, slackRules(), Options{Clock: fake})
 		read := fake.Now()
-		grantSlack(r, limitedPlaceholder, grantID, requests.AirlockSecret{
-			Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: []string{channelA}, Expires: read.Add(tenMinutes),
-		})
-		post := postTo(channelA)
-		request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+slackPostPath, strings.NewReader(post))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+limitedPlaceholder)
-		request.Header.Set("Content-Type", slackJSON)
-		head := `{"channel":"`
-		finish, done := sendHeldOpen(t, r.client(limitedPlaceholder), request, head, post[len(head):])
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA))
+		finish, done := slackHeld(t, r, channelA)
 		awaitValueReads(t, r, grantID, 1)
 		r.grants.refuseValues(requests.ErrGrantNotLive)
 		fake.Set(read.Add(tenMinutes))
 		finish()
 		refusedAndUnsent(t, r, testwait.Receive(t, "the held Slack post to be answered", done))
+	})
+
+	t.Run("a Limited Slack post to a channel its owner took off while the body was held", func(t *testing.T) {
+		const grantID = "grant-slack-limited"
+		fake := fakeClock()
+		r := newRuledRig(t, slackRules(), Options{Clock: fake})
+		read := fake.Now()
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA, channelB))
+		finish, done := slackHeld(t, r, channelB)
+		awaitValueReads(t, r, grantID, 1)
+		r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: limitedTo(read.Add(2*tenMinutes), channelA)})
+		fake.Set(read.Add(tenMinutes))
+		finish()
+		got := testwait.Receive(t, "the held Slack post to be answered", done)
+		if got.err != nil || got.status != http.StatusForbidden || got.code != codeChannelNotAllowed {
+			t.Fatalf("the post to %s, which the owner took off while its body was held = %d, %s %q (%s, %v); want 403 %s", channelB, got.status, codeHeader, got.code, got.body, got.err, codeChannelNotAllowed)
+		}
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing for a channel the owner took off", seen)
+		}
+		if reads := r.grants.valueReads(grantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times; want twice: once as the post started and once after its body came", reads)
+		}
 	})
 
 	t.Run("an AWS call signed with a stored key whose grant is still live", func(t *testing.T) {
