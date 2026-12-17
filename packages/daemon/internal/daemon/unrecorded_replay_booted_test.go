@@ -836,8 +836,9 @@ func replayIsBoot(_, _ string, fact intake.Fact) bool {
 	return boot
 }
 
-// replayIsListedOpened matches the opened the per-issue read applies for a pull request GitHub lists
-// on a task's branch (issuePullRequest), the start read's among them.
+// replayIsListedOpened matches an opened applied from GitHub's list of a branch's open pull requests
+// (event id "opened-read:"): the per-issue read's (issuePullRequest), the start read's among them,
+// and the completion route's (intake.OpenedRead).
 func replayIsListedOpened(_, eventID string, fact intake.Fact) bool {
 	_, opened := fact.(intake.PullRequestOpened)
 	return opened && strings.HasPrefix(eventID, "opened-read:")
