@@ -57,7 +57,7 @@ func TestNoGoSourceNamesTheMigrationFile(t *testing.T) {
 // Go file under source but this file, which holds the open's refusal test, and names the first
 // offender in the walk's order.
 func noGoMigrationFileName(source fs.FS) error {
-	const classifierFile = "internal/pgmigrate/graph_protocol.go"
+	const classifierFile = "internal/dispatch/store/graphmigrationtest/graph_protocol.go"
 	declarations, files := 0, 0
 	err := fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -128,7 +128,7 @@ func noGoMigrationFileName(source fs.FS) error {
 					break
 				}
 			}
-			reader := (path == classifierFile && function == "migrationFileMarker") || (path == "internal/pgmigrate/graph_migrations.go" && function == "graphStatementSafety")
+			reader := (path == classifierFile && function == "migrationFileMarker") || (path == "internal/dispatch/store/graphmigrationtest/graph_migrations.go" && function == "graphStatementSafety")
 			comparison := false
 			switch parent := parentOf(n).(type) {
 			case *ast.BinaryExpr:

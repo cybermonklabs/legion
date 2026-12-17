@@ -1,10 +1,12 @@
-package pgmigrate
+package graphmigrationtest
 
 import (
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const accountingReaderFile = "20261211120000_graph_fixture.up.sql"
@@ -43,7 +45,7 @@ func accountingReaderAppend(n int) string {
 }
 
 func accountingReaderRefusals(sql string, version int) []string {
-	return GraphMigrationRefusals(Migration{Version: version, Name: accountingReaderFile, SQL: sql}, 20261210183000, false,
+	return GraphMigrationRefusals(pgmigrate.Migration{Version: version, Name: accountingReaderFile, SQL: sql}, 20261210183000, false,
 		map[string]string{accountingReaderFile: sha256Hex(sql)})
 }
 

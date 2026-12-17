@@ -1,4 +1,4 @@
-package pgmigrate
+package graphmigrationtest
 
 import (
 	"encoding/json"
@@ -9,6 +9,8 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The graph transaction protocol's SQL surface, as Dispatch's migrations
@@ -468,11 +470,11 @@ type sqlStatement struct {
 // StmtLen bytes, where StmtLen 0 means to the end of the text, the bounds statementsOf has
 // checked.
 func graphStatements(sql string) ([]sqlStatement, bool) {
-	tree, err := parseTree(sql)
+	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {
 		return nil, false
 	}
-	nodes, ok := statementsOf(sql, tree)
+	nodes, ok := pgmigrate.StatementsOf(sql, tree)
 	if !ok {
 		return nil, false
 	}

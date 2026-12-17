@@ -1,20 +1,21 @@
-package pgmigrate
+// Package graphmigrationtest is Dispatch's graph migration reader, a test helper: the store's CI
+// tests read every embedded migration with it, and no runner, boot or deploy imports it.
+package graphmigrationtest
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
-	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // GraphMigrationRefusals is the graph migration reader: it reads one migration's text, with
-// Postgres's own parser (graphStatements, through parseTree and statementsOf), for the store's CI
+// Postgres's own parser (graphStatements, through pgmigrate.ParseTree and pgmigrate.StatementsOf), for the store's CI
 // test of every embedded migration (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
 // No runner, boot or deploy calls it. foundation is the version that creates the protocol.
 // historical maps each approved pre-foundation file name to the SHA256 of its whole text; a
@@ -33,13 +34,13 @@ import (
 // The reader reads every statement whether or not a database would run it, so it refuses an untaken branch,
 // a wrapper and a nonliteral argument, which a lock observer of the statements that ran cannot
 // see. The foundation's own files are checked separately by the catalog and migration-lock tests.
-func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical map[string]string) []string {
+func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, historical map[string]string) []string {
 	beforeFoundation := m.Version < foundation
 	receipted := false
 	if beforeFoundation {
 		want, listed := historical[m.Name]
 		if listed {
-			if got := Checksum([]byte(m.SQL)); got != want {
+			if got := pgmigrate.Checksum([]byte(m.SQL)); got != want {
 				return []string{fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", m.Name, got, want)}
 			}
 			receipted = true
@@ -60,8 +61,9 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical
 	// row (graphSchemaForms); in a graph-writing file S3 still refuses it.
 	later := !receipted
 	definitions := graphDefinitions(statements, later)
-	hidden := hiddenGraphWriters(definitions, later)
-	schema := graphSchemaFunctions(definitions, hidden)
+	added := graphAddedColumns(statements)
+	hidden := hiddenGraphWriters(definitions, added, later)
+	schema := graphSchemaOf(definitions, hidden, added)
 	graph := writesGraph(statements, hidden, schema, later)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
@@ -98,7 +100,7 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical
 	if m.Version <= foundation {
 		refuse("graph-writing migration must have a version above the protocol foundation")
 	}
-	if m.NonTransactional || nonTransactionalHeader(m.SQL) {
+	if m.NonTransactional || pgmigrate.NonTransactionalHeader(m.SQL) {
 		refuse("graph-writing migration cannot be non-transactional")
 	}
 	if len(statements) == 0 || !migrationFileMarker(statements[0], m.Name) {
@@ -246,8 +248,8 @@ func graphDocument(kind, id string) (string, bool) {
 // writesGraph reads executed statements, including DO branches and calls of locally defined
 // hidden writers. A definition alone does not execute its body; graphStatementSafety judges it.
 // includeDDL also counts a graph or protocol table's DDL as a write (graphStatementWithDDL), except
-// a statement of graphSchemaForms, for which schema names the functions a trigger may execute.
-func writesGraph(statements []sqlStatement, hidden, schema map[string]bool, includeDDL bool) bool {
+// a statement of graphSchemaForms, which reads schema for what the file's own statements say.
+func writesGraph(statements []sqlStatement, hidden map[string]bool, schema graphSchema, includeDDL bool) bool {
 	for _, s := range statements {
 		if s.node == "CreateFunctionStmt" {
 			continue
@@ -267,45 +269,12 @@ func writesGraph(statements []sqlStatement, hidden, schema map[string]bool, incl
 	return false
 }
 
-// graphDefinition is a function or procedure a migration defines, at any depth: the parts of its
-// name as written and its executable bodies.
-type graphDefinition struct {
-	name   []string
-	bodies []sqlStatement
-}
-
-// graphDefinitions collects the functions and procedures statements define, in their own text and
-// in executable bodies. includeDDL leaves out an approved protocol replacement, which only that
-// mode exempts.
-func graphDefinitions(statements []sqlStatement, includeDDL bool) []graphDefinition {
-	var definitions []graphDefinition
-	var collect func([]sqlStatement)
-	collect = func(statements []sqlStatement) {
-		for _, s := range statements {
-			if s.node != "CreateFunctionStmt" && s.node != "DoStmt" {
-				continue
-			}
-			bodies, _ := executableBodies(s)
-			if s.node == "CreateFunctionStmt" {
-				function := s.tree.GetCreateFunctionStmt()
-				parts := names(function.GetFuncname())
-				if len(parts) == 0 || (includeDDL && protocolReplacement(function, parts[len(parts)-1])) {
-					continue
-				}
-				definitions = append(definitions, graphDefinition{parts, bodies})
-			}
-			collect(bodies)
-		}
-	}
-	collect(statements)
-	return definitions
-}
-
 // hiddenGraphWriters names, by the last part of their names, the definitions whose executable
 // bodies write graph data, call the protocol, or reach another hidden writer. includeDDL also
-// counts graph-table DDL.
-func hiddenGraphWriters(definitions []graphDefinition, includeDDL bool) map[string]bool {
-	defined := graphSchemaFunctions(definitions, nil)
+// counts graph-table DDL; added is the columns the file adds to each graph data table
+// (graphAddedColumns).
+func hiddenGraphWriters(definitions []graphDefinition, added map[string]map[string]bool, includeDDL bool) map[string]bool {
+	defined := graphSchemaOf(definitions, nil, added)
 	hidden := map[string]bool{}
 	for {
 		changed := false
@@ -320,29 +289,6 @@ func hiddenGraphWriters(definitions []graphDefinition, includeDDL bool) map[stri
 			return hidden
 		}
 	}
-}
-
-// graphSchemaFunctions names each definition outside hidden by its whole name (qualifiedFunction):
-// the functions a trigger on graph_nodes or graph_tuples may execute as schema (graphSchemaForms).
-// A trigger of a hidden writer stays a graph write, which callOfHiddenWriter also finds.
-func graphSchemaFunctions(definitions []graphDefinition, hidden map[string]bool) map[string]bool {
-	functions := map[string]bool{}
-	for _, definition := range definitions {
-		if !hidden[definition.name[len(definition.name)-1]] {
-			functions[qualifiedFunction(definition.name)] = true
-		}
-	}
-	return functions
-}
-
-// qualifiedFunction joins a function name's parts, reading an unqualified name as public's, the
-// schema the migrations run in. A trigger is schema only for a function of the same whole name, so
-// a trigger that executes another schema's function of a defined name stays a graph write.
-func qualifiedFunction(parts []string) string {
-	if len(parts) == 1 {
-		return "public." + parts[0]
-	}
-	return strings.Join(parts, ".")
 }
 
 // callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
@@ -430,155 +376,6 @@ func graphStatementWithDDL(node *pg_query.Node, includeDDL bool) bool {
 // the graph transaction protocol.
 func GraphTable(name string) bool {
 	return slices.Contains([]string{"graph_nodes", "graph_tuples", "graph_transactions", "graph_commit_positions", "graph_tuple_transactions", "graph_document_gates", "graph_node_heads", "graph_relation_heads", "graph_value_heads", "graph_head_state", "graph_horizon", "graph_legacy_arrivals", "graph_read_epochs", "graph_transaction_events"}, name)
-}
-
-// GraphSchemaKind names a form of DDL on graph_nodes or graph_tuples that writes no row.
-type GraphSchemaKind string
-
-const (
-	GraphSchemaRowSecurity     GraphSchemaKind = "row security"
-	GraphSchemaPolicy          GraphSchemaKind = "policy"
-	GraphSchemaColumn          GraphSchemaKind = "column"
-	GraphSchemaTrigger         GraphSchemaKind = "trigger"
-	GraphSchemaIndex           GraphSchemaKind = "index"
-	GraphSchemaConcurrentIndex GraphSchemaKind = "concurrent index"
-)
-
-// GraphSchemaForm is one statement, or one command of an ALTER TABLE, of that DDL.
-type GraphSchemaForm struct {
-	Table string
-	Kind  GraphSchemaKind
-}
-
-// GraphSchemaForms names each statement m runs directly or in a DO block that the graph migration
-// reader reads as schema on graph_nodes or graph_tuples (graphSchemaForms), for the store's
-// observer of a file with no matrix row; nil where m does not parse.
-func GraphSchemaForms(m Migration) []GraphSchemaForm {
-	statements, ok := graphStatements(m.SQL)
-	if !ok {
-		return nil
-	}
-	definitions := graphDefinitions(statements, true)
-	schema := graphSchemaFunctions(definitions, hiddenGraphWriters(definitions, true))
-	var forms []GraphSchemaForm
-	var read func([]sqlStatement)
-	read = func(statements []sqlStatement) {
-		for _, s := range statements {
-			if s.node == "DoStmt" {
-				bodies, _ := executableBodies(s)
-				read(bodies)
-				continue
-			}
-			forms = append(forms, graphSchemaForms(s, schema)...)
-		}
-	}
-	read(statements)
-	return forms
-}
-
-// graphSchemaForms reads s as DDL on graph_nodes or graph_tuples that writes no row of the table,
-// one form for each statement or command of an ALTER TABLE: ENABLE or FORCE ROW LEVEL SECURITY;
-// CREATE, ALTER (its RENAME included) or DROP POLICY; ADD COLUMN of a column that writes no value
-// (rowlessColumn); CREATE TRIGGER that executes a function of schema; CREATE INDEX, concurrent or
-// not. It is nil for any other statement, for another table, and for an ALTER TABLE with any other
-// command, such as one that rewrites the table.
-func graphSchemaForms(s sqlStatement, schema map[string]bool) []GraphSchemaForm {
-	var table string
-	var kinds []GraphSchemaKind
-	switch s.node {
-	case "AlterTableStmt":
-		alter := s.tree.GetAlterTableStmt()
-		table = alter.GetRelation().GetRelname()
-		for _, raw := range alter.GetCmds() {
-			command := raw.GetAlterTableCmd()
-			switch command.GetSubtype() {
-			case pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_ForceRowSecurity:
-				kinds = append(kinds, GraphSchemaRowSecurity)
-			case pg_query.AlterTableType_AT_AddColumn:
-				if !rowlessColumn(command.GetDef().GetColumnDef()) {
-					return nil
-				}
-				kinds = append(kinds, GraphSchemaColumn)
-			default:
-				return nil
-			}
-		}
-	case "CreatePolicyStmt":
-		table, kinds = s.tree.GetCreatePolicyStmt().GetTable().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
-	case "AlterPolicyStmt":
-		table, kinds = s.tree.GetAlterPolicyStmt().GetTable().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
-	case "RenameStmt":
-		if rename := s.tree.GetRenameStmt(); rename.GetRenameType() == pg_query.ObjectType_OBJECT_POLICY {
-			table, kinds = rename.GetRelation().GetRelname(), []GraphSchemaKind{GraphSchemaPolicy}
-		}
-	case "DropStmt":
-		if drop := s.tree.GetDropStmt(); drop.GetRemoveType() == pg_query.ObjectType_OBJECT_POLICY && len(drop.GetObjects()) == 1 {
-			if parts := names(drop.GetObjects()[0].GetList().GetItems()); len(parts) > 1 {
-				table, kinds = parts[len(parts)-2], []GraphSchemaKind{GraphSchemaPolicy}
-			}
-		}
-	case "CreateTrigStmt":
-		if trigger := s.tree.GetCreateTrigStmt(); schema[qualifiedFunction(names(trigger.GetFuncname()))] {
-			table, kinds = trigger.GetRelation().GetRelname(), []GraphSchemaKind{GraphSchemaTrigger}
-		}
-	case "IndexStmt":
-		index := s.tree.GetIndexStmt()
-		kind := GraphSchemaIndex
-		if index.GetConcurrent() {
-			kind = GraphSchemaConcurrentIndex
-		}
-		table, kinds = index.GetRelation().GetRelname(), []GraphSchemaKind{kind}
-	}
-	if table != "graph_nodes" && table != "graph_tuples" {
-		return nil
-	}
-	forms := make([]GraphSchemaForm, len(kinds))
-	for i, kind := range kinds {
-		forms[i] = GraphSchemaForm{Table: table, Kind: kind}
-	}
-	return forms
-}
-
-// rowlessColumn says whether ADD COLUMN of def writes no value into any row: def sets no field
-// outside addedColumnFields, its type is no serial, which PostgreSQL expands into a nextval()
-// default, and its only constraints are NULL, NOT NULL and a DEFAULT of a constant or a cast of one.
-// A volatile or computed default, an identity, a generated column, a reference and a check are
-// outside the form.
-func rowlessColumn(def *pg_query.ColumnDef) bool {
-	if !addedColumnFields.admits(def.ProtoReflect()) {
-		return false
-	}
-	if typeName := names(def.GetTypeName().GetNames()); len(typeName) == 1 && slices.Contains([]string{"smallserial", "serial", "bigserial", "serial2", "serial4", "serial8"}, typeName[0]) {
-		return false
-	}
-	for _, raw := range def.GetConstraints() {
-		constraint := raw.GetConstraint()
-		if !addedConstraintFields.admits(constraint.ProtoReflect()) {
-			return false
-		}
-		switch constraint.GetContype() {
-		case pg_query.ConstrType_CONSTR_NULL, pg_query.ConstrType_CONSTR_NOTNULL:
-			if constraint.GetRawExpr() != nil {
-				return false
-			}
-		case pg_query.ConstrType_CONSTR_DEFAULT:
-			if !constantDefault(constraint.GetRawExpr()) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// constantDefault says whether a column default is a constant or a cast of one: a value every
-// existing row reads the same, so adding the column changes no row's data.
-func constantDefault(expr *pg_query.Node) bool {
-	if cast := expr.GetTypeCast(); cast != nil {
-		return keyCastFields.admits(cast.ProtoReflect()) && constantDefault(cast.GetArg())
-	}
-	return constant(expr)
 }
 
 // graphDDLTable reads only DDL target fields, never strings in expressions or comments.
@@ -801,9 +598,9 @@ type graphSafetyScope struct {
 	beforeFoundation bool
 	afterFoundation  bool
 	graphWriting     bool
-	// schema names the functions a trigger on a graph data table may execute as schema
-	// (graphSchemaForms), for the DDL a body holds.
-	schema map[string]bool
+	// schema is what the file's own statements say about its schema forms (graphSchemaForms), for
+	// the DDL a body holds.
+	schema graphSchema
 }
 
 // graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
@@ -1032,158 +829,6 @@ func protocolReplacement(f *pg_query.CreateFunctionStmt, name string) bool {
 	}
 	return true
 }
-
-// executableBodies uses PostgreSQL's SQL and PL/pgSQL parsers. Alongside executable SQL it keeps
-// the PL/pgSQL parser's exception/transaction-control node kinds for S1. Dynamic SQL is the query
-// field of EXECUTE and FOR … IN EXECUTE and the dynquery field of OPEN … FOR EXECUTE and RETURN
-// QUERY EXECUTE: it must be one constant string, and the statements that string parses to are
-// returned. Every other expression, USING parameters and loop bodies included, is read as ordinary
-// SQL. No unparsed body is silently treated as safe.
-func executableBodies(s sqlStatement) ([]sqlStatement, string) {
-	var options []*pg_query.Node
-	if s.node == "CreateFunctionStmt" {
-		options = s.tree.GetCreateFunctionStmt().GetOptions()
-	} else {
-		options = s.tree.GetDoStmt().GetArgs()
-	}
-	language, body := "", ""
-	for _, option := range options {
-		e := option.GetDefElem()
-		switch e.GetDefname() {
-		case "language":
-			language = strings.ToLower(e.GetArg().GetString_().GetSval())
-		case "as":
-			if s.node == "DoStmt" {
-				body = e.GetArg().GetString_().GetSval()
-			} else {
-				items := e.GetArg().GetList().GetItems()
-				if len(items) != 1 {
-					return nil, "function body is not one readable SQL string"
-				}
-				body = items[0].GetString_().GetSval()
-			}
-		}
-	}
-	if language == "" && s.node == "DoStmt" {
-		language = "plpgsql"
-	}
-	if s.node == "CreateFunctionStmt" && (language == "" || language == "sql") && s.tree.GetCreateFunctionStmt().GetSqlBody() != nil {
-		node := s.tree.GetCreateFunctionStmt().GetSqlBody()
-		kind, _, ok := nodeOf(node)
-		if !ok {
-			return nil, "SQL-standard body is unreadable"
-		}
-		return []sqlStatement{{node: kind, tree: node}}, ""
-	}
-	switch language {
-	case "sql":
-		statements, ok := graphStatements(body)
-		if !ok {
-			return nil, "SQL function body does not parse"
-		}
-		return statements, ""
-	case "plpgsql":
-		input := s.text
-		if s.node == "DoStmt" {
-			input = "create function graph_reader_body() returns void language plpgsql as '" + strings.ReplaceAll(body, "'", "''") + "'"
-		}
-		encoded, err := pgquery.ParsePlPgSqlToJSON(plpgsqlRowType.ReplaceAllString(input, "record"))
-		if err != nil {
-			return nil, "PL/pgSQL body does not parse"
-		}
-		var parsed any
-		if err := json.Unmarshal([]byte(encoded), &parsed); err != nil {
-			return nil, "PL/pgSQL parser returned an unreadable body"
-		}
-		var statements []sqlStatement
-		var failure string
-		var visit func(any, bool)
-		visit = func(value any, dynamic bool) {
-			if failure != "" {
-				return
-			}
-			switch node := value.(type) {
-			case []any:
-				for _, child := range node {
-					visit(child, dynamic)
-				}
-			case map[string]any:
-				if expr, ok := node["PLpgSQL_expr"].(map[string]any); ok {
-					query, ok := expr["query"].(string)
-					if !ok {
-						failure = "PL/pgSQL expression has no readable SQL"
-						return
-					}
-					read, ok := graphStatements(query)
-					if !ok {
-						read, ok = graphStatements("select " + query)
-					}
-					if !ok {
-						if _, rhs, assigned := strings.Cut(query, ":="); assigned {
-							read, ok = graphStatements("select " + rhs)
-						}
-					}
-					if !ok {
-						failure = "PL/pgSQL SQL expression does not parse"
-						return
-					}
-					if dynamic {
-						if len(read) != 1 || read[0].node != "SelectStmt" || len(read[0].tree.GetSelectStmt().GetTargetList()) != 1 {
-							failure = "PL/pgSQL EXECUTE computes its SQL"
-							return
-						}
-						literal, ok := bareString(read[0].tree.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal())
-						if !ok {
-							failure = "PL/pgSQL EXECUTE computes its SQL"
-							return
-						}
-						read, ok = graphStatements(literal)
-						if !ok {
-							failure = "PL/pgSQL EXECUTE literal does not parse"
-							return
-						}
-					}
-					statements = append(statements, read...)
-					return
-				}
-				for key, child := range node {
-					// dynamicField is the one field of key's statement kind that holds SQL the
-					// statement computes at run time; "" for every other kind.
-					dynamicField := ""
-					switch key {
-					case "PLpgSQL_exception_block", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback":
-						statements = append(statements, sqlStatement{node: key})
-					case "PLpgSQL_stmt_dynexecute", "PLpgSQL_stmt_dynfors":
-						dynamicField = "query"
-					case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-						dynamicField = "dynquery"
-					}
-					if dynamicField == "" {
-						visit(child, false)
-						continue
-					}
-					fields, ok := child.(map[string]any)
-					if !ok {
-						failure = "PL/pgSQL parser returned an unreadable body"
-						return
-					}
-					for field, value := range fields {
-						visit(value, field == dynamicField)
-					}
-				}
-			}
-		}
-		visit(parsed, false)
-		return statements, failure
-	default:
-		return nil, "function or procedure language is neither sql nor plpgsql"
-	}
-}
-
-// plpgsqlRowType matches a %ROWTYPE type reference. libpg_query's PL/pgSQL parser has no catalog,
-// so it cannot read a field of such a variable (`p.kind := …` fails with "p.kind" is not a known
-// variable); a record variable parses the same statements, and a variable's type writes nothing.
-var plpgsqlRowType = regexp.MustCompile(`(?i)(?:"[^"]+"|[a-z_][a-z0-9_$]*)(?:\s*\.\s*(?:"[^"]+"|[a-z_][a-z0-9_$]*))*\s*%\s*rowtype\b`)
 
 // graphNodeWriteKeys reads the bounded literal INSERT and primary-key UPDATE forms of a graph_nodes
 // write as their candidate node keys, including rows an untargeted ON CONFLICT DO NOTHING may skip.

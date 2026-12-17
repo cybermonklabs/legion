@@ -268,7 +268,7 @@ var checkKinds = map[string]checkClass{
 	"graph_transactions.graph_transactions_check2":                                    onlySQL("graph_tx_open validates service/migration credentials and writes their identity fields in SQL; no Go predicate checks that stored combination"),
 	"graph_transactions.graph_transactions_discovery_check":                           onlySQL("graph_tx_open writes noted for migrations and scan for other writers in SQL; no Go set governs discovery"),
 	"graph_transactions.graph_transactions_protocol_check":                            onlySQL("graph_tx_open stores the writer's integer protocol or 0, with the nonnegative bound enforced only by the SQL check"),
-	"graph_transactions.graph_transactions_writer_kind_check":                         onlySQL("graph_tx_open validates the four stored writer kinds in SQL; pgmigrate.GraphMigrationRefusals admits only migration callers, not the stored kind set"),
+	"graph_transactions.graph_transactions_writer_kind_check":                         onlySQL("graph_tx_open validates the four stored writer kinds in SQL; graphmigrationtest.GraphMigrationRefusals admits only migration callers, not the stored kind set"),
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"issue_components.issue_components_check":                                         rowInvariant,

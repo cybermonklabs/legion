@@ -104,12 +104,17 @@ The reader refuses conflict targets (columns, expressions, predicates and constr
 Every literal candidate `(kind, id)` must be declared or exclusively locked, including candidates a conflict would skip.
 The input-row bound applies before deduplication, and runtime effect accounting is unchanged.
 The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema.
-It reads every embedded migration, including untaken branches, through `pgmigrate.GraphMigrationRefusals` on the runner's surviving PostgreSQL parser.
+It reads every embedded migration, including untaken branches, through `graphmigrationtest.GraphMigrationRefusals`, a test-helper package of this store's, on the runner's surviving PostgreSQL parser (`pgmigrate.ParseTree`).
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
 The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-In a later file that writes no graph data, it reads as schema, not a graph write, the DDL on `graph_nodes` or `graph_tuples` that writes no row: `ENABLE` or `FORCE ROW LEVEL SECURITY`, `CREATE`, `ALTER` or `DROP POLICY`, `CREATE INDEX` with or without `CONCURRENTLY`, `ADD COLUMN` with no default or a constant one, and `CREATE TRIGGER` that executes a function the same file defines and the reader finds writes no graph data, directly or in `DO` (`pgmigrate.GraphSchemaForms`).
-Any other DDL on those tables, a rewrite, a volatile, computed, identity, serial or generated column's value and a trigger of a function defined elsewhere among them, stays a graph write.
+In a later file that writes no graph data, it reads as schema, not a graph write, the DDL on `graph_nodes` or `graph_tuples` that writes no row, directly or in `DO` (`graphmigrationtest.GraphSchemaForms`):
+- `ENABLE` or `FORCE ROW LEVEL SECURITY`, and `CREATE`, `ALTER` or `DROP POLICY`;
+- `CREATE INDEX`, with or without `CONCURRENTLY`;
+- `ADD COLUMN` of `text`, `smallint`, `integer`, `bigint`, `boolean`, `timestamptz`, `uuid` or `jsonb`, or a one-dimensional array of one, with no default or a constant one;
+- `CREATE TRIGGER`, not `OR REPLACE`, that executes a function the same file defines and the reader finds writes no graph data; a `BEFORE` trigger's function must also be PL/pgSQL, return `new` from every `RETURN`, and assign no field of `new` but a column the same file adds to that table.
+
+Any other DDL on those tables stays a graph write: a rewrite; a column of any other type, which may be a domain whose default or check PostgreSQL applies to every row; a volatile, computed, identity, serial or generated column's value; and a trigger of a function defined elsewhere, a `BEFORE` trigger that could drop or rewrite a row, or a replaced trigger.
 In every later file and every receipt-matched historical file outside the pinned graph writers, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or `OFFSET` clause and no select-list window function at the view query's own level.
 An unused `WINDOW` clause does not prevent writes through the view.
 A window function inside a scalar subquery does not prevent writes through the view either.
@@ -181,7 +186,7 @@ An empty document list names and locks no `graph_document_gates`.
 The rows of the 540 files up to main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` are in `testdata/graph_observer/historical.jsonl`, derived from those files' SQL by the rules `derivation.txt` names; `sources.txt` and `derivation.txt` hold the input hashes, extraction provenance and output digest.
 Each later migration that has a row keeps it in a file of its own, `testdata/graph_matrix/<version>_<name>.json`, and each protocol operation has one in `graphOperationTables` in `graph_migration_matrix_test.go` ("A later migration's matrix row" below).
 The foundation, the arrivals migration, every later file at or above the foundation and every pinned legacy writer has a row.
-A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`pgmigrate.GraphTable`) and compares nothing else.
+A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`graphmigrationtest.GraphTable`) and compares nothing else.
 The locks of its schema forms on `graph_nodes` and `graph_tuples` (`graphSchemaFormLocks`) are the exception, so a row write, which takes ROW EXCLUSIVE, is still refused beside them.
 No test derives expectations from observed locks or invokes an extractor.
 The comparison covers both directions for preexisting ordinary or partitioned tables in `current_schema()`, including non-graph tables and the zero-row update.

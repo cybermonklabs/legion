@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,7 +189,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		if migration.Name == graphProtocolFoundationFile || migration.Name == graphProtocolArrivalsFile {
 			continue
 		}
-		if refusals := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name), historical); len(refusals) != 0 {
+		if refusals := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name), historical); len(refusals) != 0 {
 			t.Errorf("%s: %s", migration.Name, strings.Join(refusals, "; "))
 		}
 	}
@@ -201,11 +202,11 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	// admitted when it writes no graph or protocol table and refused by name when it does.
 	graphWriter := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: fmt.Sprintf("%d_unlisted.up.sql", graphProtocolFoundation-1), SQL: `update graph_nodes set state='gone' where kind='person' and id='unlisted'`}
 	want := []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation %d and the protocol", graphWriter.Name, graphProtocolFoundation)}
-	if got := pgmigrate.GraphMigrationRefusals(graphWriter, graphProtocolFoundation, false, historical); !slices.Equal(got, want) {
+	if got := graphmigrationtest.GraphMigrationRefusals(graphWriter, graphProtocolFoundation, false, historical); !slices.Equal(got, want) {
 		t.Fatalf("unlisted graph-writing file refusals=%q; want %q", got, want)
 	}
 	ordinary := pgmigrate.Migration{Version: graphWriter.Version, Name: graphWriter.Name, SQL: `create table unlisted_ordinary (id bigint primary key); create index unlisted_ordinary_id on unlisted_ordinary (id);`}
-	if got := pgmigrate.GraphMigrationRefusals(ordinary, graphProtocolFoundation, false, historical); len(got) != 0 {
+	if got := graphmigrationtest.GraphMigrationRefusals(ordinary, graphProtocolFoundation, false, historical); len(got) != 0 {
 		t.Fatalf("unlisted non-graph file refusals=%q; want none", got)
 	}
 	for _, dir := range []string{"testdata/graph_migration", "testdata/graph_migration_census"} {
@@ -222,7 +223,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := pgmigrate.Migration{Version: 20261217190000, Name: entry.Name(), SQL: string(text)}
-			refusals := pgmigrate.GraphMigrationRefusals(m, graphProtocolFoundation, false, nil)
+			refusals := graphmigrationtest.GraphMigrationRefusals(m, graphProtocolFoundation, false, nil)
 			wantRefused := strings.Contains(entry.Name(), "refuse_")
 			if (len(refusals) > 0) != wantRefused {
 				t.Errorf("%s: refusals=%v; want refused=%v", entry.Name(), refusals, wantRefused)

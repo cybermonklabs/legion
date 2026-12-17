@@ -1,4 +1,4 @@
-package pgmigrate
+package graphmigrationtest
 
 import (
 	"fmt"
@@ -13,6 +13,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 type allowListFixtureProbe struct {
@@ -208,7 +210,7 @@ func findNodeAtPath(m protoreflect.Message, cur, want string) (protoreflect.Mess
 // parsing fails or the path holds no node of kind.
 func parseNodeAtPath(t *testing.T, sql, path, kind string) protoreflect.Message {
 	t.Helper()
-	tree, err := parseTree(sql)
+	tree, err := pgmigrate.ParseTree(sql)
 	if err != nil {
 		t.Fatalf("parseTree(%q): %v", sql, err)
 	}

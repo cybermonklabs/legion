@@ -1,11 +1,22 @@
-package pgmigrate
+package graphmigrationtest
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
+
+// sha256Hex is a receipt's checksum computed here, not by the runner's pgmigrate.Checksum, so a
+// receipt test does not read the code under test back to itself.
+func sha256Hex(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
 
 //go:embed testdata/graph_protocol_marker.sql
 var graphProtocolMarker string
@@ -55,7 +66,7 @@ func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 		{"search path set_config", "select set_config('search_path', 'public', true);" + good, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := Migration{Version: 20261211120000, Name: file, SQL: tc.sql}
+			m := pgmigrate.Migration{Version: 20261211120000, Name: file, SQL: tc.sql}
 			refusals := GraphMigrationRefusals(m, 20261210183000, false, nil)
 			if (len(refusals) != 0) != tc.refused {
 				t.Fatalf("refusals=%v, want refused=%v", refusals, tc.refused)
@@ -139,7 +150,7 @@ func TestTheGraphReaderRefusesEveryOperationAboveItsBound(t *testing.T) {
 		{"duplicate declarations keep one close head", open(1, 600) + appendTuples(401), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + tc.body + close}
+			m := pgmigrate.Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + tc.body + close}
 			refusals := GraphMigrationRefusals(m, 20261210183000, false, nil)
 			if tc.refusal == "" {
 				if len(refusals) != 0 {
@@ -159,7 +170,7 @@ func TestTheGraphReaderRefusesARawZeroRowWriter(t *testing.T) {
 		`with hidden as (update graph_tuples set asserted = false where false returning seq) select true`,
 		`delete from graph_nodes where false`,
 	} {
-		m := Migration{Version: 20261211120000, Name: "20261211120000_zero_row_control.up.sql", SQL: sql}
+		m := pgmigrate.Migration{Version: 20261211120000, Name: "20261211120000_zero_row_control.up.sql", SQL: sql}
 		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); len(refusals) == 0 {
 			t.Fatalf("raw zero-row writer was admitted: %s", sql)
 		}
@@ -171,7 +182,7 @@ func TestTheGraphReaderRefusesARawZeroRowWriter(t *testing.T) {
 // branch names only the view. Without the view refusal the fixture is admitted.
 func TestTheGraphReaderRefusesAViewOverAGraphTable(t *testing.T) {
 	t.Parallel()
-	m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_route.up.sql", SQL: graphViewRoute}
+	m := pgmigrate.Migration{Version: 20261211120000, Name: "20261211120000_graph_view_route.up.sql", SQL: graphViewRoute}
 	want := []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}
 	if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(refusals, want) {
 		t.Fatalf("refusals=%q; want %q", refusals, want)
@@ -212,7 +223,7 @@ func TestTheGraphReaderAdmitsAViewPostgreSQLCannotWriteThrough(t *testing.T) {
 		{"a window function inside CASE", `create view graph_route_case_window as select case when true then row_number() over () else 0 end as r from graph_tuples`},
 		{"WITH", `create view graph_route_with as with recent as (select * from graph_tuples) select * from recent`},
 	} {
-		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_admitted.up.sql", SQL: tc.sql}
+		m := pgmigrate.Migration{Version: 20261211120000, Name: "20261211120000_graph_view_admitted.up.sql", SQL: tc.sql}
 		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); len(refusals) != 0 {
 			t.Errorf("%s: a view PostgreSQL cannot write through was refused: %q", tc.name, refusals)
 		}
@@ -232,7 +243,7 @@ func TestTheGraphReaderRefusesAnUpdatableViewWithReadClauses(t *testing.T) {
 		{"an unused WINDOW clause", `create view graph_route_unused_window as select * from graph_tuples window w as (order by seq)`},
 		{"a window function in a scalar subquery", `create view graph_route_subquery_window as select t.*, (select row_number() over () from graph_nodes limit 1) as r from graph_tuples t`},
 	} {
-		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_refused.up.sql", SQL: tc.sql}
+		m := pgmigrate.Migration{Version: 20261211120000, Name: "20261211120000_graph_view_refused.up.sql", SQL: tc.sql}
 		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(refusals, want) {
 			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, want)
 		}
@@ -244,7 +255,7 @@ func TestTheGraphReaderRefusesAnUpdatableViewWithReadClauses(t *testing.T) {
 // name only the children. Without the inheritance refusal the fixture is admitted.
 func TestTheGraphReaderRefusesAnInheritanceChildOfAGraphTable(t *testing.T) {
 	t.Parallel()
-	m := Migration{Version: 20261211120000, Name: "20261211120000_graph_inheritance_route.up.sql", SQL: graphInheritanceRoute}
+	m := pgmigrate.Migration{Version: 20261211120000, Name: "20261211120000_graph_inheritance_route.up.sql", SQL: graphInheritanceRoute}
 	want := []string{
 		"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
 		"statement 3: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
@@ -372,7 +383,7 @@ drop schema public;
 grant usage on schema public to public;
 alter schema public rename to unlisted_public;`, nil},
 	} {
-		m := Migration{Version: version, Name: "20261201120000_unlisted.up.sql", SQL: tc.sql}
+		m := pgmigrate.Migration{Version: version, Name: "20261201120000_unlisted.up.sql", SQL: tc.sql}
 		historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 		if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, tc.want) {
 			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, tc.want)
@@ -424,7 +435,7 @@ do $outer$ begin do $inner$ begin perform h(); end $inner$; end $outer$;`, []str
 			version int
 		}{{"below", foundation - 1}, {"above", foundation + 1}} {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				m := Migration{Version: mode.version, Name: "hidden_writer.up.sql", SQL: tc.sql}
+				m := pgmigrate.Migration{Version: mode.version, Name: "hidden_writer.up.sql", SQL: tc.sql}
 				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 				refusals := GraphMigrationRefusals(m, foundation, false, historical)
 				for _, want := range tc.want {
@@ -485,7 +496,7 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 	// Ordinary DO statements supply the exact refusals for writers in non-query fields.
 	ordinaryInDO := func(statement string) byMode {
 		t.Helper()
-		m := Migration{Version: foundation - 1, Name: "dynamic_query.up.sql", SQL: "do $$ begin " + statement + "; end $$;"}
+		m := pgmigrate.Migration{Version: foundation - 1, Name: "dynamic_query.up.sql", SQL: "do $$ begin " + statement + "; end $$;"}
 		historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 		want := byMode{below: GraphMigrationRefusals(m, foundation, false, historical)}
 		m.Version = foundation + 1
@@ -531,7 +542,7 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 			want    []string
 		}{{"below", foundation - 1, tc.want.below}, {"above", foundation + 1, tc.want.above}} {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				m := Migration{Version: mode.version, Name: "dynamic_query.up.sql", SQL: tc.sql}
+				m := pgmigrate.Migration{Version: mode.version, Name: "dynamic_query.up.sql", SQL: tc.sql}
 				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 				if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, mode.want) {
 					t.Errorf("refusals=%q; want %q", refusals, mode.want)
@@ -594,7 +605,7 @@ func TestTheGraphReaderReadsEveryConflictInsertCandidateInBothVersionModes(t *te
 			{"above", foundation + 1, tc.want},
 		} {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				m := Migration{Version: mode.version, Name: file, SQL: graphProtocolMarker + tc.sql}
+				m := pgmigrate.Migration{Version: mode.version, Name: file, SQL: graphProtocolMarker + tc.sql}
 				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 				if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, mode.want) {
 					t.Errorf("refusals=%q; want %q", refusals, mode.want)
@@ -628,7 +639,7 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 		{`select pg_stat_reset();`, []string{"statement 1: S2: statistics reset is forbidden: pg_stat_reset"}},
 		{`not readable SQL`, []string{"migration does not parse; its graph writers cannot be read"}},
 	} {
-		m := Migration{Version: foundation - 1, Name: file, SQL: tc.sql}
+		m := pgmigrate.Migration{Version: foundation - 1, Name: file, SQL: tc.sql}
 		if got := GraphMigrationRefusals(m, foundation, false, nil); !slices.Equal(got, tc.want) {
 			t.Errorf("SQL=%q: refusals=%q; want %q", tc.sql, got, tc.want)
 		}
@@ -638,7 +649,7 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 		}
 	}
 	const original = `create index graph_tuples_unlisted on graph_tuples (kind);`
-	m := Migration{Version: foundation - 1, Name: file, SQL: original}
+	m := pgmigrate.Migration{Version: foundation - 1, Name: file, SQL: original}
 	historical := map[string]string{file: sha256Hex(original)}
 	for _, legacy := range []bool{false, true} {
 		if got := GraphMigrationRefusals(m, foundation, legacy, historical); len(got) != 0 {
@@ -664,7 +675,10 @@ func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 // as is a file above the foundation, and GraphSchemaForms names each such statement's table and
 // kind. Each control is the nearest DDL that writes a row, or whose writes the reader cannot read,
 // and stays a graph write: refused by name below the foundation, and above it, where the file
-// becomes graph-writing, refused as S3.
+// becomes graph-writing, refused as S3. A column of a type outside the built-in list may be a
+// domain, whose default or check PostgreSQL applies to every row, and a BEFORE trigger may drop or
+// rewrite the rows later writes send, so both are controls; a BEFORE trigger that returns new and
+// fills only the columns its own file adds is schema.
 func TestTheGraphReaderReadsRowlessGraphDDLAsSchema(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000
@@ -678,7 +692,19 @@ begin
 end $$;
 `
 	const keysTrigger = `create trigger graph_nodes_keys before insert or update on graph_nodes for each row execute function dispatch_keys_of_node();`
+	const ownerColumn = `alter table graph_nodes add column owner text;
+`
 	const writer = `create function dispatch_keys_of_node() returns trigger language plpgsql as $$ begin insert into graph_tuples (from_kind) values (new.kind); return new; end $$;
+`
+	const quiet = `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin return null; end $$;
+`
+	const rewrite = `create function graph_tuples_quiet() returns trigger language plpgsql as $$ begin new.to_id := 'elsewhere'; new.asserted := false; return new; end $$;
+`
+	const quietTrigger = `create trigger graph_tuples_quiet before insert or update on graph_tuples for each row execute function graph_tuples_quiet();`
+	const afterTrigger = `create trigger graph_tuples_quiet after insert on graph_tuples for each row execute function graph_tuples_quiet();`
+	const tokenDomain = `create domain graph_token as uuid default gen_random_uuid();
+`
+	const flagDomain = `create domain graph_flag as integer check (value >= 0);
 `
 	graphWrite := []string{"unlisted migration " + file + " predates the graph transaction protocol and writes a graph or protocol table; give it a version after foundation 20261210183000 and the protocol"}
 	form := func(table string, kind GraphSchemaKind) GraphSchemaForm {
@@ -716,7 +742,17 @@ create policy limited_reader on public.graph_nodes as restrictive for select to 
 		{"ADD COLUMN of a serial", `alter table graph_tuples add column n bigserial;`, false, nil},
 		{"ADD COLUMN of a stored generated column", `alter table graph_tuples add column k text generated always as (kind || '') stored;`, false, nil},
 		{"ADD COLUMN with a reference", `alter table graph_nodes add column project text references projects (key);`, false, nil},
-		{"CREATE TRIGGER on a function the file defines", keys + keysTrigger, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaTrigger)}},
+		{"ADD COLUMN of a domain with a volatile default", tokenDomain + `alter table graph_tuples add column token graph_token;`, false, nil},
+		{"ADD COLUMN of a domain with a check", flagDomain + `alter table graph_tuples add column flag graph_flag default 1;`, false, nil},
+		{"ADD COLUMN of a domain beside an index", tokenDomain + `alter table graph_tuples add column token graph_token; create index graph_tuples_token on graph_tuples (token);`, false, []GraphSchemaForm{form("graph_tuples", GraphSchemaIndex)}},
+		{"ADD COLUMN of a built-in array", `alter table graph_tuples add column parties text[];`, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaColumn)}},
+		{"ADD COLUMN of a two-dimensional array", `alter table graph_tuples add column grid text[][];`, false, nil},
+		{"a BEFORE trigger that fills a column its file adds", ownerColumn + keys + keysTrigger, true, []GraphSchemaForm{form("graph_nodes", GraphSchemaColumn), form("graph_nodes", GraphSchemaTrigger)}},
+		{"a BEFORE trigger that fills a column its file does not add", keys + keysTrigger, false, nil},
+		{"a BEFORE trigger that returns null", quiet + quietTrigger, false, nil},
+		{"a BEFORE trigger that rewrites a row's keys", rewrite + quietTrigger, false, nil},
+		{"an AFTER trigger on a function the file defines", quiet + afterTrigger, true, []GraphSchemaForm{form("graph_tuples", GraphSchemaTrigger)}},
+		{"CREATE OR REPLACE TRIGGER", quiet + strings.Replace(afterTrigger, "create trigger", "create or replace trigger", 1), false, nil},
 		{"CREATE TRIGGER on a function writing graph data", writer + keysTrigger, false, nil},
 		{"CREATE TRIGGER on a function the file does not define", keysTrigger, false, nil},
 		{"CREATE TRIGGER on a function of another schema", keys + strings.Replace(keysTrigger, "function dispatch_keys_of_node", "function private.dispatch_keys_of_node", 1), false, nil},
@@ -726,7 +762,7 @@ create policy limited_reader on public.graph_nodes as restrictive for select to 
 			version int
 		}{{"below", foundation - 1}, {"above", foundation + 1}} {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
-				m := Migration{Version: mode.version, Name: file, SQL: tc.sql}
+				m := pgmigrate.Migration{Version: mode.version, Name: file, SQL: tc.sql}
 				got := GraphMigrationRefusals(m, foundation, false, nil)
 				switch {
 				case tc.schema:
@@ -763,7 +799,7 @@ func TestTheGraphReaderReadsExplicitSQLStandardBodies(t *testing.T) {
 		} {
 			var control []string
 			for _, language := range []string{"", "language sql"} {
-				m := Migration{Version: version, Name: "sql_standard.up.sql", SQL: strings.Replace(tc.definition, "%s", language, 1)}
+				m := pgmigrate.Migration{Version: version, Name: "sql_standard.up.sql", SQL: strings.Replace(tc.definition, "%s", language, 1)}
 				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
 				got := GraphMigrationRefusals(m, foundation, false, historical)
 				if language == "" {
@@ -804,7 +840,7 @@ begin
 end;
 $$;`
 	for _, version := range []int{foundation - 1, foundation + 1} {
-		m := Migration{Version: version, Name: "rowtype.up.sql", SQL: strings.Replace(body, "%s", "update public.fill_state set kind = p.kind;", 1)}
+		m := pgmigrate.Migration{Version: version, Name: "rowtype.up.sql", SQL: strings.Replace(body, "%s", "update public.fill_state set kind = p.kind;", 1)}
 		if got := GraphMigrationRefusals(m, foundation, false, map[string]string{m.Name: sha256Hex(m.SQL)}); len(got) != 0 {
 			t.Errorf("version %d: refusals=%q; want none", version, got)
 		}
