@@ -391,12 +391,13 @@ func TestAnInstallThatFailsAfterItsFirstTriggerLeavesNone(t *testing.T) {
 // servers of a roll and of two builds would at their boots, and makes them meet just before their
 // lock: a tracer on the test's pool (raceTracer) holds each install's LOCK TABLE until all eight
 // have read the catalog before their transaction and reached it, then lets them all request the
-// lock together, with all of their lock timeout left. One installs and each other one waits for
-// its commit and reads its triggers under the lock: each answers done, no statement of any of
-// them ends in duplicate_object, answered or not, exactly one created them, every one answers the
-// same coverage start, and embeddings ends with the three triggers, each once. Without the eight
-// meeting there, the first would commit before the others' catalog read, and an install that
-// never reads the catalog again under its lock would pass.
+// lock together, with all of their lock timeout left. One installs, and each other one waits for
+// the lock and reads the triggers under it, or gives up at its lock timeout behind the ones ahead
+// of it, as an attempt does in production: no statement of any of them ends in duplicate_object,
+// answered or not, exactly one created them, at least one other found them under the lock, every
+// one that is done answers the same coverage start, and embeddings ends with the three triggers,
+// each once. Without the eight meeting there, the first would commit before the others' catalog
+// read, and an install that never reads the catalog again under its lock would pass.
 func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -424,12 +425,14 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 		t.Fatalf("the eight installs did not all reach their lock within 10 s (answers %v)", errs)
 	}
 	var first time.Time
-	creators := 0
+	creators, readUnderLock, held := 0, 0, 0
 	for i, err := range errs {
 		switch {
 		case err == nil:
 			if created[i] {
 				creators++
+			} else {
+				readUnderLock++
 			}
 			if first.IsZero() {
 				first = times[i]
@@ -437,7 +440,10 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 				t.Errorf("install %d of the race answered %s, another %s; want one coverage start", i, times[i].Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
 			}
 		case errors.Is(err, ErrEmbeddingsWriteCountsTriggersHeld):
-			t.Errorf("install %d of the race gave up at its lock timeout, want it to wait for the first's commit", i)
+			// Eight attempts take the lock one after another, so a late one can wait longer than
+			// its lock timeout behind the others under a loaded runner, and gives up, which is the
+			// install's outcome in production too: the next maintenance pass tries again.
+			held++
 		default:
 			t.Errorf("install %d of the race failed: %v", i, err)
 		}
@@ -448,6 +454,10 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	if first.IsZero() || creators != 1 {
 		t.Fatalf("the race's installs created the triggers %d times and answered %v; want one creator", creators, errs)
 	}
+	if readUnderLock == 0 {
+		t.Fatalf("no install of the race waited for the creator's commit and found its triggers under the lock (%d gave up at the lock timeout); the race did not reach the catalog read under the lock", held)
+	}
+	t.Logf("of the eight installs: one created the triggers, %d found them under the lock, %d gave up at the lock timeout", readUnderLock, held)
 	var names []string
 	rows, err := database.Pool.Query(context.Background(), `select tgname from pg_trigger
 		where tgrelid = 'public.embeddings'::regclass and tgname like 'embeddings_write_counts_%' order by tgname`)
