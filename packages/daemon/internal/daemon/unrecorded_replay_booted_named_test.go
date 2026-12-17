@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -49,18 +48,17 @@ func replayNamedSubtests(t *testing.T) {
 	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
 	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
 	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts take no fact lock, so
-	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
-	// record holds its head.
+	// synchronize waits on the pull request's identity lock (the row's facts take the identity lock
+	// before any fact lock, so pg_locks shows that wait). The kept facts apply before the live
+	// synchronize, and the final record holds its head.
 	//
-	// Before the recorder's transaction opens, the test takes the fact lock (intake.SerializeFacts'
-	// key) on a connection of its own, waiting while the daemon's other facts hold it (the
-	// admission's passes, its reads of merge states, its outbox rows), and holds it until the live
-	// synchronize has committed. No fact of the row takes that lock, so it holds nothing of the row
-	// back. A replay of the kept facts in a transaction of its own after the recorder commits takes
-	// it, and so waits while the live synchronize, which already holds the identity lock, commits
-	// ahead of it. The test waits for the lock before the recorder holds anything: from inside the
-	// recorder's transaction, that wait could meet a fact that waits on a row the recorder wrote.
+	// The row's facts take no fact lock of their own (TestHooks.Unserialized), but the workflow
+	// runner each applies through takes it (workflowcore's LockComposition) after the identity lock,
+	// inside the fact's transaction, the recorder's included. So the test holds no fact lock: a hold
+	// across the recorder's transaction stops the recorder at the runner while the hold waits for the
+	// live synchronize, which waits on the recorder's identity lock. A replay of the kept facts in a
+	// transaction of its own after the recorder commits takes the identity lock behind the live
+	// synchronize, which waits on it from before the commit, and so applies after it.
 	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
@@ -88,18 +86,9 @@ func replayNamedSubtests(t *testing.T) {
 			live.free()
 			waited.Store(testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool { return identityLockWaiters(t, r.b.pool) > 0 }))
 		})
-		unlocked := r.holdFactLock(t, liveID)
 		read.free()
 		end()
 		r.awaitMark("github", liveID)
-		select {
-		case err := <-unlocked:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(bootedReplayWait):
-			t.Fatal("the test's hold of the fact lock never ended")
-		}
 		r.settle()
 		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
 		// so an attempt that does not commit is named too, and the daemon's own read of the pull
@@ -412,57 +401,6 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
-}
-
-// holdFactLock takes the fact lock (intake.SerializeFacts' key) on a connection of the test's own,
-// waiting at most bootedReplayWait while the daemon's other facts hold it, and frees it on a
-// goroutine of its own once the row's fact eventID is marked, bootedReplayWait passed or t ended.
-// The answer is told the error that ended the hold, nil for none. Call it before the transaction
-// the hold must cover opens, so its wait meets no fact that waits on that transaction.
-func (r *replayRow) holdFactLock(t *testing.T, eventID string) <-chan error {
-	t.Helper()
-	ctx := context.Background()
-	// The pool's own connection settings, copied, so the side connection reaches the database the
-	// way the pool does (a connection from its connection string alone was refused).
-	conn, err := pgx.ConnectConfig(ctx, r.b.pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("connect to hold the fact lock: %v", err)
-	}
-	take, cancel := context.WithTimeout(ctx, bootedReplayWait)
-	_, err = conn.Exec(take, `select pg_advisory_lock(hashtext('legion.apply_fact'))`)
-	cancel()
-	if err != nil {
-		_ = conn.Close(ctx)
-		t.Fatalf("take the fact lock within %s: %v", bootedReplayWait, err)
-	}
-	ended := make(chan struct{})
-	t.Cleanup(func() { close(ended) })
-	done := make(chan error, 1)
-	go func() {
-		deadline, tick := time.After(bootedReplayWait), time.NewTicker(10*time.Millisecond)
-		defer tick.Stop()
-		var err error
-	wait:
-		for {
-			var marked bool
-			if err = conn.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&marked); err != nil || marked {
-				break
-			}
-			select {
-			case <-tick.C:
-			case <-deadline:
-				break wait
-			case <-ended:
-				break wait
-			}
-		}
-		if _, unlockErr := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('legion.apply_fact'))`); err == nil {
-			err = unlockErr
-		}
-		_ = conn.Close(ctx)
-		done <- err
-	}()
-	return done
 }
 
 // replayGivenUp is the give-up record of one of a row's messages as the test reads it: its id, its
