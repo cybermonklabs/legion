@@ -9,6 +9,7 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  loadSpecPattern,
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -186,6 +187,7 @@ const parallelProjects = [
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
+      loadSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -202,6 +204,7 @@ const parallelProjects = [
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
+      loadSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -220,6 +223,7 @@ const parallelProjects = [
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
+      loadSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -268,6 +272,7 @@ const parallelProjects = [
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
+      loadSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
@@ -358,6 +363,35 @@ const busProjects = [
     default: false,
     testMatch: busSpecPattern,
     use: { ...devices["Desktop Chrome"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Non-default page-load projects (dispatch://INFRA-5939, R5), one row at a time with no retry and
+ * no trace, which serializes the DOM on the page's main thread; `cpuRate` is the processor's
+ * slowing the rows set (`Emulation.setCPUThrottlingRate`). */
+const loadProjects = [
+  {
+    name: "chromium-load",
+    default: false,
+    testMatch: loadSpecPattern,
+    metadata: { cpuRate: 2 },
+    use: { ...devices["Desktop Chrome"], trace: "off", viewport: { height: 900, width: 1440 } },
+    workers: 1,
+    retries: 0,
+  },
+  {
+    name: "iphone-load",
+    default: false,
+    testMatch: loadSpecPattern,
+    metadata: { cpuRate: 4 },
+    use: {
+      ...devices["iPhone 13"],
+      browserName: "chromium" as const,
+      trace: "off",
+      viewport: { height: 844, width: 390 },
+    },
     workers: 1,
     retries: 0,
   },
@@ -564,6 +598,7 @@ export default defineConfig({
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,
+          ...loadProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,

@@ -392,16 +392,29 @@ const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name these three lists (`clockProjectNames`,
- *  `viewAckTimingProjectNames`, `busProjectNames`) in one listing (`outOfDefaultProjectNames`). */
+ *  (`e2e/tools/row-map.ts`) - name these lists (`clockProjectNames`,
+ *  `viewAckTimingProjectNames`, `busProjectNames`, `loadProjectNames`) in one listing
+ *  (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
+/** The page-load projects (dispatch://INFRA-5939, R5): `chromium-load` at 1440 by 900 px with the
+ *  processor slowed by 2, `iphone-load` at 390 by 844 px slowed by 4, each one row at a time with
+ *  no retry, run by the merge group's `e2e_chromium_load` and `e2e_iphone_load` alone. Their rows
+ *  hold time bounds, so they are out of the default selection and of the wall-clock lists, whose
+ *  `chromium-alone` would run the file with no slowed processor. */
+export const loadProjectNames: readonly string[] = ["chromium-load", "iphone-load"];
+
+/** The file the page-load projects run, and that no other project may. */
+export const loadSpecNames: readonly string[] = ["issue-page-load"];
+export const loadSpecPattern = new RegExp(`(${loadSpecNames.join("|")})\\.e2e\\.ts`);
+
 /** Every project out of the default selection that the suite's accountings list beside the
- *  default ones: the wall-clock, view-switch timing and bus projects, in that order. */
+ *  default ones: the wall-clock, view-switch timing, bus and page-load projects, in that order. */
 export const outOfDefaultProjectNames: readonly string[] = [
   ...clockProjectNames,
   ...viewAckTimingProjectNames,
   ...busProjectNames,
+  ...loadProjectNames,
 ];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
