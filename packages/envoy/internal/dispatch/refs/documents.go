@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -42,16 +40,11 @@ import (
 // from the forms queue relays the row it removes into all three while the document's row still
 // stands, and a delete beside it would run before the relay. The Decisions bootstrap queue's row
 // goes in that statement too, since nothing relays into it.
-//
-// Each statement is a try (store.TryWrite, lock_timeout 1 ms): a queue's drain or an indexer holds
-// these rows without the issue's owner lock or the document's room, so a row it holds refuses the
-// statement at once with store.ErrRowsBusy, which the removal rolls back and waits out outside its
-// transaction rather than inside it.
-func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := store.TryWrite(ctx, tx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
+func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
+	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
-	if _, err := store.TryWrite(ctx, tx, `
+	if _, err := q.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
 		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
 		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
@@ -59,7 +52,7 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
-	if _, err := store.TryWrite(ctx, tx, `
+	if _, err := q.Exec(ctx, `
 		-- kept for one release: store-forms-ref-repair
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: result-forms-ref-repair
@@ -76,12 +69,9 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
-// whose reference key is refKey, or a block of it. A removal reads it in its transaction, tx, to
-// refuse a document somebody's text names (api.artifactIsUntouched), since the row it would delete
-// is the row that reference resolves to, and reads it as a try (store.TryRow), as it reads the rest
-// of that test: the lock_timeout that test sets would refuse a plain read as soon, but with the
-// server's own error, where a try's refusal carries the statement the removal waits for outside
-// its transaction (store.Pool.WaitForRefusedTry).
+// whose reference key is refKey, or a block of it. A removal reads it to refuse a document
+// somebody's text names (api.artifactIsUntouched), since the row it would delete is the row that
+// reference resolves to.
 //
 // Three tables hold a link by its target, and a citation of a document can be in any of them:
 // refs, where a document's, a comment's, a message's and an ask's question's own mentions are;
@@ -95,39 +85,34 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // revision dropped keeps its link row, and ask_block_refs carries no key to artifacts, so such a
 // row would outlive the document as a live part's would.
 //
-// A block of the document is named by its id's prefix, the reference key and '#', so its blocks'
-// ids are exactly those from `<ref_key>#` up to `<ref_key>$`, not including it, in byte order: each
-// table is read twice, by an equality on the document's own address through its index of targets,
-// and by that range of its blocks in "C" through its block range index (migration
-// 20261215080457), whose block kinds the statement writes as literals (blockNodeKinds) so a
-// generic plan proves the index's predicate too. A `like` of the prefix in the database's
-// collation can use no index, so each such read was a scan of the whole table: on the census of
-// 2026-11-28, 991,424 rows of refs and 1,303,188 of block_refs, past five seconds cold.
-func DocumentIsCited(ctx context.Context, tx batchSender, artifactID, refKey string) (bool, error) {
+// A block of the document is named by its id's prefix, the reference key and '#', so one read per
+// table answers for the document and for its blocks together.
+func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey string) (bool, error) {
 	var cited bool
-	if err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&cited) },
-		documentCitationsQuery, artifactID, artifactID, refKey, refKey+"#", refKey+"$"); err != nil {
+	if err := q.QueryRow(ctx, `
+		select exists(select 1 from refs r
+		              where ((r.to_kind = 'artifact' and r.to_id = $3) or (r.to_kind = 'block' and r.to_id like $4))
+		                and not (r.from_kind = 'artifact' and r.from_id = $2))
+		       or exists(select 1 from block_refs b
+		                 where ((b.to_kind = 'artifact' and b.to_id = $3) or (b.to_kind = 'block' and b.to_id like $4))
+		                   and b.artifact_id <> $1)
+		       or exists(select 1 from ask_block_refs a
+		                 where (a.to_kind = 'artifact' and a.to_id = $3) or (a.to_kind = 'block' and a.to_id like $4))
+	`, artifactID, artifactID, refKey, refKey+"#%").Scan(&cited); err != nil {
 		return false, fmt.Errorf("read what cites the document %s: %w", artifactID, err)
 	}
 	return cited, nil
 }
 
-// documentCitationsQuery is DocumentIsCited's statement: $1 and $2 the document's id, $3 its
-// reference key, and $4 and $5 the ends of the range of its blocks' ids.
+// Control: the name the tests read DocumentIsCited's statement by, with each arm's blocks read by a
+// `like` of the prefix the test passes as $4, which no index serves; $5 is taken and not used.
 var documentCitationsQuery = `
 	select exists(select 1 from refs r
-	              where r.to_kind = 'artifact' and r.to_id = $3
+	              where ((r.to_kind = 'artifact' and r.to_id = $3) or (r.to_kind = 'block' and r.to_id like $4::text || '%'))
 	                and not (r.from_kind = 'artifact' and r.from_id = $2))
-	       or exists(select 1 from refs r
-	                 where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = 'block'
-	                   and r.to_id collate "C" >= $4 and r.to_id collate "C" < $5
-	                   and not (r.from_kind = 'artifact' and r.from_id = $2))
 	       or exists(select 1 from block_refs b
-	                 where b.to_kind = 'artifact' and b.to_id = $3 and b.artifact_id <> $1)
-	       or exists(select 1 from block_refs b
-	                 where b.to_kind in ` + blockNodeKinds + ` and b.to_kind = 'block'
-	                   and b.to_id collate "C" >= $4 and b.to_id collate "C" < $5 and b.artifact_id <> $1)
-	       or exists(select 1 from ask_block_refs a where a.to_kind = 'artifact' and a.to_id = $3)
+	                 where ((b.to_kind = 'artifact' and b.to_id = $3) or (b.to_kind = 'block' and b.to_id like $4::text || '%'))
+	                   and b.artifact_id <> $1)
 	       or exists(select 1 from ask_block_refs a
-	                 where a.to_kind in ` + blockNodeKinds + ` and a.to_kind = 'block'
-	                   and a.to_id collate "C" >= $4 and a.to_id collate "C" < $5)`
+	                 where (a.to_kind = 'artifact' and a.to_id = $3) or (a.to_kind = 'block' and a.to_id like $4::text || '%'))
+	where $5::text is not null`
