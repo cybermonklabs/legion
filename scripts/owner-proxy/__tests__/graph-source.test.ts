@@ -4,10 +4,12 @@ import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry } from "../graph/entry.ts";
 import { type DispatchGet, readGraphAsks, readGraphItems } from "../graph/source.ts";
 
+const PERSON = "Ada Lovelace";
+
 const cfg: GraphConfig = {
   mode: "shadow",
   declared: true,
-  person: "Ada Lovelace",
+  person: PERSON,
   server: "http://ctx.example-tailnet.ts.net",
   repository: "acme/graph",
   recordsProject: "ACME",
@@ -95,7 +97,7 @@ function recorder(): {
 
 test("joins the two reads by path and keeps both roles", async () => {
   const r = await readGraphItems(
-    cfg,
+    PERSON,
     run({
       owner: [item("commitments/a.md")],
       waiting_on: [item("commitments/a.md"), item("questions/b.md")],
@@ -115,7 +117,7 @@ test("joins the two reads by path and keeps both roles", async () => {
 
 test("runs ctx --json open --owner and --waiting-on with the graph person", async () => {
   const calls = recorder();
-  await readGraphItems(cfg, calls.run, null);
+  await readGraphItems(PERSON, calls.run, null);
   expect(calls.argv).toEqual([
     ["--json", "open", "--owner", "Ada Lovelace"],
     ["--json", "open", "--waiting-on", "Ada Lovelace"],
@@ -142,13 +144,13 @@ test.each([
     "ctx open gives no sha256: the ctx client or server is older than the content-hash guard",
   ],
 ] as [string, Partial<CtxResult>, string][])("%s is unreadable", async (_name, owner, reason) => {
-  expect(await readGraphItems(cfg, run({ owner }), null)).toEqual({ ok: false, reason });
+  expect(await readGraphItems(PERSON, run({ owner }), null)).toEqual({ ok: false, reason });
 });
 
 test("zero after nonzero is unreadable", async () => {
   expect(
     await readGraphItems(
-      cfg,
+      PERSON,
       run({ owner: [], waiting_on: [], show: { "questions/b.md": "open" } }),
       { owner: [], waiting_on: ["questions/b.md"] }
     )
@@ -162,7 +164,7 @@ test("zero after nonzero is unreadable", async () => {
 test("zero after nonzero is readable when each previous path is closed", async () => {
   expect(
     await readGraphItems(
-      cfg,
+      PERSON,
       run({ owner: [], waiting_on: [], show: { "questions/b.md": "answered" } }),
       { owner: [], waiting_on: ["questions/b.md"] }
     )
@@ -173,7 +175,7 @@ test("zero after nonzero stays unreadable while an earlier record reads open, ev
   const handedOn = { status: "open", owner: "unassigned", waiting_on: ["Grace Hopper"] };
   expect(
     await readGraphItems(
-      cfg,
+      PERSON,
       run({ owner: [], waiting_on: [], show: { "questions/b.md": handedOn } }),
       {
         owner: [],
@@ -189,7 +191,7 @@ test("zero after nonzero stays unreadable while an earlier record reads open, ev
 
 test("zero after nonzero is unreadable when a previous record cannot be read", async () => {
   expect(
-    await readGraphItems(cfg, run({ owner: [], waiting_on: [], show: {} }), {
+    await readGraphItems(PERSON, run({ owner: [], waiting_on: [], show: {} }), {
       owner: ["commitments/a.md"],
       waiting_on: [],
     })
@@ -197,6 +199,23 @@ test("zero after nonzero is unreadable when a previous record cannot be read", a
     ok: false,
     reason:
       "ctx open --owner read 0 items where it read 1 before, and ctx record show commitments/a.md exited 1: no such record",
+  });
+});
+
+test("zero after nonzero stays unreadable while an earlier record shows no status", async () => {
+  expect(
+    await readGraphItems(
+      PERSON,
+      run({ owner: [], waiting_on: [], show: { "questions/b.md": {} } }),
+      {
+        owner: [],
+        waiting_on: ["questions/b.md"],
+      }
+    )
+  ).toEqual({
+    ok: false,
+    reason:
+      "ctx open --waiting-on read 0 items where it read 1 before, and questions/b.md still reads with no status",
   });
 });
 
@@ -209,7 +228,7 @@ test("a ctx failure keeps ctx's own error message in the reason", async () => {
       error: { message: "Connection refused (os error 111)" },
     }),
   };
-  expect(await readGraphItems(cfg, run({ owner }), null)).toEqual({
+  expect(await readGraphItems(PERSON, run({ owner }), null)).toEqual({
     ok: false,
     reason: "ctx open --owner exited 2: Connection refused (os error 111)",
   });
@@ -331,7 +350,7 @@ test("asks: a failed Dispatch read is unreadable, never no asks", async () => {
 
 test("an item whose sha256 is not 64 lowercase hex characters is unreadable", async () => {
   expect(
-    await readGraphItems(cfg, run({ owner: [item("questions/q.md", { sha256: "abc" })] }), null)
+    await readGraphItems(PERSON, run({ owner: [item("questions/q.md", { sha256: "abc" })] }), null)
   ).toEqual({
     ok: false,
     reason: "ctx open gave questions/q.md a sha256 that is not 64 lowercase hex characters",
@@ -372,7 +391,7 @@ test("asks: an answer without its list or its ask is unreadable, never no asks",
 test("a ctx process that cannot start is an unreadable source, not an unlogged exception", async () => {
   expect(
     await readGraphItems(
-      cfg,
+      PERSON,
       async () => {
         throw new Error("ctx unavailable");
       },

@@ -6,18 +6,19 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
 import {
+  agreementOf,
   type DatedFacts,
   datedFacts,
   gitHistory,
   githubHistory,
   type Outcome,
   type OutcomeEvent,
-  outcomeAgreement,
   outcomeEvents,
   outcomeOf,
   type RecordVersion,
   renderHeader,
   type UndatedOutcome,
+  verdictOutcomes,
 } from "../graph/outcome.ts";
 import { Unreadable } from "../graph/source.ts";
 
@@ -302,29 +303,35 @@ test("a verdict whose record had an outcome with no date within 7 days counts as
     commit: "c",
     evidence: ["slack:C1/9"],
   };
-  const reading = await outcomeAgreement(
-    [shadowFinal("q/a.md", "close", T1plus)],
-    async () => ({ events: [], undated: [undated] }),
-    { from: T0, to: T3 }
+  const reading = agreementOf(
+    await verdictOutcomes(
+      [shadowFinal("q/a.md", "close", T1plus)],
+      async () => ({ events: [], undated: [undated] }),
+      { from: T0, to: T3 }
+    )
   );
   expect(reading).toMatchObject({ total: 0, none: 0, undated: 1 });
   // Control: the same outcome shown more than 7 days after the verdict is no outcome within 7 days.
-  const late = await outcomeAgreement(
-    [shadowFinal("q/a.md", "close", T1plus)],
-    async () => ({ events: [], undated: [{ ...undated, at: "2026-11-20T00:00:00Z" }] }),
-    { from: T0, to: T3 }
+  const late = agreementOf(
+    await verdictOutcomes(
+      [shadowFinal("q/a.md", "close", T1plus)],
+      async () => ({ events: [], undated: [{ ...undated, at: "2026-11-20T00:00:00Z" }] }),
+      { from: T0, to: T3 }
+    )
   );
   expect(late).toMatchObject({ total: 0, none: 1, undated: 0 });
 });
 
-test("outcomeAgreement scores the event whose span holds the verdict, and counts none apart", async () => {
-  const reading = await outcomeAgreement(
-    [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
-    async (p) => ({
-      events: p === "q/a.md" ? [ev("hand_on", T0, T1), ev("close", T1, T2)] : [],
-      undated: [],
-    }),
-    { from: T0, to: T3 }
+test("the agreement scores the event whose span holds the verdict, and counts none apart", async () => {
+  const reading = agreementOf(
+    await verdictOutcomes(
+      [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
+      async (p) => ({
+        events: p === "q/a.md" ? [ev("hand_on", T0, T1), ev("close", T1, T2)] : [],
+        undated: [],
+      }),
+      { from: T0, to: T3 }
+    )
   );
   expect(reading).toMatchObject({ agreed: 1, total: 1, none: 1 });
 });
@@ -356,14 +363,16 @@ test("two identical quotes give the same events as one", async () => {
   expect(twice.events).toHaveLength(2);
 });
 
-test("outcomeAgreement counts a record whose events cannot be read as unreadable, never as no outcome", async () => {
-  const reading = await outcomeAgreement(
-    [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
-    async (p) => {
-      if (p === "q/b.md") throw new Unreadable("the history of q/b.md cannot be read");
-      return { events: [ev("close", T1, T2)], undated: [] };
-    },
-    { from: T0, to: T3 }
+test("the agreement counts a record whose events cannot be read as unreadable, never as no outcome", async () => {
+  const reading = agreementOf(
+    await verdictOutcomes(
+      [shadowFinal("q/a.md", "close", T1plus), shadowFinal("q/b.md", "link", T1)],
+      async (p) => {
+        if (p === "q/b.md") throw new Unreadable("the history of q/b.md cannot be read");
+        return { events: [ev("close", T1, T2)], undated: [] };
+      },
+      { from: T0, to: T3 }
+    )
   );
   expect(reading).toMatchObject({ agreed: 1, total: 1, none: 0, unreadable: 1 });
 });

@@ -5,8 +5,8 @@ import { type DispatchGet, Unreadable } from "./source.ts";
 /**
  * The day's record document of the records project, `owner-proxy-record-<date>.md`, as the
  * graph_items kind keeps it: each entry goes under the kind's own `## graph_items` heading in
- * `renderGraphEntry`'s form, and is read back from wherever a `**graph_items**` line stands. Other
- * writers keep their own sections of the same document; the kind only adds after its last block.
+ * `renderGraphEntry`'s form, and is read back only from that section. Other writers keep their own
+ * sections of the same document; the kind only adds after its last block.
  */
 
 /** What a `dispatch` write command answered: its output on exit 0, else its error. */
@@ -33,9 +33,10 @@ export interface RecordDeps {
   dispatchDocEdit: (insert: DocumentInsert) => Promise<CommandText>;
 }
 
-export type RecordAppend =
+type RecordAppend =
   | { ok: true; sends: number }
-  | { ok: false; sends: number; reason: string };
+  /** `full`: Dispatch refused the entry as too large to store, as it would any later insert. */
+  | { ok: false; sends: number; reason: string; full: boolean };
 
 export interface RecordEntries {
   entries: GraphEntry[];
@@ -61,6 +62,20 @@ const SECTION = "## graph_items";
 const KIND_LINE = "**graph_items**";
 const NO_BLOCK = "no json block follows the **graph_items** line";
 const MAX_SENDS = 3;
+/**
+ * How `dispatch doc-edit` prints Dispatch's refusal of a write that would make the document larger
+ * than it stores (413 CAP_EXCEEDED, ErrDocumentTooLarge). CAP_EXCEEDED alone also names a field
+ * past its cap, which another send can still pass.
+ */
+const TOO_LARGE = /^CAP_EXCEEDED: document too large to store\b/;
+
+/**
+ * Whether an entry goes to its day's record document. An `in_progress` entry stays in the runner's
+ * own log: every judgement writes one, and an item that never settles would fill the document.
+ */
+export function inRecord(entry: GraphEntry): boolean {
+  return entry.state !== "in_progress";
+}
 
 /** The UTC day of an entry's `at`, which names the record document it belongs to. */
 export function recordDay(at: string): string {
@@ -162,19 +177,29 @@ function readBlock(body: string, line: number, read: RecordEntries): void {
 }
 
 /**
- * Each entry of a document: the fenced `json` block after each `**graph_items**` line. Dispatch
- * fences a block whose text holds three backticks with four, so a fence is any run of three or more.
+ * Each entry of a document's `## graph_items` sections: the fenced `json` block after each
+ * `**graph_items**` line there. A line of another writer's section is not the kind's, whatever it
+ * says. Dispatch fences a block whose text holds three backticks with four, so a fence is any run of
+ * three or more.
  */
 export function readRecordEntries(markdown: string): RecordEntries {
   const read: RecordEntries = { entries: [], bad: [] };
   const lines = markdown.split("\n");
+  let inSection = false;
   let kindLine: number | null = null;
+  const noBlock = () => {
+    if (kindLine !== null) read.bad.push({ line: kindLine + 1, raw: null, why: NO_BLOCK });
+    kindLine = null;
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = (lines[i] as string).trim();
     const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence === null) {
-      if (line.startsWith(KIND_LINE)) {
-        if (kindLine !== null) read.bad.push({ line: kindLine + 1, raw: null, why: NO_BLOCK });
+      if (/^#{1,2}\s/.test(line)) {
+        noBlock();
+        inSection = line === SECTION;
+      } else if (inSection && line.startsWith(KIND_LINE)) {
+        noBlock();
         kindLine = i;
       }
       continue;
@@ -184,14 +209,14 @@ export function readRecordEntries(markdown: string): RecordEntries {
     if (kindLine !== null) {
       if ((fence[2] as string).trim() === "json") {
         readBlock(lines.slice(i + 1, close).join("\n"), i + 1, read);
+        kindLine = null;
       } else {
-        read.bad.push({ line: kindLine + 1, raw: null, why: NO_BLOCK });
+        noBlock();
       }
-      kindLine = null;
     }
     i = close;
   }
-  if (kindLine !== null) read.bad.push({ line: kindLine + 1, raw: null, why: NO_BLOCK });
+  noBlock();
   return read;
 }
 
@@ -224,7 +249,7 @@ function held(doc: RecordDocument | null): Set<string> {
  * Appends `entry` to its day's document in `project`, making the document when the project holds
  * none. Each send names the token of the read before it, so another writer's version in between
  * refuses it; each read first looks for the entry, since a send whose answer was lost may have
- * landed. At most three sends.
+ * landed. At most three sends, and none after Dispatch refuses one as too large to store.
  */
 export async function appendRecordEntry(
   deps: RecordDeps,
@@ -244,11 +269,11 @@ export async function appendRecordEntry(
       doc = await readRecordDocument(deps.dispatchGet, project, day);
     } catch (error) {
       if (!(error instanceof Unreadable)) throw error;
-      return { ok: false, sends, reason: error.message };
+      return { ok: false, sends, full: false, reason: error.message };
     }
     if (doc === null && created !== null) {
       const why = created.ok ? "it was made, yet no read finds it" : created.text.split("\n")[0];
-      return { ok: false, sends, reason: `${recordName(day)} cannot be made: ${why}` };
+      return { ok: false, sends, full: false, reason: `${recordName(day)} cannot be made: ${why}` };
     }
     if (doc === null) {
       // Without --force the command refuses a name another writer made meanwhile, and the read
@@ -262,7 +287,12 @@ export async function appendRecordEntry(
     }
     if (held(doc).has(wanted)) return { ok: true, sends };
     if (sends === MAX_SENDS) {
-      return { ok: false, sends, reason: `${sends} sends were refused, the last: ${refused}` };
+      return {
+        ok: false,
+        sends,
+        full: false,
+        reason: `${sends} sends were refused, the last: ${refused}`,
+      };
     }
     sends += 1;
     const answer = await deps.dispatchDocEdit({
@@ -282,6 +312,7 @@ export async function appendRecordEntry(
         return {
           ok: false,
           sends,
+          full: false,
           reason: `the send was accepted, but the read back failed: ${error.message}`,
         };
       }
@@ -289,7 +320,18 @@ export async function appendRecordEntry(
       return {
         ok: false,
         sends,
+        full: false,
         reason: "the send was accepted, but the entry does not read back",
+      };
+    }
+    const tooLarge = answer.text.split("\n").find((line) => TOO_LARGE.test(line.trim()));
+    if (tooLarge !== undefined) {
+      // The document cannot take this insert, nor any later one: no send of its day goes again.
+      return {
+        ok: false,
+        sends,
+        full: true,
+        reason: `${recordName(day)} is full: ${tooLarge.trim()}`,
       };
     }
     refused = answer.text.split("\n")[0] as string;
@@ -304,7 +346,7 @@ export async function missingFromRecord(
 ): Promise<GraphEntry[]> {
   const days = new Map<string, Set<string>>();
   const missing: GraphEntry[] = [];
-  for (const entry of entries) {
+  for (const entry of entries.filter(inRecord)) {
     const day = recordDay(entry.at);
     let have = days.get(day);
     if (have === undefined) {

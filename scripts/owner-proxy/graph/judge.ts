@@ -35,7 +35,7 @@ export interface JudgeRequest {
   model: string;
 }
 
-export interface JudgeCommand {
+interface JudgeCommand {
   cmd: string[];
   env: Record<string, string>;
   cwd: string;
@@ -78,6 +78,22 @@ export function judgeCommand(request: JudgeRequest): JudgeCommand {
     env: judgeEnv(request.home),
     cwd: request.dir,
   };
+}
+
+/** The judge's home, under the runner's state directory. */
+export function judgeHomeOf(state: string): string {
+  return join(state, "judge-home");
+}
+
+/**
+ * Where each judgement's packet directory is made, and where the settings check runs: under the
+ * judge's home. omp's upward walk for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md stops at
+ * the nearest non-empty `.omp`, which above a packet here is the home's own, never the operator's
+ * `~/.omp`. The packets still stay in the state directory, the one place a reader of the runner
+ * needs, and `report`, which reads only that directory, still runs with no omp on PATH.
+ */
+export function packetsRootOf(state: string): string {
+  return join(judgeHomeOf(state), "packets");
 }
 
 /**
@@ -167,17 +183,17 @@ export function resolveJudgeOmp(explicit: string | undefined, pathEnv: string): 
 }
 
 /**
- * The judge's effective settings, read through the judge's own binary, home, profile and overlay.
- * Returns why the judge is not isolated, or null when the advisor is off and memory is off.
+ * The judge's effective settings, read through the judge's own binary, home, profile and overlay,
+ * in `dir`: omp reads project settings from the working directory, so the check runs where the
+ * judges do. Returns why the judge is not isolated, or null when the advisor is off and memory is
+ * off.
  */
-export async function checkJudge(
-  request: Omit<JudgeRequest, "dir" | "model">
-): Promise<string | null> {
+export async function checkJudge(request: Omit<JudgeRequest, "model">): Promise<string | null> {
   const values: Record<string, unknown> = {};
   for (const key of ["advisor.enabled", "memory.backend"]) {
     const r = await captureCommand(
       [request.omp, ...profileFlags(request), "config", "get", key, "--json"],
-      { env: judgeEnv(request.home), timeoutMs: 60_000 }
+      { cwd: request.dir, env: judgeEnv(request.home), timeoutMs: 60_000 }
     );
     if (r.timedOut || r.code !== 0) return `omp config get ${key} exited ${r.code}`;
     try {
@@ -195,7 +211,7 @@ export async function checkJudge(
   return null;
 }
 
-export interface JudgeStream {
+interface JudgeStream {
   session: string | null;
   /** Each tool the judge called, in order. */
   tools: string[];
@@ -314,7 +330,7 @@ export async function runJudge(
   return { ...readJudgeStream(result.stdout), failure };
 }
 
-export interface JudgeIsolation {
+interface JudgeIsolation {
   /** Why the effective settings are not isolated, or null. */
   settings: string | null;
   /** Why a probe run's stream is not isolated, or null. */

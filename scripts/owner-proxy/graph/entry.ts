@@ -2,10 +2,10 @@ import { asObject, isStrings } from "./json.ts";
 
 export type Role = "owner" | "waiting_on";
 export type GraphVerdict = "close" | "link" | "hand_on" | "ask";
-export type CloseStatus = "completed" | "answered" | "decided" | "closed";
+type CloseStatus = "completed" | "answered" | "decided" | "closed";
 export type EntryState = "in_progress" | "final" | "retry" | "unknown" | "reversed";
 
-export interface Evidence {
+interface Evidence {
   source: string;
   quote: string;
   tier: 1 | 2 | 3;
@@ -107,7 +107,7 @@ function evidenceOf(value: unknown): Evidence {
   };
 }
 
-export function parseGraphAct(value: unknown): GraphAct {
+function parseGraphAct(value: unknown): GraphAct {
   const raw = objectOf(value, "act");
   const type = oneOf(raw.type, VERDICTS, "act.type");
   switch (type) {
@@ -156,6 +156,41 @@ export function parseGraphAct(value: unknown): GraphAct {
   }
 }
 
+type JudgedFields = { verdict: unknown; act: unknown; evidence: unknown; reason: unknown };
+
+/** The judge-controlled fields of an entry; only a final entry needs its verdict and act. */
+function judgedOf(raw: JudgedFields): {
+  verdict: GraphVerdict | null;
+  act: GraphAct | null;
+  evidence: string[];
+  reason: string;
+} {
+  const verdict = nullableOf(raw.verdict, (v) => oneOf(v, VERDICTS, "entry.verdict"));
+  const act = nullableOf(raw.act, parseGraphAct);
+  if (act !== null && verdict !== null && act.type !== verdict) {
+    fail(`the act's type ${act.type} is not the verdict ${verdict}`);
+  }
+  return {
+    verdict,
+    act,
+    evidence: stringsOf(raw.evidence, "entry.evidence"),
+    reason: stringOf(raw.reason, "entry.reason"),
+  };
+}
+
+/** The judge-controlled part of a final entry: its verdict, act, evidence and reason. */
+export function parseJudgedAct(raw: JudgedFields): {
+  verdict: GraphVerdict;
+  act: GraphAct;
+  evidence: string[];
+  reason: string;
+} {
+  const judged = judgedOf(raw);
+  const { verdict, act } = judged;
+  if (verdict === null || act === null) fail("a final entry needs a verdict and an act");
+  return { ...judged, verdict, act };
+}
+
 export function parseGraphEntry(value: unknown): GraphEntry {
   const raw = objectOf(value, "entry");
   if (raw.kind !== "graph_items") fail("entry.kind must be graph_items");
@@ -172,14 +207,9 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   const roles = stringsOf(raw.roles, "entry.roles").map((r) => oneOf(r, ROLES, "entry.roles"));
   if (roles.length === 0) fail("entry.roles must name owner, waiting_on or both");
   const state = oneOf(raw.state, STATES, "entry.state");
-  const verdict = nullableOf(raw.verdict, (v) => oneOf(v, VERDICTS, "entry.verdict"));
-  const act = nullableOf(raw.act, parseGraphAct);
-  if (state === "final" && (verdict === null || act === null)) {
-    fail("a final entry needs a verdict and an act");
-  }
-  if (act !== null && verdict !== null && act.type !== verdict) {
-    fail(`the act's type ${act.type} is not the verdict ${verdict}`);
-  }
+  const judged = { verdict: raw.verdict, act: raw.act, evidence: raw.evidence, reason: raw.reason };
+  const { verdict, act, evidence, reason } =
+    state === "final" ? parseJudgedAct(judged) : judgedOf(judged);
   const shaExpected = nullableOf(raw.sha_expected, (v) => hashOf(v, "entry.sha_expected"));
   if (state === "unknown" && shaExpected === null) fail("an unknown entry needs sha_expected");
   return {
@@ -194,8 +224,8 @@ export function parseGraphEntry(value: unknown): GraphEntry {
     state,
     verdict,
     act,
-    evidence: stringsOf(raw.evidence, "entry.evidence"),
-    reason: stringOf(raw.reason, "entry.reason"),
+    evidence,
+    reason,
     sha_after: nullableOf(raw.sha_after, (v) => hashOf(v, "entry.sha_after")),
     sha_expected: shaExpected,
     reverse: nullableOf(raw.reverse, (v) => stringOf(v, "entry.reverse")),
@@ -203,23 +233,32 @@ export function parseGraphEntry(value: unknown): GraphEntry {
 }
 
 /**
- * Text on the entry's one line, folded to single spaces: a judge's reason or an error message is
- * untrusted, and on a line of its own it could open a markdown block (an ask, a code fence) in
- * the record document. The whole text is in the entry's JSON.
+ * Untrusted text on the entry's one line, as one code span: folded to single spaces, so it cannot
+ * open a markdown block (an ask, a code fence) in the record document, and inside a run of
+ * backticks longer than any it holds, so no inline markdown of it (an image whose URL carries
+ * packet text, a link) takes effect when Dispatch draws the document. The whole text is in the
+ * entry's JSON.
  */
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+function codeSpan(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  let longest = 0;
+  for (const run of flat.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
+  const ticks = "`".repeat(longest + 1);
+  // A span takes one space off each end, so text that starts or ends with a backtick gets one.
+  const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
+  return `${ticks}${pad}${flat}${pad}${ticks}`;
 }
 
 /** The entry as the owner reads it in the day's record: one line, then the entry as JSON. */
 export function renderGraphEntry(entry: GraphEntry): string {
-  let line = `**graph_items** \`${oneLine(entry.item)}\` · ${entry.verdict ?? entry.state} (${entry.mode}) · ${oneLine(entry.reason)}`;
-  if (entry.reverse !== null) line += ` · reverse: \`${oneLine(entry.reverse)}\``;
+  let line = `**graph_items** ${codeSpan(entry.item)} · ${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
+  if (entry.reverse !== null) line += ` · reverse: ${codeSpan(entry.reverse)}`;
   const lines = [line];
   if (entry.state === "unknown") {
     lines.push("", `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`);
   }
-  lines.push("", "```json", JSON.stringify(entry, null, 2), "```", "");
+  // Compact: the day's document has a size limit, and indentation adds to every entry.
+  lines.push("", "```json", JSON.stringify(entry), "```", "");
   return lines.join("\n");
 }
 

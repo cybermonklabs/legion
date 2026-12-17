@@ -17,6 +17,7 @@ import { asObject } from "./graph/json.ts";
 import {
   checkJudge,
   JudgeBinaryError,
+  judgeHomeOf,
   judgeIsolation,
   modelsFileOf,
   prepareJudgeHome,
@@ -38,7 +39,7 @@ if (
   argv.push("--config", join(xdgConfig, "legion", "owner-proxy.yaml"));
 }
 const modelFlag = flag(argv, "--model");
-const home = join(state, "judge-home");
+const home = judgeHomeOf(state);
 
 /** The judge's home and settings, made once from the models file of the operator's profile. */
 async function judgeHome(omp: string): Promise<string> {
@@ -70,7 +71,8 @@ if (argv[0] === "check-judge") {
         ? given
         : join(process.cwd(), given);
   const settings = await judgeHome(omp);
-  const dir = join(state, "check-judge");
+  // Under the judge's home, as a judgement's packet is, so the probe reads what a judge reads.
+  const dir = join(home, "check-judge");
   await Bun.write(join(dir, ".keep"), "");
   const configPath = flag(argv, "--config");
   let configModel: unknown;
@@ -116,6 +118,7 @@ const code = await main(argv, {
     });
     return dispatchApiAnswer(r.code, r.stdout, r.stderr);
   },
+  dispatchWhoami: () => captureText(["dispatch", "whoami"], CTX_READ_TIMEOUT_MS),
   dispatchRead: (key) =>
     captureText(["dispatch", "read", "--issue", key, "--events", "10"], CTX_READ_TIMEOUT_MS),
   dispatchSearch: (query, project) =>
@@ -151,7 +154,8 @@ const code = await main(argv, {
     if (r.timedOut) {
       return { ok: false, text: `dispatch doc-edit ran past ${CTX_READ_TIMEOUT_MS / 1000} s` };
     }
-    return { ok: r.code === 0, text: r.code === 0 ? r.stdout : (r.stderr || r.stdout).trim() };
+    // dispatch prints Dispatch's refusal on stdout; a warning on stderr must not hide it.
+    return { ok: r.code === 0, text: r.code === 0 ? r.stdout : `${r.stdout}\n${r.stderr}`.trim() };
   },
   gh: async (path) => {
     const r = await captureCommand(["gh", "api", "--include", path], {
@@ -166,7 +170,7 @@ const code = await main(argv, {
       prompt,
       GRAPH_JUDGE_LIMIT_MS
     ),
-  checkJudge: async () => checkJudge({ omp, home, settings: await settings() }),
+  checkJudge: async (dir) => checkJudge({ omp, dir, home, settings: await settings() }),
   reference: () => readFile(join(import.meta.dir, "graph-items.md"), "utf8"),
   now: () => new Date(),
   newId: () => Bun.randomUUIDv7(),

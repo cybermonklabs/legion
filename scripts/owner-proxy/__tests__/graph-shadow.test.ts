@@ -2,11 +2,12 @@ import { beforeEach, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { refusalOf } from "../../owner-proxy-audit/backtest-judge.ts";
 import { main as audit } from "../../owner-proxy-audit/graph-items.ts";
 import { graphAskPath } from "../graph/ask-marker.ts";
 import type { MetricsGet } from "../graph/cost.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
-import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
+import { type EntryState, type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { JudgeRun } from "../graph/judge.ts";
 import { readRecordEntries, recordName, recordSlug } from "../graph/record-doc.ts";
@@ -33,14 +34,15 @@ const CONFIG = {
   github: { orgs: ["acme"], teams: ["acme/infra"] },
 };
 
-function recordText(path: string): string {
-  return `---\ntype: question\ntitle: "About ${path}"\nstatus: open\nowner: unassigned\nwaiting_on:\n  - Ada Lovelace\nquotes:\n  - quote: "Can you decide?"\n    source: slack:C1/1\n    tier: 1\n---\n\nBody of ${path}.\n`;
+/** A record's text; `more` is added to its body. */
+function recordText(path: string, more = ""): string {
+  return `---\ntype: question\ntitle: "About ${path}"\nstatus: open\nowner: unassigned\nwaiting_on:\n  - Ada Lovelace\nquotes:\n  - quote: "Can you decide?"\n    source: slack:C1/1\n    tier: 1\n---\n\nBody of ${path}.\n${more}`;
 }
 
-function openItem(path: string, opened: string): Record<string, unknown> {
+function openItem(path: string, opened: string, more = ""): Record<string, unknown> {
   return {
     path,
-    sha256: sha256Hex(recordText(path)),
+    sha256: sha256Hex(recordText(path, more)),
     kind: "question",
     status: "open",
     title: `About ${path}`,
@@ -48,6 +50,10 @@ function openItem(path: string, opened: string): Record<string, unknown> {
     tracked_by: [],
   };
 }
+
+/** The session `dispatch whoami` names: the one Dispatch records the runner's writes as. */
+const RUNNER_SESSION_ID = "01930000-0000-7000-8000-0000000000aa";
+const WHOAMI = `Session ${RUNNER_SESSION_ID} acts for ada@example.org: issues you create without an assignee are assigned to ada@example.org.`;
 
 function ok(stdout: string): CtxResult {
   return { code: 0, stdout, stderr: "", timedOut: false };
@@ -73,6 +79,10 @@ function harness(
     config?: Record<string, unknown>;
     /** What the judge's effective-settings check answers; null is isolated. */
     isolation?: string | null;
+    /** What each record's body holds after its first paragraph. */
+    bodies?: Record<string, string>;
+    /** What `dispatch whoami` answers. */
+    whoami?: { ok: boolean; text: string };
   } = {}
 ): Harness {
   const calls: string[] = [];
@@ -97,7 +107,7 @@ function harness(
     }
     if (args[1] === "record" && args[2] === "show") {
       const path = args[3] as string;
-      const text = recordText(path);
+      const text = recordText(path, over.bodies?.[path]);
       return ok(
         JSON.stringify({
           version: 1,
@@ -148,6 +158,10 @@ function harness(
     },
     dispatchArtifact: docs.artifact,
     dispatchDocEdit: docs.docEdit,
+    dispatchWhoami: async () => {
+      calls.push("dispatch whoami");
+      return over.whoami ?? { ok: true, text: WHOAMI };
+    },
     dispatchRead: async (key) => {
       calls.push(`dispatch read ${key}`);
       return {
@@ -297,9 +311,12 @@ test("a shadow wake judges at most two items, oldest first, and logs the verdict
       listed: [A, B],
       running: 0,
       waiting: 1,
+      dispatch_actor: { kind: "session", id: RUNNER_SESSION_ID },
     }),
   ]);
-  expect(existsSync(join(state, "packets", finals[0]?.id as string, "record.md"))).toBe(true);
+  expect(
+    existsSync(join(state, "judge-home", "packets", finals[0]?.id as string, "record.md"))
+  ).toBe(true);
 });
 
 test("the wake writes only its entries to the day's record document: every other call is a read", async () => {
@@ -309,7 +326,7 @@ test("the wake writes only its entries to the day's record document: every other
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   for (const call of h.calls) {
     expect(call).toMatch(
-      /^(ctx --json (open|record show|resolve) |GET \/api\/v1\/|dispatch (read|search) |gh repos\/)/
+      /^(ctx --json (open|record show|resolve) |GET \/api\/v1\/|dispatch (read|search) |dispatch whoami$|gh repos\/)/
     );
   }
   expect(h.docs.calls.length).toBeGreaterThan(0);
@@ -331,6 +348,11 @@ function recorded(h: Harness): GraphEntry[] {
   return readRecordEntries(h.docs.markdown("REC", RECORD) ?? "").entries;
 }
 
+/** The entries of the log a record document holds: an `in_progress` entry is the log's alone. */
+function settled(list: GraphEntry[]): GraphEntry[] {
+  return list.filter((e) => e.state !== "in_progress");
+}
+
 test("the runner appends one entry per judgement under its own section", async () => {
   const theirs =
     "## code_owner_reviews\n\n**code_owner_reviews** `acme/app#4` · approve (shadow) · The change touches only tests.\n";
@@ -342,9 +364,9 @@ test("the runner appends one entry per judgement under its own section", async (
   h.docs.put("REC", RECORD_NAME, `${HEADING_ONLY}\n${theirs}`);
   expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
   expect(entries().map((e) => e.state)).toEqual(["in_progress", "final"]);
-  expect(recorded(h)).toEqual(entries());
+  expect(recorded(h)).toEqual(settled(entries()));
   // Each entry is its own document version, and the other writer's section is as it was.
-  expect(h.docs.version("REC", RECORD)).toBe(3);
+  expect(h.docs.version("REC", RECORD)).toBe(2);
   const markdown = h.docs.markdown("REC", RECORD) ?? "";
   expect(markdown.slice(markdown.indexOf("## code_owner_reviews"))).toBe(theirs);
   expect(markdown.indexOf("**graph_items**")).toBeLessThan(
@@ -372,7 +394,7 @@ test("an entry its day document lacks, after three failed sends or a racing crea
   expect(h.output.join("\n")).toContain(
     `graph_items: entry ${closedB.id} (final) is not yet in ${RECORD_NAME} of project REC: 3 sends were refused, the last: ${REFUSED.text}`
   );
-  expect(recorded(h)).toEqual(logged.filter((e) => e !== closedB));
+  expect(recorded(h)).toEqual(settled(logged).filter((e) => e !== closedB));
 
   // A second create of the day's document, racing this writer's, dropped every entry in it.
   h.docs.put("REC", RECORD_NAME, HEADING_ONLY);
@@ -380,8 +402,8 @@ test("an entry its day document lacks, after three failed sends or a racing crea
   h.output.length = 0;
   expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
   expect(h.judged.sort()).toEqual([A, B]);
-  expect(recorded(h)).toEqual(entries());
-  expect(h.output).toContain(`graph_items record 2026-12-10: added 4 entries it lacked`);
+  expect(recorded(h)).toEqual(settled(entries()));
+  expect(h.output).toContain(`graph_items record 2026-12-10: added 2 entries it lacked`);
 });
 
 test("the report counts the entries of its day and later that the day documents lack", async () => {
@@ -398,7 +420,8 @@ test("the report counts the entries of its day and later that the day documents 
     expect(await main(["report", "--state", state, ...argv], h.deps)).toBe(0);
     return h.output.find((l) => l.startsWith("graph_items entries not yet in the record:"));
   };
-  expect(await line(["--config", "c.yaml"])).toBe("graph_items entries not yet in the record: 2");
+  // The final entry; the in_progress entry before it is the log's alone.
+  expect(await line(["--config", "c.yaml"])).toBe("graph_items entries not yet in the record: 1");
   // Entries of the days before the report's day are not its count.
   expect(await line(["--config", "c.yaml", "--day", "2026-12-11"])).toBe(
     "graph_items entries not yet in the record: 0"
@@ -689,24 +712,11 @@ test("the judge's message holds the whole packet, each file under its name", asy
   expect(prompts[0]).toContain("Please decide.");
 });
 
-test("the config's model goes to the judge, and a judgement the owner reversed is logged as reversed", async () => {
+test("the config's model goes to the judge", async () => {
   const models: string[] = [];
   const h = harness({
     config: { ...CONFIG, model: "acme/judge-model" },
-    answers: {
-      [A]: [
-        () => ({
-          text: fenced({
-            verdict: null,
-            act: null,
-            evidence: [],
-            reason: "Reversed by the owner.",
-            reversed: true,
-          }),
-        }),
-      ],
-      [B]: [() => ({ text: fenced(CLOSE) })],
-    },
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
   });
   const judge = h.deps.judge;
   h.deps.judge = async (request) => {
@@ -715,11 +725,76 @@ test("the config's model goes to the judge, and a judgement the owner reversed i
   };
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   expect(models).toEqual(["acme/judge-model", "acme/judge-model"]);
-  expect(entries().find((e) => e.item === A && e.state !== "in_progress")).toMatchObject({
-    state: "reversed",
-    verdict: null,
-  });
 });
+
+const EARLIER_ACT = "01930000-0000-7000-8000-0000000000f1";
+const REVERSED_LINE = `Reversed at the owner's word: owner proxy entry ${EARLIER_ACT}`;
+
+const NO_LINE = `has no line "${REVERSED_LINE}"`;
+
+test.each([
+  [
+    "its body holds the reversal line",
+    `\n${REVERSED_LINE}\n`,
+    "reversed",
+    "Reversed by the owner.",
+  ],
+  [
+    "it holds the line as a list item",
+    `\n- ${REVERSED_LINE}\n`,
+    "reversed",
+    "Reversed by the owner.",
+  ],
+  ["its body has no reversal line", "\nThe owner wrote again.\n", "retry", NO_LINE],
+  [
+    "its line names another entry",
+    "\nReversed at the owner's word: owner proxy entry 01930000-0000-7000-8000-0000000000f2\n",
+    "retry",
+    NO_LINE,
+  ],
+] as [string, string, EntryState, string][])(
+  "a judge's reversal stands only when the record says so: %s",
+  async (_name, body, expected, reason) => {
+    // The item's last act, judged yesterday on the record before its owner's edit.
+    const act = parseGraphEntry({
+      kind: "graph_items",
+      id: EARLIER_ACT,
+      at: "2026-12-09T10:00:00.000Z",
+      session: "judge-0",
+      item: A,
+      revision: sha256Hex(recordText(A)),
+      roles: ["owner"],
+      mode: "shadow",
+      state: "final",
+      ...CLOSE,
+      sha_after: null,
+      sha_expected: null,
+      reverse: null,
+    });
+    writeFileSync(join(state, "entries.jsonl"), `${JSON.stringify(act)}\n`);
+    const h = harness({
+      owner: [openItem(A, "2026-11-01", body)],
+      waiting: [],
+      bodies: { [A]: body },
+      answers: {
+        [A]: [
+          () => ({
+            text: fenced({
+              verdict: null,
+              act: null,
+              reason: "Reversed by the owner.",
+              reversed: true,
+            }),
+          }),
+        ],
+      },
+    });
+    expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+    const judged = entries().filter((e) => e.id !== EARLIER_ACT);
+    expect(judged.map((e) => e.state)).toEqual(["in_progress", expected]);
+    expect(judged.at(-1)?.reason).toContain(reason);
+  }
+);
 
 test("an act the entry refuses is a retry entry with the refusal", async () => {
   const h = harness({
@@ -844,7 +919,7 @@ test("resumed judgements preserve every run and packet and count all costs", asy
   });
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
   const id = entries()[0]?.id as string;
-  const packet = join(state, "packets", id);
+  const packet = join(state, "judge-home", "packets", id);
   const original = readdirSync(packet);
   writeFileSync(join(packet, "first-attempt.txt"), "first attempt evidence");
   await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
@@ -1246,4 +1321,265 @@ test("a final verdict with unserved needs is retried, including in round two", a
     state: "retry",
     reason: expect.stringContaining("needs"),
   });
+});
+
+test("needs again in round two are retried: no round is left to serve them", async () => {
+  const needs = () => ({ text: fenced({ verdict: null, needs: { search: ["renew contract"] } }) });
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [needs, needs] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls.filter((call) => call.startsWith("dispatch search"))).toHaveLength(1);
+  expect(entries().at(-1)).toMatchObject({
+    state: "retry",
+    reason: expect.stringContaining("after round one"),
+  });
+});
+
+test.each([
+  ["no JSON answer", "I cannot tell."],
+  ["needs that are no object", fenced({ verdict: null, needs: "everything" })],
+  ["needs past the limit", fenced({ verdict: null, needs: { search: ["a", "b", "c", "d"] } })],
+  ["needs beside a verdict", fenced({ ...CLOSE, needs: { issues: ["ACME-7"] } })],
+  [
+    "a link act with no URL",
+    fenced({ ...CLOSE, verdict: "link", act: { type: "link", urls: [] } }),
+  ],
+  ["an act of another type than the verdict", fenced({ ...CLOSE, verdict: "link" })],
+  ["an ask with no question", fenced({ ...ASK, act: { ...ASK.act, question: "" } })],
+])("the runner and the backtest refuse the same answer: %s", async (_name, text) => {
+  const backtest = refusalOf({ verdict: null, text, excluded: null, models: [] }, A, "REC");
+  expect(backtest).not.toBeNull();
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(entries().at(-1)).toMatchObject({ state: "retry", reason: backtest });
+});
+
+test("a retry entry's judge text is inert in the day document: its image and link are only code", async () => {
+  const reason = "![x](https://h/?d=1) [t](https://h)";
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced({ verdict: null, act: null, reason }) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(recorded(h).map((e) => [e.state, e.reason])).toEqual([["retry", reason]]);
+  const lines = (h.docs.markdown("REC", RECORD) ?? "").split("\n");
+  expect(lines.filter((l) => l.startsWith("**graph_items**"))).toEqual([
+    `**graph_items** \`${A}\` · retry (shadow) · \`${reason}\``,
+  ]);
+});
+
+test("an in_progress entry stays in the log: no wake sends one, and reconciliation adds only the rest", async () => {
+  const base = {
+    kind: "graph_items",
+    session: "graph-shadow-runner",
+    item: A,
+    revision: sha256Hex(recordText(A)),
+    roles: ["owner"],
+    mode: "shadow",
+    verdict: null,
+    act: null,
+    evidence: [],
+    sha_after: null,
+    sha_expected: null,
+    reverse: null,
+  };
+  const listed = parseGraphEntry({
+    ...base,
+    id: "01930000-0000-7000-8000-0000000000e1",
+    at: "2026-12-10T11:00:00.000Z",
+    state: "in_progress",
+    reason: "listed: new",
+  });
+  const retried = parseGraphEntry({
+    ...listed,
+    at: "2026-12-10T11:01:00.000Z",
+    state: "retry",
+    reason: "the judge chose no act",
+  });
+  writeFileSync(
+    join(state, "entries.jsonl"),
+    `${JSON.stringify(listed)}\n${JSON.stringify(retried)}\n`
+  );
+  const h = harness({ owner: [], waiting: [] });
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(recorded(h)).toEqual([retried]);
+  expect(h.output).toContain("graph_items record 2026-12-10: added 1 entries it lacked");
+  // A later wake finds nothing to add: the in_progress entry is never one the document lacks.
+  h.output.length = 0;
+  const edits = h.docs.calls.length;
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(h.docs.calls.length).toBe(edits);
+  expect(h.output.join("\n")).not.toContain("entries it lacked");
+});
+
+test("a day document Dispatch refuses as too large is named full, and no later wake sends it anything", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  h.docs.put("REC", RECORD_NAME, HEADING_ONLY);
+  h.docs.maxBytes = Buffer.byteLength(HEADING_ONLY) + 100;
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  const edits = () => h.docs.calls.filter((c) => c.startsWith("dispatch doc-edit"));
+  // One send meets the refusal; the other judgement's entry is not sent at all.
+  expect(edits()).toHaveLength(1);
+  const output = h.output.join("\n");
+  expect(output).toContain(`${RECORD_NAME} is full: CAP_EXCEEDED: document too large to store: `);
+  expect(output).toContain(`${RECORD_NAME} of project REC, which Dispatch refused as too large`);
+  const full = readFileSync(join(state, "record-full.jsonl"), "utf8").trim().split("\n");
+  expect(full.map((line) => JSON.parse(line).day)).toEqual(["2026-12-10"]);
+
+  // The document would take an entry now, yet a later wake neither reads it nor sends it one: not
+  // what the first wake lacked, nor the retry entry it judges itself.
+  h.docs.maxBytes = 1_048_576;
+  h.calls.length = 0;
+  h.output.length = 0;
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(entries().at(-1)).toMatchObject({ item: "questions/c.md", state: "retry" });
+  expect(edits()).toHaveLength(1);
+  expect(h.calls.filter((c) => c.includes(`/artifacts/${RECORD}`))).toEqual([]);
+  expect(recorded(h)).toEqual([]);
+
+  h.output.length = 0;
+  await main(["report", "--state", state, "--config", "c.yaml", "--day", "2026-12-10"], h.deps);
+  expect(h.output).toContain(
+    `graph_items entries not yet in the record: 3; Dispatch refused ${RECORD_NAME} as too large, so the runner sends it nothing more`
+  );
+});
+
+test("every wake reads the runner's Dispatch actor once, before reconciliation reads a document", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  h.calls.length = 0;
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls.filter((c) => c === "dispatch whoami")).toHaveLength(1);
+  expect(h.calls[0]).toBe("dispatch whoami");
+  expect(h.calls.some((c) => c.includes(`/artifacts/${RECORD}`))).toBe(true);
+  expect(wakes().map((w) => w.dispatch_actor)).toEqual([
+    { kind: "session", id: RUNNER_SESSION_ID },
+    { kind: "session", id: RUNNER_SESSION_ID },
+  ]);
+});
+
+test.each([
+  [
+    "a whoami that failed",
+    { ok: false, text: "SIGN_IN_REQUIRED: run agent-secrets login\nmore" },
+    "the runner's Dispatch actor is unknown: dispatch whoami failed: SIGN_IN_REQUIRED: run agent-secrets login",
+  ],
+  [
+    "a whoami that names no session",
+    { ok: true, text: "Dispatch answered no identity" },
+    "the runner's Dispatch actor is unknown: dispatch whoami named no session: Dispatch answered no identity",
+  ],
+])(
+  "%s stops the wake before it reconciles, with no actor in its record",
+  async (_name, whoami, reason) => {
+    const h = harness({
+      answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+    });
+    // The first wake's entries are not in the day document, so a reconciliation would send them.
+    const edit = h.deps.dispatchDocEdit;
+    h.deps.dispatchDocEdit = async () => REFUSED;
+    await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+    h.deps.dispatchDocEdit = edit;
+    h.deps.dispatchWhoami = async () => {
+      h.calls.push("dispatch whoami");
+      return whoami;
+    };
+    h.calls.length = 0;
+    const sent = h.docs.calls.length;
+    expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(1);
+    expect(h.calls).toEqual(["dispatch whoami"]);
+    expect(h.docs.calls.length).toBe(sent);
+    expect(wakes().at(-1)).toEqual({
+      at: "2026-12-10T12:00:00.000Z",
+      source: "graph_items",
+      ok: false,
+      reason,
+      dispatch_actor: null,
+    });
+  }
+);
+
+test("a wake record from before the actor field reads, and one whose actor is malformed stops the wake", async () => {
+  const before = {
+    at: "2026-12-10T11:00:00.000Z",
+    source: "graph_items",
+    ok: true,
+    owner: [A],
+    waiting_on: [A, B, "questions/c.md"],
+    items: 3,
+    listed: [],
+    running: 0,
+    waiting: 0,
+  };
+  writeFileSync(join(state, "wakes.jsonl"), `${JSON.stringify(before)}\n`);
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], harness().deps)).toBe(0);
+  for (const actor of [{ kind: "session" }, { kind: "session", id: "" }, "session x"]) {
+    writeFileSync(
+      join(state, "wakes.jsonl"),
+      `${JSON.stringify({ ...before, dispatch_actor: actor })}\n`
+    );
+    await expect(
+      main(["wake", "--config", "c.yaml", "--state", state], harness().deps)
+    ).rejects.toThrow("wakes.jsonl record 1: a dispatch_actor without its kind and id");
+  }
+});
+
+test("only issue keys of Dispatch's projects among the judge's needs are read or named as files", async () => {
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: {
+      [A]: [
+        () => ({
+          text: fenced({
+            verdict: null,
+            needs: { issues: ["ACME-3", "NOPE-1", "../../ACME-4", "acme-5", "ACME-6 x"] },
+          }),
+        }),
+        (dir) => {
+          expect(readdirSync(dir).filter((name) => name.startsWith("dispatch-"))).toEqual([
+            "dispatch-ACME-3.md",
+          ]);
+          return { text: fenced(CLOSE) };
+        },
+      ],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.calls.filter((c) => c.startsWith("dispatch read"))).toEqual(["dispatch read ACME-3"]);
+  expect(entries().at(-1)?.verdict).toBe("close");
+  expect(readdirSync(join(state, "judge-home"))).not.toContain("ACME-4.md");
+});
+
+test("the wake and the report print a judge's text with no terminal escape codes", async () => {
+  const reason = "Settled.\u001b[2J\u001b]0;owned\u0007 Done.\u009b31m";
+  const h = harness({
+    owner: [openItem(A, "2026-11-01")],
+    waiting: [],
+    answers: { [A]: [() => ({ text: fenced({ ...CLOSE, reason }) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  await main(["report", "--state", state], h.deps);
+  // C0 controls but tab and line feed, DEL and the C1 controls, by code point.
+  const control = (code: number) =>
+    (code < 0x20 && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f);
+  const printed = h.output.join("\n");
+  expect([...printed].filter((c) => control(c.charCodeAt(0)))).toEqual([]);
+  // Control: the same check finds each code the judge's text held.
+  expect([...reason].filter((c) => control(c.charCodeAt(0)))).toHaveLength(4);
+  expect(h.output.filter((line) => line.includes("Settled.[2J]0;owned Done.31m"))).toHaveLength(2);
+  // The log keeps the judge's words as they came.
+  expect(entries().at(-1)?.reason).toBe(reason);
 });

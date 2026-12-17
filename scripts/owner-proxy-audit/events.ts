@@ -1,0 +1,147 @@
+// Dispatch's events log over the window, and each event in it that is a write of the kind.
+import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
+import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
+import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
+import type { Findings } from "./findings.ts";
+import { inside } from "./window.ts";
+
+/** The most events `/api/v1/events/log` answers at once. */
+const EVENT_PAGE = 1000;
+/**
+ * The events log's API says an event can be made up to 249 s before one with a lower id, so the
+ * log is read from this long before the window to this long after it.
+ */
+const LOG_SKEW_MS = 5 * 60_000;
+
+interface LogEvent {
+  id: number;
+  type: string;
+  created_at: string;
+  actor: unknown;
+  payload: unknown;
+  issue_key: unknown;
+}
+
+async function eventsAfter(get: DispatchGet, after: number, limit: number): Promise<LogEvent[]> {
+  const path = `/api/v1/events/log?after=${after}&limit=${limit}`;
+  const body = await getOk(get, path);
+  if (!Array.isArray(body)) throw new Unreadable(`${path} answered no list of events`);
+  return body.map((raw) => {
+    const { id, type, created_at } = asObject(raw) ?? {};
+    if (
+      typeof id !== "number" ||
+      typeof type !== "string" ||
+      typeof created_at !== "string" ||
+      Number.isNaN(Date.parse(created_at))
+    ) {
+      throw new Unreadable(`${path} answered an event with no id, type or time`);
+    }
+    return {
+      id,
+      type,
+      created_at,
+      actor: field(raw, "actor"),
+      payload: field(raw, "payload"),
+      issue_key: field(raw, "issue_key"),
+    };
+  });
+}
+
+/**
+ * The `after` from which the log holds the events made from `from` on. The log reads forward by
+ * id alone, so that id is found by bisection on `created_at`.
+ */
+async function windowStart(get: DispatchGet, from: Date): Promise<number> {
+  const reached = async (after: number): Promise<boolean> => {
+    const [next] = await eventsAfter(get, after, 1);
+    return next === undefined || Date.parse(next.created_at) >= from.getTime();
+  };
+  if (await reached(0)) return 0;
+  let low = 0;
+  let high = 1;
+  while (!(await reached(high))) {
+    low = high;
+    high *= 2;
+  }
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (await reached(middle)) high = middle;
+    else low = middle;
+  }
+  return high;
+}
+
+export async function windowEvents(
+  get: DispatchGet,
+  since: Date,
+  until: Date
+): Promise<LogEvent[]> {
+  const events: LogEvent[] = [];
+  let after = await windowStart(get, new Date(since.getTime() - LOG_SKEW_MS));
+  for (;;) {
+    const page = await eventsAfter(get, after, EVENT_PAGE);
+    for (const event of page) if (inside(event.created_at, since, until)) events.push(event);
+    const last = page.at(-1);
+    if (
+      last === undefined ||
+      page.length < EVENT_PAGE ||
+      Date.parse(last.created_at) > until.getTime() + LOG_SKEW_MS
+    ) {
+      return events;
+    }
+    after = last.id;
+  }
+}
+
+/** The kind's daily record documents hold its entries: an edit of one is no write of the kind. */
+function editsRecordDocument(event: LogEvent): boolean {
+  if (event.type !== "artifact.version" && event.type !== "artifact.created") return false;
+  const name =
+    stringField(event.payload, "name") || stringField(field(event.payload, "artifact"), "name");
+  return name.startsWith("owner-proxy-record-");
+}
+
+/**
+ * Reports each event of the window that the kind wrote in shadow: an ask that carries its marker
+ * line, whoever opened it, and any event but an edit of a record document by one of `runner`, the
+ * Dispatch actors (`<kind> <id>`) the runner wrote as.
+ */
+export function checkEvents(
+  events: readonly LogEvent[],
+  runner: ReadonlySet<string>,
+  window: string,
+  findings: Findings
+): void {
+  if (events.length === 0) {
+    findings.unknown.push(
+      `/api/v1/events/log holds no event ${window}, so a Dispatch write cannot be ruled out`
+    );
+  }
+  for (const event of events) {
+    const on = typeof event.issue_key === "string" ? ` on ${event.issue_key}` : "";
+    const what = `event ${event.id} ${event.type}${on} at ${event.created_at}`;
+    const actor = `${stringField(event.actor, "kind")} ${stringField(event.actor, "id")}`;
+    const question = event.type === "ask.opened" ? field(event.payload, "question") : "";
+    const marked =
+      typeof question === "string"
+        ? question
+            .split(/\r?\n/)
+            .map((line) => graphAskPath(line))
+            .find((path) => path !== null)
+        : undefined;
+    if (typeof question !== "string") {
+      findings.unknown.push(`${what} carries no question, so a marker line cannot be ruled out`);
+    } else if (marked !== undefined) {
+      const ask = stringField(event.payload, "id", "(no id)");
+      findings.faults.push(
+        `${what} by ${actor} opens ask ${ask} with the marker line of ${marked}: the kind asked in shadow`
+      );
+      continue;
+    }
+    if (runner.has(actor) && !editsRecordDocument(event)) {
+      findings.faults.push(`${what} by the runner's Dispatch actor ${actor}`);
+    }
+  }
+  findings.lines.push(`the runner's Dispatch actors: ${[...runner].join(", ") || "none read"}`);
+  findings.lines.push(`Dispatch events read: ${events.length}`);
+}

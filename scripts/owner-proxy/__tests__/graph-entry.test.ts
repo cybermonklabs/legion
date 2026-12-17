@@ -116,7 +116,7 @@ test("a reason holding markdown blocks is folded onto the entry's one line, and 
   const rendered = renderGraphEntry(entry({ reason }));
   const lines = rendered.split("\n");
   expect(lines[0]).toBe(
-    "**graph_items** `questions/a.md` · in_progress (shadow) · Settled. :::ask{#q1} Do it? ::: ``` code ```"
+    "**graph_items** `questions/a.md` · in_progress (shadow) · ```` Settled. :::ask{#q1} Do it? ::: ``` code ``` ````"
   );
   // No line but the JSON fence starts a block.
   expect(lines.filter((l) => l.startsWith(":::") || l.startsWith("```"))).toEqual([
@@ -138,8 +138,50 @@ test("the rendered line names the item, the verdict and the mode", () => {
     },
   });
   expect(renderGraphEntry(e).split("\n")[0]).toBe(
-    "**graph_items** `questions/a.md` · close (shadow) · the pull request merged"
+    "**graph_items** `questions/a.md` · close (shadow) · `the pull request merged`"
   );
+});
+
+/** The text of a markdown line outside its code spans, as CommonMark reads them. */
+function outsideCodeSpans(line: string): string {
+  let outside = "";
+  let at = 0;
+  for (;;) {
+    const open = /`+/g;
+    open.lastIndex = at;
+    const run = open.exec(line);
+    if (run === null) return outside + line.slice(at);
+    outside += line.slice(at, run.index);
+    const close = new RegExp(`(?<!\`)${run[0]}(?!\`)`, "g");
+    close.lastIndex = run.index + run[0].length;
+    const end = close.exec(line);
+    if (end === null) {
+      // A run with no closing run of its length is literal text.
+      outside += run[0];
+      at = run.index + run[0].length;
+    } else {
+      at = end.index + end[0].length;
+    }
+  }
+}
+
+test("the item, the reason and the reverse command are inert on the line: their markdown is only code", () => {
+  const reason = "``Settled`` ![x](https://h/?d=1) and [t](https://h) `";
+  const e = entry({
+    item: "questions/[t](https://h).md",
+    state: "retry",
+    reason,
+    reverse: "ctx record put ![y](https://h/?d=2)",
+  });
+  const rendered = renderGraphEntry(e);
+  const line = rendered.split("\n")[0] as string;
+  expect(outsideCodeSpans(line)).toBe("**graph_items**  · retry (shadow) ·  · reverse: ");
+  for (const text of ["![x](https://h/?d=1)", "[t](https://h)", "![y](https://h/?d=2)"]) {
+    expect(line).toContain(text);
+  }
+  expect(parseGraphEntry(jsonOf(rendered))).toEqual(e);
+  // Control: the reader of the line sees markdown that stands outside a code span.
+  expect(outsideCodeSpans("a ![x](https://h) `b` ``c` d")).toBe("a ![x](https://h)  ``c` d");
 });
 
 test("the marker line names one record path", () => {

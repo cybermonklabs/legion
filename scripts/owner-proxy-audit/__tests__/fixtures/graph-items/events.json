@@ -6,10 +6,10 @@
     "project": "ACME",
     "seq": 4,
     "type": "comment.created",
-    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000a1" },
+    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000e1" },
     "notify": false,
     "created_at": "2026-12-09T22:00:00.000000Z",
-    "payload": { "body": "A comment of this session's from before the window." }
+    "payload": { "body": "A comment of the runner's actor from before the window." }
   },
   {
     "id": 20,
@@ -42,7 +42,7 @@
     "project": "REC",
     "seq": 7,
     "type": "artifact.version",
-    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000a1" },
+    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000e1" },
     "notify": false,
     "created_at": "2026-12-10T01:00:00.000000Z",
     "payload": { "name": "owner-proxy-record-2026-12-10.md", "version": { "number": 3 } }
@@ -82,9 +82,9 @@
     "project": "ACME",
     "seq": 1,
     "type": "comment.created",
-    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000b1" },
+    "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000e1" },
     "notify": false,
     "created_at": "2026-12-11T01:00:00.000000Z",
-    "payload": { "body": "A comment of this session's from after the window." }
+    "payload": { "body": "A comment of the runner's actor from after the window." }
   }
 ]

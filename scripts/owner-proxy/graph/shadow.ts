@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { shadowAskAct } from "./ask-marker.ts";
+import { MAX_NEEDED_ISSUES, readJudgeAnswer, type Search } from "./answer.ts";
 import {
   type GraphConfig,
   GraphConfigError,
@@ -13,15 +13,9 @@ import {
 import { COST_LINE, costLine, dayOutcomes, type MetricsGet } from "./cost.ts";
 import { type GhGet, type PullRequest, reviewCoverage } from "./coverage.ts";
 import type { RunCtx } from "./ctx.ts";
-import {
-  type GraphEntry,
-  GraphEntryError,
-  latestEntries,
-  parseGraphEntry,
-  renderGraphEntry,
-} from "./entry.ts";
+import { type GraphEntry, latestEntries, parseGraphEntry, renderGraphEntry } from "./entry.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
-import { answerOf, isolationFault, type JudgeRun } from "./judge.ts";
+import { isolationFault, type JudgeRun, packetsRootOf } from "./judge.ts";
 import { type GraphWorkItem, listGraphWork } from "./listing.ts";
 import { datedFacts, githubHistory, outcomeEvents } from "./outcome.ts";
 import {
@@ -36,6 +30,7 @@ import {
 } from "./packet.ts";
 import {
   appendRecordEntry,
+  inRecord,
   missingFromRecord,
   type RecordDeps,
   recordDay,
@@ -61,6 +56,8 @@ export interface ShadowDeps {
   readConfig: (path: string) => Promise<Record<string, unknown>>;
   ctx: (server: string) => RunCtx;
   dispatchGet: DispatchGet;
+  /** `dispatch whoami`: its text, which names the session Dispatch records the runner's writes as. */
+  dispatchWhoami: () => Promise<{ ok: boolean; text: string }>;
   dispatchRead: DispatchRead;
   /** `dispatch search`, in one project when `project` is set. */
   dispatchSearch: (query: string, project: string | null) => Promise<{ ok: boolean; text: string }>;
@@ -72,8 +69,8 @@ export interface ShadowDeps {
   /** Cloud Monitoring's time series, which the report's cost line reads. */
   metrics: MetricsGet;
   judge: (request: { dir: string; prompt: string; model: string }) => Promise<JudgeRun>;
-  /** Why the judge's effective settings are not isolated, or null when they are. */
-  checkJudge: () => Promise<string | null>;
+  /** Why the judge's effective settings, read in `dir`, are not isolated, or null when they are. */
+  checkJudge: (dir: string) => Promise<string | null>;
   reference: () => Promise<string>;
   now: () => Date;
   newId: () => string;
@@ -83,9 +80,24 @@ export interface ShadowDeps {
 /** The judge's model when neither the config's `model` nor `--model` names one. */
 export const DEFAULT_JUDGE_MODEL = "anthropic/claude-opus-5-5";
 
-/** What one wake read and listed, one JSON line of `wakes.jsonl`. */
-export type WakeRecord =
-  | { at: string; source: "graph_items"; ok: false; reason: string }
+/** Who Dispatch records the runner's writes as, in the shape of a Dispatch event's `actor`. */
+interface DispatchActor {
+  kind: string;
+  id: string;
+}
+
+/**
+ * What one wake read and listed, one JSON line of `wakes.jsonl`. `dispatch_actor` is null on a
+ * record written before the field and on a wake that could not read it, which wrote nothing.
+ */
+type WakeRecord =
+  | {
+      at: string;
+      source: "graph_items";
+      ok: false;
+      reason: string;
+      dispatch_actor: DispatchActor | null;
+    }
   | {
       at: string;
       source: "graph_items";
@@ -96,6 +108,7 @@ export type WakeRecord =
       listed: string[];
       running: number;
       waiting: number;
+      dispatch_actor: DispatchActor | null;
     };
 
 type ReadableWake = Extract<WakeRecord, { ok: true }>;
@@ -107,10 +120,10 @@ const RUNNER_SESSION = "graph-shadow-runner";
  * `Session: owner-proxy.graph_items.shadow-runner` and the audit's commit check would name it.
  */
 export const RUNNER_CTX_SESSION = "owner-proxy.graph_items.shadow-runner";
-const MAX_SEARCHES = 3;
-const MAX_NEEDED_ISSUES = 5;
 const SEARCH_BYTES = 8_000;
 const DAY_MS = 86_400_000;
+/** The record's frontmatter: a quote there is someone else's words, not the owner's edit. */
+const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 
 /** Why the judge cost is a floor: model calls with no price, or an advisor whose calls no stream prices. */
 function costFloor(unpriced: number, advisor: number): string {
@@ -181,9 +194,19 @@ function parseWake(value: unknown, i: number): WakeRecord {
   if (typeof at !== "string" || source !== "graph_items") {
     return badWake(i + 1, "not a graph_items wake");
   }
+  const actor = raw.dispatch_actor ?? null;
+  const kind = field(actor, "kind");
+  const id = field(actor, "id");
+  if (
+    actor !== null &&
+    (typeof kind !== "string" || kind === "" || typeof id !== "string" || id === "")
+  ) {
+    return badWake(i + 1, "a dispatch_actor without its kind and id");
+  }
+  const dispatch_actor = actor === null ? null : { kind: kind as string, id: id as string };
   if (ok === false) {
     if (typeof reason !== "string") return badWake(i + 1, "an unreadable wake with no reason");
-    return { at, source, ok, reason };
+    return { at, source, ok, reason, dispatch_actor };
   }
   if (
     ok !== true ||
@@ -196,7 +219,7 @@ function parseWake(value: unknown, i: number): WakeRecord {
   ) {
     return badWake(i + 1, "a readable wake without its paths and counts");
   }
-  return { at, source, ok, owner, waiting_on, items, listed, running, waiting };
+  return { at, source, ok, owner, waiting_on, items, listed, running, waiting, dispatch_actor };
 }
 
 async function readWakes(state: string): Promise<WakeRecord[]> {
@@ -210,6 +233,35 @@ function lastReadable(wakes: readonly WakeRecord[]): ReadableWake | undefined {
 function previousOf(wakes: readonly WakeRecord[]): GraphPrevious | null {
   const last = lastReadable(wakes);
   return last === undefined ? null : { owner: last.owner, waiting_on: last.waiting_on };
+}
+
+/** The actor `dispatch whoami`'s text names: every form of it starts `Session <id> `. */
+function actorOf(text: string): DispatchActor | null {
+  const id = /^Session (\S+) /.exec(text.trim())?.[1];
+  return id === undefined ? null : { kind: "session", id };
+}
+
+/**
+ * Why a judge's "the owner reversed the last act" does not stand, or null when it does: the
+ * owner's reversal is a line of the record's body naming the entry of the act it reverses, and a
+ * judge's word alone would otherwise settle an item.
+ */
+function reversalFault(last: GraphEntry | undefined, record: string): string | null {
+  const claim = "the judge answered that the owner reversed the last act";
+  if (last === undefined) return `${claim}, but the log holds no act of this item`;
+  const line = `Reversed at the owner's word: owner proxy entry ${last.id}`;
+  const body = record.replace(FRONTMATTER, "").split(/\r?\n/);
+  return body.some((l) => l.trim().replace(/^[-*]\s+/, "") === line)
+    ? null
+    : `${claim}, but the record's body has no line "${line}"`;
+}
+
+/**
+ * A line as the terminal gets it: a judge's or a record's text can hold escape sequences that move
+ * the cursor or rewrite earlier output, so control characters other than tab and line feed go.
+ */
+function printable(line: string): string {
+  return line.replace(/[^\t\n -~\u00a0-\uffff]/g, "");
 }
 
 /** The code-owner review kind's mode for a repository's project, as the owner's config sets it. */
@@ -246,33 +298,66 @@ function promptOf(reference: string, packet: string, round: 1 | 2, now: Date): s
   ].join("\n");
 }
 
-interface Search {
-  query: string;
-  project: string | null;
-}
+/**
+ * The days whose record document Dispatch refused an entry of as too large to store, one line each
+ * of the state's `record-full.jsonl`. Every later insert there would be refused too, so the runner
+ * sends that document nothing more, on this wake or a later one; the entries stay in
+ * `entries.jsonl`, and the report and the audit count them as missing from the record.
+ */
+class FullRecords {
+  private constructor(
+    private readonly path: string,
+    private readonly days: Set<string>
+  ) {}
 
-/** The judge's searches: each a query, or a query with the one project it is scoped to. */
-function searchesOf(value: unknown): Search[] | null {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) return null;
-  const searches: Search[] = [];
-  for (const item of value) {
-    const query = typeof item === "string" ? item : field(item, "query");
-    const project = typeof item === "string" ? null : (field(item, "project") ?? null);
-    if (typeof query !== "string" || query.trim() === "") return null;
-    if (project !== null && (typeof project !== "string" || !/^[A-Z][A-Z0-9]*$/.test(project)))
-      return null;
-    searches.push({ query, project });
+  static async read(state: string): Promise<FullRecords> {
+    const path = join(state, "record-full.jsonl");
+    const days = (await readLines(path)).map((value, i) => {
+      const day = field(value, "day");
+      if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        throw new Error(`record-full.jsonl record ${i + 1}: no day`);
+      }
+      return day;
+    });
+    return new FullRecords(path, new Set(days));
   }
-  return searches;
+
+  has(day: string): boolean {
+    return this.days.has(day);
+  }
+
+  /** The full days from `day` on, in order. */
+  since(day: string): string[] {
+    return [...this.days].filter((d) => d >= day).sort();
+  }
+
+  async add(day: string, at: string, reason: string): Promise<void> {
+    if (this.days.has(day)) return;
+    this.days.add(day);
+    await appendFile(this.path, `${JSON.stringify({ day, at, reason })}\n`);
+  }
 }
 
 /** Appends an entry to its day's record document; one it cannot add waits for the next wake. */
-async function recordEntry(deps: ShadowDeps, project: string, entry: GraphEntry): Promise<boolean> {
+async function recordEntry(
+  deps: ShadowDeps,
+  project: string,
+  entry: GraphEntry,
+  full: FullRecords
+): Promise<boolean> {
+  const day = recordDay(entry.at);
+  const name = `${recordName(day)} of project ${project}`;
+  if (full.has(day)) {
+    deps.out(
+      `graph_items: entry ${entry.id} (${entry.state}) is not sent to ${name}, which Dispatch refused as too large`
+    );
+    return false;
+  }
   const appended = await appendRecordEntry(deps, project, entry);
   if (!appended.ok) {
+    if (appended.full) await full.add(day, deps.now().toISOString(), appended.reason);
     deps.out(
-      `graph_items: entry ${entry.id} (${entry.state}) is not yet in ${recordName(recordDay(entry.at))} of project ${project}: ${appended.reason}`
+      `graph_items: entry ${entry.id} (${entry.state}) is not yet in ${name}: ${appended.reason}`
     );
   }
   return appended.ok;
@@ -280,17 +365,18 @@ async function recordEntry(deps: ShadowDeps, project: string, entry: GraphEntry)
 
 /**
  * Adds to the record documents of the last two UTC days each entry of the log that they lack: one
- * whose sends failed, or that another writer's racing create dropped.
+ * whose sends failed, or that another writer's racing create dropped. A full document is not read.
  */
 async function reconcileRecord(
   deps: ShadowDeps,
   project: string,
-  entries: readonly GraphEntry[]
+  entries: readonly GraphEntry[],
+  full: FullRecords
 ): Promise<void> {
   const now = deps.now().getTime();
   for (const day of [now - DAY_MS, now].map((ms) => recordDay(new Date(ms).toISOString()))) {
     const ofDay = entries.filter((e) => recordDay(e.at) === day);
-    if (ofDay.length === 0) continue;
+    if (ofDay.length === 0 || full.has(day)) continue;
     let missing: GraphEntry[];
     try {
       missing = await missingFromRecord(deps.dispatchGet, project, ofDay);
@@ -300,7 +386,10 @@ async function reconcileRecord(
       continue;
     }
     let added = 0;
-    for (const entry of missing) if (await recordEntry(deps, project, entry)) added += 1;
+    for (const entry of missing) {
+      if (full.has(day)) break;
+      if (await recordEntry(deps, project, entry, full)) added += 1;
+    }
     if (added > 0) deps.out(`graph_items record ${day}: added ${added} entries it lacked`);
   }
 }
@@ -314,7 +403,10 @@ class Wake {
     private readonly state: string,
     private readonly config: GraphConfig,
     private readonly packetDeps: PacketDeps,
-    private readonly model: string
+    private readonly model: string,
+    /** The latest final entry of each item, whose act a reversal names. */
+    private readonly acts: ReadonlyMap<string, GraphEntry>,
+    private readonly full: FullRecords
   ) {}
 
   private async append(entry: GraphEntry): Promise<void> {
@@ -323,8 +415,9 @@ class Wake {
       `${JSON.stringify(parseGraphEntry(entry))}\n`
     );
     this.deps.out(renderGraphEntry(entry).split("\n")[0] as string);
+    if (!inRecord(entry)) return;
     const recorded = this.recorded.then(() =>
-      recordEntry(this.deps, this.config.recordsProject, entry)
+      recordEntry(this.deps, this.config.recordsProject, entry, this.full)
     );
     this.recorded = recorded.catch(() => undefined);
     await recorded;
@@ -407,7 +500,7 @@ class Wake {
   private async judgeListed(work: GraphWorkItem): Promise<void> {
     let packet: Packet;
     try {
-      packet = await buildPacket(work, this.packetDeps, join(this.state, "packets"));
+      packet = await buildPacket(work, this.packetDeps, packetsRootOf(this.state));
     } catch (error) {
       if (!(error instanceof PacketUnreadable)) throw error;
       await this.append(
@@ -437,65 +530,46 @@ class Wake {
       if (run.failure !== null) return retry(run.failure, session);
       const fault = isolationFault(run);
       if (fault !== null) return retry(fault, session);
-      const answer = answerOf(run.text);
-      if (answer === null) return retry("the judge gave no JSON answer", session);
-      const verdict = answer.verdict ?? null;
-      const needs = answer.needs;
-      const searches = searchesOf(field(needs, "search"));
-      const issues = field(needs, "issues") ?? [];
-      if (
-        (needs !== undefined && needs !== null && asObject(needs) === null) ||
-        searches === null ||
-        !isStrings(issues) ||
-        searches.length > MAX_SEARCHES ||
-        issues.length > MAX_NEEDED_ISSUES
-      ) {
-        return retry(
-          "the judge's needs are refused: expected up to 3 searches and 5 issue keys",
-          session
-        );
+      const answer = readJudgeAnswer(run.text, work.item, this.config.recordsProject);
+      switch (answer.kind) {
+        case "refused":
+        case "none":
+          return retry(answer.reason, session);
+        case "needs":
+          if (round !== 1) {
+            return retry(
+              "the judge requested needs after round one, where no read serves them",
+              session
+            );
+          }
+          await this.serveNeeds(answer.searches, answer.issues, packet.dir);
+          continue;
+        case "reversed": {
+          const record = await readFile(join(packet.dir, "record.md"), "utf8");
+          const fault = reversalFault(this.acts.get(work.item), record);
+          if (fault !== null) return retry(fault, session);
+          return this.append(
+            this.entry(work, {
+              state: "reversed",
+              session,
+              revision: packet.revision,
+              reason: answer.reason,
+            })
+          );
+        }
+        case "act":
+          return this.append(
+            this.entry(work, {
+              state: "final",
+              session,
+              revision: packet.revision,
+              verdict: answer.verdict,
+              act: answer.act,
+              evidence: answer.evidence,
+              reason: answer.reason,
+            })
+          );
       }
-      const hasNeeds = searches.length > 0 || issues.length > 0;
-      if (hasNeeds && (round !== 1 || verdict !== null)) {
-        return retry(
-          "the judge requested unserved needs with a verdict or after round one",
-          session
-        );
-      }
-      if (hasNeeds) {
-        await this.serveNeeds(searches, issues, packet.dir);
-        continue;
-      }
-      if (answer.reversed === true && verdict === null) {
-        return this.append(
-          this.entry(work, {
-            state: "reversed",
-            session,
-            revision: packet.revision,
-            reason: stringField(answer, "reason") || "the owner reversed the last act",
-          })
-        );
-      }
-      if (verdict === null)
-        return retry(stringField(answer, "reason") || "the judge chose no act", session);
-      const act =
-        verdict === "ask"
-          ? shadowAskAct(answer.act, work.item, this.config.recordsProject)
-          : answer.act;
-      let entry: GraphEntry;
-      try {
-        entry = parseGraphEntry({
-          ...this.entry(work, { state: "final", session, revision: packet.revision }),
-          verdict,
-          act,
-          evidence: answer.evidence ?? [],
-          reason: answer.reason ?? "",
-        });
-      } catch (error) {
-        if (!(error instanceof GraphEntryError)) throw error;
-        return retry(`the judge's answer is refused: ${error.message}`, session);
-      }
-      return this.append(entry);
     }
   }
 }
@@ -564,19 +638,38 @@ async function judgeWake(
   const { orgs, teams } = settings;
   const entries = await readStateEntries(state);
   const at = deps.now().toISOString();
-  await reconcileRecord(deps, config.recordsProject, entries);
+  let actor: DispatchActor | null = null;
   const unreadable = async (reason: string): Promise<number> => {
-    const record: WakeRecord = { at, source: "graph_items", ok: false, reason };
+    const record: WakeRecord = {
+      at,
+      source: "graph_items",
+      ok: false,
+      reason,
+      dispatch_actor: actor,
+    };
     await appendFile(join(state, "wakes.jsonl"), `${JSON.stringify(record)}\n`);
     deps.out(`graph_items shadow wake ${at}: unreadable: ${reason}`);
     return 1;
   };
+  // Read before any write, reconciliation's too: the audit names the runner's writes by this actor.
+  const whoami = await deps.dispatchWhoami();
+  actor = whoami.ok ? actorOf(whoami.text) : null;
+  if (actor === null) {
+    const said = whoami.text.trim().split("\n")[0];
+    return unreadable(
+      `the runner's Dispatch actor is unknown: dispatch whoami ${whoami.ok ? "named no session" : "failed"}: ${said}`
+    );
+  }
+  const full = await FullRecords.read(state);
+  await reconcileRecord(deps, config.recordsProject, entries, full);
 
-  const isolation = await deps.checkJudge();
+  const packets = packetsRootOf(state);
+  await mkdir(packets, { recursive: true });
+  const isolation = await deps.checkJudge(packets);
   if (isolation !== null) return unreadable(`the judge is not isolated: ${isolation}`);
   const ctx = deps.ctx(config.server);
   const run: RunCtx = (args, options) => ctx(args, { ...options, session: RUNNER_CTX_SESSION });
-  const read = await readGraphItems(config, run, previousOf(await readWakes(state)));
+  const read = await readGraphItems(config.person, run, previousOf(await readWakes(state)));
   if (!read.ok) return unreadable(read.reason);
   const asks = await readGraphAsks(config, entries, deps.dispatchGet);
   if (!asks.ok) return unreadable(asks.reason);
@@ -656,12 +749,14 @@ async function judgeWake(
     listed: listing.work.map((work) => work.item),
     running: listing.running,
     waiting: listing.waiting,
+    dispatch_actor: actor,
   };
   await appendFile(join(state, "wakes.jsonl"), `${JSON.stringify(record)}\n`);
   deps.out(
     `graph_items shadow wake ${at}: owner ${read.owner.length}, waiting_on ${read.waiting_on.length}, ${read.items.length} items; listed ${listing.work.length}, running ${listing.running}, waiting ${listing.waiting}`
   );
-  const runner = new Wake(deps, state, config, packetDeps, settings.model);
+  const acts = latestEntries(entries, (e) => e.state === "final");
+  const runner = new Wake(deps, state, config, packetDeps, settings.model, acts, full);
   const judged = await Promise.allSettled(listing.work.map((work) => runner.judge(work)));
   for (const result of judged) {
     if (result.status === "rejected") throw result.reason;
@@ -741,12 +836,14 @@ const RECORD_LINE = "graph_items entries not yet in the record:";
 
 /**
  * How many entries of the log made on `day` or later their day's record document lacks. The next
- * wake adds those of the last two UTC days; one older than that is the audit's failure.
+ * wake adds those of the last two UTC days; one older than that is the audit's failure. `full`
+ * names the days from `day` on whose document Dispatch refused as too large.
  */
 async function recordLine(
   configPath: string | undefined,
   day: string,
   entries: readonly GraphEntry[],
+  full: readonly string[],
   deps: ShadowDeps
 ): Promise<string> {
   if (configPath === undefined) {
@@ -762,7 +859,12 @@ async function recordLine(
   if (project === "") return `${RECORD_LINE} UNKNOWN (the config names no records project)`;
   try {
     const since = entries.filter((e) => recordDay(e.at) >= day);
-    return `${RECORD_LINE} ${(await missingFromRecord(deps.dispatchGet, project, since)).length}`;
+    const missing = (await missingFromRecord(deps.dispatchGet, project, since)).length;
+    const refused =
+      full.length === 0
+        ? ""
+        : `; Dispatch refused ${full.map(recordName).join(", ")} as too large, so the runner sends ${full.length === 1 ? "it" : "them"} nothing more`;
+    return `${RECORD_LINE} ${missing}${refused}`;
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
     return `${RECORD_LINE} UNKNOWN (${error.message})`;
@@ -836,7 +938,8 @@ async function report(
     for (const model of answered) models.add(model);
   }
   const costText = await costOf(configPath, day, wakes, deps);
-  const recordText = await recordLine(configPath, day, entries, deps);
+  const full = (await FullRecords.read(state)).since(day);
+  const recordText = await recordLine(configPath, day, entries, full, deps);
 
   const finals = [...latest.values()].filter((e) => e.state === "final");
   const retries = [...latest.values()].filter((e) => e.state === "retry");
@@ -887,7 +990,8 @@ async function report(
   return 0;
 }
 
-export async function main(argv: string[], deps: ShadowDeps): Promise<number> {
+export async function main(argv: string[], given: ShadowDeps): Promise<number> {
+  const deps: ShadowDeps = { ...given, out: (line) => given.out(printable(line)) };
   const [command, ...rest] = argv;
   const state = flag(rest, "--state");
   if (state === undefined) {

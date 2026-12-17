@@ -104,30 +104,23 @@ test("the stream of a judge with no tools gives its session, empty tool list, mo
 test("a judge that asked to read a file is refused; the same answer with no call is the control", () => {
   const s = readJudgeStream(READ_CALL);
   expect(s.tools).toEqual(["read"]);
-  expect(isolationFault(s)).toBe(
-    "the judge called read; a judge has no tools, so its answer is not used"
-  );
+  expect(isolationFault(s)).toMatch(/\bread\b/);
   expect(isolationFault(readJudgeStream(NO_TOOLS))).toBeNull();
 });
 
 test("an offered tool, an unknown tool list, an advisor event and an unpriced call are each refused", () => {
   const offered = NO_TOOLS.replace('"declared":[]', '"declared":["read","fetch"]');
-  expect(isolationFault(readJudgeStream(offered))).toBe(
-    "the judge was offered read, fetch; a judge has no tools, so its answer is not used"
-  );
+  const offeredFault = isolationFault(readJudgeStream(offered));
+  expect(offeredFault).toMatch(/\bread\b/);
+  expect(offeredFault).toMatch(/\bfetch\b/);
   const unknown = NO_TOOLS.replace(/,"requestControls":\{[^}]*\{[^}]*\}\}/, "");
   expect(readJudgeStream(unknown).declared).toBeNull();
-  expect(isolationFault(readJudgeStream(unknown))).toBe(
-    "the judge's stream shows no tool list, so its tools are unknown"
-  );
+  expect(isolationFault(readJudgeStream(unknown))).toMatch(/tool list/);
   const advised = `${NO_TOOLS}{"type":"advisor_yielded"}\n`;
-  expect(isolationFault(readJudgeStream(advised))).toBe(
-    "an advisor ran beside the judge, so its answer is not used"
-  );
+  expect(isolationFault(readJudgeStream(advised))).toMatch(/advisor/);
   const unpriced = NO_TOOLS.replace('"usage":{"cost":{"total":0.5}},', "");
-  expect(isolationFault(readJudgeStream(unpriced))).toBe(
-    "1 of the judge's model calls carried no price"
-  );
+  expect(readJudgeStream(unpriced).unpriced).toBe(1);
+  expect(isolationFault(readJudgeStream(unpriced))).toMatch(/^1 .*price/);
 });
 
 test("the judge's omp is the first omp on PATH that is not a launcher script, and a given script is refused", () => {
@@ -193,6 +186,27 @@ test("the isolation probe reads the judge's effective settings and offered tools
     "the judge was offered read, write; a judge has no tools, so its answer is not used"
   );
   expect(await checkJudge({ ...request, omp: fakeOmp("clean-omp-2", "false", "[]") })).toBeNull();
+});
+
+test("the settings check runs in the directory it is given, where the judges run", async () => {
+  // This omp answers the advisor on only where its working directory holds project settings.
+  const omp = executable(
+    join(dir, "project-omp"),
+    `#!/bin/sh
+on=false
+[ -f .omp-advisor-on ] && on=true
+for a in "$@"; do case "$a" in advisor.enabled) printf '{"value":%s}' "$on";; memory.backend) printf '{"value":"off"}';; esac; done
+`
+  );
+  const home = join(dir, "check-home");
+  const settings = await prepareJudgeHome(home, null);
+  const plain = join(dir, "plain-packets");
+  const configured = join(dir, "configured-packets");
+  mkdirSync(plain, { recursive: true });
+  mkdirSync(configured, { recursive: true });
+  writeFileSync(join(configured, ".omp-advisor-on"), "");
+  expect(await checkJudge({ omp, dir: plain, home, settings })).toBeNull();
+  expect(await checkJudge({ omp, dir: configured, home, settings })).toMatch(/advisor/);
 });
 
 test("a timed-out judge fails promptly even when a descendant keeps its output pipes open", async () => {

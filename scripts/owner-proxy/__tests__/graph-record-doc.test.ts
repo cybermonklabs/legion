@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
+import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import {
   appendRecordEntry,
@@ -146,6 +146,7 @@ test("three refused sends leave the entry out and say why, never a fourth send",
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
     ok: false,
     sends: 3,
+    full: false,
     reason:
       "3 sends were refused, the last: EDIT_QUEUE_FULL: too many writes wait for this document",
   });
@@ -160,6 +161,7 @@ test("an accepted send whose entry does not read back is reported, never counted
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
     ok: false,
     sends: 1,
+    full: false,
     reason: "the send was accepted, but the entry does not read back",
   });
   // Control: the real store reads the entry back.
@@ -175,6 +177,7 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({
     ok: false,
     sends: 0,
+    full: false,
     reason: `${NAME} of project REC cannot be read: /api/v1/projects/REC/artifacts/${SLUG} answered 404: ${route}`,
   });
   expect(docs.calls).toEqual([]);
@@ -205,4 +208,70 @@ test("a block after the kind's line that is not an entry is named, never read as
   expect(missing.bad).toEqual([
     { line: 3, raw: null, why: "no json block follows the **graph_items** line" },
   ]);
+});
+
+test("a fence that is not json after the kind's line is no entry, whatever it holds", () => {
+  const text = `## graph_items\n\n**graph_items** \`questions/a.md\` · close (shadow)\n\n\`\`\`text\n${JSON.stringify(CLOSED)}\n\`\`\`\n`;
+  expect(readRecordEntries(text)).toEqual({
+    entries: [],
+    bad: [{ line: 3, raw: null, why: "no json block follows the **graph_items** line" }],
+  });
+  // Control: the same block fenced as json is the entry.
+  expect(readRecordEntries(text.replace("```text", "```json")).entries).toEqual([CLOSED]);
+});
+
+test("a kind line in another writer's section is not the kind's, and its block is no entry", () => {
+  const text = `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}\n## code_owner_reviews\n\n${renderGraphEntry(CLOSED)}`;
+  expect(readRecordEntries(text)).toEqual({ entries: [LISTED], bad: [] });
+  // Control: the same lines under the kind's heading are its entries.
+  expect(
+    readRecordEntries(text.replace("## code_owner_reviews", "## graph_items")).entries
+  ).toEqual([LISTED, CLOSED]);
+});
+
+test("an entry is written as one line of JSON, and an indented entry reads as well", () => {
+  const rendered = renderGraphEntry(CLOSED);
+  expect(rendered.split("```json\n")[1]?.split("\n```")[0]).toBe(JSON.stringify(CLOSED));
+  const indented = `**graph_items** \`questions/a.md\` · in_progress (shadow)\n\n\`\`\`json\n${JSON.stringify(LISTED, null, 2)}\n\`\`\`\n`;
+  expect(readRecordEntries(`## graph_items\n\n${indented}\n${rendered}`)).toEqual({
+    entries: [LISTED, CLOSED],
+    bad: [],
+  });
+});
+
+test("Dispatch's refusal of a document too large to store ends the sends, named as full", async () => {
+  const docs = new DispatchDocuments();
+  docs.put("REC", NAME, OTHERS);
+  docs.maxBytes = Buffer.byteLength(OTHERS) + 100;
+  expect(await appendRecordEntry(depsOf(docs), "REC", CLOSED)).toEqual({
+    ok: false,
+    sends: 1,
+    full: true,
+    reason: expect.stringMatching(
+      new RegExp(
+        `^${NAME.replaceAll(".", "\\.")} is full: CAP_EXCEEDED: document too large to store: `
+      )
+    ),
+  });
+  expect(edits(docs)).toHaveLength(1);
+  // The refusal is read from any line of the command's output, a warning before it.
+  const warned = depsOf(docs);
+  warned.dispatchDocEdit = async (edit) => {
+    const answer = await docs.docEdit(edit);
+    return { ok: answer.ok, text: `dispatch: warning: an older client\n${answer.text}` };
+  };
+  expect(await appendRecordEntry(warned, "REC", CLOSED)).toMatchObject({ sends: 1, full: true });
+  // Control: a field past its cap is CAP_EXCEEDED too, but no full document: it is sent again.
+  const capped = depsOf(docs);
+  capped.dispatchDocEdit = async () => ({
+    ok: false,
+    text: "CAP_EXCEEDED: options is 1 over the 8-item limit (9/8)",
+  });
+  expect(await appendRecordEntry(capped, "REC", CLOSED)).toEqual({
+    ok: false,
+    sends: 3,
+    full: false,
+    reason:
+      "3 sends were refused, the last: CAP_EXCEEDED: options is 1 over the 8-item limit (9/8)",
+  });
 });

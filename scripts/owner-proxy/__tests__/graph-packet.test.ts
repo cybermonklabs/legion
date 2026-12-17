@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Coverage, PullRequest } from "../graph/coverage.ts";
@@ -497,4 +497,85 @@ test("a thread ctx could not resolve is named in skipped, not only in its file",
   // Control: a thread that resolves is not skipped.
   const fine = await buildPacket(work({ entry_id: "fine-1" }), deps(), root);
   expect(fine.skipped.some((s) => s.startsWith("thread-"))).toBe(false);
+});
+
+const FLAG_POINTER = "--memory=/elsewhere";
+const FLAG_RECORD = `---
+type: question
+title: "Is the other tree read?"
+status: open
+owner: unassigned
+waiting_on:
+  - Ada Lovelace
+quotes:
+  - quote: "Read it there."
+    source: "${FLAG_POINTER}"
+    tier: 1
+  - quote: "Ping."
+    source: slack:C1/1700000000.000100
+    tier: 1
+---
+
+Body.
+`;
+
+test("a cited pointer that starts with - never reaches ctx, and its thread read fails naming it", async () => {
+  const base = deps();
+  const run: RunCtx = async (args, options) =>
+    args[1] === "record" && args[2] === "show"
+      ? ok(
+          JSON.stringify({
+            version: 1,
+            command: "record show",
+            data: {
+              path: args[3],
+              sha256: sha256Hex(FLAG_RECORD),
+              text: FLAG_RECORD,
+              frontmatter: { status: "open" },
+            },
+          })
+        )
+      : base.run(args, options);
+  const packet = await buildPacket(
+    work({ entry_id: "flag-1", revision: sha256Hex(FLAG_RECORD) }),
+    deps({ run }),
+    root
+  );
+  const resolves = base.calls.filter((c) => c.startsWith("ctx --json resolve "));
+  expect(resolves.some((c) => c.split(" ").includes(FLAG_POINTER))).toBe(false);
+  expect(
+    packet.skipped.filter((s) => s.startsWith(`thread-1.md (${FLAG_POINTER}): `))
+  ).toHaveLength(1);
+  expect(readFileSync(join(packet.dir, "thread-1.md"), "utf8")).toStartWith(
+    `# ${FLAG_POINTER}\n\nerror: `
+  );
+  // The packet is still built, and the judge reads the refusal among its skipped reads.
+  const status = JSON.parse(readFileSync(join(packet.dir, "packet-status.json"), "utf8"));
+  expect(
+    status.skipped.filter((s: string) => s.startsWith(`thread-1.md (${FLAG_POINTER}): `))
+  ).toHaveLength(1);
+  // Control: the record's other pointer still reaches ctx, as the last word of its argv.
+  expect(resolves).toEqual(["ctx --json resolve --thread --newest 40 slack:C1/1700000000.000100"]);
+  expect(packet.skipped.some((s) => s.startsWith("thread-2.md"))).toBe(false);
+});
+
+test("a packet file's backtick runs cannot close its fence, so the next file's heading stays outside", async () => {
+  const dir = join(root, "fence-1");
+  mkdirSync(dir);
+  const notes = "before\n```\ninside\n````\nafter";
+  writeFileSync(join(dir, "notes.md"), `${notes}\n`);
+  writeFileSync(join(dir, "z.md"), "next\n");
+  const lines = (await packetText(dir)).split("\n");
+  const opening = lines.indexOf("### notes.md") + 2;
+  const fence = lines[opening] as string;
+  const longest = Math.max(...[...notes.matchAll(/`+/g)].map((m) => m[0].length));
+  expect(fence).toMatch(/^`+$/);
+  expect(fence.length).toBeGreaterThan(longest);
+  // A markdown reader closes the fence at the first line of at least as many backticks alone.
+  const closing = lines.findIndex(
+    (line, i) => i > opening && /^ {0,3}`+[ \t]*$/.test(line) && line.trim().length >= fence.length
+  );
+  expect(closing).toBeGreaterThan(opening);
+  expect(lines.slice(opening + 1, closing).join("\n")).toBe(notes);
+  expect(lines.indexOf("### z.md")).toBeGreaterThan(closing);
 });

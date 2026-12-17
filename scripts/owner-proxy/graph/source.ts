@@ -21,7 +21,7 @@ export interface GraphPrevious {
   waiting_on: string[];
 }
 
-export type GraphItemsRead =
+type GraphItemsRead =
   | { ok: true; items: GraphOpenItem[]; owner: string[]; waiting_on: string[] }
   | { ok: false; reason: string };
 
@@ -35,9 +35,7 @@ export interface AskState {
 
 export type DispatchGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
-export type GraphAsksRead =
-  | { ok: true; asks: Map<string, AskState> }
-  | { ok: false; reason: string };
+type GraphAsksRead = { ok: true; asks: Map<string, AskState> } | { ok: false; reason: string };
 
 /** A record status that still lists it as open (ctx-memory's schema). */
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
@@ -196,7 +194,7 @@ async function checkEmpty(
 
 /** The open records the graph person owns or that wait on them, each listed once with its roles. */
 export async function readGraphItems(
-  config: GraphConfig,
+  person: string,
   run: RunCtx,
   previous: GraphPrevious | null
 ): Promise<GraphItemsRead> {
@@ -204,7 +202,7 @@ export async function readGraphItems(
     const byPath = new Map<string, GraphOpenItem>();
     const paths: Record<Role, string[]> = { owner: [], waiting_on: [] };
     for (const query of QUERIES) {
-      const items = await readQuery(config.person, query, run);
+      const items = await readQuery(person, query, run);
       await checkEmpty(query, items, previous, run);
       for (const item of items) {
         paths[query.role].push(item.path);

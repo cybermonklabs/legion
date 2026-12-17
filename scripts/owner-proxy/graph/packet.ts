@@ -101,17 +101,22 @@ interface ThreadRead {
 }
 
 async function threadText(pointer: string, run: RunCtx): Promise<ThreadRead> {
+  const failed = (why: string): ThreadRead => ({
+    text: `# ${pointer}\n\nerror: ${why}\n`,
+    failure: why,
+    omitted: 0,
+  });
+  // ctx would read the pointer as a flag, and no source's pointer starts with "-". A `--` before
+  // it would not do: ctx 0.4.14, the pinned client, sends `--json` to the server after the `--`,
+  // where it reads as one more pointer.
+  if (pointer.startsWith("-"))
+    return failed('the pointer starts with "-", which ctx reads as a flag');
   const r = await run(
     ["--json", "resolve", "--thread", "--newest", String(THREAD_MESSAGES), pointer],
     {
       timeoutMs: CTX_READ_TIMEOUT_MS,
     }
   );
-  const failed = (why: string): ThreadRead => ({
-    text: `# ${pointer}\n\nerror: ${why}\n`,
-    failure: why,
-    omitted: 0,
-  });
   const data = !r.timedOut && r.code === 0 ? envelopeData(r.stdout, "resolve") : null;
   if (data === null) {
     return failed(

@@ -5,7 +5,7 @@ import type { DispatchGet } from "./source.ts";
 export type GhGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
 /** `ref`: `dispatch://<KEY>/ask/<id>`, or `dispatch://<P>/artifact/<slug>/ask/<id>`. */
-export interface CoveringAsk {
+interface CoveringAsk {
   id: string;
   ref: string;
 }
@@ -48,7 +48,7 @@ export function askRef(row: unknown, id: string): string | null {
  * is not `acme/app#1`) and no digit after the number (so `#12` is not `#1`). Asks made at the
  * same time are ordered by id.
  */
-export function askCovering(
+function askCovering(
   pr: PullRequest,
   rows: readonly unknown[],
   ownerEmail: string

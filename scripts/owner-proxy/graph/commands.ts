@@ -81,7 +81,7 @@ export async function captureText(
 }
 
 /** How the readers of the runner turn a command's output into an HTTP-like answer. */
-export interface Answer {
+interface Answer {
   status: number;
   body: unknown;
 }

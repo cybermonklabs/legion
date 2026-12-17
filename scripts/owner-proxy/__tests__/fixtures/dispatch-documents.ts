@@ -82,6 +82,8 @@ export function blocksOf(docId: string, markdown: string): Block[] {
  */
 export class DispatchDocuments {
   readonly calls: string[] = [];
+  /** The most bytes of markdown an insert may grow a document to, as Dispatch holds it. */
+  maxBytes = 1_048_576;
   readonly #docs = new Map<string, Doc>();
   #made = 0;
 
@@ -183,6 +185,14 @@ export class DispatchDocuments {
     const placed = this.#inserted(doc, edit.after, edit.markdown);
     if (placed === null) {
       return { ok: false, text: `TARGET_NOT_FOUND: no block ${edit.after}` };
+    }
+    const [before, after] = [Buffer.byteLength(doc.markdown), Buffer.byteLength(placed)];
+    if (after > this.maxBytes && after > before) {
+      // As `dispatch doc-edit` prints Dispatch's 413 CAP_EXCEEDED (ErrDocumentTooLarge).
+      return {
+        ok: false,
+        text: `CAP_EXCEEDED: document too large to store: a markdown document is at most ${this.maxBytes} bytes, and this change would make the document's markdown ${after} bytes (it was ${before}); shorten the change, or split the document`,
+      };
     }
     doc.markdown = placed;
     doc.version += 1;

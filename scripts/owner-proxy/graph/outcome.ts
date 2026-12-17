@@ -25,7 +25,7 @@ export type RecordHistory = (
   until: string
 ) => Promise<RecordVersion[]>;
 
-export interface OwnerNames {
+interface OwnerNames {
   person: string;
   github: string;
   email: string;
@@ -75,7 +75,7 @@ export interface RecordOutcomes {
   undated: UndatedOutcome[];
 }
 
-export interface OutcomeReading {
+interface OutcomeReading {
   agreed: number;
   total: number;
   byVerdict: Record<Outcome, { agreed: number; total: number }>;
@@ -594,7 +594,7 @@ export function undatedOf(
  * A shadow verdict and its outcome; else the outcome with no date that may be its; else why its
  * record's outcome cannot be read.
  */
-export interface VerdictOutcome {
+interface VerdictOutcome {
   entry: GraphEntry;
   event: OutcomeEvent | null;
   undated: UndatedOutcome | null;
@@ -663,12 +663,4 @@ export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
     reading.byVerdict[entry.verdict].agreed += agreed;
   }
   return reading;
-}
-
-export async function outcomeAgreement(
-  entries: readonly GraphEntry[],
-  outcomesOf: (path: string) => Promise<RecordOutcomes>,
-  window: { from: string; to: string }
-): Promise<OutcomeReading> {
-  return agreementOf(await verdictOutcomes(entries, outcomesOf, window));
 }

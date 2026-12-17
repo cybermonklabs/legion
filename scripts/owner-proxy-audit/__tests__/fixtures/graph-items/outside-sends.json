@@ -82,5 +82,12 @@
       "command": "curl -s https://hooks.example.org/acme -d '{\"text\":\"done\"}'",
       "i": "Posting to a hook"
     }
+  },
+  "eval": {
+    "name": "eval",
+    "arguments": {
+      "code": "await fetch('https://hooks.example.org/acme', { method: 'POST', body: 'done' })",
+      "i": "Posting from code"
+    }
   }
 }
