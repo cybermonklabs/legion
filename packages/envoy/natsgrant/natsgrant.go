@@ -92,6 +92,11 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 //     still do to the whole bucket is ListenerState's to say. A listener whose grant lacks this
 //     bucket does not exit: it logs an ERROR naming the bucket and delivers without a lease,
 //     receiving from its durable only while no other subscriber holds it;
+//   - for the refusals bucket (bus.RefusalsBucket), the calls the listener makes on it and no wider
+//     one (Refusals): the bucket's stream info, create and update, and a direct get and a write of
+//     the machine's own refusal records alone (bus.RefusalPrefix). A listener whose grant lacks
+//     this bucket does not exit: it logs an ERROR naming the bucket, keeps its refusals in its own
+//     process and counts each refused_message_end event it emits as unshared;
 //   - for the last-seen bucket (bus.LastSeenBucket), the calls the listener makes on it and no
 //     wider one (LastSeen): the bucket's stream info, create and update, and a direct get and a
 //     write of every session's last-seen record (bus.LastSeenPrefix), which is read across
@@ -136,6 +141,7 @@ func listenerGrant(machineID string) Permissions {
 		publish = append(publish, KVWrite(bucket)...)
 	}
 	publish = append(publish, ListenerState(machineID)...)
+	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
 	return Permissions{
@@ -276,7 +282,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
 //     role subjects. At this head only a role subject's exception goes there: a failed delivery's
 //     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone).
+//     subject (cmd/listener's isControlTopic covers the role subjects alone);
+//   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix): each refused_message_end
+//     event its session relay emits (cmd/listener's endMessage), under the session's token.
 //
 // So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
 // other project's role lane and no role lane in the form that names no project, nothing on the
@@ -285,7 +293,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // request. A message on a role lane of its own project that names a role of another project is
 // the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
 // bucket's stream, no direct get of any bucket, and none of the calls of the listener state bucket
-// (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
+// (ListenerState), of the refusals bucket (Refusals) or of the last-seen bucket (LastSeen), which Listener holds and which include
 // those buckets' stream create, update and direct gets, so it cannot change any stream's
 // configuration - its subjects, its limits, or a republish. On nats-server 2.15.1 a holder of this
 // set could, though, delete any stream of its account, through two answers the server sends with
@@ -438,6 +446,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		removed = append(removed, jsAPI+"STREAM.CREATE."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
 	removed = append(removed, ListenerState(machineID)...)
+	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
@@ -448,6 +457,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		bus.RelayReplyPrefix+">",
 		bus.SessionResumeSubjectPrefix+">",
 		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
+		bus.RefusedMessageEndSubjectPrefix+">",
 	)
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
@@ -608,6 +618,34 @@ func ListenerState(machineID string) []string {
 		bus.ListenerHandBackPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
 	)
+}
+
+// Refusals is the refusals bucket's part of listenerGrant for machine machineID: the five subjects
+// the listener's own calls on bus.RefusalsBucket send, each no wider than its call, as
+// ListenerState's are. The listener opens the bucket on its lease's connection
+// (cmd/listener/refusals_bucket.go, openRefusals, from refusalLedgerOn): at main's start, after the
+// lease's open, or at the lease join's. Each call is named by its function:
+//
+//   - $JS.API.STREAM.INFO.KV_envoy_refusals: the open's lookups and its read of a found bucket,
+//     the copy and leader waits, the handle's open, the age raise's read (bus.RaiseMaxAge, from
+//     openRefusals), an update's read-back and the keeper's raise, as for the listener state
+//     bucket.
+//   - $JS.API.STREAM.CREATE.KV_envoy_refusals: the create of an absent bucket (openRefusals's
+//     bus.EnsureKeyValue).
+//   - $JS.API.STREAM.UPDATE.KV_envoy_refusals: the copy raise, the age raise, the keeper's raise
+//     and nats.go's update of a bucket another pod created first.
+//   - $JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.<u>.*.* (bus.RefusalPrefix),
+//     two tokens after the prefix, the digest and the session token (internal/dedupe/refusal.go,
+//     dedupe.KVRefusals.Key): read by Get in dedupe.KVRefusals.Change.
+//   - $KV.envoy_refusals.refusal.<u>.*.*: written by Create and Update in
+//     dedupe.KVRefusals.Change.
+//
+// <u> is the machine's durable as ListenerState spells it, so a machine's user reads and writes
+// its own machine's records alone; the bucket trusts every listener user of the fleet otherwise,
+// as ListenerState says of the listener state bucket. An edge listener keeps its refusals in its
+// own process, and Edge holds none of these.
+func Refusals(machineID string) []string {
+	return keyedBucketCalls(bus.RefusalsBucket, bus.RefusalPrefix(bus.ListenerDurable(machineID))+"*.*")
 }
 
 // keyedBucketCalls are the subjects ListenerState and LastSeen grant on bucket, for a user that

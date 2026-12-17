@@ -98,6 +98,18 @@ const (
 	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
 	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
 	LastSeenBucket = "envoy_last_seen"
+	// RefusalsBucket holds the refusal history of each stored message a session refused, by
+	// machine (RefusalPrefix, internal/dedupe's KVRefusals), which the listener pods of one machine
+	// share, so the pod that relays a session after a hand-over ends the message with the refusals
+	// the pod before it heard, and one pod alone emits the message's refused_message_end event. It
+	// is a bucket of its own because a record must stand as long as a copy of its message can come
+	// again: a frame refused at a shutdown can be taken by the session's next process hours later,
+	// so the listener keeps its keys for the stream's duplicate window
+	// (contracts.DeliveryDuplicateWindow, cmd/listener's refusalsMaxAge), and ListenerStateBucket's
+	// for 20 minutes. Like ListenerStateBucket it is in no ListenerBuckets list: its grant is
+	// narrower than KVWrite (natsgrant.Refusals), and the keeper keeps it only once the listener
+	// has opened it.
+	RefusalsBucket = "envoy_refusals"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
 	// it and the listeners read it to hold each session to its token's projects. It is deliberately
@@ -188,6 +200,14 @@ func ListenerLeaseKey(machineID string) string {
 // write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// RefusalPrefix begins each refusal record in RefusalsBucket of the listeners that bind durable
+// (ListenerDurable), durable spelled as one token of the bucket's keys (listenerStateToken). By a
+// key write, the listener's grant (natsgrant.Refusals) allows a write of its own machine's records
+// and of no other machine's.
+func RefusalPrefix(durable string) string {
+	return "refusal." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
@@ -645,15 +665,33 @@ var streamSubjects = []string{
 // listenerOwnStreamLanes are the subjects the stream carries for the listener itself: the kept
 // lane, holding the role messages it could not deliver and the per-role drain cursors over them
 // (KeptTopicPrefix), the resume lane, holding where each deleted session consumer stopped
-// (SessionResumeSubjectPrefix), and the takeover lane, holding each role a session took from
-// another and how far the copy of the other's role messages has gone (TakeoverSubjectPrefix).
-// Each is the stream's alone and no consumer filter takes one (consumerFilterSubjects): a kept
-// copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
-// a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
-// record and a takeover record are no envelope at all. The listener reads the lanes itself instead
-// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
-// is carried by the stream and kept out of every consumer's filter by that one list.
-var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+// (SessionResumeSubjectPrefix), the takeover lane, holding each role a session took from another
+// and how far the copy of the other's role messages has gone (TakeoverSubjectPrefix), and the
+// refused-message end lane, one event for each stored message a session refused and that ended
+// (RefusedMessageEndSubjectPrefix). Each is the stream's alone and no consumer filter takes one
+// (consumerFilterSubjects): a kept copy still carries its role topic in the envelope, so a
+// consumer handed one would deliver it as a role message and re-trigger role delivery on every
+// listener, a drain cursor, a resume record and a takeover record are no envelope at all, and a
+// refused-message end names a session's message to the recorder that reads the stream, not to a
+// session. The listener reads the first three lanes itself instead (cmd/listener/role_keep.go,
+// cmd/listener/role_takeover.go, SessionConsumers). A lane added here is carried by the stream and
+// kept out of every consumer's filter by that one list.
+var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">", RefusedMessageEndSubjectPrefix + ">"}
+
+// RefusedMessageEndSubjectPrefix begins the subject a listener publishes each refused_message_end
+// event on, once for each stored message a session refused and that ended (cmd/listener's
+// endMessage): the prefix and the session's token (RefusedMessageEndSubject). It is a lane of the
+// listener's own (listenerOwnStreamLanes): no consumer filter takes it, and no session may
+// register a topic under it.
+const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
+
+// RefusedMessageEndSubject is the subject of the refused_message_end events of the stored messages
+// relayed to the session whose token is sessionToken (internal/dedupe's SessionToken, one subject
+// token for any session id). Each is a stored message whose Nats-Msg-Id names the session and the
+// message, so the stream keeps one event of a message for its duplicate window.
+func RefusedMessageEndSubject(sessionToken string) string {
+	return RefusedMessageEndSubjectPrefix + sessionToken
+}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -732,6 +770,10 @@ var privateStreamSubjects = []string{
 	// previous holder's role messages has read (TakeoverSubject): the listener alone reads the
 	// lane, and no session may register a topic under it.
 	TakeoverSubjectPrefix + ">",
+	// A refused message's end, which names the session, the stored message and the Dispatch
+	// delivery it was (RefusedMessageEndSubject): the recorder that reads the stream reads the
+	// lane, and no session may register a topic under it.
+	RefusedMessageEndSubjectPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -897,7 +939,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // (keepStream), so while two builds run, the older one never reverts what the newer one set.
 // The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
 // only ever raised, so two builds that compile different caps never lower each other's.
-const streamConfigGeneration = 5
+const streamConfigGeneration = 6
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.

@@ -6033,6 +6033,26 @@ It publishes to:
   lease, as its machine's only deliverer. An edge listener (`EdgePermissions`, below), whose grant
   never holds the bucket, never asks for it: it logs one INFO naming the bucket and delivers
   without a lease, one pod per machine id;
+- for the bucket `envoy_refusals` (each refused stored message's refusal history, which the
+  machine's pods share so one pod alone emits its `refused_message_end` event,
+  `packages/envoy/cmd/listener/README.md`, "State the pods share"), the five subjects the
+  listener's own calls on it send and no wider one (`natsgrant.Refusals`), with `<u>` spelled as
+  for `envoy_listener`:
+  - `$JS.API.STREAM.INFO.KV_envoy_refusals`: the open's lookups and its read of a found bucket,
+    the copy and leader waits, the age raise's read (`bus.RaiseMaxAge`) and the keeper's raise;
+  - `$JS.API.STREAM.CREATE.KV_envoy_refusals`: the create of an absent bucket, kept for the
+    stream's 72 h duplicate window;
+  - `$JS.API.STREAM.UPDATE.KV_envoy_refusals`: the copy raise, the age raise, the keeper's raise
+    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.<u>.*.*` and
+    `$KV.envoy_refusals.refusal.<u>.*.*`: a record's read (`Get`) and its conditional writes
+    (`Create`, `Update`), two tokens after the prefix, the digest and the session token.
+
+  One machine's user reads and writes its own machine's records alone, and the bucket trusts
+  every listener user of the fleet otherwise, as `envoy_listener` does. A listener whose grant
+  lacks `envoy_refusals` logs an ERROR naming it, keeps its refusals in its own process and
+  counts each event it emits on `envoy_relay_refusal_events_unshared_total`. An edge listener
+  never asks for it;
 - for the bucket `envoy_last_seen` (every session's last-seen record,
   `packages/envoy/cmd/listener/README.md`, "State the pods share"), the five subjects the
   listener's own calls on it send and no wider one (`natsgrant.LastSeen`), the same for every
@@ -6269,10 +6289,11 @@ no other notification topic: `notifications.agent.>` (a send); `notifications.ro
 each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
-session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
+session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped);
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
+report, and an unheld role's refusal); and `notifications.envoy.refused_message_end.>` (each
+`refused_message_end` event its session relay emits). So a direct publish of the edge's reaches no Dispatch,
 GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
@@ -6373,7 +6394,7 @@ What the lists do not hold back:
   exception lanes, any reply inbox, and the agent stream subjects. A deliver subject the stream
   carries is refused as a cycle: the agent subjects, Dispatch, GitHub, Slack, Legion, Ghostwispr,
   WhatsApp and team topics, the exception lanes of the agent subjects and of team topics, the
-  kept lane, the resume lane and the takeover lane.
+  kept lane, the resume lane, the takeover lane and the refused-message end lane.
 - A push consumer's delivery takes no JetStream API action: the API's import sees the stream
   subject, not `$JS.API.`, so a delivery to `$JS.API.STREAM.DELETE`, `PURGE` or `UPDATE` of a
   stream, or to the delete of a bucket's stream, leaves the stream as it was. A stream whose

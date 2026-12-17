@@ -219,6 +219,11 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_relay_refusal_events_unshared_total, sessionRelays.endMessage): the one case two pods
 	// can each emit one message's end. Nil counts nothing.
 	relayRefusalEventsUnshared *metrics.Counter
+	// relayRefusalEventsUnpublished counts the refused_message_end events whose publish to the
+	// stream failed (envoy_relay_refusal_events_unpublished_total, publishRefusedMessageEnd), under
+	// the label cause: denied for a publish the NATS grant refuses, failed for any other. Nil counts
+	// nothing.
+	relayRefusalEventsUnpublished *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
@@ -275,6 +280,10 @@ type listenerDeliveryHandlerConfig struct {
 	// while a test that must fail a dead letter's publish alone, with the cursor's writes going
 	// through, replaces it on its copy.
 	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
+	// publishRefusedMessageEnd stores item, a refused_message_end event, on subject under msgID
+	// (sessionRelays.publishRefusedMessageEnd): main and the delivery harness hand the client's
+	// PublishStoredAs. Nil, as a relay set a row builds itself, publishes none.
+	publishRefusedMessageEnd func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
 	// expiry subject under the copy's own message id, and returns the stream's refusal or

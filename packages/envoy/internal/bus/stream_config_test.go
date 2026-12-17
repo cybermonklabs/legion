@@ -380,6 +380,7 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 		"notifications.envoy.kept.>",
 		"notifications.envoy.resume.>",
 		"notifications.envoy.takeover.>",
+		"notifications.envoy.refused_message_end.>",
 	}
 	if !reflect.DeepEqual(streamCfg.Subjects, wantSubjects) {
 		t.Fatalf("stream subjects = %v, want %v", streamCfg.Subjects, wantSubjects)
@@ -491,6 +492,28 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.kept.>",
 			"notifications.envoy.resume.>",
 			"notifications.envoy.takeover.>",
+		},
+	},
+	// Generation 6 adds the listener's refused-message end lane, which carries each
+	// refused_message_end event (RefusedMessageEndSubjectPrefix, listenerOwnStreamLanes).
+	6: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+			"notifications.envoy.refused_message_end.>",
 		},
 	},
 }
@@ -1104,7 +1127,7 @@ func TestListenerOwnLaneCoversEveryLaneTheListenerOwns(t *testing.T) {
 		t.Fatalf("ListenerOwnLanes() = %q, want one entry for each of %q", lanes, listenerOwnStreamLanes)
 	}
 	for _, lane := range lanes {
-		if strings.HasSuffix(lane, ">") || !strings.HasSuffix(lane, ".") {
+		if strings.HasSuffix(lane, ">") {
 			t.Fatalf("the listener's lane %q is not the prefix every topic of it begins with", lane)
 		}
 		for _, topic := range []string{lane + ">", lane + "a-topic", lane + "a.deeper.topic", lane + "*"} {

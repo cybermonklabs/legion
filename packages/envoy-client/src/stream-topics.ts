@@ -38,12 +38,15 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
  * drain cursors over them, `notifications.envoy.kept.`, which is `KeptTopicPrefix` in
  * packages/envoy/internal/bus/stream.go), the resume lane (where a deleted session consumer
  * stopped, `notifications.envoy.resume.`, which is `SessionResumeSubjectPrefix` in
- * packages/envoy/internal/bus/session_resume.go), and the takeover lane (where the listener records
+ * packages/envoy/internal/bus/session_resume.go), the takeover lane (where the listener records
  * that a session took a role from another, `notifications.envoy.takeover.`, which is
- * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads the
- * last three, so no session registers a topic under them, its own included. `@legion/contracts`
- * exports none of those prefixes, so each is written here as the Go constants spell it. This is the
- * listener's own list, `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
+ * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go), and the refused-message end
+ * lane (one event for each stored message a session refused and that ended,
+ * `notifications.envoy.refused_message_end.`, which is `RefusedMessageEndSubjectPrefix` in
+ * packages/envoy/internal/bus/stream.go). The listener alone writes the last four, so no session
+ * registers a topic under them, its own included. `@legion/contracts` exports none of those
+ * prefixes, so each is written here as the Go constants spell it. This is the listener's own list,
+ * `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
  */
 const PRIVATE_STREAM_SUBJECTS = [
   `${AGENT_TOPIC_PREFIX}>`,
@@ -53,6 +56,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.kept.>",
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
+  "notifications.envoy.refused_message_end.>",
 ];
 
 /** What a controller notice lane ends with; every other subject of that family names an issue. */
@@ -99,7 +103,8 @@ export function subjectsOverlap(a: string, b: string): boolean {
  * team lane beside it), another project's controller lane, the kept lane
  * (`notifications.envoy.kept.role.<role>`, `notifications.envoy.kept.cursor.<role>`), the resume
  * lane (`notifications.envoy.resume.<id>`, the session's own included), the takeover lane
- * (`notifications.envoy.takeover.<role>.<previous holder>.<attempt>`), and every wildcard
+ * (`notifications.envoy.takeover.<role>.<previous holder>.<attempt>`), the refused-message end lane
+ * (`notifications.envoy.refused_message_end.<id>`, the session's own included), and every wildcard
  * reaching any of them (`notifications.agent.*`, `notifications.>`, `notifications.*.<x>`,
  * `notifications.envoy.>`) count. Two literal subjects are this session's own: `ownAgentSubject`,
  * in either form (its new form under a project, `NO_PROJECT` or a wildcard over every project,

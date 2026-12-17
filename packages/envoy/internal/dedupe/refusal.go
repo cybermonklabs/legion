@@ -65,25 +65,25 @@ type RefusalBucket interface {
 // end of it on any pod.
 const kvRefusalRaces = 8
 
-// KVRefusals is the refusal ledger every pod of one machine shares, keys of the listener state
-// bucket beside the delivery ledger's (KV), so the grant of a machine's ledger keys covers them and
-// the bucket drops each one nobody wrote for its age, 20 minutes.
+// KVRefusals is the refusal ledger every pod of one machine shares, keys of the refusals bucket
+// (bus.RefusalsBucket) under the machine's own prefix (bus.RefusalPrefix), so a grant scopes a
+// machine's records to the machine, and the bucket drops each one nobody wrote for its age, the
+// stream's duplicate window.
 type KVRefusals struct {
 	bucket RefusalBucket
 	prefix string
 }
 
 // NewKVRefusals makes the refusal ledger of durable's machine (bus.ListenerDurable) over bucket,
-// the listener state bucket.
+// the refusals bucket.
 func NewKVRefusals(bucket RefusalBucket, durable string) *KVRefusals {
-	return &KVRefusals{bucket: bucket, prefix: bus.ListenerLedgerPrefix(durable)}
+	return &KVRefusals{bucket: bucket, prefix: bus.RefusalPrefix(durable)}
 }
 
-// Key is key's record's key, `delivery.<durable>.<first 32 hex of sha256("refusal", NUL, stream
-// id, NUL, sequence)>.<session token>` (bus.ListenerLedgerPrefix, SessionToken): a delivery
-// record's key digests the dedupe key alone, so the two never meet but by a sha256 collision.
+// Key is key's record's key, `refusal.<durable>.<first 32 hex of sha256(stream id, NUL,
+// sequence)>.<session token>` (bus.RefusalPrefix, SessionToken).
 func (l *KVRefusals) Key(key RefusalKey) string {
-	return l.prefix + digest("refusal\x00"+key.StreamID+"\x00"+strconv.FormatUint(key.Seq, 10)) + "." + SessionToken(key.SessionID)
+	return l.prefix + digest(key.StreamID+"\x00"+strconv.FormatUint(key.Seq, 10)) + "." + SessionToken(key.SessionID)
 }
 
 // Change is Refusals.Change over the bucket: a write is a Create where the read found no record,
@@ -125,10 +125,10 @@ func (l *KVRefusals) Change(key RefusalKey, change RefusalChange) (RefusalRecord
 	return RefusalRecord{}, false, fmt.Errorf("refusal record %s: changed by another writer at each of %d reads", name, kvRefusalRaces)
 }
 
-// MemoryRefusals is the refusal ledger of one listener process with no listener state bucket. It
-// keeps a record for age after its last write, as the bucket keeps a key, and a write drops every
-// record past that age at most once per age, so it holds no more than the records of the last two
-// ages.
+// MemoryRefusals is the refusal ledger of one listener process that shares none. It keeps a record
+// for age after its last write, as the refusals bucket keeps a key, on the clock now, and a write
+// drops every record past that age at most once per age, so it holds no more than the records of
+// the last two ages.
 type MemoryRefusals struct {
 	age time.Duration
 	now func() time.Time
@@ -145,9 +145,9 @@ type memoryRefusal struct {
 }
 
 // NewMemoryRefusals makes an in-process refusal ledger that keeps a record for age after its last
-// write.
-func NewMemoryRefusals(age time.Duration) *MemoryRefusals {
-	return &MemoryRefusals{age: age, now: time.Now, records: map[RefusalKey]memoryRefusal{}}
+// write, on the clock now (time.Now in production).
+func NewMemoryRefusals(age time.Duration, now func() time.Time) *MemoryRefusals {
+	return &MemoryRefusals{age: age, now: now, records: map[RefusalKey]memoryRefusal{}}
 }
 
 // Change is Refusals.Change under one lock, so no other write comes between its read and its
@@ -178,30 +178,39 @@ func (l *MemoryRefusals) Change(key RefusalKey, change RefusalChange) (RefusalRe
 
 // JoiningRefusals is the refusal ledger of a listener that started without the listener state
 // bucket and joins its machine's lease once a grant lets it open the bucket, as Joining is its
-// delivery ledger: a MemoryRefusals until Join hands it the machine's KVRefusals, and that one
-// from then on. The memory's records are not copied at the join: a message refused before it and
-// ending after it ends with the relay's own record of its refusals.
+// delivery ledger: a MemoryRefusals until Join hands it the ledger it uses under the lease, and that
+// one from then on. The memory's records are not copied at the join: a message refused before it
+// and ending after it ends with the relay's own record of its refusals.
 type JoiningRefusals struct {
 	memory *MemoryRefusals
-	kv     atomic.Pointer[KVRefusals]
+	joined atomic.Pointer[Refusals]
 }
 
 // NewJoiningRefusals makes the refusal ledger of a listener that starts without the listener state
-// bucket, its memory keeping a record for age, as NewMemoryRefusals'.
+// bucket, its memory keeping a record for age on the wall clock.
 func NewJoiningRefusals(age time.Duration) *JoiningRefusals {
-	return &JoiningRefusals{memory: NewMemoryRefusals(age)}
+	return &JoiningRefusals{memory: NewMemoryRefusals(age, time.Now)}
 }
 
-// Join hands the ledger kv, the machine's refusal ledger under the lease the listener joined: every
-// Change from here on is kv's. It is called once.
-func (j *JoiningRefusals) Join(kv *KVRefusals) {
-	j.kv.Store(kv)
+// Join hands the ledger joined, the one the listener uses under the lease it joined (the machine's
+// KVRefusals, or its own where its grant refuses the refusals bucket): every Change from here on is
+// joined's. It is called once.
+func (j *JoiningRefusals) Join(joined Refusals) {
+	j.joined.Store(&joined)
 }
 
-// Change is the memory's before the join and the KV ledger's after it.
+// Joined is the ledger Join handed, nil before the join.
+func (j *JoiningRefusals) Joined() Refusals {
+	if joined := j.joined.Load(); joined != nil {
+		return *joined
+	}
+	return nil
+}
+
+// Change is the memory's before the join and the joined ledger's after it.
 func (j *JoiningRefusals) Change(key RefusalKey, change RefusalChange) (RefusalRecord, bool, error) {
-	if kv := j.kv.Load(); kv != nil {
-		return kv.Change(key, change)
+	if joined := j.Joined(); joined != nil {
+		return joined.Change(key, change)
 	}
 	return j.memory.Change(key, change)
 }

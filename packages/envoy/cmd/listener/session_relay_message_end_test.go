@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -589,14 +592,21 @@ func (b *racingRefusalBucket) Get(key string) (natsgo.KeyValueEntry, error) {
 // Two pods that end one message at once emit its one event: each holds an entry of the message,
 // each hears a done on its own copy, and both read the machine's record before either writes it.
 // The write of the one that loses finds the record changed, reads it again, finds it emitted, and
-// emits nothing.
+// emits nothing. The stream holds the one event, on the session's subject of the refused-message
+// end lane under the message's id.
 func TestRefusedMessageEndEventIsOneWhenTwoPodsEndAMessageAtOnce(t *testing.T) {
 	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t))
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	client, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
-		t.Fatalf("open the listener state bucket: %v", err)
+		t.Fatalf("connect to the stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	kv, err := openRefusals(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the refusals bucket: %v", err)
 	}
 	bucket := &racingRefusalBucket{KeyValue: kv}
 	shared := dedupe.NewKVRefusals(bucket, bus.ListenerDurable("test-machine"))
@@ -607,6 +617,7 @@ func TestRefusedMessageEndEventIsOneWhenTwoPodsEndAMessageAtOnce(t *testing.T) {
 	for i := range pods {
 		pods[i], logs[i] = newUnitRelays(clocktest.New(time.Unix(0, 0)))
 		pods[i].cfg.refusals = shared
+		pods[i].cfg.publishRefusedMessageEnd = client.PublishStoredAs
 		heldUnitFrame(pods[i], &relayRun{sessionID: sessionID, startID: 1}, tokens[i], "stream-1", 7, uint64(i+1))
 		replyUnit(pods[i], sessionID, tokens[i], "refused:busy")
 		awaitRelayWrites(t, pods[i])
@@ -622,8 +633,363 @@ func TestRefusedMessageEndEventIsOneWhenTwoPodsEndAMessageAtOnce(t *testing.T) {
 		awaitRelayWrites(t, pods[i])
 		records = append(records, linesIn(logs[i].String(), refusedMessageEndRecord, nil)...)
 	}
+	// The stream first: its message id keeps one event of a message, so it holds one even where
+	// two pods emit, and the log records below show whether the ledger kept them to one.
+	stored, err := readStored(testwait.Context(t), client, bus.RefusedMessageEndSubjectPrefix+">")
+	if err != nil {
+		t.Fatalf("read the refused-message end lane: %v", err)
+	}
+	if len(stored) != 1 || stored[0].Subject != bus.RefusedMessageEndSubject(dedupe.SessionToken(sessionID)) || stored[0].MsgID != refusedMessageEndMsgID(sessionID, "stream-1", 7) {
+		t.Fatalf("the lane holds %d events %+v, want the one event on %s under %q", len(stored), stored, bus.RefusedMessageEndSubject(dedupe.SessionToken(sessionID)), refusedMessageEndMsgID(sessionID, "stream-1", 7))
+	}
 	if len(records) != 1 {
 		t.Fatalf("the two pods emitted %d refused_message_end records, want 1:\n%v", len(records), records)
 	}
 	requireRecord(t, records[0], map[string]any{"stream_seq": float64(7), "classes": "busy", "end": "done"})
+}
+
+// heldFirstRefusals is a refusal ledger whose first change waits for release, and which counts the
+// changes that wrote a record.
+type heldFirstRefusals struct {
+	dedupe.Refusals
+	release chan struct{}
+	entered chan struct{}
+	calls   atomic.Int32
+	writes  atomic.Int32
+}
+
+func newHeldFirstRefusals() *heldFirstRefusals {
+	return &heldFirstRefusals{Refusals: dedupe.NewMemoryRefusals(refusalsMaxAge, time.Now), release: make(chan struct{}), entered: make(chan struct{})}
+}
+
+func (l *heldFirstRefusals) Change(key dedupe.RefusalKey, change dedupe.RefusalChange) (dedupe.RefusalRecord, bool, error) {
+	if l.calls.Add(1) == 1 {
+		close(l.entered)
+		<-l.release
+	}
+	record, written, err := l.Refusals.Change(key, change)
+	if written {
+		l.writes.Add(1)
+	}
+	return record, written, err
+}
+
+// A client stuck in a reply loop costs the refusal ledger a bounded number of writes: the relay
+// keeps at most one write of a message's refusals in flight, and the refusals that arrive meanwhile
+// only update what the next write carries. A thousand refused:<class> replies on one frame, while
+// the first write is held, make two writes, and the record holds every class and the latest time.
+func TestRefusalLedgerWritesOfOneMessageAreCoalesced(t *testing.T) {
+	t.Parallel()
+	m, _ := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+	ledger := newHeldFirstRefusals()
+	m.cfg.refusals = ledger
+	const sessionID, token = "ses_refusal_loop", "TOKENOFTHEREFUSALLOOP0000007"
+	heldUnitFrame(m, &relayRun{sessionID: sessionID, startID: 1}, token, "stream-1", 7, 1)
+	replyUnit(m, sessionID, token, "refused:busy")
+	testwait.Receive(t, "the first ledger write to start", ledger.entered)
+	for i := range 999 {
+		replyUnit(m, sessionID, token, relayRefusedClassPrefix+relayRefusalClasses[(i+1)%len(relayRefusalClasses)])
+	}
+	lastSent := time.Now().UnixMilli()
+	close(ledger.release)
+	awaitRelayWrites(t, m)
+
+	if writes := ledger.writes.Load(); writes > 3 {
+		t.Fatalf("a thousand refusals of one message made %d ledger writes, want at most 3", writes)
+	}
+	record, _, err := ledger.Refusals.Change(dedupe.RefusalKey{StreamID: "stream-1", Seq: 7, SessionID: sessionID}, func(current dedupe.RefusalRecord, _ bool) (dedupe.RefusalRecord, bool) {
+		return current, false
+	})
+	if err != nil || !slices.Equal(record.Classes, relayRefusalClasses) || record.LastRefusalAt < lastSent {
+		t.Fatalf("the record is %+v (%v), want every class and a last refusal at or after %d", record, err, lastSent)
+	}
+}
+
+// An end waits for the refusal write of its message in flight: a message whose entry a refusal past
+// the cap dropped, ended while its refusal's write is held, emits its event once that write lands,
+// with the refusal it carries. An end that did not wait would find no record and emit nothing.
+func TestRefusedMessageEndEventWaitsForTheRefusalWriteInFlight(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	m, logs := newUnitRelays(fake)
+	ledger := newHeldFirstRefusals()
+	m.cfg.refusals = ledger
+	const sessionID, token = "ses_end_waits", "TOKENOFTHEWRITEINFLIGHT00007"
+	run := &relayRun{sessionID: sessionID, startID: 1}
+	heldUnitFrame(m, run, token, "stream-1", 7, 1)
+	replyUnit(m, sessionID, token, "refused:busy")
+	testwait.Receive(t, "the refusal's ledger write to start", ledger.entered)
+	fake.Advance(time.Second)
+	for i := range relayRefusalsMax {
+		filler := fmt.Sprintf("TOKENOFAFILLER%014d", i)
+		heldUnitFrame(m, run, filler, "stream-1", uint64(100+i), 1)
+		replyUnit(m, sessionID, filler, "refused:switch")
+	}
+	if !m.lines.wait(testwait.Context(t)) {
+		t.Fatal("the eviction line was not written")
+	}
+	replyUnit(m, sessionID, token, relayReplyDone)
+	close(ledger.release)
+	awaitRelayWrites(t, m)
+
+	records := linesIn(logs.String(), refusedMessageEndRecord, map[string]any{"stream_seq": float64(7)})
+	if len(records) != 1 {
+		t.Fatalf("%d refused_message_end records of the message at 7, want 1:\n%v", len(records), records)
+	}
+	requireRecord(t, records[0], map[string]any{"classes": "busy", "end": "done"})
+}
+
+// A message refused at a pod's stop and taken by the session's next process long after ends with
+// its history, whatever the gap within the stream's duplicate window: the ledger keeps a record
+// for refusalsMaxAge. A record 21 minutes and 71 hours old each give one event with the refusal's
+// class and time. The control is a ledger aged as the listener state bucket's keys were, 20
+// minutes, whose record is gone at 21 minutes and gives no event.
+func TestRefusedMessageEndEventAfterALongGap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		age    time.Duration
+		gap    time.Duration
+		events int
+	}{
+		{name: "21 minutes", age: refusalsMaxAge, gap: 21 * time.Minute, events: 1},
+		{name: "71 hours", age: refusalsMaxAge, gap: 71 * time.Hour, events: 1},
+		{name: "21 minutes in a ledger aged 20 minutes", age: listenerStateMaxAge, gap: 21 * time.Minute, events: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Unix(0, 0))
+			ledger := dedupe.NewMemoryRefusals(row.age, fake.Now)
+			old, _ := newUnitRelays(fake)
+			next, nextLogs := newUnitRelays(fake)
+			old.cfg.refusals, next.cfg.refusals = ledger, ledger
+			const sessionID = "ses_message_end_long_gap"
+			oldRun := &relayRun{sessionID: sessionID, startID: 1}
+			heldUnitFrame(old, oldRun, "TOKENOFTHEFRAMEATTHESTOP0007", "stream-1", 7, 1)
+			replyUnit(old, sessionID, "TOKENOFTHEFRAMEATTHESTOP0007", "refused:shutdown")
+			awaitRelayWrites(t, old)
+			stopped, cancel := context.WithCancelCause(context.Background())
+			cancel(relayCancelListenerStopping)
+			old.settleRefusals(stopped, oldRun, false, relayCancelUnknown)
+			awaitRelayWrites(t, old)
+
+			fake.Advance(row.gap)
+			heldUnitFrame(next, &relayRun{sessionID: sessionID, startID: 1}, "TOKENOFTHEFRAMEFROMTHENEXT07", "stream-1", 7, 2)
+			replyUnit(next, sessionID, "TOKENOFTHEFRAMEFROMTHENEXT07", relayReplyDone)
+			awaitRelayWrites(t, next)
+
+			records := linesIn(nextLogs.String(), refusedMessageEndRecord, nil)
+			if len(records) != row.events {
+				t.Fatalf("the next process's pod emitted %d refused_message_end records %s after the refusal, want %d:\n%v", len(records), row.gap, row.events, records)
+			}
+			if row.events == 1 {
+				requireRecord(t, records[0], map[string]any{"stream_seq": float64(7), "classes": "shutdown", "end": "done"})
+				if _, timed := records[0]["first_refusal_at"]; !timed {
+					t.Fatalf("the record names no first_refusal_at:\n%v", records[0])
+				}
+			}
+		})
+	}
+}
+
+// refusedMessageEndMsgID is the Nats-Msg-Id of the stored refused_message_end event of the message
+// at seq on streamID, relayed to sessionID.
+func refusedMessageEndMsgID(sessionID, streamID string, seq uint64) string {
+	return "envoy.refused_message_end." + sessionID + "." + streamID + "." + strconv.FormatUint(seq, 10)
+}
+
+// publishedEvent is one publish a relay made of a refused_message_end event.
+type publishedEvent struct {
+	subject string
+	item    contracts.Envelope
+	msgID   string
+}
+
+// recordPublishes has m's publish of each refused_message_end event recorded and answered err.
+func recordPublishes(m *sessionRelays, err error) func() []publishedEvent {
+	var mu sync.Mutex
+	var published []publishedEvent
+	m.cfg.publishRefusedMessageEnd = func(_ context.Context, subject string, item contracts.Envelope, msgID string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		published = append(published, publishedEvent{subject: subject, item: item, msgID: msgID})
+		return err
+	}
+	return func() []publishedEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(published)
+	}
+}
+
+// The one emitter publishes each refused_message_end event as a stored message on the session's
+// subject of the refused-message end lane, under a message id the session, the stream and the
+// sequence make, as an envelope from Envoy whose payload is the event's fields, the same the log
+// record names.
+func TestRefusedMessageEndEventIsPublishedAsAStoredMessage(t *testing.T) {
+	t.Parallel()
+	m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+	published := recordPublishes(m, nil)
+	const sessionID, token = "ses_published", "TOKENOFTHEPUBLISHEDEVENT0007"
+	const messageID = "0b7c4c1e-6a4e-4f0e-9d0e-6a1b2c3d4e5f"
+	heldUnitFrameOf(m, &relayRun{sessionID: sessionID, startID: 1}, token, "stream-1", 7, 1, dispatchDeliveryData(t, sessionID, "message", messageID, 2))
+	replyUnit(m, sessionID, token, "refused:busy")
+	replyUnit(m, sessionID, token, relayReplyDone)
+	awaitRelayWrites(t, m)
+
+	events := published()
+	if len(events) != 1 {
+		t.Fatalf("the relay published %d refused_message_end events, want 1: %+v", len(events), events)
+	}
+	event := events[0]
+	wantSubject := bus.RefusedMessageEndSubject(dedupe.SessionToken(sessionID))
+	if event.subject != wantSubject || event.msgID != refusedMessageEndMsgID(sessionID, "stream-1", 7) {
+		t.Fatalf("the event went to %s under %q, want %s under %q", event.subject, event.msgID, wantSubject, refusedMessageEndMsgID(sessionID, "stream-1", 7))
+	}
+	if event.item.Source != "envoy" || event.item.Topic != wantSubject || event.item.DedupeKey != event.msgID || event.item.EventID != keyedEventID(event.msgID) || event.item.Validate() != nil {
+		t.Fatalf("the event's envelope is %+v (%v), want a valid one from envoy on %s keyed %q", event.item, event.item.Validate(), wantSubject, event.msgID)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(event.item.Payload), &payload); err != nil {
+		t.Fatalf("decode the event's payload %q: %v", event.item.Payload, err)
+	}
+	records := linesIn(logs.String(), refusedMessageEndRecord, nil)
+	if len(records) != 1 {
+		t.Fatalf("%d refused_message_end records, want 1", len(records))
+	}
+	for _, field := range []string{"session_id", "stream_id", "stream_seq", "dispatch_delivery", "classes", "first_refusal_at", "last_refusal_at", "end"} {
+		if !jsonEqualAny(payload[field], records[0][field]) {
+			t.Errorf("the payload's %s is %#v, want the log record's %#v", field, payload[field], records[0][field])
+		}
+	}
+	requireRecord(t, payload, map[string]any{"session_id": sessionID, "classes": "busy", "end": "done"})
+}
+
+// jsonEqualAny reports whether two values JSON decoded are equal.
+func jsonEqualAny(a, b any) bool {
+	ra, errA := json.Marshal(a)
+	rb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(ra) == string(rb)
+}
+
+// An event whose publish fails keeps its log record, and is counted on
+// envoy_relay_refusal_events_unpublished_total with one WARN line, by cause: denied for a publish
+// the NATS grant refuses, failed for any other.
+func TestARefusedMessageEndEventWhosePublishFailsIsCountedByCause(t *testing.T) {
+	t.Parallel()
+	for cause, err := range map[string]error{
+		"denied": fmt.Errorf("publish: %w", bus.ErrPublishDenied),
+		"failed": errors.New("the row's stream is down"),
+	} {
+		t.Run(cause, func(t *testing.T) {
+			t.Parallel()
+			m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			recordPublishes(m, err)
+			met := metrics.New()
+			m.cfg.relayRefusalEventsUnpublished = met.NewCounter("test_relay_refusal_events_unpublished", "test")
+			const sessionID, token = "ses_unpublished", "TOKENOFTHEUNPUBLISHEDEND0007"
+			heldUnitFrame(m, &relayRun{sessionID: sessionID, startID: 1}, token, "stream-1", 7, 1)
+			replyUnit(m, sessionID, token, "refused:busy")
+			replyUnit(m, sessionID, token, relayReplyDone)
+			awaitRelayWrites(t, m)
+
+			if records := linesIn(logs.String(), refusedMessageEndRecord, nil); len(records) != 1 {
+				t.Fatalf("%d refused_message_end records, want the log record kept", len(records))
+			}
+			series := `test_relay_refusal_events_unpublished{cause="` + cause + `"}`
+			if got := counterValue(t, string(met.Text("test_relay_refusal_events_unpublished")), series); got != 1 {
+				t.Fatalf("%s counts %d, want 1", series, got)
+			}
+			warned := linesIn(logs.String(), refusedMessageEndUnpublishedLine, map[string]any{"session_id": sessionID, "stream_seq": float64(7), "cause": cause})
+			if len(warned) != 1 || warned[0]["level"] != "WARN" {
+				t.Fatalf("the relay logged %v, want one WARN naming the cause %s", warned, cause)
+			}
+		})
+	}
+}
+
+// An end the relay makes itself (role_kept_lane, edge_withheld, too_large) of a message this pod
+// holds no entry of reads the machine's ledger, as a done does, when the message comes again (a
+// delivery count of 2 or more): one refused on another pod emits its one event, with that pod's
+// refusal and the relay's end. A message on its first delivery reads nothing, and a redelivered
+// message no session refused finds no record and emits nothing.
+func TestARelayMadeEndOfAMessageThisPodHoldsNoEntryOfReadsTheLedger(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndTooLarge} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			other, _ := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			m.cfg.refusals = other.cfg.refusals
+			const sessionID = "ses_relay_made_end"
+			heldUnitFrame(other, &relayRun{sessionID: sessionID, startID: 1}, "TOKENOFTHEOTHERPODSFRAME0007", "stream-1", 7, 1)
+			replyUnit(other, sessionID, "TOKENOFTHEOTHERPODSFRAME0007", "refused:switch")
+			awaitRelayWrites(t, other)
+
+			m.endRefusal(sessionID, "stream-1", 7, 2, nil, end)
+			m.endRefusal(sessionID, "stream-1", 8, 2, nil, end)
+			m.endRefusal(sessionID, "stream-1", 9, 1, nil, end)
+			awaitRelayWrites(t, m)
+
+			records := linesIn(logs.String(), refusedMessageEndRecord, nil)
+			if len(records) != 1 {
+				t.Fatalf("%d refused_message_end records, want the one of the message refused on the other pod:\n%v", len(records), records)
+			}
+			requireRecord(t, records[0], map[string]any{"stream_seq": float64(7), "classes": "switch", "end": end})
+			if _, timed := records[0]["first_refusal_at"]; !timed {
+				t.Fatalf("the record names no first_refusal_at:\n%v", records[0])
+			}
+		})
+	}
+}
+
+// With the ledger down and no entry of the message here, an eviction having dropped it, a done of a
+// frame that heard the client's classes, or its summary, emits from what this pod heard on that
+// frame and counts the event unshared: another pod may emit the same message's end, which the spec
+// allows, where emitting none would lose the event. A done of a frame that heard nothing, on a
+// redelivery, has nothing of its own and emits nothing.
+func TestALedgerDownEndOfAnEvictedMessageEmitsWhatThisPodHeard(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		heard   string
+		classes string
+	}{
+		{name: "a refusal's class", heard: "refused:busy", classes: "busy"},
+		{name: "a refusal summary", heard: "refusal:taken:30000:29000:5:startup_deferral", classes: "startup_deferral"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			m.cfg.refusals = failingRefusals{}
+			met := metrics.New()
+			m.cfg.relayRefusalEventsUnshared = met.NewCounter("test_relay_refusal_events_unshared", "test")
+			const sessionID, token = "ses_ledger_down_evicted", "TOKENOFTHEEVICTEDHEARDFRAME7"
+			run := &relayRun{sessionID: sessionID, startID: 1}
+			heldUnitFrame(m, run, token, "stream-1", 7, 1)
+			replyUnit(m, sessionID, token, row.heard)
+			for i := range relayRefusalsMax + 1 {
+				filler := fmt.Sprintf("TOKENOFAFILLER%014d", i)
+				heldUnitFrame(m, run, filler, "stream-1", uint64(100+i), 1)
+				replyUnit(m, sessionID, filler, "refused:switch")
+			}
+			awaitRelayWrites(t, m)
+			heldUnitFrame(m, run, "TOKENOFAREDELIVERYHEARDNONE9", "stream-1", 9, 2)
+			replyUnit(m, sessionID, token, relayReplyDone)
+			replyUnit(m, sessionID, "TOKENOFAREDELIVERYHEARDNONE9", relayReplyDone)
+			awaitRelayWrites(t, m)
+
+			records := linesIn(logs.String(), refusedMessageEndRecord, map[string]any{"session_id": sessionID})
+			ended := slices.DeleteFunc(records, func(record map[string]any) bool {
+				return record["stream_seq"] != float64(7) && record["stream_seq"] != float64(9)
+			})
+			if len(ended) != 1 {
+				t.Fatalf("%d refused_message_end records of the messages at 7 and 9, want the one of 7:\n%v", len(ended), ended)
+			}
+			requireRecord(t, ended[0], map[string]any{"stream_seq": float64(7), "classes": row.classes, "end": "done"})
+			if got := counterValue(t, string(met.Text("test_relay_refusal_events_unshared")), "test_relay_refusal_events_unshared"); got != 1 {
+				t.Fatalf("envoy_relay_refusal_events_unshared_total counts %d, want 1", got)
+			}
+		})
+	}
 }

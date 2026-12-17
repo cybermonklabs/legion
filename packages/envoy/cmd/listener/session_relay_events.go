@@ -4,22 +4,25 @@ package main
 // (reportDelivery). Each event writes the line it always wrote, and a message marked undeliverable
 // its count too, so whatever else records a delivery event is a change to that function alone. The
 // one structured event, refused_message_end, is emitted once for each message across a machine's
-// pods, through the machine's refusal ledger (endMessage, recordRefusal), and goes to one emitter
-// (relayEventEmitter), which a recorder of Legion's events replaces. The relay itself is in
-// session_relay.go.
+// pods, through the machine's refusal ledger (endMessage, recordRefusal), by one emitter
+// (emitRefusedMessageEnd), which logs it and publishes it to the stream for the recorder that
+// reads it. The relay itself is in session_relay.go.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -37,16 +40,16 @@ const (
 	// relayMarkedUndeliverable: the relay ended a message the session's client answered
 	// undeliverable (markUndeliverable).
 	relayMarkedUndeliverable
-	// relayUnheldMessageEnded: a done ended a message this relay holds no refusal entry of, whose
-	// frame was a redelivery or heard a refusal, so another pod, or an entry an eviction dropped
-	// here, may have refused it (onReply).
+	// relayUnheldMessageEnded: a done, or an end the relay made itself, ended a message this relay
+	// holds no refusal entry of, whose frame was a redelivery or heard a refusal, so another pod, or
+	// an entry an eviction dropped here, may have refused it (onReply, endRefusal).
 	relayUnheldMessageEnded
 )
 
 // relayDeliveryEvent is one delivery event of sessionID's relay. kind says which, and which other
 // fields it fills: summary for relayRefusalHeard; key, refused, delivered, end, at and emit for
 // relayRefusedFrameEnded; key, eventID, sourceSession, result, failure, emit and dispatch for
-// relayMarkedUndeliverable; key and dispatch for relayUnheldMessageEnded.
+// relayMarkedUndeliverable; key, dispatch, end and heard for relayUnheldMessageEnded.
 type relayDeliveryEvent struct {
 	kind      relayDeliveryEventKind
 	sessionID string
@@ -73,6 +76,9 @@ type relayDeliveryEvent struct {
 	result        string
 	failure       error
 	dispatch      relayDispatchDelivery
+	// heard is what the client's refusal replies said on the frame an unheld end ended
+	// (relayFrame.heard), none for an end the relay made itself.
+	heard relayHeardRefusals
 }
 
 // refusalHeardEvent is the event of summary, a refusal summary sessionID's client sent.
@@ -97,10 +103,11 @@ func markedUndeliverableEvent(sessionID string, key relayRefusal, item contracts
 		result: result, failure: failure, emit: emit, dispatch: dispatchDeliveryOfPayload(item.Source, item.Payload)}
 }
 
-// unheldMessageEndedEvent is the event of a done of key, a stored message of sessionID this relay
-// holds no refusal entry of, which is the Dispatch delivery dispatch.
-func unheldMessageEndedEvent(sessionID string, key relayRefusal, dispatch relayDispatchDelivery) relayDeliveryEvent {
-	return relayDeliveryEvent{kind: relayUnheldMessageEnded, sessionID: sessionID, key: key, dispatch: dispatch, emit: true}
+// unheldMessageEndedEvent is the event of an end, a done or one the relay made itself, of key, a
+// stored message of sessionID this relay holds no refusal entry of, which is the Dispatch delivery
+// dispatch, ended with end, its frame having heard heard.
+func unheldMessageEndedEvent(sessionID string, key relayRefusal, dispatch relayDispatchDelivery, end string, heard relayHeardRefusals) relayDeliveryEvent {
+	return relayDeliveryEvent{kind: relayUnheldMessageEnded, sessionID: sessionID, key: key, dispatch: dispatch, end: end, heard: heard, emit: true}
 }
 
 // reportDelivery reports event, the one way a relay reports a delivery event. relay_machine_id on
@@ -172,7 +179,10 @@ func (m *sessionRelays) reportDelivery(event relayDeliveryEvent) {
 			m.endMessage(relayMessageEnd{sessionID: event.sessionID, key: event.key, dispatch: event.dispatch, end: relayReplyUndeliverable}, false)
 		}
 	case relayUnheldMessageEnded:
-		m.endMessage(relayMessageEnd{sessionID: event.sessionID, key: event.key, dispatch: event.dispatch, end: relayReplyDone}, true)
+		// An end whose frame heard no refusal carries none of its own, and emits only for a record
+		// a refusal made, here or on another pod.
+		m.endMessage(relayMessageEnd{sessionID: event.sessionID, key: event.key, dispatch: event.dispatch, classes: event.heard.classes,
+			firstRefusalAt: event.heard.first, lastRefusalAt: event.heard.last, end: event.end}, !event.heard.any())
 	}
 	if m.deliveryEvents != nil {
 		m.deliveryEvents(event)
@@ -185,14 +195,27 @@ func (m *sessionRelays) reportDelivery(event relayDeliveryEvent) {
 // conditioned on the record it read (dedupe.Refusals.Change), and emits only when its own write
 // flipped it, with the history the record holds then, every pod's. A record already emitted means
 // another end, on this pod or another, emitted the event. recorded says end carries no refusal of
-// its own (relayUnheldMessageEnded), so it emits only for a record a refusal made, and writes none.
+// its own (an unheld end whose frame heard none), so it emits only for a record a refusal made,
+// and writes none. The refusals of the message this relay has not yet written (recordRefusal) are
+// folded into end first, and end waits for the write in flight, so the record it reads holds every
+// refusal heard here: an end whose entry an eviction dropped finds them in the record, in end's
+// frame (relayFrame.heard) or in end itself.
 //
 // A ledger that cannot be read or written is logged at WARN (ledgerUnavailableLine), and end is
 // emitted from what this relay heard alone, counted on envoy_relay_refusal_events_unshared_total:
-// the one case two pods can each emit a message's end. An end with no refusal of its own emits
-// nothing then.
+// with a pod's own ledger for want of the refusals bucket's grant (localRefusals), the two cases
+// two pods can each emit a message's end, and each such event is counted there. An end with no
+// refusal of its own has nothing to emit when the ledger fails.
 func (m *sessionRelays) endMessage(end relayMessageEnd, recorded bool) {
 	key := dedupe.RefusalKey{StreamID: end.key.streamID, Seq: end.key.seq, SessionID: end.sessionID}
+	if pending, folded := m.takePendingRefusals(key); folded {
+		end.classes |= pending.classes
+		end.firstRefusalAt, end.lastRefusalAt = earlierTime(end.firstRefusalAt, pending.first), laterTime(end.lastRefusalAt, pending.last)
+		if !pending.first.IsZero() {
+			recorded = false
+		}
+		<-pending.done
+	}
 	record, written, err := m.cfg.refusals.Change(key, func(current dedupe.RefusalRecord, found bool) (dedupe.RefusalRecord, bool) {
 		if current.Emitted || recorded && !found {
 			return current, false
@@ -213,30 +236,137 @@ func (m *sessionRelays) endMessage(end relayMessageEnd, recorded bool) {
 	if !written {
 		return
 	}
+	if refusalLedgerUnshared(m.cfg.refusals) {
+		m.cfg.relayRefusalEventsUnshared.Inc()
+	}
 	end.classes = relayRefusalClassBits(record.Classes)
 	end.firstRefusalAt, end.lastRefusalAt = wallMillis(record.FirstRefusalAt), wallMillis(record.LastRefusalAt)
 	m.emitRefusedMessageEnd(end)
 }
 
-// recordRefusal merges a refusal of key, a stored message of sessionID, heard at heardAt on the
-// wall clock with classes (none for a nak, which names none), into the message's record in the
-// refusal ledger, off onReply's callback (sessionRelays.refusalWrites), so the pod the session
-// moves to ends the message with this history. A record already emitted is left as it is. A
-// ledger that fails is logged at WARN: an end on this pod still carries the refusal, from the
-// relay's own entry.
-func (m *sessionRelays) recordRefusal(sessionID string, key relayRefusal, classes uint8, heardAt time.Time) {
+// relayHeardRefusals is what the client's refusal replies on one frame said (relayFrame.heard):
+// the classes, one bit for each place of relayRefusalClasses, and the wall-clock times of the
+// first and last refusal they name, zero for none.
+type relayHeardRefusals struct {
+	classes     uint8
+	first, last time.Time
+}
+
+// any reports whether the frame heard a refusal.
+func (h relayHeardRefusals) any() bool { return !h.first.IsZero() }
+
+// add folds a refusal of classes, whose first and last refusals came at first and last, into h.
+func (h *relayHeardRefusals) add(classes uint8, first, last time.Time) {
+	h.classes |= classes
+	h.first, h.last = earlierTime(h.first, first), laterTime(h.last, last)
+}
+
+// addSummary folds summary, a refusal summary heard at now, into h: its classes, and its first and
+// last refusal, refused_ms and refused_ms less last_refusal_ms before the episode's end, which is
+// now, since the client sends the summary at that end.
+func (h *relayHeardRefusals) addSummary(summary relayRefusalSummary, now time.Time) {
+	first := now.Add(-time.Duration(summary.refusedMS) * time.Millisecond)
+	h.add(relayRefusalClassBits(strings.Split(summary.classes, "+")), first, first.Add(time.Duration(summary.lastRefusalMS)*time.Millisecond))
+}
+
+// relayPendingRefusal is what a relay heard of one message's refusals since its ledger writer took
+// the last ones (sessionRelays.pendingRefusals): the classes and the wall-clock times of the first
+// and last, zero for none, and done, which the writer closes when it returns.
+type relayPendingRefusal struct {
+	classes     uint8
+	first, last time.Time
+	done        chan struct{}
+}
+
+// relayRefusalKey is the refusal ledger's key of the stored message frame carries, to sessionID.
+func relayRefusalKey(sessionID string, frame *relayFrame) dedupe.RefusalKey {
+	return dedupe.RefusalKey{StreamID: frame.streamID, Seq: frame.streamSeq, SessionID: sessionID}
+}
+
+// queueRefusalLocked adds a refusal of frame's stored message, heard at heardAt on the wall clock
+// with classes (none for a nak, which names none), to what the message's ledger writer writes next,
+// and reports whether the caller starts that writer (recordRefusal): only when none runs for the
+// message, which it counts (sessionRelays.refusalWrites). The caller holds framesMu.
+func (m *sessionRelays) queueRefusalLocked(sessionID string, frame *relayFrame, classes uint8, heardAt time.Time) bool {
+	key := relayRefusalKey(sessionID, frame)
+	pending := m.pendingRefusals[key]
+	writer := pending == nil
+	if writer {
+		if m.pendingRefusals == nil {
+			m.pendingRefusals = map[dedupe.RefusalKey]*relayPendingRefusal{}
+		}
+		pending = &relayPendingRefusal{done: make(chan struct{})}
+		m.pendingRefusals[key] = pending
+		m.refusalWrites.Add()
+	}
+	pending.classes |= classes
+	pending.first, pending.last = earlierTime(pending.first, heardAt), laterTime(pending.last, heardAt)
+	return writer
+}
+
+// takePendingRefusals takes, for an end of key's message, what its ledger writer has not yet
+// written, leaving the writer nothing more to write, and answers it with the writer's done, if a
+// writer runs.
+func (m *sessionRelays) takePendingRefusals(key dedupe.RefusalKey) (relayPendingRefusal, bool) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	pending := m.pendingRefusals[key]
+	if pending == nil {
+		return relayPendingRefusal{}, false
+	}
+	taken := *pending
+	pending.classes, pending.first, pending.last = 0, time.Time{}, time.Time{}
+	return taken, true
+}
+
+// recordRefusal is the one ledger writer of key's message, off onReply's callback
+// (sessionRelays.refusalWrites): it takes what the relay heard of the message's refusals since its
+// last write (queueRefusalLocked) and merges it into the message's record in the refusal ledger,
+// again while more comes, so the pod the session moves to ends the message with this history, and
+// returns once nothing is left to write. A record already emitted is left as it is. A ledger that
+// fails is logged at WARN: an end on this pod still carries the refusals, from the relay's own
+// entry.
+func (m *sessionRelays) recordRefusal(key dedupe.RefusalKey) {
 	defer m.refusalWrites.Done()
-	_, _, err := m.cfg.refusals.Change(dedupe.RefusalKey{StreamID: key.streamID, Seq: key.seq, SessionID: sessionID},
-		func(current dedupe.RefusalRecord, _ bool) (dedupe.RefusalRecord, bool) {
+	for {
+		m.framesMu.Lock()
+		pending := m.pendingRefusals[key]
+		merge := *pending
+		if merge.first.IsZero() {
+			delete(m.pendingRefusals, key)
+			close(pending.done)
+			m.framesMu.Unlock()
+			return
+		}
+		pending.classes, pending.first, pending.last = 0, time.Time{}, time.Time{}
+		m.framesMu.Unlock()
+		_, _, err := m.cfg.refusals.Change(key, func(current dedupe.RefusalRecord, _ bool) (dedupe.RefusalRecord, bool) {
 			if current.Emitted {
 				return current, false
 			}
-			return mergeRefusalRecord(current, classes, heardAt, heardAt), true
+			return mergeRefusalRecord(current, merge.classes, merge.first, merge.last), true
 		})
-	if err != nil {
-		m.logger.Warn(ledgerUnavailableLine, slog.String("operation", "refusal_history"), slog.String("session_id", sessionID),
-			slog.Uint64("stream_seq", key.seq), slog.String("error", err.Error()))
+		if err != nil {
+			m.logger.Warn(ledgerUnavailableLine, slog.String("operation", "refusal_history"), slog.String("session_id", key.SessionID),
+				slog.Uint64("stream_seq", key.Seq), slog.String("error", err.Error()))
+		}
 	}
+}
+
+// earlierTime is the earlier of a and b, where zero is none.
+func earlierTime(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// laterTime is the later of a and b, where zero is none.
+func laterTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // mergeRefusalRecord is record with classes added to its classes, in relayRefusalClasses' order,
@@ -261,14 +391,116 @@ func wallMillis(ms int64) time.Time {
 	return time.UnixMilli(ms)
 }
 
-// emitRefusedMessageEnd hands end to the relay's emitter: emitter, or, where none is set, the one
-// that writes the listener's log (relayLogEmitter), which every listener uses today.
+// emitRefusedMessageEnd is the one emitter of refused_message_end events: it writes the event as
+// one structured record of the listener's log, whose message is refused_message_end, and publishes
+// it to the stream (publishRefusedMessageEnd), the payload holding the same fields (refusedMessageEndFields).
 func (m *sessionRelays) emitRefusedMessageEnd(end relayMessageEnd) {
-	if m.emitter != nil {
-		m.emitter.refusedMessageEnd(end)
+	fields := refusedMessageEndFields(end)
+	attrs := []slog.Attr{
+		slog.String("session_id", fields.SessionID),
+		slog.String("stream_id", fields.StreamID),
+		slog.Uint64("stream_seq", fields.StreamSeq),
+		slog.String("classes", fields.Classes),
+		slog.String("end", fields.End),
+	}
+	if d := fields.DispatchDelivery; d != nil {
+		attrs = append(attrs, slog.Group("dispatch_delivery", slog.String("resource", d.Resource), slog.String("id", d.ID), slog.Int("attempt", d.Attempt)))
+	}
+	if fields.FirstRefusalAt != nil {
+		attrs = append(attrs, slog.Int64("first_refusal_at", *fields.FirstRefusalAt), slog.Int64("last_refusal_at", *fields.LastRefusalAt))
+	}
+	m.logger.Info(refusedMessageEndLine, attrs...)
+	m.publishRefusedMessageEnd(fields)
+}
+
+// The lines of a refused_message_end event (emitRefusedMessageEnd, publishRefusedMessageEnd).
+const (
+	// refusedMessageEndLine is the event's own structured record.
+	refusedMessageEndLine = "refused_message_end"
+	// refusedMessageEndUnpublishedLine is the WARN when the event's publish to the stream fails,
+	// with its cause, denied or failed, and the error.
+	refusedMessageEndUnpublishedLine = "session relay could not publish a refused message's end to the stream; its log record stands"
+)
+
+// refusedMessageEndEvent is the refused_message_end event's fields, as its log record names them
+// and as its published payload holds them: session_id, the session the message was relayed to;
+// stream_id and stream_seq, the stored message; dispatch_delivery, its resource (message or
+// comment), id and attempt, for a Dispatch delivery alone; classes, in the measurement's order,
+// "" for none; first_refusal_at and last_refusal_at, wall-clock milliseconds, only when a refusal
+// was heard; and end.
+type refusedMessageEndEvent struct {
+	SessionID        string                         `json:"session_id"`
+	StreamID         string                         `json:"stream_id"`
+	StreamSeq        uint64                         `json:"stream_seq"`
+	DispatchDelivery *refusedMessageEndDispatchItem `json:"dispatch_delivery,omitempty"`
+	Classes          string                         `json:"classes"`
+	FirstRefusalAt   *int64                         `json:"first_refusal_at,omitempty"`
+	LastRefusalAt    *int64                         `json:"last_refusal_at,omitempty"`
+	End              string                         `json:"end"`
+}
+
+// refusedMessageEndDispatchItem is the Dispatch delivery a refused message was.
+type refusedMessageEndDispatchItem struct {
+	Resource string `json:"resource"`
+	ID       string `json:"id"`
+	Attempt  int    `json:"attempt"`
+}
+
+// refusedMessageEndFields is end's fields (refusedMessageEndEvent).
+func refusedMessageEndFields(end relayMessageEnd) refusedMessageEndEvent {
+	fields := refusedMessageEndEvent{
+		SessionID: end.sessionID, StreamID: end.key.streamID, StreamSeq: end.key.seq,
+		Classes: relayRefusalClassNames(end.classes), End: end.end,
+	}
+	if end.dispatch.resource != "" {
+		fields.DispatchDelivery = &refusedMessageEndDispatchItem{Resource: end.dispatch.resource, ID: end.dispatch.id, Attempt: end.dispatch.attempt}
+	}
+	if !end.firstRefusalAt.IsZero() {
+		first, last := end.firstRefusalAt.UnixMilli(), end.lastRefusalAt.UnixMilli()
+		fields.FirstRefusalAt, fields.LastRefusalAt = &first, &last
+	}
+	return fields
+}
+
+// publishRefusedMessageEnd stores fields, a refused_message_end event, as an envelope from Envoy
+// on the session's subject of the refused-message end lane (bus.RefusedMessageEndSubject, the
+// session named by its token), whose payload is the fields' JSON, under the message id
+// envoy.refused_message_end.<session>.<stream id>.<sequence>, its dedupe key, so the stream keeps
+// one event of a message for its duplicate window whatever number of pods publish it. LINUX-2194's
+// recorder reads the lane. A publish that fails is not tried again: the log record stands, and the
+// failure is logged at WARN and counted on envoy_relay_refusal_events_unpublished_total by cause.
+func (m *sessionRelays) publishRefusedMessageEnd(fields refusedMessageEndEvent) {
+	if m.cfg.publishRefusedMessageEnd == nil {
 		return
 	}
-	relayLogEmitter{logger: m.logger}.refusedMessageEnd(end)
+	subject := bus.RefusedMessageEndSubject(dedupe.SessionToken(fields.SessionID))
+	msgID := "envoy.refused_message_end." + fields.SessionID + "." + fields.StreamID + "." + strconv.FormatUint(fields.StreamSeq, 10)
+	payload, _ := json.Marshal(fields)
+	item := contracts.Envelope{
+		EventID: keyedEventID(msgID),
+		// The event names its message by stream and sequence, so its source is its own message id.
+		SourceEventID:  msgID,
+		Source:         "envoy",
+		Topic:          subject,
+		DedupeKey:      msgID,
+		IssuedAt:       contracts.NowMillis(),
+		PayloadSummary: "Session " + fields.SessionID + " refused a message, which ended " + fields.End + ".",
+		Payload:        string(payload),
+		TraceID:        id.New(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), listenerSendRequestBudget)
+	defer cancel()
+	err := m.cfg.publishRefusedMessageEnd(ctx, subject, item, msgID)
+	if err == nil {
+		return
+	}
+	cause := "failed"
+	if errors.Is(err, bus.ErrPublishDenied) {
+		cause = "denied"
+	}
+	m.cfg.relayRefusalEventsUnpublished.Inc([2]string{"cause", cause})
+	m.logger.Warn(refusedMessageEndUnpublishedLine, slog.String("session_id", fields.SessionID), slog.String("stream_id", fields.StreamID),
+		slog.Uint64("stream_seq", fields.StreamSeq), slog.String("cause", cause), slog.String("error", err.Error()))
 }
 
 // claimMessageEndLocked records that key, a stored message of sessionID, ends now on this relay,
@@ -347,41 +579,6 @@ type relayMessageEnd struct {
 	firstRefusalAt time.Time
 	lastRefusalAt  time.Time
 	end            string
-}
-
-// relayEventEmitter takes each refused_message_end event a relay emits. The listener's log is the
-// one emitter today (relayLogEmitter); a recorder of Legion's events replaces it.
-type relayEventEmitter interface {
-	refusedMessageEnd(end relayMessageEnd)
-}
-
-// relayLogEmitter writes each event as one structured record of logger, whose message is
-// refused_message_end: session_id, stream_id and stream_seq; dispatch_delivery, its resource
-// (message or comment), id and attempt, for a Dispatch delivery alone; classes, in the
-// measurement's order, "" for none; first_refusal_at and last_refusal_at, wall-clock milliseconds,
-// only when a refusal was heard; and end.
-type relayLogEmitter struct {
-	logger *logging.Logger
-}
-
-func (e relayLogEmitter) refusedMessageEnd(end relayMessageEnd) {
-	attrs := []slog.Attr{
-		slog.String("session_id", end.sessionID),
-		slog.String("stream_id", end.key.streamID),
-		slog.Uint64("stream_seq", end.key.seq),
-		slog.String("classes", relayRefusalClassNames(end.classes)),
-		slog.String("end", end.end),
-	}
-	if end.dispatch.resource != "" {
-		attrs = append(attrs, slog.Group("dispatch_delivery",
-			slog.String("resource", end.dispatch.resource),
-			slog.String("id", end.dispatch.id),
-			slog.Int("attempt", end.dispatch.attempt)))
-	}
-	if !end.firstRefusalAt.IsZero() {
-		attrs = append(attrs, slog.Int64("first_refusal_at", end.firstRefusalAt.UnixMilli()), slog.Int64("last_refusal_at", end.lastRefusalAt.UnixMilli()))
-	}
-	e.logger.Info("refused_message_end", attrs...)
 }
 
 // relayDispatchDelivery is the Dispatch delivery a stored message is: the resource, a message or a

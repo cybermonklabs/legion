@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The listener's new refused-message end lane, `notifications.envoy.refused_message_end.`, is one
+  of the listener's own: `reachesPrivateStreamSubject` counts a topic under it, the session's own
+  included, so a host registers none, and the publish tool's description names it among the topics
+  the listener refuses a publish to.
+time: 2026-12-17T07:48:14Z
+custom:
+  Issue: INFRA-9217

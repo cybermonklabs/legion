@@ -742,7 +742,7 @@ func newUnitRelays(clk clock.Clock) (*sessionRelays, *logtest.Buffer) {
 // unitRelayConfig is the delivery configuration of a relay set a row builds itself: an in-process
 // refusal ledger, an edge listener's, which every refusal and every end the row drives writes.
 func unitRelayConfig() listenerDeliveryHandlerConfig {
-	return listenerDeliveryHandlerConfig{refusals: dedupe.NewMemoryRefusals(listenerStateMaxAge)}
+	return listenerDeliveryHandlerConfig{refusals: dedupe.NewMemoryRefusals(refusalsMaxAge, time.Now)}
 }
 
 // A refused:<class> reply on a frame the relay awaits for the session its subject names records the

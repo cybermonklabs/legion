@@ -15,7 +15,8 @@
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
     "notifications.envoy.resume.>",
-    "notifications.envoy.takeover.>"
+    "notifications.envoy.takeover.>",
+    "notifications.envoy.refused_message_end.>"
   ],
   "builders": [
     {
@@ -245,6 +246,12 @@
       "ok": true
     },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.refused_message_end.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     {
       "subject": "notifications.envoy.takeover.legion-priv-priv-1-architect.ses_a.0123",
       "project": "PRIV",

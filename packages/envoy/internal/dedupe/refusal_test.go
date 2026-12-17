@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // testRefusalKey is a stored message relayed to a session whose id is no key token as it stands.
@@ -31,8 +32,8 @@ func addClass(class string, seen *[]RefusalRecord) RefusalChange {
 // and writes nothing for a change that answers no write.
 func TestRefusals_AChangeReadsTheRecordTheLastWriteLeft(t *testing.T) {
 	ledgers := map[string]func(t *testing.T) Refusals{
-		"kv":     func(t *testing.T) Refusals { return NewKVRefusals(openTestBucket(t), testDurable) },
-		"memory": func(*testing.T) Refusals { return NewMemoryRefusals(time.Minute) },
+		"kv":     func(t *testing.T) Refusals { return NewKVRefusals(openTestRefusalsBucket(t), testDurable) },
+		"memory": func(*testing.T) Refusals { return NewMemoryRefusals(time.Minute, time.Now) },
 	}
 	for name, open := range ledgers {
 		t.Run(name, func(t *testing.T) {
@@ -61,14 +62,14 @@ func TestRefusals_AChangeReadsTheRecordTheLastWriteLeft(t *testing.T) {
 	}
 }
 
-// A KV record is the machine's ledger key, `delivery.<durable>.<first 32 hex of sha256("refusal",
-// NUL, stream id, NUL, sequence)>.<session token>`, so the grant of a machine's ledger keys covers
-// it, and its value is the record's JSON.
-func TestKVRefusals_ARecordIsAKeyOfTheMachinesLedger(t *testing.T) {
-	kv := openTestBucket(t)
+// A KV record is a key of the refusals bucket, `refusal.<durable>.<first 32 hex of sha256(stream id,
+// NUL, sequence)>.<session token>` (bus.RefusalPrefix), so a grant scopes a machine's records to the
+// machine, and its value is the record's JSON.
+func TestKVRefusals_ARecordIsAKeyOfTheMachinesRefusals(t *testing.T) {
+	kv := openTestRefusalsBucket(t)
 	ledger := NewKVRefusals(kv, testDurable)
 	key := ledger.Key(testRefusalKey)
-	want := regexp.MustCompile(`^` + regexp.QuoteMeta(bus.ListenerLedgerPrefix(testDurable)) + `[0-9a-f]{32}\.=[0-9a-f]{32}$`)
+	want := regexp.MustCompile(`^` + regexp.QuoteMeta(bus.RefusalPrefix(testDurable)) + `[0-9a-f]{32}\.=[0-9a-f]{32}$`)
 	if !want.MatchString(key) || key != ledger.Key(testRefusalKey) || key == ledger.Key(RefusalKey{StreamID: "stream-a", Seq: 8, SessionID: "ses.dotted"}) {
 		t.Fatalf("the key is %q, want one of the machine's ledger keys, %s, the same for one message and another for the next", key, want)
 	}
@@ -118,7 +119,7 @@ func (b *racingBucket) Get(key string) (nats.KeyValueEntry, error) {
 // finds the record changed reads it again and makes its change on the other's, so the record holds
 // both, and a change that flips a flag flips it once.
 func TestKVRefusals_AWriteThatLosesARaceReadsTheRecordAgain(t *testing.T) {
-	kv := openTestBucket(t)
+	kv := openTestRefusalsBucket(t)
 	key := RefusalKey{StreamID: "stream-a", Seq: 9, SessionID: "ses_race"}
 	if _, _, err := NewKVRefusals(kv, testDurable).Change(key, func(RefusalRecord, bool) (RefusalRecord, bool) {
 		return RefusalRecord{Classes: []string{"busy"}}, true
@@ -165,8 +166,7 @@ func TestKVRefusals_AWriteThatLosesARaceReadsTheRecordAgain(t *testing.T) {
 // key nobody wrote for its age.
 func TestMemoryRefusals_ARecordLastsItsAgeFromItsLastWrite(t *testing.T) {
 	now := time.Unix(1000, 0)
-	ledger := NewMemoryRefusals(time.Minute)
-	ledger.now = func() time.Time { return now }
+	ledger := NewMemoryRefusals(time.Minute, func() time.Time { return now })
 	var seen []RefusalRecord
 	if _, _, err := ledger.Change(testRefusalKey, addClass("busy", &seen)); err != nil {
 		t.Fatalf("write: %v", err)
@@ -195,9 +195,12 @@ func TestMemoryRefusals_ARecordLastsItsAgeFromItsLastWrite(t *testing.T) {
 // A joining ledger keeps its records in memory until it joins the machine's KV ledger, and makes
 // every change there from then on.
 func TestJoiningRefusals_AJoinMovesEveryChangeToTheKVLedger(t *testing.T) {
-	kv := openTestBucket(t)
+	kv := openTestRefusalsBucket(t)
 	shared := NewKVRefusals(kv, testDurable)
 	joining := NewJoiningRefusals(time.Minute)
+	if joining.Joined() != nil {
+		t.Fatal("a joining ledger names a joined ledger before its join")
+	}
 	key := RefusalKey{StreamID: "stream-a", Seq: 10, SessionID: "ses_join"}
 	var seen []RefusalRecord
 	if _, _, err := joining.Change(key, addClass("busy", &seen)); err != nil {
@@ -207,6 +210,9 @@ func TestJoiningRefusals_AJoinMovesEveryChangeToTheKVLedger(t *testing.T) {
 		t.Fatal("a change before the join wrote the KV ledger")
 	}
 	joining.Join(shared)
+	if joining.Joined() != shared {
+		t.Fatalf("the joining ledger names %v as joined, want the KV ledger it joined", joining.Joined())
+	}
 	if _, _, err := joining.Change(key, addClass("switch", &seen)); err != nil {
 		t.Fatalf("write after the join: %v", err)
 	}
@@ -214,4 +220,26 @@ func TestJoiningRefusals_AJoinMovesEveryChangeToTheKVLedger(t *testing.T) {
 	if err != nil || !slices.Equal(record.Classes, []string{"switch"}) {
 		t.Fatalf("the KV ledger holds %+v (%v) after the join, want the change made after it alone", record, err)
 	}
+}
+
+// openTestRefusalsBucket opens the refusals bucket on the test's NATS as the listener does, keeping
+// a record for the stream's duplicate window.
+func openTestRefusalsBucket(t *testing.T) bus.KeyValue {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{
+		Bucket:  bus.RefusalsBucket,
+		History: 1,
+		TTL:     72 * time.Hour,
+		Storage: nats.FileStorage,
+	})
+	if err != nil {
+		t.Fatalf("open the refusals bucket: %v", err)
+	}
+	return kv
 }

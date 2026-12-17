@@ -62,8 +62,9 @@ var errRelayTermOver = errors.New("this pod's receive term is over, or another p
 // with the entry's history where one stands, else with the history the ledger holds, which a pod
 // the session left, or an eviction here, left there. A left mark ends nothing and emits no event:
 // the entry keeps the message's refusals for the mark of its next copy. Both reports come before
-// the ack, so a reader that saw the ack sees the lines.
-func (m *sessionRelays) markUndeliverable(frame *relayFrame) {
+// the ack, so a reader that saw the ack sees the lines. refused says the relay heard the session
+// refuse the message (its entry, or a refusal reply on frame), which the letter's reason follows.
+func (m *sessionRelays) markUndeliverable(frame *relayFrame, refused bool) {
 	defer m.undeliverables.Done()
 	recipient := frame.run.sessionID
 	item := frame.envelope()
@@ -71,7 +72,7 @@ func (m *sessionRelays) markUndeliverable(frame *relayFrame) {
 	var failure error
 	if relayUndeliverableOwed(recipient, frame.subject, item) {
 		key := relayUndeliverableKey(recipient, frame.streamID, frame.streamSeq)
-		letter := relayUndeliverableLetter(recipient, frame.storedAt, item, key)
+		letter := relayUndeliverableLetter(recipient, frame.storedAt, item, key, refused)
 		if failure = deadLetterRefusal(item.SourceSession, letter); failure != nil {
 			result = relayUndeliverableRefused
 		} else {
@@ -136,14 +137,23 @@ func relayUndeliverableKey(recipient, streamID string, seq uint64) string {
 // envelope from source envoy on the sender's agent subject, with no source_session of its own,
 // source_event_id naming the message, and an event id that is key's (keyedEventID). Its text names
 // the recipient, the message's event id, the message (keptCopyNamed), when the stream stored it,
-// why Envoy did not deliver it, and tells the sender to send it again as a new message.
-func relayUndeliverableLetter(recipient string, storedAt time.Time, item contracts.Envelope, key string) contracts.Envelope {
+// why Envoy did not deliver it, and tells the sender to send it again as a new message. The reason
+// is what the relay heard: refused, the session refused the message for longer than Envoy waits;
+// else no refusal came, so the client gave the message up because it reached the session after a
+// later message of the session, which the session had taken.
+func relayUndeliverableLetter(recipient string, storedAt time.Time, item contracts.Envelope, key string, refused bool) contracts.Envelope {
+	reason, summary := "The session refused the message for longer than Envoy waits. The session gets the messages after it.",
+		"the session refused it for longer than Envoy waits."
+	if !refused {
+		reason, summary = "The message reached the session after a later message of the session, which the session had taken, and a session takes its messages in order.",
+			"it reached the session after a later message, and a session takes its messages in order."
+	}
 	text := strings.Join([]string{
 		"Envoy did not deliver a message that you sent to session " + recipient + ".",
 		"The event ID of the message is " + item.EventID + ".",
 		keptCopyNamed(item),
 		"Envoy stored the message at " + storedAt.UTC().Format(time.RFC3339) + ".",
-		"The session refused the message for longer than Envoy waits. The session gets the messages after it.",
+		reason,
 		deadLetterNewKey,
 	}, "\n")
 	return contracts.Envelope{
@@ -153,7 +163,7 @@ func relayUndeliverableLetter(recipient string, storedAt time.Time, item contrac
 		Topic:          contracts.LegacyAgentSubject(item.SourceSession),
 		DedupeKey:      key,
 		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "Envoy did not deliver your message to session " + recipient + ": the session refused it for longer than Envoy waits.",
+		PayloadSummary: "Envoy did not deliver your message to session " + recipient + ": " + summary,
 		Payload:        text,
 		TraceID:        id.New(),
 	}

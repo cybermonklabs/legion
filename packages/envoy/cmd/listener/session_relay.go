@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -629,10 +630,15 @@ type sessionRelays struct {
 	// run off its goroutine (markUndeliverable), counted as lines is and for the same reason, and
 	// waited for by a stop. Each ends once it has acked its message, or once its run's context ends.
 	undeliverables inflight
-	// refusalWrites counts the refusals onReply heard whose write to the refusal ledger runs off its
+	// refusalWrites counts the writers of refusals to the refusal ledger that run off onReply's
 	// goroutine (recordRefusal), counted as lines is and for the same reason, and waited for by a
 	// stop, so the pod a session moves to finds each refusal this one heard.
 	refusalWrites inflight
+	// pendingRefusals holds, for each message whose ledger writer runs (recordRefusal), the
+	// refusals heard since that writer took the last ones (queueRefusalLocked): one writer per
+	// message, so a client stuck in a reply loop costs the ledger's bucket one write in flight per
+	// message, whatever number of replies it sends. Under framesMu.
+	pendingRefusals map[dedupe.RefusalKey]*relayPendingRefusal
 	// runStarts numbers the runs start makes (relayRun.startID). Only the loop reads or writes it.
 	runStarts uint64
 
@@ -649,10 +655,6 @@ type sessionRelays struct {
 	// deliveryEvents, when not nil, receives each delivery event once reportDelivery has written
 	// it. Nothing outside a test sets it.
 	deliveryEvents func(relayDeliveryEvent)
-	// emitter takes each refused_message_end event (emitRefusedMessageEnd); nil, as every
-	// listener sets it today, writes the event to the listener's log (relayLogEmitter). A recorder
-	// of Legion's events replaces it.
-	emitter relayEventEmitter
 	// stalls watches, on the wall clock, for stretches the listener process was not scheduled
 	// (relayStallWatch); the receipt wait does not count one against a frame (relayNATS).
 	stalls relayStallWatch
@@ -990,25 +992,32 @@ func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]
 }
 
 // endRefusal ends the refused message of sessionID at seq on the stream streamID, which the relay
-// ended itself rather than send the session a frame of it, if the session refused it: no answer
-// of the session's can end it now. Its line names how (relayRefusalEndKeptLane,
+// ended itself rather than send the session a frame of it: no answer of the session's can end it
+// now. When this pod holds the message's entry, its line names how (relayRefusalEndKeptLane,
 // relayRefusalEndEdgeWithheld, relayRefusalEndTooLarge), and the end emits the message's
-// refused_message_end event through the refusal ledger. It runs on the relay's own goroutine,
-// which writes its other lines too: the ledger's read and write delays only this session's run,
-// and only for a message the session refused.
-func (m *sessionRelays) endRefusal(sessionID, streamID string, seq uint64, end string) {
+// refused_message_end event through the refusal ledger. When it holds none and the message comes
+// again (delivered, its delivery count, at least 2), the session may have refused it under
+// another pod, or here before an eviction dropped its entry, so the end reads the ledger as a done
+// of such a message does (relayUnheldMessageEnded), naming the Dispatch delivery data is, and
+// emits for a record a refusal made. It runs on the relay's own goroutine, which writes its other
+// lines too: the ledger's read and write delays only this session's run, and only for a message
+// that comes again or that the session refused.
+func (m *sessionRelays) endRefusal(sessionID, streamID string, seq, delivered uint64, data []byte, end string) {
 	key := relayRefusal{streamID: streamID, seq: seq}
 	m.framesMu.Lock()
 	refusals := m.refusals[sessionID]
 	refused, held := refusals[key]
-	emit := held && m.claimMessageEndLocked(sessionID, key)
+	emit := (held || delivered >= 2) && m.claimMessageEndLocked(sessionID, key)
 	delete(refusals, key)
 	if len(refusals) == 0 {
 		delete(m.refusals, sessionID)
 	}
 	m.framesMu.Unlock()
-	if held {
+	switch {
+	case held:
 		m.reportDelivery(refusedFrameEndedEvent(sessionID, key, refused, refused.delivered, end, m.clk().Now(), emit))
+	case emit:
+		m.reportDelivery(unheldMessageEndedEvent(sessionID, key, relayDispatchDeliveryOf(data), end, relayHeardRefusals{}))
 	}
 }
 
@@ -1493,12 +1502,15 @@ type relayFrame struct {
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
 	// frame's reply subject, so a frame has one summary logged whatever is sent after it.
 	summaryHeard bool
-	// heardRefusal is set, under framesMu, once a refusal's class or a refusal summary came on the
-	// frame's reply subject. A done of the frame whose message the relay holds no entry of reads the
-	// refusal ledger when it is set, so a message whose entry a refusal past the cap dropped
-	// (makeRefusalRoom) still ends with its history: a client that gives a refused frame to its
-	// host again answers that same frame, on its first delivery.
-	heardRefusal bool
+	// heard is what the client's refusal replies on the frame's reply subject said, under framesMu:
+	// the classes of each refused:<class> and of a refusal summary, and the wall-clock times of the
+	// first and last refusal they name (relayHeardRefusals). A done of the frame whose message the
+	// relay holds no entry of reads the refusal ledger when it heard any, so a message whose entry
+	// a refusal past the cap dropped (makeRefusalRoom) still ends with its history: a client that
+	// gives a refused frame to its host again answers that same frame, on its first delivery. With
+	// the ledger down, the end emits what the frame heard; and a dead letter says the session
+	// refused the message only when the frame, or the message's entry, heard a refusal.
+	heard relayHeardRefusals
 	// gapMark is the repository gap mark the frame carried (the owed mark publishFrame was given),
 	// "" for a frame that carried none and for a stream retention gap. The relay clears the mark
 	// when it publishes the frame; a nak means the session did not take it (a slow consumer, or the
@@ -3073,7 +3085,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// its refusals.
 		if taken, ended := m.takeOverFrame(ctx, sessionID, msg); taken {
 			if ended {
-				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, msg.Delivered, msg.Data, relayRefusalEndKeptLane)
 			}
 			continue
 		}
@@ -3370,7 +3382,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
-	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
+	m.endRefusal(sessionID, streamID, msg.StreamSeq, msg.Delivered, msg.Data, relayRefusalEndEdgeWithheld)
 	m.logger.Info("edge listener withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
@@ -3531,7 +3543,7 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 			slog.String("error", err.Error()))
 		return false
 	}
-	m.endRefusal(run.sessionID, streamID, msg.StreamSeq, relayRefusalEndTooLarge)
+	m.endRefusal(run.sessionID, streamID, msg.StreamSeq, msg.Delivered, msg.Data, relayRefusalEndTooLarge)
 	if !m.passed.first(run.sessionID, streamID, msg.StreamSeq) {
 		return true
 	}
@@ -3862,18 +3874,19 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if isClass {
 		now, wall := m.clk().Now(), time.Now()
 		evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now, wall))
-		frame.heardRefusal = true
-		// Counted while framesMu is held, as each line is (sessionRelays.refusalWrites).
-		m.refusalWrites.Add()
+		frame.heard.add(1<<class, wall, wall)
+		writer := m.queueRefusalLocked(sessionID, frame, 1<<class, wall)
 		m.framesMu.Unlock()
 		evicted.write(m, sessionID, now)
-		go m.recordRefusal(sessionID, relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}, 1<<class, wall)
+		if writer {
+			go m.recordRefusal(relayRefusalKey(sessionID, frame))
+		}
 		return
 	}
 	if isSummary {
 		first := !frame.summaryHeard
 		frame.summaryHeard = true
-		frame.heardRefusal = true
+		frame.heard.addSummary(summary, time.Now())
 		if first {
 			// Counted while framesMu is held, where the line is decided (sessionRelays.lines).
 			m.lines.Add()
@@ -3905,25 +3918,32 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		evicted      relayEvictedLine
 		notedAt      time.Time
 		notedWall    time.Time
+		nakWriter    bool
+		unheldHeard  relayHeardRefusals
+		markRefused  bool
 	)
 	switch reply {
 	case relayReplyNak:
 		notedAt, notedWall = m.clk().Now(), time.Now()
 		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, notedWall))
-		// Counted while framesMu is held, as each line is (sessionRelays.refusalWrites).
-		m.refusalWrites.Add()
+		nakWriter = m.queueRefusalLocked(sessionID, frame, 0, notedWall)
 	case relayReplyDone:
 		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine {
 			takenAt = m.clk().Now()
 			takenEmit = m.claimMessageEndLocked(sessionID, takenKey)
 			// Counted while framesMu is held, where the line is decided (sessionRelays.lines).
 			m.lines.Add()
-		} else if frame.delivered >= 2 || frame.heardRefusal {
+		} else if frame.delivered >= 2 || frame.heard.any() {
 			if unheldEnd = m.claimMessageEndLocked(sessionID, takenKey); unheldEnd {
+				unheldHeard = frame.heard
 				m.lines.Add()
 			}
 		}
 	case relayReplyUndeliverable:
+		// Whether the session refused the message, which the dead letter says, or gave it up
+		// unrefused because it came after a later message (relayUndeliverableLetter).
+		_, markRefused = m.refusals[sessionID][relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}]
+		markRefused = markRefused || frame.heard.any()
 		// Counted while framesMu is held, as each line is, so a stop that reads the count after
 		// this decision waits for it (sessionRelays.undeliverables).
 		m.undeliverables.Add()
@@ -3957,15 +3977,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		case relayReplyUndeliverable:
 			// The dead letter is a publish to the stream, which can be slow or be tried again for
 			// seconds, so it runs off this callback, which carries every session's receipts.
-			go m.markUndeliverable(frame)
+			go m.markUndeliverable(frame, markRefused)
 		}
 		if err != nil {
 			m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 		}
 	}
 	evicted.write(m, sessionID, notedAt)
-	if reply == relayReplyNak {
-		go m.recordRefusal(sessionID, relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}, 0, notedWall)
+	if nakWriter {
+		go m.recordRefusal(relayRefusalKey(sessionID, frame))
 	}
 	if takenLine {
 		go func() {
@@ -3976,7 +3996,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if unheldEnd {
 		go func() {
 			defer m.lines.Done()
-			m.reportDelivery(unheldMessageEndedEvent(sessionID, takenKey, relayDispatchDeliveryOf(frame.data)))
+			m.reportDelivery(unheldMessageEndedEvent(sessionID, takenKey, relayDispatchDeliveryOf(frame.data), relayReplyDone, unheldHeard))
 		}()
 	}
 }

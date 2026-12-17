@@ -705,3 +705,55 @@ func TestRelayUndeliverableStopWaitsForItsWork(t *testing.T) {
 		t.Fatalf("envoy_relay_undeliverable_total counts %d left, want 1", left)
 	}
 }
+
+// The dead letter says why Envoy did not deliver the message, by what the relay heard on its frame:
+// a refusal's class, or a refusal summary whose end is undeliverable, means the session refused it
+// for longer than Envoy waits; a frame given up with no refusal heard came after a later message
+// of the session, which the session took first, and the letter says that instead.
+func TestTheDeadLetterSaysWhyByWhatTheRelayHeard(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		heard   []string
+		refused bool
+	}{
+		{name: "a refusal's class", heard: []string{"refused:busy"}, refused: true},
+		{name: "a summary ending undeliverable", heard: []string{"refusal:undeliverable:30000:29000:5:busy"}, refused: true},
+		{name: "no refusal: a frame that came after a later one", refused: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, _ := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+			run := &relayRun{sessionID: "ses_dead_letter_text", startID: 1, ctx: context.Background()}
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(run.sessionID), "dead-letter-text-"+id.New())
+			item.SourceSession = "ses_dead_letter_text_from"
+			const token = "TOKENOFTHEDEADLETTERTEXT0007"
+			acker := heldUnitFrameOf(m, run, token, "stream-1", 7, 1, marshalListenerEnvelope(t, item))
+			m.frames[token].subject = item.Topic
+			var mu sync.Mutex
+			var letters []contracts.Envelope
+			m.cfg.publishDeadLetter = func(_ context.Context, _ string, letter contracts.Envelope, _ string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				letters = append(letters, letter)
+				return nil
+			}
+			for _, reply := range row.heard {
+				replyUnit(m, run.sessionID, token, reply)
+			}
+			replyUnit(m, run.sessionID, token, relayReplyUndeliverable)
+			awaitUndeliverableAcked(t, m, acker)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(letters) != 1 {
+				t.Fatalf("the relay published %d dead letters, want 1", len(letters))
+			}
+			text := letters[0].Payload + "\n" + letters[0].PayloadSummary
+			refusedText, laterText := strings.Contains(text, "refused the message"), strings.Contains(text, "after a later message")
+			if refusedText != row.refused || laterText == row.refused {
+				t.Fatalf("the dead letter says:\n%s\nwant it to say the session refused the message: %v; that it came after a later message: %v", text, row.refused, !row.refused)
+			}
+		})
+	}
+}
