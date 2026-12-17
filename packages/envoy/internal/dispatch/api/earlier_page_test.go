@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -12,25 +13,48 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
-// Every row of the route table runs on the context routeContext makes (routeHandler, the one
-// place a row's chain is built), and that context says whether its request is an earlier page's
-// (webcaps.EarlierPage): one that names its build and not the capability. A page that names the
-// capability, and a caller that names no build, are no earlier page.
+// Every row of the route table runs on the context routeContext makes, since routeHandler, the one
+// place a row's chain is built, wraps every row in it; that context says whether its request is an
+// earlier page's (webcaps.EarlierPage): one that names its build and not the capability. A page
+// that names the capability, and a caller that names no build, are no earlier page. One row, GET
+// /api/v1/issues/{key}, is mounted through the chain register builds (routeHandler) with its
+// handler replaced by a recorder, as the as_of walk mounts every row
+// (TestEveryRowThatDoesNotAnswerAsOfRefusesIt), so a chain that dropped routeContext fails here.
 func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	t.Parallel()
-	var earlier []bool
-	handler := routeContext(func(_ http.ResponseWriter, r *http.Request) {
-		earlier = append(earlier, webcaps.EarlierPage(r.Context()))
-	})
-	for _, capabilities := range []string{"", contracts.WebCapabilityDocumentDelete} {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/CORE-1", nil)
-		request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-a.js")
-		if capabilities != "" {
-			request.Header.Set(contracts.DispatchWebCapabilitiesHeader, capabilities)
-		}
-		handler(httptest.NewRecorder(), request)
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	const name = "GET /api/v1/issues/{key}"
+	table := readOnlyTable()
+	index := slices.IndexFunc(table, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name })
+	if index < 0 {
+		t.Fatalf("the route table holds no row %s", name)
 	}
-	handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/issues/CORE-1", nil))
+	route := table[index]
+	var earlier []bool
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		earlier = append(earlier, webcaps.EarlierPage(r.Context()))
+		w.WriteHeader(http.StatusNoContent)
+	}
+	chain := served.routeHandler(route)
+	for _, sender := range []struct{ build, capabilities string }{
+		{build: "/assets/index-a.js"},
+		{build: "/assets/index-a.js", capabilities: contracts.WebCapabilityDocumentDelete},
+		{},
+	} {
+		request := asOfProbe(route, "")
+		if sender.build != "" {
+			request.Header.Set(contracts.DispatchWebBuildHeader, sender.build)
+		}
+		if sender.capabilities != "" {
+			request.Header.Set(contracts.DispatchWebCapabilitiesHeader, sender.capabilities)
+		}
+		response := httptest.NewRecorder()
+		chain.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("%s answered %d %s for a request naming build %q and capabilities %q, want the recorder's 204",
+				name, response.Code, strings.TrimSpace(response.Body.String()), sender.build, sender.capabilities)
+		}
+	}
 	if want := []bool{true, false, false}; !slices.Equal(earlier, want) {
 		t.Fatalf("an earlier page's, a current page's and an agent's request read as earlier pages' %v, want %v", earlier, want)
 	}

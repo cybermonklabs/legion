@@ -69,8 +69,10 @@ type Settings struct {
 	EarlierPageClose4410 bool `json:"earlier_page_close_4410"`
 }
 
-// Set makes s hold settings, every switch at once, so a member settings leaves out turns its check
-// back on. s is a test's switches, never production's nil.
+// Set replaces every switch with settings, so a member settings leaves out turns its check back on.
+// Each switch is stored on its own, so a reader that runs during Set can see some switches changed
+// and others not: set them while no check they steer runs. s is a test's switches, never
+// production's nil.
 func (s *Switches) Set(settings Settings) {
 	s.capabilityCheckOff.Store(settings.CapabilityCheckOff)
 	s.deleteCountFenceOff.Store(settings.DeleteCountFenceOff)
