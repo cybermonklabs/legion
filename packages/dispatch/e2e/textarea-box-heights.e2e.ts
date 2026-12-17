@@ -12,9 +12,19 @@ interface Heights {
   readonly field: number;
 }
 
-/** Each box's heights at rest at `main`'s client, in CSS pixels at 1280 by 844, as this row
- *  printed them there. */
-const MAIN_HEIGHTS: Partial<Record<Box, Heights>> = {};
+/** Each box's heights at rest at `main`'s client (`d452b82d`), in CSS pixels at 1280 by 844, as
+ *  this row printed them there. */
+const MAIN_HEIGHTS: Partial<Record<Box, Heights>> = {
+  "agent live composer": { box: 61, field: 44 },
+  "ask answer": { box: 446.375, field: 96 },
+  broadcast: { box: 286, field: 96 },
+  comment: { box: 206, field: 96 },
+  "decline note": { box: 312, field: 96 },
+  "issue page composer": { box: 54, field: 26 },
+  message: { box: 38, field: 26 },
+  reason: { box: 518, field: 96 },
+  reply: { box: 152, field: 44 },
+};
 
 // SLOW(>=2s): Opens each of the nine boxes at rest in a page of its own and measures it.
 test("each box at rest is no taller than at main", async ({ page }) => {
