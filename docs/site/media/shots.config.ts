@@ -19,8 +19,8 @@ const NARROWER = [
 async function seedPendingMachineLogin(): Promise<void> {
   // Imported late, as `harness.ts` imports every e2e module: it reads the harness's ports when
   // first evaluated, which hold only once the harness has started.
-  const { setMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
-  await setMachineLogins([
+  const { seedMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
+  await seedMachineLogins([
     {
       code: "WXYZ-4321",
       record: {
