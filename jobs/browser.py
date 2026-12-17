@@ -26,7 +26,8 @@ manifests>, "labels": [...]}`, the label of each row it selected. At the checkou
    kept-task cases, marker-padding cases, new-item-marker cases, container-boundary cases, the
    key-response rows at 20, 40 and 80 topics, on the 40-copy alternating outline and on paragraphs
    of 20,000 and 32,000 characters, each head row at 40 topics, 40 copies or a paragraph followed
-   by its row on main's client, the quoted-chain observation rows and the four parts of the
+   by its row on main's client, the nest rows on the five deepest mark nests within 32,000
+   characters, the quoted-chain observation rows and the four parts of the
    headless editor's browser sample) against the checkout's own client, or main's where the group
    names dist-main: each must pass;
 6. each control row of browser-controls.json in the shard against its control client: `expect` 0

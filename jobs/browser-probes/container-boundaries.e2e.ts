@@ -1,6 +1,7 @@
 /** @stack real */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { blockValues, gfmItems, gfmTree, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
+import { micromarkBlocks } from "../web/src/features/conversation/textarea-list-box-reading";
 import { listNewlineEdit } from "../web/src/features/conversation/textarea-list-newline";
 import { expect, test, type Locator } from "./test";
 import { caret, openBox } from "./textarea-lists";
@@ -1653,8 +1654,11 @@ function paragraphAfter(before: string, caret: number): Written {
   return edit === undefined ? mainParagraphAfter(before, caret) : { caret: edit.caret, text: before.slice(0, edit.start) + edit.text + before.slice(edit.end) };
 }
 
-async function warmParagraph(field: Locator, split: ParagraphSplit, afterKey: ParagraphAfter) {
-  const { text: before, caret: at } = paragraphText(split, 400, "warm");
+async function warmParagraph(
+  field: Locator,
+  { text: before, caret: at }: Written,
+  afterKey: ParagraphAfter
+) {
   await field.fill(before);
   await caret(field, at);
   await field.press("Enter");
@@ -1662,9 +1666,14 @@ async function warmParagraph(field: Locator, split: ParagraphSplit, afterKey: Pa
   await expect(field).toBeFocused();
 }
 
-async function measureParagraphKey(field: Locator, split: ParagraphSplit, characters: number, salt: string, afterKey: ParagraphAfter) {
-  const { text: before, caret: at } = paragraphText(split, characters, salt);
-  expect(before.length).toBe(characters);
+async function measureParagraphKey(
+  field: Locator,
+  workload: string,
+  count: number,
+  { text: before, caret: at }: Written,
+  afterKey: ParagraphAfter,
+  reads?: { readonly readMs: number; readonly readsPerPress: number }
+) {
   const after = afterKey(before, at);
   await field.fill(before);
   await caret(field, at);
@@ -1673,7 +1682,17 @@ async function measureParagraphKey(field: Locator, split: ParagraphSplit, charac
   expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
   const reading = await timedPress(field, "Enter");
   const { actual, ...timing } = reading;
-  console.log("OUTLINE_KEY_TIMING " + JSON.stringify({ workload: PARAGRAPH_SPLITS[split].workload, count: characters, key: "Enter", actualLength: actual.length, ...timing }));
+  console.log(
+    "OUTLINE_KEY_TIMING " +
+      JSON.stringify({
+        workload,
+        count,
+        key: "Enter",
+        actualLength: actual.length,
+        ...reads,
+        ...timing,
+      })
+  );
   expect(reading.trusted).toBe(true);
   expect(reading.effect).toBe("input");
   expect(actual).toBe(after.text);
@@ -1687,10 +1706,18 @@ async function measureParagraphKey(field: Locator, split: ParagraphSplit, charac
 /** Enter's answer at the 90th percentile on `split`'s paragraph of `characters` characters: ten
  *  presses, each on a fresh text, and the ninth time in order, logged with all ten. */
 async function measureParagraphKeyTen(field: Locator, split: ParagraphSplit, characters: number, afterKey: ParagraphAfter) {
+  const { workload } = PARAGRAPH_SPLITS[split];
   const times: number[] = [];
-  for (let press = 0; press < 10; press++) times.push((await measureParagraphKey(field, split, characters, crypto.randomUUID(), afterKey)).elapsedMs);
+  for (let press = 0; press < 10; press++) {
+    const written = paragraphText(split, characters, crypto.randomUUID());
+    expect(written.text.length).toBe(characters);
+    const reading = await measureParagraphKey(field, workload, characters, written, afterKey);
+    times.push(reading.elapsedMs);
+  }
   const ninth = [...times].sort((a, b) => a - b)[8];
-  console.log("OUTLINE_KEY_P90 " + JSON.stringify({ workload: PARAGRAPH_SPLITS[split].workload, count: characters, key: "Enter", times, ninth }));
+  console.log(
+    "OUTLINE_KEY_P90 " + JSON.stringify({ workload, count: characters, key: "Enter", times, ninth })
+  );
   return ninth;
 }
 
@@ -1703,7 +1730,7 @@ for (const characters of [20000, 32000]) {
       test.slow();
       const world = await seedWritingBoxes();
       const { field } = await openBox(page, world, "comment");
-      await warmParagraph(field, split, paragraphAfter);
+      await warmParagraph(field, paragraphText(split, 400, "warm"), paragraphAfter);
       expect(await measureParagraphKeyTen(field, split, characters, paragraphAfter)).toBeLessThanOrEqual(200);
     });
 
@@ -1712,8 +1739,109 @@ for (const characters of [20000, 32000]) {
       test.slow();
       const world = await seedWritingBoxes();
       const { field } = await openBox(page, world, "comment");
-      await warmParagraph(field, split, mainParagraphAfter);
+      await warmParagraph(field, paragraphText(split, 400, "warm"), mainParagraphAfter);
       await measureParagraphKeyTen(field, split, characters, mainParagraphAfter);
     });
   }
+}
+
+/** A nest of marks at depth `n`: its text and the caret Enter splits it at. */
+type Nest = (n: number) => [string, number];
+
+const alternating = (n: number, a: string, b: string): [string, number] => {
+  const open = Array.from({ length: n }, (_, i) => `${i % 2 === 0 ? a : b}w${i} `).join("");
+  const close = Array.from({ length: n }, (_, i) => (i % 2 === 0 ? a : b))
+    .reverse()
+    .join("");
+  const head = `- a ${open}k`;
+  return [`${head} m${close} b`, head.length];
+};
+const letter = (i: number) => String.fromCharCode(97 + (i % 26));
+
+const NESTS: Readonly<Record<string, Nest>> = {
+  starUnder: (n) => alternating(n, "*", "__"),
+  strongUnder: (n) => alternating(n, "**", "_"),
+  sameStarGlued: (n) => alternating(n, "*", "*"),
+  sameStrongGlued: (n) => alternating(n, "**", "**"),
+  drop: (n) => {
+    const outer = Array.from(
+      { length: n },
+      (_, i) => `${i % 2 === 0 ? "*" : "_"}${letter(i)} `
+    ).join("");
+    const closers = Array.from({ length: n }, (_, i) => ` ${letter(i)}${i % 2 === 0 ? "*" : "_"}`)
+      .reverse()
+      .join("");
+    const head = `- ${outer}*k _l *m _n x`;
+    return [`${head} y_*_*${closers}`, head.length];
+  },
+};
+
+/** The deepest `nest` whose text fits the box's 32,000 characters. Each level adds at least one
+ *  character, so the lengths rise with the depth and no depth past 32,000 fits. */
+function deepestNest(nest: Nest): number {
+  let fits = 0;
+  let over = 32001;
+  while (over - fits > 1) {
+    const n = Math.floor((fits + over) / 2);
+    if (nest(n)[0].length <= 32000) fits = n;
+    else over = n;
+  }
+  return fits;
+}
+
+/** `nest` at depth `n` with each letter moved `salt` places on in the alphabet: a text the box has
+ *  not read, with the same marks, spaces, digits, length and caret. */
+function nestText(nest: Nest, n: number, salt: number): Written {
+  const [text, at] = nest(n);
+  return {
+    caret: at,
+    text: text.replace(/[a-z]/g, (old) => letter(old.charCodeAt(0) - 97 + salt)),
+  };
+}
+
+/** What Enter may take in a nest's text besides its whole-text GFM reads. */
+const OWN_WORK_MS = 2000;
+/** The whole-text GFM reads Enter makes in a nest's text. */
+const READS_PER_PRESS = 5;
+
+for (const [shape, nest] of Object.entries(NESTS)) {
+  // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+  test(`nest key response within its reads plus 2 s: ${shape}, deepest nest in 32,000 characters`, async ({
+    page,
+  }) => {
+    test.slow();
+    const depth = deepestNest(nest);
+    const texts = [1, 2, 3].map((salt) => nestText(nest, depth, salt));
+    // The reader keeps its last few readings, so each timed read is of a text it has not read yet;
+    // the untimed read first keeps the reader's first compiling out of the median.
+    micromarkBlocks(nestText(nest, depth, 0).text);
+    const readMs = texts
+      .map(({ text }) => {
+        const started = performance.now();
+        micromarkBlocks(text);
+        return performance.now() - started;
+      })
+      .sort((a, b) => a - b)[1];
+    const bound = OWN_WORK_MS + READS_PER_PRESS * readMs;
+    // Each press's edit is worked out here, then pressed in the page: each up to the bound.
+    test.setTimeout(test.info().timeout + 2 * texts.length * bound);
+    const workload = `nest ${shape}`;
+    const reads = { readMs, readsPerPress: READS_PER_PRESS };
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await warmParagraph(field, nestText(nest, 8, 0), paragraphAfter);
+    const times: number[] = [];
+    for (const written of texts) {
+      const reading = await measureParagraphKey(
+        field,
+        workload,
+        depth,
+        written,
+        paragraphAfter,
+        reads
+      );
+      times.push(reading.elapsedMs);
+    }
+    expect(Math.max(...times)).toBeLessThanOrEqual(bound);
+  });
 }

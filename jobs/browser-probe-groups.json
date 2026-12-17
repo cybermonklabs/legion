@@ -453,6 +453,41 @@
     ]
   },
   {
+    "label": "nest-key-response-starUnder",
+    "entry": "e2e/container-boundaries.e2e.ts::nest key response within its reads plus 2 s: starUnder, deepest nest in 32,000 characters$",
+    "titles": [
+      "nest key response within its reads plus 2 s: starUnder, deepest nest in 32,000 characters"
+    ]
+  },
+  {
+    "label": "nest-key-response-strongUnder",
+    "entry": "e2e/container-boundaries.e2e.ts::nest key response within its reads plus 2 s: strongUnder, deepest nest in 32,000 characters$",
+    "titles": [
+      "nest key response within its reads plus 2 s: strongUnder, deepest nest in 32,000 characters"
+    ]
+  },
+  {
+    "label": "nest-key-response-sameStarGlued",
+    "entry": "e2e/container-boundaries.e2e.ts::nest key response within its reads plus 2 s: sameStarGlued, deepest nest in 32,000 characters$",
+    "titles": [
+      "nest key response within its reads plus 2 s: sameStarGlued, deepest nest in 32,000 characters"
+    ]
+  },
+  {
+    "label": "nest-key-response-sameStrongGlued",
+    "entry": "e2e/container-boundaries.e2e.ts::nest key response within its reads plus 2 s: sameStrongGlued, deepest nest in 32,000 characters$",
+    "titles": [
+      "nest key response within its reads plus 2 s: sameStrongGlued, deepest nest in 32,000 characters"
+    ]
+  },
+  {
+    "label": "nest-key-response-drop",
+    "entry": "e2e/container-boundaries.e2e.ts::nest key response within its reads plus 2 s: drop, deepest nest in 32,000 characters$",
+    "titles": [
+      "nest key response within its reads plus 2 s: drop, deepest nest in 32,000 characters"
+    ]
+  },
+  {
     "label": "editor-sample-1",
     "entry": "e2e/editor-sample.e2e.ts::headless editor sample 1/4: ",
     "titles": [
