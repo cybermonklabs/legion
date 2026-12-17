@@ -183,7 +183,11 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	// A rebuild whose server was killed gives way to a migration too: the watch reads the key and
-	// the name, never the process.
+	// the name, never the process. The table grows under the pause, before the snapshot is held, as
+	// in case l: grow's ANALYZE would otherwise wait for a rebuild the snapshot holds.
+	if err = h.SetPaused(ctx, true); err != nil {
+		return err
+	}
 	if err = h.grow(ctx, t.name, 3, ` where id % 2 = 0`); err != nil {
 		return err
 	}
@@ -192,7 +196,12 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { _ = ignoreDone(release()) }()
-	pid, err := h.backendOf(ctx, storeReindex, t.name)
+	if err = h.SetPaused(ctx, false); err != nil {
+		return err
+	}
+	orphanCtx, cancelOrphan := bounded(ctx, 2*time.Minute)
+	defer cancelOrphan()
+	pid, err := h.backendOf(orphanCtx, storeReindex, t.name)
 	if err != nil {
 		return err
 	}
@@ -222,12 +231,8 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[string]any) (err error) {
 	name := qualified(s.name)
 	partial := s.name + "_h2"
-	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
-		return err
-	}
 	// A build memory of 1 MB holds no graph, so the partial graph's rebuild inserts on disk and runs
-	// well past one 12 s watch interval of the booted server's build, which waits for it; at 64 MB it
-	// ended in less than that on a builds Job's server.
+	// well past one 12 s watch interval of the booted server's build, which waits for it.
 	p, err := h.start("g-search", name, map[string]string{"DISPATCH_INDEX_UPKEEP_BUILD_MEMORY": "1MB"})
 	if err != nil {
 		return err
@@ -235,6 +240,11 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 	defer stopped(&err, p)
 	if _, err = h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name,
 		field("index", qualified(partial))); err != nil {
+		return err
+	}
+	// The search index goes once the rebuild runs, so the booted server is the one that builds it:
+	// a server builds every missing search index at its boot, the arm's own server too.
+	if err = h.exec(ctx, `drop index if exists public.search_items_kind_written_at`); err != nil {
 		return err
 	}
 	started := time.Now()
