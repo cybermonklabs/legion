@@ -1,16 +1,20 @@
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.SignOffRules
 
 /-!
-# The four passes of a `Settle`, in the order doc.go gives them
+# The six passes of a `Settle`, in the order doc.go gives them
 
-doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
-where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
-retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states, keeping the time, the open
-runs and the settings), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A release enters the task's place as a move
-enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as a move tells it.
+doc.go "A Settle at time t" (lines 671-695): the attestations settle; then, on a plan that does not attest, the owner's
+sign-offs (INFRA-6532 S4, `SignOffRules.lean`); then each open run that is over ends; then, where the issue is in the
+workflow and its tree neither lingers nor waits, each task held for its children at its retro (or at its merge on the
+line of the retro beside the merge) is released; then, where the tree does not linger, each carried join is made again;
+then, on an attesting plan, each task whose own head's read lacks an input or cannot be read returns or is rejoined
+(`returnLacking`, `LackingRules.lean`). `settle_passes` states that a `Settle` is these six passes in this order, each
+one from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states, keeping the time, the
+open runs and the settings), `SignOffsSettled`, `RunsEnded`, `HeldReleased`, `JoinedAgain` and `returnLacking`. A
+release enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is
+told as a move tells it.
 -/
 
 namespace Workflow
@@ -415,54 +419,60 @@ def settleState : State := { (default : State) with
 
 end SettlePasses
 
-open SettleRules SettleKeeps SettlePasses
+open SettleRules SettleKeeps SettlePasses SignOffRules
 
 /-! ## A `Settle` -/
 
 /--
 doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: what `settle_moves` states, keeping the
-event's time, `OpenRuns` and the settings); then each open run that is over ends, in `OpenRuns`' order
-(`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
-the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
-task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
-(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
-task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+event's time, `OpenRuns` and the settings); then, on a plan that does not attest, each task signed off at its owner's
+acceptance moves on unless a hold on the acceptance refuses it (`SignOffsSettled`, INFRA-6532 S4); then each open run
+that is over ends, in `OpenRuns`' order (`RunsEnded`); then each task held for its children at its retro, or at its
+merge on the line of the retro beside the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false
+(`HeldReleased`); then each carried join is made again where Lingers is false (`JoinedAgain`); then each task whose own
+head's read lacks an input, and each task that implements, passed or at the merge's gate, no run of which stands at
+its place in the current generation (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last
+implementation step, and each such passed task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose
+rule `LackingRules.returnLacking_spec` states). Each pass works on the stepping the pass before it left, and the
+`Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+    ∃ A A' B C D : Stepping,
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+        HeldReleased B C ∧ JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
-  have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
-  have hNB : ((endOverRuns (settleAttestations { s, effects := [], «at» := t }) none).s.tasks.map (·.id)).Nodup := by
-    rw [hR]
-    show ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
+  have hNA : ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [h4]
     exact hN
-  exact ⟨_, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
+  have hS := signOffs_settled (settleAttestations { s, effects := [], «at» := t }) hNA
+  have hR := runsEnded_endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := t })) none
+  have hNB : ((endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := t })) none).s.tasks.map
+      (·.id)).Nodup := by
+    rw [hR]
+    show ((settleSignOffs (settleAttestations { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
+    rw [(signOffs_frame _ hNA).1]
+    exact hNA
+  exact ⟨_, _, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hS, hR, heldReleased_releaseHeldRetro _ hNB,
     joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+    ∃ A A' B C D : Stepping,
+      AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+        HeldReleased B C ∧ JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+    ∃ A A' B C D : Stepping,
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+        HeldReleased B C ∧ JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -475,8 +485,8 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
+  obtain ⟨A, A', B, C, D, hA, hS, hB, hC, hD, hE⟩ := settle_passes s e.«at» hN
+  exact ⟨A, A', B, C, D, hA, hS, hB, hC, hD, (step_settle_kind he).trans hE⟩
 
 /-- The return pass changes nothing where the plan does not attest. -/
 theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by

@@ -67,7 +67,8 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
+      x.s.awaitingPerson, x.s.ownState⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -405,6 +406,10 @@ theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settle
   kept_unfold [Workflow.settleAttestations]
   repeat' kept_step
 
+theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) := by
+  kept_unfold [Workflow.settleSignOffs]
+  repeat' kept_step
+
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
   repeat' kept_step
@@ -567,6 +572,8 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
 #guard_msgs in #print axioms joinedAgain_joinCarried
 /-- info: 'Workflow.SettleKeeps.Kept.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.settleAttestations
+/-- info: 'Workflow.SettleKeeps.Kept.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kept.settleSignOffs
 /-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.releaseHeldRetro
 

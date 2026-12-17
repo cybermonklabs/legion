@@ -9,6 +9,14 @@ import Cores.Workflow.SettleRules
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.Faults.AwaitAgentRetakes
 import Cores.Workflow.SettlePasses
+import Cores.Workflow.SignOffRules
+import Cores.Workflow.SignOffCases
+import Cores.Workflow.Faults.SignOffIgnored
+import Cores.Workflow.Faults.SignOffMutants
+import Cores.Workflow.SignOffEvent
+import Cores.Workflow.SignOffEventCases
+import Cores.Workflow.Faults.SignOffHoldFirst
+import Cores.Workflow.Faults.SignOffMovesHeld
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Witnesses.Restated
@@ -104,6 +112,7 @@ import Cores.Workflow.Faults.ReviewReturnRefused
 import Cores.Workflow.Faults.ReviewModelSol
 import Cores.Workflow.Rows.OpenSpec
 import Cores.Workflow.SettleDetermined
+import Cores.Workflow.Faults.AttestSignOffTold
 import Cores.Workflow.Faults.GateReadAfterOthers
 import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.Faults.ReviewReturnWholeSol
