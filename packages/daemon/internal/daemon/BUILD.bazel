@@ -283,9 +283,10 @@ go_test(
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
     # 2.15.1, and a Postgres server, not the job's. So it runs in the sandbox under block-network,
     # reaches no server a job runs, and its passes are cached. TestMain's fixture guard
-    # (fixtureenv.MustGuard) runs jj, the declared tool. The groups 1 to 5 inherit its env and
-    # services and, as every part, name their own tools; daemon_kept_property_test takes the one
-    # NATS server and its own Postgres.
+    # (fixtureenv.MustGuard) runs jj, and a daemon boot's tmux runtime runs tmux, both declared tools.
+    # The groups 1 to 5 inherit its env and services and, as every part, name their own tools, the
+    # same two, since deal_test_groups.py moves tests among the groups; daemon_kept_property_test
+    # takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
     services = [
@@ -304,7 +305,10 @@ go_test(
         "slow",
         "x86_64",
     ],  # keep
-    tools = ["jj"],  # keep
+    tools = [
+        "jj",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -490,7 +494,10 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -509,7 +516,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
@@ -531,7 +541,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -549,7 +562,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep
@@ -567,7 +583,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
@@ -594,7 +613,10 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
-    tools = ["jj"],
+    tools = [
+        "jj",
+        "tmux",
+    ],
 )
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other

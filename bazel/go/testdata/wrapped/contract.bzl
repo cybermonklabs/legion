@@ -81,6 +81,24 @@ def wrapper_contract_tests():
         shared = True,
         tools = ["go"],
     )
+    # The other direction: a base with tools whose shared part names none. The part runs the base's
+    # inner, which holds no tool variable, so it runs with no tools (TestNoTools checks the variables).
+    go_test(
+        name = "shared_tooled_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        shared_inner = True,
+        cacheable = True,
+        tools = ["go"],
+    )
+    go_test_part(
+        name = "shared_untooled_part_test",
+        of = "shared_tooled_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        shared = True,
+    )
     go_test_part(
         name = "explicit_external_test",
         of = "pipeline_test",
@@ -298,7 +316,10 @@ def wrapper_contract_tests():
     _require(str(shared["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "a shared part with tools lost its outer deadline")
     _require(shared["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :shared_tools_base_test_inner)", "a shared part with tools does not run its base's binary under with-tools.sh, got %r" % (shared["env"].get("LEGION_WRAPPED_TEST"),))
     _require("LEGION_TOOL_PATH" in shared["env"], "a shared part lost the tools it names")
-    _require("LEGION_TOOL_PATH" not in native.existing_rule("shared_tools_base_test")["env"], "a shared part's tools reached its base")
+    _require("LEGION_TOOL_PATH" in native.existing_rule("shared_tooled_base_test")["env"], "a base with tools lost them")
+    untooled = native.existing_rule("shared_untooled_part_test")
+    _require("LEGION_TOOL_PATH" not in untooled["env"], "a shared part that names no tools took its base's")
+    _require("LEGION_WRAPPED_TEST" not in untooled["env"], "a shared part that names no tools runs under with-tools.sh")
     _require(not native.existing_rule("shared_tools_part_test_inner"), "a shared part with tools compiled a binary of its own")
     plain = native.existing_rule("plain_test")
     _require(plain["kind"] == "go_test", "an unwrapped test gained a wrapper")
